@@ -7641,6 +7641,7 @@ components:
 
     AgentRef:
       type: object
+      x-vesper-rust-owned: true
       required: [id, name, handle, color_index]
       properties:
         id: { type: string, format: uuid }
@@ -8826,6 +8827,7 @@ components:
         state: { type: string, enum: [pending, current, done, needs_human, failed] }
     HighlightsBucket:
       type: object
+      x-vesper-rust-owned: true
       required: [persona_id, persona, harness, model, effort, effort_level, reasons, turns, duration_ms, timed_turns]
       properties:
         persona_id: { type: string, description: Empty when the replying persona was not recorded or was deleted }
@@ -8865,12 +8867,14 @@ components:
         unpriced_runs: { type: integer }
     CostPart:
       type: object
+      x-vesper-rust-owned: true
       required: [key, cost_micros]
       properties:
         key: { type: string }
         cost_micros: { type: integer, format: int64 }
     CostDay:
       type: object
+      x-vesper-rust-owned: true
       required: [date, runs, cost_micros, agents, models]
       properties:
         date: { type: string, format: date }
@@ -9473,6 +9477,7 @@ components:
         snapshots: { type: array, items: { $ref: "#/components/schemas/EnvironmentSnapshot" } }
     InboxItem:
       type: object
+      x-vesper-rust-owned: true
       required: [id, kind, title, summary, href, created_at, resolved, read, needs_you]
       properties:
         id: { type: string }
@@ -11282,6 +11287,7 @@ components:
         max_cost_micros: { type: integer, format: int64, minimum: 1, description: "Optional per-run cost limit in micro-USD; omit for unlimited" }
     ScheduledRun:
       type: object
+      x-vesper-rust-owned: true
       required: [id, trigger, state, summary, error, cost_micros, started_at]
       properties:
         id: { type: string, format: uuid }

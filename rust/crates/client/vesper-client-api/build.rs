@@ -2,6 +2,9 @@
 //!
 //! Generates two files in `OUT_DIR`:
 //! - `openapi_schemas.rs`: typed Rust models for every schema in `components.schemas`.
+//!   A schema marked `x-vesper-rust-owned: true` is also a UniFFI record (or enum) named
+//!   `Api<Schema>`, so client logic crates can take the API value Swift already holds;
+//!   `uniffi-bindgen swift-api` then aliases `API.<Schema>` to it instead of declaring a struct.
 //! - `openapi_operations.rs`: `OPERATIONS` table, `find_operation`, `ApiOperationId`, and
 //!   `build_operation_path`.
 
@@ -123,6 +126,7 @@ struct IrField {
     rust_ident: String,
     json_name: String,
     ty: IrFieldType,
+    nullable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -152,15 +156,29 @@ struct SchemaGenerator<'a> {
     used_names: HashSet<String>,
     /// Canonical Rust type name for each raw component schema key.
     component_rust_names: BTreeMap<String, String>,
+    /// Component schemas marked `x-vesper-rust-owned: true`.
+    rust_owned: BTreeSet<String>,
+    /// UniFFI name of every rust-owned type, inline enums of rust-owned schemas included.
+    foreign_names: BTreeMap<String, String>,
 }
 
 impl<'a> SchemaGenerator<'a> {
     fn new(raw_schemas: BTreeMap<String, &'a Value>) -> Self {
         let mut used_names = HashSet::new();
         let mut component_rust_names = BTreeMap::new();
-        for key in raw_schemas.keys() {
+        let mut rust_owned = BTreeSet::new();
+        for (key, schema) in &raw_schemas {
             let base = to_pascal_ident(key);
             let unique = alloc_unique_name(&base, &mut used_names);
+            if schema.get(RUST_OWNED_KEY).and_then(Value::as_bool) == Some(true) {
+                // Swift derives its names from the key too; a key both sides keep verbatim is
+                // what lets them agree on `Api<Key>` without sharing code.
+                assert!(
+                    unique == *key,
+                    "{key}: {RUST_OWNED_KEY} schemas need a PascalCase key (Rust names it {unique})"
+                );
+                rust_owned.insert(unique.clone());
+            }
             component_rust_names.insert(key.clone(), unique);
         }
         Self {
@@ -168,6 +186,8 @@ impl<'a> SchemaGenerator<'a> {
             ir_types: BTreeMap::new(),
             used_names,
             component_rust_names,
+            rust_owned,
+            foreign_names: BTreeMap::new(),
         }
     }
 
@@ -190,6 +210,85 @@ impl<'a> SchemaGenerator<'a> {
             self.ir_types.insert(rust_name, ir);
         }
         self.break_cycles();
+        self.resolve_rust_owned();
+    }
+
+    /// Names every rust-owned type for UniFFI and checks each can cross FFI and still round-trip
+    /// JSON exactly as the plain serde struct did. Panics on any other shape, so a bad flag fails
+    /// the build instead of producing a lossy record.
+    fn resolve_rust_owned(&mut self) {
+        let owned: Vec<String> = self.rust_owned.iter().cloned().collect();
+        for name in owned {
+            let foreign = format!("Api{name}");
+            match self.ir_types[&name].clone() {
+                IrType::StringEnum { variants, .. } => check_rust_owned_enum(&name, &variants),
+                IrType::Struct {
+                    fields,
+                    extra_map_value,
+                    ..
+                } => {
+                    assert!(
+                        extra_map_value.is_none(),
+                        "{name}: additionalProperties can't be {RUST_OWNED_KEY}"
+                    );
+                    for f in fields {
+                        let at = format!("{name}.{}", f.json_name);
+                        assert!(
+                            is_rust_owned_snake(&f.json_name) && f.rust_ident == f.json_name,
+                            "{at}: {RUST_OWNED_KEY} fields need snake_case names"
+                        );
+                        assert!(
+                            !f.nullable,
+                            "{at}: nullable fields can't be {RUST_OWNED_KEY}"
+                        );
+                        let hint = format!("{foreign}{}", to_pascal_ident(&f.json_name));
+                        self.claim_rust_owned_field(&at, &f.ty, &hint);
+                    }
+                }
+                _ => panic!("{name}: only objects and string enums can be {RUST_OWNED_KEY}"),
+            }
+            self.insert_foreign_name(&name, foreign);
+        }
+    }
+
+    /// Checks one field type of a rust-owned struct, naming its inline enums `hint` (plus `Item`
+    /// per array level), which is how Swift names the nested type it aliases.
+    fn claim_rust_owned_field(&mut self, at: &str, ty: &IrFieldType, hint: &str) {
+        match ty {
+            IrFieldType::Primitive("String" | "i64" | "f64" | "bool") => {}
+            IrFieldType::Option(inner) => self.claim_rust_owned_field(at, inner, hint),
+            IrFieldType::Vec(inner) => {
+                self.claim_rust_owned_field(at, inner, &format!("{hint}Item"))
+            }
+            IrFieldType::Ref(target) if self.rust_owned.contains(target) => {}
+            IrFieldType::Ref(target) => {
+                let inline_enum = match &self.ir_types[target] {
+                    IrType::StringEnum { variants, .. }
+                        if !self.component_rust_names.values().any(|c| c == target) =>
+                    {
+                        Some(variants.clone())
+                    }
+                    _ => None,
+                };
+                let Some(variants) = inline_enum else {
+                    panic!(
+                        "{at}: refers to {target}, which isn't {RUST_OWNED_KEY} (inline objects \
+                         need their own component schema)"
+                    );
+                };
+                check_rust_owned_enum(at, &variants);
+                self.insert_foreign_name(target, hint.to_string());
+            }
+            other => panic!("{at}: {} can't be {RUST_OWNED_KEY}", other.render()),
+        }
+    }
+
+    fn insert_foreign_name(&mut self, rust_name: &str, foreign: String) {
+        assert!(
+            !self.foreign_names.values().any(|f| *f == foreign),
+            "{rust_name}: UniFFI name {foreign} is taken by another {RUST_OWNED_KEY} type"
+        );
+        self.foreign_names.insert(rust_name.to_string(), foreign);
     }
 
     fn build_top_level(&mut self, rust_name: &str, schema: &Value) -> IrType {
@@ -446,6 +545,7 @@ impl<'a> SchemaGenerator<'a> {
                 rust_ident,
                 json_name: json_name.clone(),
                 ty,
+                nullable: is_nullable(prop_schema) || self.ref_is_nullable(prop_schema),
             });
         }
 
@@ -457,6 +557,16 @@ impl<'a> SchemaGenerator<'a> {
             fields,
             extra_map_value,
         }
+    }
+
+    /// Whether `schema` is a `$ref` to a component that is itself nullable.
+    fn ref_is_nullable(&self, schema: &Value) -> bool {
+        schema
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|r| r.strip_prefix("#/components/schemas/"))
+            .and_then(|key| self.raw_schemas.get(key))
+            .is_some_and(|target| is_nullable(target))
     }
 
     fn resolve_field_type(&mut self, hint: &str, schema: &Value, _required: bool) -> IrFieldType {
@@ -669,10 +779,19 @@ impl<'a> SchemaGenerator<'a> {
                     fields,
                     extra_map_value,
                 } => {
-                    let _ = writeln!(
-                        out,
-                        "#[derive(Debug, Clone, Default, Serialize, Deserialize)]"
-                    );
+                    let foreign = self.foreign_names.get(name);
+                    if let Some(foreign) = foreign {
+                        let _ = writeln!(
+                            out,
+                            "#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]"
+                        );
+                        let _ = writeln!(out, "#[uniffi(name = \"{foreign}\")]");
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "#[derive(Debug, Clone, Default, Serialize, Deserialize)]"
+                        );
+                    }
                     let _ = writeln!(out, "pub struct {name} {{");
                     for f in fields {
                         let escaped_json = escape_rust_str(&f.json_name);
@@ -689,7 +808,20 @@ impl<'a> SchemaGenerator<'a> {
                         } else {
                             let _ = writeln!(out, "    #[serde(rename = \"{escaped_json}\")]");
                         }
-                        let _ = writeln!(out, "    pub {}: {},", f.rust_ident, f.ty.render());
+                        if foreign.is_none() {
+                            let _ = writeln!(out, "    pub {}: {},", f.rust_ident, f.ty.render());
+                            continue;
+                        }
+                        // Swift's generated init defaulted optional members to nil.
+                        if f.ty.is_option() {
+                            out.push_str("    #[uniffi(default = None)]\n");
+                        }
+                        let _ = writeln!(
+                            out,
+                            "    pub {}: {},",
+                            f.rust_ident,
+                            render_rust_owned(&f.ty)
+                        );
                     }
                     if let Some(val_ty) = extra_map_value {
                         let extra_ident = if fields
@@ -713,7 +845,15 @@ impl<'a> SchemaGenerator<'a> {
                     out.push_str("}\n\n");
                 }
                 IrType::StringEnum { name, variants } => {
-                    let _ = writeln!(out, "#[derive(Debug, Clone, PartialEq, Eq, Hash)]");
+                    if let Some(foreign) = self.foreign_names.get(name) {
+                        let _ = writeln!(
+                            out,
+                            "#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]"
+                        );
+                        let _ = writeln!(out, "#[uniffi(name = \"{foreign}\")]");
+                    } else {
+                        let _ = writeln!(out, "#[derive(Debug, Clone, PartialEq, Eq, Hash)]");
+                    }
                     let _ = writeln!(out, "pub enum {name} {{");
                     for (v_ident, _) in variants {
                         let _ = writeln!(out, "    {v_ident},");
@@ -806,6 +946,55 @@ fn generate_schemas(spec: &Value) -> (String, usize) {
     let mut generator = SchemaGenerator::new(raw_schemas);
     generator.generate_all();
     (generator.render(), count)
+}
+
+/// The vendor extension that opts a component schema into a UniFFI type (see the module docs).
+const RUST_OWNED_KEY: &str = "x-vesper-rust-owned";
+
+/// A rust-owned field type as UniFFI carries it: integers become `DomainInt`, which Swift sees as
+/// `Int` like the `Swift.Int` the generated Swift struct had. Serde still reads and writes `i64`.
+fn render_rust_owned(ty: &IrFieldType) -> String {
+    match ty {
+        IrFieldType::Primitive("i64") => "super::domain_schemas::DomainInt".to_string(),
+        IrFieldType::Vec(inner) => format!("Vec<{}>", render_rust_owned(inner)),
+        IrFieldType::Option(inner) => format!("Option<{}>", render_rust_owned(inner)),
+        other => other.render(),
+    }
+}
+
+/// `snake_case` with no empty segments, the names Rust's snake and Swift's camel case agree on.
+fn is_rust_owned_snake(raw: &str) -> bool {
+    let mut segments = raw.split('_');
+    segments.next().is_some_and(|first| {
+        first.starts_with(|c: char| c.is_ascii_lowercase())
+            && first
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    }) && segments.all(|seg| {
+        !seg.is_empty()
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    })
+}
+
+/// UniFFI lower-camel-cases the PascalCase variant, while Swift's API generator camel-cases the
+/// raw value; they agree when no one-letter word follows another word (`a_b` gives `AB`, which
+/// UniFFI reads as one word). `unknown` is the open enum's catch-all, Rust renames `self`, and
+/// `description` and `init` would shadow `APIStringEnum` members.
+fn check_rust_owned_enum(at: &str, variants: &[(String, String)]) {
+    for (_, raw) in variants {
+        let one_letter_after_first = raw
+            .split('_')
+            .skip(1)
+            .any(|seg| seg.len() == 1 && seg.starts_with(|c: char| c.is_ascii_lowercase()));
+        assert!(
+            is_rust_owned_snake(raw)
+                && !one_letter_after_first
+                && !matches!(raw.as_str(), "unknown" | "self" | "description" | "init"),
+            "{at}: enum value {raw:?} can't be {RUST_OWNED_KEY}"
+        );
+    }
 }
 
 fn can_reach(deps: &BTreeMap<String, BTreeSet<String>>, start: &str, goal: &str) -> bool {
@@ -1282,6 +1471,8 @@ struct DomainFieldSpec {
     json_key: Option<String>,
     #[serde(default)]
     init_default: Option<String>,
+    #[serde(default)]
+    decode_fallback: Option<String>,
 }
 
 fn generate_domain_schemas(raw_yaml: &str) -> String {
@@ -1308,6 +1499,7 @@ fn generate_domain_schemas(raw_yaml: &str) -> String {
     );
 
     out.push_str(DOMAIN_INT_DECL);
+    let mut fallback_fns = String::new();
 
     for e in &doc.enums {
         out.push_str("#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize");
@@ -1351,6 +1543,11 @@ fn generate_domain_schemas(raw_yaml: &str) -> String {
                 swift_type_to_rust(&f.ty, &s.name, &defined_all)
             };
             if s.rust_owned {
+                // Swift's `Codable` omits a nil optional rather than writing `null`, and request
+                // bodies go to handlers whose non-optional fields reject `null`.
+                if f.ty.trim().ends_with('?') {
+                    out.push_str("    #[serde(skip_serializing_if = \"Option::is_none\")]\n");
+                }
                 // Swift's generated init defaulted optionals to nil unless the type declared
                 // its own init; keep that so existing call sites still compile.
                 let implicit_nil =
@@ -1363,13 +1560,58 @@ fn generate_domain_schemas(raw_yaml: &str) -> String {
                 {
                     let _ = writeln!(out, "    #[uniffi({default})]");
                 }
+                // The Swift decoder this record replaced fell back to `decode_fallback` for a
+                // missing key; the container's derived `Default` only knows zero values.
+                if let Some(expr) = f
+                    .decode_fallback
+                    .as_deref()
+                    .and_then(|d| serde_fallback(d, &f.ty))
+                {
+                    let func = format!(
+                        "domain_fallback_{}_{}",
+                        to_snake_raw(&s.name),
+                        ident.trim_start_matches("r#")
+                    );
+                    let _ = writeln!(out, "    #[serde(default = \"{func}\")]");
+                    let _ = writeln!(fallback_fns, "fn {func}() -> {rust_ty} {{ {expr} }}");
+                }
             }
             let _ = writeln!(out, "    pub {ident}: {rust_ty},");
         }
         out.push_str("}\n\n");
     }
 
+    out.push_str(&fallback_fns);
     out
+}
+
+/// Translates a Swift `decode_fallback` literal into the Rust expression a rust-owned field's
+/// serde default returns, or `None` when the type's zero value already matches or the fallback
+/// is an expression over other fields that serde can't evaluate.
+fn serde_fallback(swift: &str, ty: &str) -> Option<String> {
+    let d = swift.trim();
+    match ty.trim() {
+        "String" if d.len() > 2 && d.starts_with('"') && d.ends_with('"') && !d.contains('\\') => {
+            Some(format!("{d}.to_string()"))
+        }
+        "Bool" if d == "true" => Some("true".to_string()),
+        "Int" => d
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n != 0)
+            .map(|n| format!("DomainInt({n})")),
+        "Int64" => d
+            .parse::<i64>()
+            .ok()
+            .filter(|n| *n != 0)
+            .map(|n| n.to_string()),
+        "Double" => d
+            .parse::<f64>()
+            .ok()
+            .filter(|n| *n != 0.0)
+            .map(|n| format!("{n:?}")),
+        _ => None,
+    }
 }
 
 /// Swift's `Int` is 64-bit on every Apple target Vesper ships, so rust-owned records carry it

@@ -8,7 +8,7 @@ struct ChatTimelineCardView: View {
 
     let spec: ChatTimelineSpec
 
-    @State private var hoveredItemID: Int?
+    @State private var hoveredItemID: UInt32?
     @State private var showLightbox = false
 
     private var viz: ChatVizPalette { ChatVizPalette(theme: theme) }
@@ -98,13 +98,13 @@ struct ChatTimelineCardView: View {
         let p = theme.palette
         let color = item.tone != nil ? ChatVizPalette.toneColor(item.tone, theme: theme) : defaultColor
         let isHovered = hoveredItemID == item.id
-        let startFrac = spec.fraction(for: item.start)
-        let endFrac = spec.fraction(for: item.end ?? item.start)
+        let startFrac = spec.fraction(value: item.start)
+        let endFrac = spec.fraction(value: item.end ?? item.start)
 
         return GeometryReader { geo in
             let w = max(geo.size.width, 1)
             let x0 = startFrac * w
-            let barWidth = item.isPoint ? 10 : max(8, (endFrac - startFrac) * w)
+            let barWidth = item.isPoint() ? 10 : max(8, (endFrac - startFrac) * w)
 
             ZStack(alignment: .leading) {
                 // Subtle vertical tick guides
@@ -115,7 +115,7 @@ struct ChatTimelineCardView: View {
                         .offset(x: tick.fraction * w)
                 }
 
-                if item.isPoint {
+                if item.isPoint() {
                     Image(systemName: "diamond.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(color)
@@ -128,7 +128,7 @@ struct ChatTimelineCardView: View {
                 }
 
                 let labelText = item.annotation.map { "\(item.label) · \($0)" } ?? item.label
-                let fitsInside = !item.isPoint && barWidth > 120
+                let fitsInside = !item.isPoint() && barWidth > 120
                 let labelX: CGFloat = fitsInside ? (x0 + 6) : min(max(0, x0 + barWidth + 6), max(0, w - 130))
 
                 Text(labelText)

@@ -4,43 +4,10 @@ import VesperClient
 // MARK: - Planning and design rich blocks
 //
 // estimate, decision and positions here; palette, gauge and annotate in
-// ChatRichBlocksPlanning+Design.swift. The Rust core parses the fence bodies
-// (`rust/vesper-client/src/rich_blocks/planning`); everything the cards compute from the result
-// (totals, formatting, contrast ratios, progress fractions, the decision's Knowledge page) lives in
-// these files so it's unit-tested; the cards in the app only draw it.
-
-// MARK: - Shared helpers
-
-/// Formatting bits the planning kinds share.
-enum PlanParse {
-    /// `value` rounded to an `Int`, clamped so the conversion can never trap; NaN reads 0.
-    static func whole(_ value: Double) -> Int {
-        value.isNaN ? 0 : Int(min(9e18, max(-9e18, value.rounded())))
-    }
-
-    /// A markdown table cell: pipes escaped and line breaks flattened so the row stays one line.
-    static func cell(_ text: String) -> String {
-        text.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
-    }
-
-    /// A number with grouping and at most `maxFraction` decimals, in a fixed locale so the cards
-    /// and the tests agree.
-    static func grouped(_ value: Double, maxFraction: Int = 2) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = true
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = maxFraction
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
-    }
-
-    /// One decimal place, dropped when it's zero ("1.2", "150").
-    static func oneDecimal(_ value: Double) -> String {
-        let rounded = (value * 10).rounded() / 10
-        return rounded == rounded.rounded() ? String(whole(rounded)) : String(format: "%.1f", rounded)
-    }
-}
+// ChatRichBlocksPlanning+Design.swift. The Rust core parses the fence bodies and derives what the
+// cards show (totals, figure formatting, contrast ratios, progress fractions, the markdown
+// fallbacks; `rust/crates/client/vesper-client-rich-blocks/src/planning`). These files only name
+// the generated types for the cards and add the pieces that need Foundation or the theme.
 
 // MARK: - estimate
 
@@ -56,188 +23,49 @@ extension RbEstimateRange {
 /// The risk of extra iterations, lowest to highest.
 public typealias ChatEstimateRisk = RbEstimateRisk
 
-extension RbEstimateRisk: Comparable {
-    private var rank: Int {
-        switch self {
-        case .low: 0
-        case .medium: 1
-        case .high: 2
-        }
-    }
-
-    public var label: String {
-        switch self {
-        case .low: "Low"
-        case .medium: "Medium"
-        case .high: "High"
-        }
-    }
+extension RbEstimateRisk {
+    public var label: String { rbEstimateRiskLabel(risk: self) }
 
     /// The tone name `ChatVizPalette.toneColor` reads: green, amber, red.
-    public var tone: String {
-        switch self {
-        case .low: "positive"
-        case .medium: "warning"
-        case .high: "negative"
-        }
-    }
-
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
+    public var tone: String { rbEstimateRiskTone(risk: self) }
 }
 
 public typealias ChatEstimateItem = RbEstimateItem
 
 /// The footer row: each figure summed over the items that give it, nil when none do.
-public struct ChatEstimateTotals: Sendable, Equatable, Hashable {
-    public var agentMinutes: ChatEstimateRange?
-    public var reviewMinutes: ChatEstimateRange?
-    public var tokens: Double?
-    public var costUsd: Double?
-    /// The highest risk any item carries.
-    public var risk: ChatEstimateRisk?
-    /// The sums some rows left out of, so the footer can mark them "≥" rather than pass a partial
-    /// sum off as the whole. Risk is a maximum, not a sum, so it's never partial.
-    public var partial: ChatEstimateColumns
+public typealias ChatEstimateTotals = RbEstimateTotals
 
+/// Which optional columns have data in at least one row; the others are hidden.
+public typealias ChatEstimateColumns = RbEstimateColumns
+
+extension RbEstimateTotals {
     /// A total as the footer shows it: "≥ $4.50" when some rows gave no figure.
     public static func text(_ figure: String?, partial: Bool) -> String? {
-        figure.map { partial ? "≥ \($0)" : $0 }
+        rbEstimateTotalText(figure: figure, partial: partial)
     }
 }
 
-/// Which optional columns have data in at least one row; the others are hidden.
-
 public typealias ChatEstimateSpec = RbEstimate
 
-extension RbEstimate: ChatRichBlockSpec {
-    public static func parse(_ code: String) -> Result<ChatEstimateSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbEstimate(source: code) }
-    }
-
-    // MARK: Derived
-
-    public var totals: ChatEstimateTotals {
-        func sum(_ ranges: [ChatEstimateRange]) -> ChatEstimateRange? {
-            guard !ranges.isEmpty else { return nil }
-            return ChatEstimateRange(low: ranges.reduce(0) { $0 + $1.low }, high: ranges.reduce(0) { $0 + $1.high })
-        }
-        func sum(_ values: [Double]) -> Double? {
-            values.isEmpty ? nil : values.reduce(0, +)
-        }
-        func partial(_ given: (ChatEstimateItem) -> Bool) -> Bool {
-            items.contains(where: given) && !items.allSatisfy(given)
-        }
-        return ChatEstimateTotals(
-            agentMinutes: sum(items.compactMap(\.agentMinutes)),
-            reviewMinutes: sum(items.compactMap(\.reviewMinutes)),
-            tokens: sum(items.compactMap(\.tokens)),
-            costUsd: sum(items.compactMap(\.costUsd)),
-            risk: items.compactMap(\.risk).max(),
-            partial: ChatEstimateColumns(
-                agentTime: partial { $0.agentMinutes != nil },
-                tokens: partial { $0.tokens != nil },
-                cost: partial { $0.costUsd != nil },
-                risk: false,
-                review: partial { $0.reviewMinutes != nil }
-            )
-        )
-    }
-
-    public var columns: ChatEstimateColumns {
-        ChatEstimateColumns(
-            agentTime: items.contains { $0.agentMinutes != nil },
-            tokens: items.contains { $0.tokens != nil },
-            cost: items.contains { $0.costUsd != nil },
-            risk: items.contains { $0.risk != nil },
-            review: items.contains { $0.reviewMinutes != nil }
-        )
-    }
-
-    // MARK: Formatting
-
+extension RbEstimate {
     /// "8 min", "8–12 min", "1 h 20 min", "2 h", "1–2 h", "45 min–1 h 30 min".
     public static func formatMinutes(_ range: ChatEstimateRange) -> String {
-        let low = range.low.rounded()
-        let high = range.high.rounded()
-        if low == high { return formatMinutes(range.low) }
-        if high < 60 { return "\(PlanParse.whole(low))–\(PlanParse.whole(high)) min" }
-        if low >= 60 { return "\(PlanParse.oneDecimal(low / 60))–\(PlanParse.oneDecimal(high / 60)) h" }
-        return "\(formatMinutes(low))–\(formatMinutes(high))"
+        rbEstimateFormatMinutesRange(range: range)
     }
 
     /// "8 min", "1 h 20 min", "2 h"; under half a minute reads "<1 min".
     public static func formatMinutes(_ minutes: Double) -> String {
-        if minutes > 0 && minutes < 0.5 { return "<1 min" }
-        let total = PlanParse.whole(minutes)
-        guard total >= 60 else { return "\(total) min" }
-        let hours = total / 60
-        let rest = total % 60
-        return rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"
+        rbEstimateFormatMinutes(minutes: minutes)
     }
 
     /// "850", "1.5k", "150k", "1.2M".
     public static func formatTokens(_ tokens: Double) -> String {
-        func compact(_ scaled: Double, _ suffix: String) -> String {
-            (scaled < 10 ? PlanParse.oneDecimal(scaled) : String(PlanParse.whole(scaled))) + suffix
-        }
-        if tokens >= 999_500 { return compact(tokens / 1_000_000, "M") }
-        if tokens >= 1000 { return compact(tokens / 1000, "k") }
-        return String(PlanParse.whole(tokens))
+        rbEstimateFormatTokens(tokens: tokens)
     }
 
     /// "$4.50", "$1,234.00"; a fraction of a cent reads "<$0.01".
     public static func formatCost(_ usd: Double) -> String {
-        if usd > 0 && usd < 0.005 { return "<$0.01" }
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.numberStyle = .currency
-        formatter.currencyCode = "USD"
-        return formatter.string(from: NSNumber(value: usd)) ?? String(format: "$%.2f", usd)
-    }
-
-    // MARK: Markdown
-
-    public var markdownFallback: String {
-        let cols = columns
-        var header = ["Task"]
-        if cols.agentTime { header.append("Agent time") }
-        if cols.tokens { header.append("Tokens") }
-        if cols.cost { header.append("Cost") }
-        if cols.risk { header.append("Risk") }
-        if cols.review { header.append("Your review") }
-
-        func row(
-            task: String, agent: ChatEstimateRange?, tokens: Double?, cost: Double?, risk: ChatEstimateRisk?,
-            review: ChatEstimateRange?, partial: ChatEstimateColumns? = nil
-        ) -> String {
-            func cell(_ figure: String?, _ isPartial: Bool?) -> String {
-                ChatEstimateTotals.text(figure, partial: isPartial ?? false) ?? ""
-            }
-            var cells = [task]
-            if cols.agentTime { cells.append(cell(agent.map(Self.formatMinutes), partial?.agentTime)) }
-            if cols.tokens { cells.append(cell(tokens.map(Self.formatTokens), partial?.tokens)) }
-            if cols.cost { cells.append(cell(cost.map(Self.formatCost), partial?.cost)) }
-            if cols.risk { cells.append(risk?.label ?? "") }
-            if cols.review { cells.append(cell(review.map(Self.formatMinutes), partial?.review)) }
-            return "| " + cells.joined(separator: " | ") + " |"
-        }
-
-        var lines: [String] = []
-        if let title { lines += ["**\(title)**", ""] }
-        lines.append("| " + header.joined(separator: " | ") + " |")
-        lines.append("|" + Array(repeating: " --- |", count: header.count).joined())
-        for item in items {
-            var task = PlanParse.cell(item.task)
-            if let note = item.note { task += " _(\(PlanParse.cell(note)))_" }
-            lines.append(row(task: task, agent: item.agentMinutes, tokens: item.tokens, cost: item.costUsd, risk: item.risk, review: item.reviewMinutes))
-        }
-        let t = totals
-        lines.append(row(
-            task: "**Total**", agent: t.agentMinutes, tokens: t.tokens, cost: t.costUsd, risk: t.risk,
-            review: t.reviewMinutes, partial: t.partial
-        ))
-        if let notes { lines += ["", notes] }
-        return lines.joined(separator: "\n")
+        rbEstimateFormatCost(usd: usd)
     }
 }
 
@@ -246,43 +74,18 @@ extension RbEstimate: ChatRichBlockSpec {
 public typealias ChatDecisionOption = RbDecisionOption
 public typealias ChatDecisionSpec = RbDecision
 
-extension RbDecision: ChatRichBlockSpec {
-    public static func parse(_ code: String) -> Result<ChatDecisionSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbDecision(source: code) }
-    }
-
-    // MARK: Derived
-
-    /// The chosen option: the first marked chosen, nil when the block is undecided.
-    public var chosenIndex: Int? { options.firstIndex { $0.chosen } }
-
-    public var chosenOption: ChatDecisionOption? { chosenIndex.map { options[$0] } }
-
-    /// The record's name: its title, else its question, else the chosen option.
-    public var recordTitle: String {
-        title ?? question ?? chosenOption.map { "Chose \($0.name)" } ?? "Decision"
-    }
-
-    /// The review interval the card, the page and the ledger all use: `reviewInDays`, 90 by
-    /// default as the ledger does, capped at the ledger's 3650.
-    public var reviewDays: Int { min(3650, max(1, reviewInDays.map(Int.init) ?? 90)) }
-
-    /// "Review in 30 days", "Review tomorrow".
-    public var reviewLabel: String {
-        reviewDays == 1 ? "Review tomorrow" : "Review in \(reviewDays) days"
-    }
-
+extension RbDecision {
     /// The Knowledge page path: `path` as given (a trailing slash means a folder to put the
     /// title in), else `Decisions/<title>`, made safe for the server.
     public var knowledgePath: String {
-        ccChatRichBlockKnowledgePath(explicit: path, defaultFolder: "Decisions", name: recordTitle)
+        ccChatRichBlockKnowledgePath(explicit: path, defaultFolder: "Decisions", name: recordTitle())
     }
 
     /// The day the decision should be reviewed, counted from `savedOn`.
     public func reviewDate(savedOn: Date, timeZone: TimeZone = .current) -> Date? {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        return calendar.date(byAdding: .day, value: reviewDays, to: savedOn)
+        return calendar.date(byAdding: .day, value: Int(reviewDays()), to: savedOn)
     }
 
     static func isoDay(_ date: Date, timeZone: TimeZone) -> String {
@@ -299,7 +102,7 @@ extension RbDecision: ChatRichBlockSpec {
     /// back to plain prose sections when no source is available).
     public func knowledgePageMarkdown(savedOn: Date, timeZone: TimeZone = .current, source: String? = nil) -> String {
         var lines: [String] = []
-        lines.append("- **Status:** \(chosenOption == nil ? "Undecided" : "Decided")")
+        lines.append("- **Status:** \(chosenOption() == nil ? "Undecided" : "Decided")")
         lines.append("- **Date:** \(Self.isoDay(savedOn, timeZone: timeZone))")
         if let confidence { lines.append("- **Confidence:** \(confidence)%") }
         if let review = reviewDate(savedOn: savedOn, timeZone: timeZone) {
@@ -312,6 +115,7 @@ extension RbDecision: ChatRichBlockSpec {
         }
         if let question { lines += ["", "## Question", "", question] }
         lines += ["", "## Options"]
+        let chosenIndex = chosenIndex().map(Int.init)
         for (i, option) in options.enumerated() {
             lines += ["", "### \(option.name)\(i == chosenIndex ? " (chosen)" : "")"]
             if !option.pros.isEmpty {
@@ -321,7 +125,7 @@ extension RbDecision: ChatRichBlockSpec {
                 lines += ["", "**Cons**", ""] + option.cons.map { "- \($0)" }
             }
         }
-        lines += ["", "## Decision", "", chosenOption.map { "We chose **\($0.name)**." } ?? "Not decided yet."]
+        lines += ["", "## Decision", "", chosenOption().map { "We chose **\($0.name)**." } ?? "Not decided yet."]
         if let rationale { lines += ["", "## Rationale", "", rationale] }
         if let killCriteria { lines += ["", "## Kill criteria", "", killCriteria] }
         return lines.joined(separator: "\n")
@@ -331,10 +135,10 @@ extension RbDecision: ChatRichBlockSpec {
     public func knowledgeProperties(savedOn: Date, timeZone: TimeZone = .current) -> [String: JSONValue] {
         var props: [String: JSONValue] = [
             "type": .string("decision"),
-            "status": .string(chosenOption == nil ? "undecided" : "decided"),
+            "status": .string(chosenOption() == nil ? "undecided" : "decided"),
             "tags": .array([.string("decision")]),
         ]
-        if let chosen = chosenOption { props["chosen"] = .string(chosen.name) }
+        if let chosen = chosenOption() { props["chosen"] = .string(chosen.name) }
         if let confidence { props["confidence"] = .int(Int(confidence)) }
         if let review = reviewDate(savedOn: savedOn, timeZone: timeZone) {
             props["review_date"] = .string(Self.isoDay(review, timeZone: timeZone))
@@ -346,7 +150,7 @@ extension RbDecision: ChatRichBlockSpec {
     /// card passes "Name 2"… when that's taken).
     public func knowledgePageInput(path: String? = nil, savedOn: Date, timeZone: TimeZone = .current, source: String? = nil) -> KnowledgePageInput {
         KnowledgePageInput(
-            title: recordTitle,
+            title: recordTitle(),
             path: path ?? knowledgePath,
             bodyMd: knowledgePageMarkdown(savedOn: savedOn, timeZone: timeZone, source: source),
             properties: knowledgeProperties(savedOn: savedOn, timeZone: timeZone)
@@ -357,39 +161,20 @@ extension RbDecision: ChatRichBlockSpec {
     /// Confidence is kept within the ledger's 1–99 calibration range, 50 when the block gives none;
     /// the other options go in as alternatives with their cons as the reason they lost.
     public var ledgerRequest: CommitWarRoomDecisionRequest? {
-        guard let chosen = chosenOption, let chosenIndex else { return nil }
+        guard let chosen = chosenOption(), let chosenIndex = chosenIndex().map(Int.init) else { return nil }
         let alternatives = options.enumerated()
             .filter { $0.offset != chosenIndex }
             .map { WarRoomDecisionAlternative(option: $0.element.name, reason: $0.element.cons.joined(separator: "; ")) }
         let summary = rationale ?? "Chose \(chosen.name)."
         return CommitWarRoomDecisionRequest(
-            title: recordTitle,
+            title: recordTitle(),
             decisionSummary: summary,
             chosenOption: chosen.name,
             alternatives: alternatives.isEmpty ? nil : alternatives,
             confidencePct: min(99, max(1, confidence.map(Int.init) ?? 50)),
             killCriteria: killCriteria,
-            reviewIntervalDays: reviewDays
+            reviewIntervalDays: Int(reviewDays())
         )
-    }
-
-    // MARK: Markdown
-
-    public var markdownFallback: String {
-        var lines: [String] = []
-        if let title { lines += ["**\(title)**", ""] }
-        if let question { lines += ["_\(question)_", ""] }
-        for (i, option) in options.enumerated() {
-            lines.append("- **\(option.name)**\(i == chosenIndex ? " — chosen" : "")")
-            lines += option.pros.map { "  - + \($0)" }
-            lines += option.cons.map { "  - − \($0)" }
-        }
-        lines += ["", "**Decision:** \(chosenOption?.name ?? "Undecided")"]
-        if let rationale { lines += ["", "**Rationale:** \(rationale)"] }
-        if let confidence { lines += ["", "**Confidence:** \(confidence)%"] }
-        lines += ["", "**\(reviewLabel).**"]
-        if let killCriteria { lines += ["", "**Kill criteria:** \(killCriteria)"] }
-        return lines.joined(separator: "\n")
     }
 }
 
@@ -398,17 +183,7 @@ extension RbDecision: ChatRichBlockSpec {
 /// The side a stance falls on, for color and the tally; `other` keeps the persona's phrase.
 public typealias ChatStanceSide = RbStanceSide
 
-extension RbStanceSide: Comparable {
-    private var rank: Int {
-        switch self {
-        case .forSide: 0
-        case .against: 1
-        case .mixed: 2
-        case .neutral: 3
-        case .other: 4
-        }
-    }
-
+extension RbStanceSide {
     /// The tone name `ChatVizPalette.toneColor` reads.
     public var tone: String {
         switch self {
@@ -419,68 +194,10 @@ extension RbStanceSide: Comparable {
         case .other: "accent"
         }
     }
-
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
 }
 
 public typealias ChatStance = RbStance
 public typealias ChatPosition = RbPosition
 
-extension RbPosition {
-    /// Up to two initials for the avatar circle ("Tech Lead" → "TL").
-    public var initials: String {
-        let words = who.split(whereSeparator: { $0.isWhitespace || $0 == "-" || $0 == "_" })
-        let letters = words.prefix(2).compactMap { $0.first.map(String.init) }
-        return letters.joined().uppercased()
-    }
-}
-
-/// One segment of the tally strip.
-public struct ChatPositionsTally: Sendable, Equatable, Hashable {
-    public var label: String
-    public var side: ChatStanceSide
-    public var count: Int
-}
-
 public typealias ChatPositionsSpec = RbPositions
 
-extension RbPositions: ChatRichBlockSpec {
-    public static func parse(_ code: String) -> Result<ChatPositionsSpec, ChatVisualizationError> {
-        RustRichBlock.parse { try parseRbPositions(source: code) }
-    }
-
-    /// Counts per stance: for, against, mixed, neutral, then other phrases in the order they appear.
-    public var tally: [ChatPositionsTally] {
-        var result: [ChatPositionsTally] = []
-        for position in positions {
-            let key = position.stance.label.lowercased()
-            if let i = result.firstIndex(where: { $0.side == position.stance.side && $0.label.lowercased() == key }) {
-                result[i].count += 1
-            } else {
-                result.append(ChatPositionsTally(label: position.stance.label, side: position.stance.side, count: 1))
-            }
-        }
-        return result.enumerated()
-            .sorted { ($0.element.side, $0.offset) < ($1.element.side, $1.offset) }
-            .map(\.element)
-    }
-
-    /// "for 1 · against 1 · mixed 1".
-    public var tallyText: String {
-        tally.map { "\($0.label) \($0.count)" }.joined(separator: " · ")
-    }
-
-    public var markdownFallback: String {
-        var lines: [String] = []
-        if let title { lines += ["**\(title)**", ""] }
-        if let question { lines += ["_\(question)_", ""] }
-        for position in positions {
-            var line = "- **\(position.who)** — \(position.stance.label)"
-            if let confidence = position.confidence { line += " (\(confidence)%)" }
-            if let summary = position.summary { line += ": \(summary)" }
-            lines.append(line)
-        }
-        if let verdict { lines += ["", "**Verdict:** \(verdict)"] }
-        return lines.joined(separator: "\n")
-    }
-}

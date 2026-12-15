@@ -86,11 +86,12 @@ struct KnowledgeImportSheet: View {
     private func stepHeader(step: KnowledgeImportStep) -> some View {
         let p = theme.palette
         let labels = ["Upload", "Review", "Import"]
+        let stepIndex = KnowledgeImportStep.allCases.firstIndex(of: step) ?? 0
         return HStack(spacing: 12) {
             ForEach(Array(labels.enumerated()), id: \.offset) { idx, label in
                 HStack(spacing: 6) {
-                    let done = idx < step.rawValue
-                    let current = idx == step.rawValue
+                    let done = idx < stepIndex
+                    let current = idx == stepIndex
                     ZStack {
                         Circle()
                             .fill(done ? theme.swiftUIColor("state-done", fallback: .green) : (current ? p.accent : p.surface))
@@ -254,7 +255,7 @@ struct KnowledgeImportSheet: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if job.state == "done" || job.state == "undone" {
-            let summary = KnowledgeShellLogic.importReportSummary(job: job)
+            let summary = knShellImportReportSummary(report: job.report)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
@@ -335,8 +336,8 @@ struct KnowledgeImportSheet: View {
     private func previewBody(job: KnowledgeImportJob) -> some View {
         let p = theme.palette
         let plan = job.plan
-        let counts = KnowledgeShellLogic.importFilterCounts(plan: plan)
-        let shown = KnowledgeShellLogic.filteredImportEntries(plan: plan, filter: filter)
+        let counts = knShellImportFilterCounts(plan: plan)
+        let shown = knShellFilteredImportEntries(plan: plan, filter: filter)
 
         return VStack(spacing: 0) {
             ScrollView {
@@ -384,7 +385,7 @@ struct KnowledgeImportSheet: View {
                             }
                         } else {
                             ForEach(Array(shown.prefix(200).enumerated()), id: \.offset) { _, entry in
-                                let info = KnowledgeShellLogic.classifyImportEntry(entry)
+                                let info = knShellClassifyImportEntry(entry: entry)
                                 HStack(spacing: 10) {
                                     Image(systemName: info.symbol)
                                         .foregroundStyle(p.secondaryText)

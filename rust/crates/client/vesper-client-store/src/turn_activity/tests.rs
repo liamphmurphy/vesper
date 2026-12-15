@@ -327,8 +327,23 @@ fn script_error_line_taint_pairing_and_formatting() {
     );
     assert!(finished.scripts[0].calls[0].done);
     assert!(finished.scripts[0].tainted);
+    let script = &finished.scripts[0];
+    assert_eq!(script.error_line(), Some(3));
+    assert_eq!(script.error_message().as_deref(), Some("TypeError: bad"));
+    assert!(script.is_untrusted("mcp__vesper__fetch_url".into()));
+    assert!(!script.is_untrusted("search_knowledge".into()));
+    assert!(!script.is_running());
+    assert_eq!(
+        (script.done_call_count(), script.running_call_count()),
+        (1, 0)
+    );
+    assert_eq!(script.elapsed_ms(0.0), Some(38));
+    assert_eq!(script.code_lines(), vec!["tools.bad({})"]);
+    assert_eq!(script.summary(), "runtime_error · line 3");
+    assert_eq!(script.status.raw_value(), "runtime_error");
+    assert!(script.status.failed());
 
-    let split = ta_script_split_error_line("TypeError: bad (line 3)".to_string());
+    let split = script::split_error_line("TypeError: bad (line 3)");
     assert_eq!(split.message, "TypeError: bad");
     assert_eq!(split.line, Some(3));
 
@@ -337,7 +352,7 @@ fn script_error_line_taint_pairing_and_formatting() {
     assert_eq!(ta_script_format_bytes(16 * 1024), "16 KB");
     assert_eq!(ta_script_format_ms(412), "412 ms");
     assert_eq!(
-        ta_script_clock_label(Some(400), None, Some(15000), 0.0).as_deref(),
+        script::clock_label(Some(400), None, Some(15000), 0.0).as_deref(),
         Some("0.4s / 15s")
     );
 }
@@ -761,24 +776,18 @@ fn formatting_liveness_and_pr_gates_helpers() {
         0
     );
 
-    let active = ta_evaluate_gate_liveness(Some(100.0), 101.0, 90, 300).unwrap();
-    assert_eq!(ta_gate_liveness_badge_label(active), "Active · live");
-    let amber = ta_evaluate_gate_liveness(Some(100.0), 200.0, 90, 300).unwrap();
-    assert_eq!(
-        ta_gate_liveness_badge_label(amber),
-        "Quiet 1m 40s · still running"
-    );
-    let red = ta_evaluate_gate_liveness(Some(100.0), 460.0, 90, 300).unwrap();
-    assert_eq!(
-        ta_gate_liveness_badge_label(red),
-        "Quiet 6m 00s · may be stuck"
-    );
+    let active = timing::evaluate_liveness(Some(100.0), 101.0, 90, 300).unwrap();
+    assert_eq!(active.badge_label(), "Active · live");
+    let amber = timing::evaluate_liveness(Some(100.0), 200.0, 90, 300).unwrap();
+    assert_eq!(amber.badge_label(), "Quiet 1m 40s · still running");
+    let red = timing::evaluate_liveness(Some(100.0), 460.0, 90, 300).unwrap();
+    assert_eq!(red.badge_label(), "Quiet 6m 00s · may be stuck");
 
     assert_eq!(
         ta_compact_subcommand_name("Go server build".into()),
         "Go server"
     );
-    let breakdown = ta_compact_subcommand_breakdown(vec![
+    let breakdown = fold::compact_subcommand_breakdown(&[
         TaPrGateSubcommand {
             id: "0:Go server build".into(),
             name: "Go server build".into(),

@@ -5,6 +5,7 @@
 use std::sync::OnceLock;
 
 use fancy_regex::Regex;
+use vesper_client_rich_blocks::tabletop;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatTabMastery {
@@ -61,12 +62,6 @@ pub struct CcChatTabTurnStepResult {
     pub current_id: Option<String>,
     pub round: i64,
 }
-
-const XP_TABLE: [i64; 31] = [
-    10, 200, 450, 700, 1_100, 1_800, 2_300, 2_900, 3_900, 5_000, 5_900, 7_200, 8_400, 10_000,
-    11_500, 13_000, 15_000, 18_000, 20_000, 22_000, 25_000, 33_000, 41_000, 50_000, 62_000, 75_000,
-    90_000, 105_000, 120_000, 135_000, 155_000,
-];
 
 const MASTERIES: &[(&str, &str)] = &[
     (
@@ -184,7 +179,7 @@ fn dc_regex() -> &'static Regex {
 
 #[uniffi::export]
 pub fn cc_chat_tab_modifier(score: i64) -> i64 {
-    ((score - 10) as f64 / 2.0).floor() as i64
+    tabletop::ability_modifier(score)
 }
 
 #[uniffi::export]
@@ -203,47 +198,17 @@ pub fn cc_chat_tab_normalize_minus(text: String) -> String {
 
 #[uniffi::export]
 pub fn cc_chat_tab_cr_value(cr: String) -> Option<f64> {
-    let t = cr.trim();
-    if let Some((a, b)) = t.split_once('/') {
-        let na: f64 = a.parse().ok()?;
-        let nb: f64 = b.parse().ok()?;
-        if nb > 0.0 {
-            return Some(na / nb);
-        }
-        return None;
-    }
-    t.parse::<f64>().ok()
+    tabletop::cr_value(&cr)
 }
 
 #[uniffi::export]
 pub fn cc_chat_tab_proficiency_bonus(cr: String) -> Option<i64> {
-    let v = cc_chat_tab_cr_value(cr)?;
-    if !(0.0..=30.0).contains(&v) {
-        return None;
-    }
-    if v < 5.0 {
-        return Some(2);
-    }
-    Some(((v as i64) - 1) / 4 + 2)
+    tabletop::cr_proficiency_bonus(&cr)
 }
 
 #[uniffi::export]
 pub fn cc_chat_tab_experience(cr: String) -> Option<i64> {
-    let v = cc_chat_tab_cr_value(cr)?;
-    if (v - 0.125).abs() < f64::EPSILON {
-        return Some(25);
-    }
-    if (v - 0.25).abs() < f64::EPSILON {
-        return Some(50);
-    }
-    if (v - 0.5).abs() < f64::EPSILON {
-        return Some(100);
-    }
-    if v.fract() == 0.0 && (0.0..=30.0).contains(&v) {
-        XP_TABLE.get(v as usize).copied()
-    } else {
-        None
-    }
+    tabletop::cr_experience(&cr)
 }
 
 #[uniffi::export]

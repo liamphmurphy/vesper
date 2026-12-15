@@ -4,17 +4,7 @@
 use std::collections::HashSet;
 
 use serde_json::Value;
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatScriptCallInput {
-    pub id: i64,
-    pub tool: String,
-    pub started_ms: i64,
-    pub duration_ms: Option<i64>,
-    pub done: bool,
-    pub ok: bool,
-    pub untrusted: bool,
-}
+use vesper_client_store::turn_activity::TaScriptRun;
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct CcChatScriptTimingRow {
@@ -76,8 +66,14 @@ pub fn cc_chat_script_default_expanded_id(
     script_ids.last().cloned()
 }
 
+/// "4 tool calls · 450 ms" for the section header.
 #[uniffi::export]
-pub fn cc_chat_script_header_summary(total_calls: i64, total_ms: i64) -> String {
+pub fn cc_chat_script_header_summary(scripts: Vec<TaScriptRun>, now_epoch: f64) -> String {
+    let total_calls = scripts.iter().map(|s| s.calls.len() as i64).sum::<i64>();
+    let total_ms = scripts
+        .iter()
+        .map(|s| s.elapsed_ms(now_epoch).unwrap_or(0))
+        .sum::<i64>();
     format!(
         "{total_calls} tool {} · {}",
         if total_calls == 1 { "call" } else { "calls" },
@@ -85,13 +81,15 @@ pub fn cc_chat_script_header_summary(total_calls: i64, total_ms: i64) -> String 
     )
 }
 
+/// "412 ms · 4 calls" on a card's header.
 #[uniffi::export]
-pub fn cc_chat_script_card_meta(call_count: i64, elapsed_ms: Option<i64>) -> String {
+pub fn cc_chat_script_card_meta(script: TaScriptRun, now_epoch: f64) -> String {
+    let call_count = script.calls.len() as i64;
     let calls = format!(
         "{call_count} {}",
         if call_count == 1 { "call" } else { "calls" }
     );
-    match elapsed_ms {
+    match script.elapsed_ms(now_epoch) {
         Some(ms) => format!("{} · {calls}", format_ms(ms)),
         None => calls,
     }
@@ -141,11 +139,11 @@ pub fn cc_chat_script_nice_tick(near: i64) -> Option<i64> {
     Some((near / step) * step)
 }
 
+/// The script's tool calls as bars over its run, as fractions of the chart's span.
 #[uniffi::export]
-pub fn cc_chat_script_timing_chart(
-    calls: Vec<CcChatScriptCallInput>,
-    elapsed_ms: Option<i64>,
-) -> CcChatScriptTimingChart {
+pub fn cc_chat_script_timing_chart(script: TaScriptRun, now_epoch: f64) -> CcChatScriptTimingChart {
+    let elapsed_ms = script.elapsed_ms(now_epoch);
+    let calls = &script.calls;
     let latest_end = calls
         .iter()
         .map(|c| c.started_ms + c.duration_ms.unwrap_or(0))
@@ -155,7 +153,7 @@ pub fn cc_chat_script_timing_chart(
     let span = total_ms as f64;
     let mut intervals: Vec<(i64, i64)> = Vec::with_capacity(calls.len());
     let rows: Vec<CcChatScriptTimingRow> = calls
-        .into_iter()
+        .iter()
         .map(|call| {
             let start = call.started_ms.clamp(0, total_ms);
             let end = match call.duration_ms {
@@ -166,10 +164,10 @@ pub fn cc_chat_script_timing_chart(
             CcChatScriptTimingRow {
                 id: call.id,
                 tool: bare_tool(&call.tool),
+                untrusted: script.is_untrusted(call.tool.clone()),
                 start: (start as f64) / span,
                 width: ((end - start) as f64) / span,
                 duration_ms: call.duration_ms,
-                untrusted: call.untrusted,
                 failed: call.done && !call.ok,
             }
         })
@@ -201,12 +199,6 @@ pub fn cc_chat_script_json_tree_rows(
         rows.push(json_row("$", 0, None, &value, &expanded));
     }
     rows
-}
-
-#[uniffi::export]
-pub fn cc_chat_script_container_summary(json_text: String) -> Option<String> {
-    let value: Value = serde_json::from_str(&json_text).ok()?;
-    container_summary_val(&value)
 }
 
 fn format_ms(ms: i64) -> String {
@@ -365,37 +357,74 @@ fn quoted_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vesper_client_store::turn_activity::{TaScriptCall, TaScriptStatus};
 
     #[test]
     fn timing_chart_computes_bars_mid_tick_and_parallelism() {
-        let chart = cc_chat_script_timing_chart(
+        let script = script(
             vec![
-                CcChatScriptCallInput {
-                    id: 1,
-                    tool: "mcp__vesper__get_pr_diff".into(),
-                    started_ms: 0,
-                    duration_ms: Some(140),
-                    done: true,
-                    ok: true,
-                    untrusted: true,
-                },
-                CcChatScriptCallInput {
-                    id: 2,
-                    tool: "list_pr_checks".into(),
-                    started_ms: 103,
-                    duration_ms: Some(206),
-                    done: true,
-                    ok: false,
-                    untrusted: false,
-                },
+                call(1, "mcp__vesper__get_pr_diff", 0, Some(140), true),
+                call(2, "list_pr_checks", 103, Some(206), false),
             ],
             Some(412),
         );
+        let chart = cc_chat_script_timing_chart(script.clone(), 0.0);
         assert_eq!(chart.total_ms, 412);
         assert_eq!(chart.mid_tick_ms, Some(200));
         assert_eq!(chart.peak_parallel, 2);
         assert_eq!(chart.rows[0].tool, "get_pr_diff");
+        assert!(chart.rows[0].untrusted);
+        assert!(!chart.rows[1].untrusted);
         assert!(chart.rows[1].failed);
+        assert_eq!(
+            cc_chat_script_card_meta(script.clone(), 0.0),
+            "412 ms · 2 calls"
+        );
+        assert_eq!(
+            cc_chat_script_header_summary(vec![script.clone(), script], 0.0),
+            "4 tool calls · 824 ms"
+        );
+    }
+
+    fn call(
+        id: i64,
+        tool: &str,
+        started_ms: i64,
+        duration_ms: Option<i64>,
+        ok: bool,
+    ) -> TaScriptCall {
+        TaScriptCall {
+            id,
+            tool: tool.into(),
+            args: None,
+            started_ms,
+            duration_ms,
+            done: true,
+            ok,
+            error: None,
+        }
+    }
+
+    fn script(calls: Vec<TaScriptCall>, duration_ms: Option<i64>) -> TaScriptRun {
+        TaScriptRun {
+            id: "s1".into(),
+            code: String::new(),
+            status: TaScriptStatus::Ok,
+            calls,
+            started_at: None,
+            duration_ms,
+            timeout_ms: None,
+            max_tool_calls: None,
+            max_parallel: None,
+            error: None,
+            tainted: true,
+            taint_sources: vec!["get_pr_diff".into()],
+            truncated: false,
+            logs: vec![],
+            result_json: None,
+            result_preview: None,
+            result_bytes: None,
+        }
     }
 
     #[test]

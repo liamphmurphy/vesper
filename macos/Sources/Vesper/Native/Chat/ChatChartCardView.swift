@@ -34,7 +34,7 @@ struct ChatChartCardView: View {
             header
             Rectangle().fill(p.rowBorder).frame(height: 1)
             if mode == .chart {
-                chartBody(height: spec.type == .sparkline ? 96 : 250)
+                chartBody(height: spec.chartType == .sparkline ? 96 : 250)
             } else {
                 tableBody
             }
@@ -144,7 +144,7 @@ struct ChatChartCardView: View {
                 legendRow
             }
             Group {
-                switch spec.type {
+                switch spec.chartType {
                 case .bar:
                     interactiveCategorical(axisDecorated(barChart, height: height))
                 case .stackedBar:
@@ -222,23 +222,23 @@ struct ChatChartCardView: View {
     }
 
     private var waterfallHoverReadoutText: String? {
-        guard spec.type == .waterfall,
+        guard spec.chartType == .waterfall,
               let idx = hoveredWaterfallIndex,
               idx >= 0, idx < spec.waterfallItems.count else { return nil }
         let it = spec.waterfallItems[idx]
-        let delta = it.kind == .delta && it.value > 0 ? "+\(spec.formattedValue(it.value))" : spec.formattedValue(it.value)
-        return "\(it.label): \(delta) · total \(spec.formattedValue(it.endY))"
+        let delta = it.kind == .delta && it.value > 0 ? "+\(spec.formattedValue(value: it.value))" : spec.formattedValue(value: it.value)
+        return "\(it.label): \(delta) · total \(spec.formattedValue(value: it.endY))"
     }
 
     private var sankeyHoverReadoutText: String? {
-        guard spec.type == .sankey,
+        guard spec.chartType == .sankey,
               let id = hoveredSankeyNodeId,
               let data = spec.sankey,
               let node = data.nodes.first(where: { $0.id == id }) else { return nil }
         let outSum = data.links.filter { $0.from == id }.reduce(0) { $0 + $1.value }
         let inSum = data.links.filter { $0.to == id }.reduce(0) { $0 + $1.value }
         let total = max(outSum, inSum)
-        return "\(node.label): \(spec.formattedValue(total))"
+        return "\(node.label): \(spec.formattedValue(value: total))"
     }
 
     private var hoverReadoutText: String? {
@@ -247,7 +247,7 @@ struct ChatChartCardView: View {
         let parts = spec.series.enumerated().compactMap { sIdx, s -> String? in
             guard !hiddenSeries.contains(sIdx), cIdx < s.values.count, let v = s.values[cIdx] else { return nil }
             let name = s.name.isEmpty ? (spec.y.label ?? "Value") : s.name
-            return "\(name): \(spec.formattedValue(v))"
+            return "\(name): \(spec.formattedValue(value: v))"
         }
         guard !parts.isEmpty else { return nil }
         return "\(cat) — \(parts.joined(separator: " · "))"
@@ -284,7 +284,7 @@ struct ChatChartCardView: View {
                     AxisGridLine()
                     AxisValueLabel {
                         if let v = value.as(Double.self) {
-                            Text(spec.type == .histogram ? ChatChartSpec.compactNumber(v) : spec.formattedValue(v))
+                            Text(spec.chartType == .histogram ? rbCompactNumber(value: v) : spec.formattedValue(value: v))
                                 .font(.system(size: theme.pointSize(.micro)))
                         }
                     }
@@ -542,7 +542,7 @@ struct ChatChartCardView: View {
                                         .frame(minWidth: 44, minHeight: 28)
                                         .overlay {
                                             if let val {
-                                                Text(spec.formattedValue(val))
+                                                Text(spec.formattedValue(value: val))
                                                     .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                                                     .foregroundStyle(t > 0.55 ? Color.white : viz.ink)
                                                     .lineLimit(1)
@@ -553,7 +553,7 @@ struct ChatChartCardView: View {
                         }
                     }
                     HStack(spacing: 6) {
-                        Text(spec.formattedValue(hm.minValue))
+                        Text(spec.formattedValue(value: hm.minValue))
                             .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                             .foregroundStyle(theme.palette.tertiaryText)
                         LinearGradient(
@@ -563,7 +563,7 @@ struct ChatChartCardView: View {
                         )
                         .frame(width: 90, height: 8)
                         .clipShape(Capsule())
-                        Text(spec.formattedValue(hm.maxValue))
+                        Text(spec.formattedValue(value: hm.maxValue))
                             .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                             .foregroundStyle(theme.palette.tertiaryText)
                     }
@@ -596,7 +596,7 @@ struct ChatChartCardView: View {
                                     RoundedRectangle(cornerRadius: 2.5)
                                         .fill(viz.sequentialColor(t: t, accentIndex: 2))
                                         .frame(width: 13, height: 13)
-                                        .help("\(day.date): \(spec.formattedValue(day.value))")
+                                        .help("\(day.date): \(spec.formattedValue(value: day.value))")
                                 } else {
                                     Color.clear.frame(width: 13, height: 13)
                                 }
@@ -796,7 +796,7 @@ struct ChatChartCardView: View {
                             conn.addLine(to: CGPoint(x: nextCx - barW / 2, y: connY))
                             ctx.stroke(conn, with: .color(viz.muted.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
                         }
-                        let valText = item.kind == .delta && item.value > 0 ? "+\(spec.formattedValue(item.value))" : spec.formattedValue(item.value)
+                        let valText = item.kind == .delta && item.value > 0 ? "+\(spec.formattedValue(value: item.value))" : spec.formattedValue(value: item.value)
                         ctx.draw(Text(valText).font(.system(size: 10, design: .monospaced)).foregroundColor(viz.ink), at: CGPoint(x: cx, y: max(9, topY - 9)))
                         ctx.draw(Text(item.label).font(.system(size: 10)).foregroundColor(viz.muted), at: CGPoint(x: cx, y: geo.size.height - 14))
                     }
@@ -902,7 +902,7 @@ struct ChatChartCardView: View {
                     let c = palette.seriesColor(at: nodeColorIdx[n.id] ?? 0)
                     let emphasized = hoveredId == nil || hoveredId == n.id
                     ctx.fill(Path(roundedRect: r, cornerRadius: 3), with: .color(c.opacity(emphasized ? 1.0 : 0.35)))
-                    let label = "\(n.label) (\(spec.formattedValue(nodeTotals[n.id] ?? 0)))"
+                    let label = "\(n.label) (\(spec.formattedValue(value: nodeTotals[n.id] ?? 0)))"
                     let isRightEdge = (depth[n.id] ?? 0) == maxCol
                     let tx = isRightEdge ? r.minX - 6 : r.maxX + 6
                     ctx.draw(
@@ -925,7 +925,7 @@ struct ChatChartCardView: View {
     }
 
     private var chartIcon: String {
-        switch spec.type {
+        switch spec.chartType {
         case .bar, .stackedBar, .histogram, .waterfall: "chart.bar"
         case .line, .area, .stackedArea, .sparkline: "chart.xyaxis.line"
         case .scatter: "chart.dots.scatter"
@@ -936,7 +936,7 @@ struct ChatChartCardView: View {
     }
 
     private var defaultTitle: String {
-        switch spec.type {
+        switch spec.chartType {
         case .bar: "Bar chart"
         case .stackedBar: "Stacked bar chart"
         case .line: "Line chart"

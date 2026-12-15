@@ -254,7 +254,7 @@ public struct KnowledgeEditorDocument: Sendable, Equatable {
             case .prose(let id, let text):
                 result.append(.prose(KnowledgeProseSegment(id: id, text: text)))
             case .table(let table):
-                result.append(.table(MarkdownTableModel(table)))
+                result.append(.table(table))
             case .richBlock(let block):
                 if let model = KnowledgeRichBlockModel.fromScanned(block) {
                     result.append(.richBlock(model))

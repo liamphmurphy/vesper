@@ -5,21 +5,11 @@ import VesperClient
 public typealias WarRoomPhase = PeWrPhase
 
 extension PeWrPhase {
-    public var rawValue: String {
-        switch self {
-        case .blind: "blind"
-        case .redTeam: "red_team"
-        case .synthesis: "synthesis"
-        }
-    }
+    public var rawValue: String { wireName() }
 
     public init?(rawValue: String) {
-        switch rawValue {
-        case "blind": self = .blind
-        case "red_team": self = .redTeam
-        case "synthesis": self = .synthesis
-        default: return nil
-        }
+        guard let phase = peWrPhaseFromWire(raw: rawValue) else { return nil }
+        self = phase
     }
 
     public var stepNumber: Int { Int(peWrPhaseMeta(phase: self).stepNumber) }
@@ -32,23 +22,11 @@ extension PeWrPhase {
 public typealias WarRoomDecisionFilter = PeWrDecisionFilter
 
 extension PeWrDecisionFilter {
-    public var rawValue: String {
-        switch self {
-        case .all: "all"
-        case .due: "due"
-        case .open: "open"
-        case .reviewed: "reviewed"
-        }
-    }
+    public var rawValue: String { wireName() }
 
     public init?(rawValue: String) {
-        switch rawValue {
-        case "all": self = .all
-        case "due": self = .due
-        case "open": self = .open
-        case "reviewed": self = .reviewed
-        default: return nil
-        }
+        guard let filter = peWrDecisionFilterFromWire(raw: rawValue) else { return nil }
+        self = filter
     }
 
     public var label: String { peWrDecisionFilterMeta(filter: self).label }
@@ -60,21 +38,11 @@ extension PeWrDecisionFilter {
 public typealias WarRoomOutcome = PeWrOutcome
 
 extension PeWrOutcome {
-    public var rawValue: String {
-        switch self {
-        case .succeeded: "succeeded"
-        case .mixed: "mixed"
-        case .failed: "failed"
-        }
-    }
+    public var rawValue: String { wireName() }
 
     public init?(rawValue: String) {
-        switch rawValue {
-        case "succeeded": self = .succeeded
-        case "mixed": self = .mixed
-        case "failed": self = .failed
-        default: return nil
-        }
+        guard let outcome = peWrOutcomeFromWire(raw: rawValue) else { return nil }
+        self = outcome
     }
 
     public var label: String { peWrOutcomeMeta(outcome: self).label }
@@ -85,45 +53,6 @@ extension PeWrOutcome {
 
 /// Pre-filled draft values when committing a War Room synthesis into the Decision Ledger.
 public typealias WarRoomCommitDraft = PeWrCommitDraft
-
-public extension PeWrCommitDraft {
-    var confidencePct: Int {
-        get { Int(confidencePctRaw) }
-        set { confidencePctRaw = Int64(newValue) }
-    }
-
-    var reviewIntervalDays: Int {
-        get { Int(reviewIntervalDaysRaw) }
-        set { reviewIntervalDaysRaw = Int64(newValue) }
-    }
-
-    var alternatives: [WarRoomDecisionAlternative] {
-        get { alternativesRaw.map { WarRoomDecisionAlternative(option: $0.option, reason: $0.reason) } }
-        set { alternativesRaw = newValue.map { PeWrAlternative(option: $0.option, reason: $0.reason) } }
-    }
-
-    init(
-        title: String,
-        decisionSummary: String,
-        chosenOption: String,
-        confidencePct: Int,
-        killCriteria: String,
-        dissentSummary: String,
-        reviewIntervalDays: Int = 90,
-        alternatives: [WarRoomDecisionAlternative] = []
-    ) {
-        self.init(
-            title: title,
-            decisionSummary: decisionSummary,
-            chosenOption: chosenOption,
-            confidencePctRaw: Int64(confidencePct),
-            killCriteria: killCriteria,
-            dissentSummary: dissentSummary,
-            reviewIntervalDaysRaw: Int64(reviewIntervalDays),
-            alternativesRaw: alternatives.map { PeWrAlternative(option: $0.option, reason: $0.reason) }
-        )
-    }
-}
 
 /// Pure formatting, filtering, and calibration helpers for Blind War Room & Decision Ledger.
 public enum WarRoomLogic: Sendable {
@@ -167,16 +96,6 @@ public enum WarRoomLogic: Sendable {
             dissentSummary: decision.dissentSummary,
             knowledgeArtifactId: decision.knowledgeArtifactId,
             knowledgePath: decision.knowledgePath
-        )
-    }
-
-    private static func rustCalibrationStats(_ stats: WarRoomCalibrationStats) -> PeWrCalibrationStatsInput {
-        PeWrCalibrationStatsInput(
-            reviewedCount: Int64(stats.reviewedCount),
-            avgConfidencePct: stats.avgConfidencePct,
-            avgOutcomeRate: stats.avgOutcomeRate,
-            brierScore: stats.brierScore,
-            calibrationGrade: stats.calibrationGrade
         )
     }
 
@@ -257,7 +176,7 @@ public enum WarRoomLogic: Sendable {
 
     /// Computes a human-readable calibration grade if the server did not return one.
     public static func calibrationGrade(for stats: WarRoomCalibrationStats) -> String {
-        peWrCalibrationDisplay(stats: rustCalibrationStats(stats)).grade
+        peWrCalibrationDisplay(stats: stats).grade
     }
 
     public static func brierGrade(for score: Double?, reviewedCount: Int) -> String {
@@ -275,11 +194,11 @@ public enum WarRoomLogic: Sendable {
     /// Concise badge text for the sidebar calibration item (prefers Brier score like "0.08", else grade).
     public static func calibrationSidebarTrailing(for stats: WarRoomCalibrationStats?) -> String? {
         guard let stats else { return nil }
-        return peWrCalibrationDisplay(stats: rustCalibrationStats(stats)).sidebarTrailing
+        return peWrCalibrationDisplay(stats: stats).sidebarTrailing
     }
 
     public static func calibrationHeadline(for stats: WarRoomCalibrationStats) -> String {
-        peWrCalibrationDisplay(stats: rustCalibrationStats(stats)).headline
+        peWrCalibrationDisplay(stats: stats).headline
     }
 
     /// Delta between a persona's red-team confidence and their blind confidence, e.g. `"-12%"` or `"+5%"`.
@@ -291,34 +210,13 @@ public enum WarRoomLogic: Sendable {
     }
 
     public static func personaPrescienceSorted(_ stats: [WarRoomPersonaPrescienceStat]) -> [WarRoomPersonaPrescienceStat] {
-        let items = stats.enumerated().map { idx, stat in
-            PeWrPrescienceSortItem(
-                index: UInt32(idx),
-                prescienceRate: stat.prescienceRate,
-                prescientCount: Int64(stat.prescientCount),
-                personaName: stat.personaName
-            )
-        }
-        return peWrSortPrescienceIndices(items: items)
-            .map(Int.init)
-            .compactMap { stats.indices.contains($0) ? stats[$0] : nil }
+        peWrSortPrescience(stats: stats)
     }
 
     // MARK: - Search & Filtering
 
     public static func filterSessions(_ sessions: [WarRoomSession], query: String) -> [WarRoomSession] {
-        let items = sessions.enumerated().map { idx, s in
-            PeWrSessionSearchItem(
-                index: UInt32(idx),
-                title: s.title,
-                prompt: s.prompt,
-                status: s.status,
-                personaNames: s.personas.map(\.name)
-            )
-        }
-        return peWrFilterSessionIndices(sessions: items, query: query)
-            .map(Int.init)
-            .compactMap { sessions.indices.contains($0) ? sessions[$0] : nil }
+        peWrFilterSessions(sessions: sessions, query: query)
     }
 
     public static func filterDecisions(
@@ -352,22 +250,10 @@ public enum WarRoomLogic: Sendable {
 
     /// Pre-populates the Commit Decision sheet from a completed War Room session.
     public static func defaultCommitDraft(from detail: WarRoomSessionDetail) -> WarRoomCommitDraft {
-        let synInput = detail.session.synthesis.map { syn in
-            PeWrSynthesisDraftInput(
-                recommendedBet: syn.recommendedBet,
-                recommendedConfidencePct: Int64(syn.recommendedConfidencePct),
-                tradeoffMatrix: syn.tradeoffMatrix.map { PeWrTradeoffInput(option: $0.option, downside: $0.downside) },
-                dissentRegister: syn.dissentRegister.map {
-                    PeWrDissentInput(personaName: $0.personaName, objection: $0.objection, keyRisk: $0.keyRisk)
-                },
-                suggestedKillCriteria: syn.suggestedKillCriteria,
-                summaryMarkdown: syn.summaryMarkdown
-            )
-        }
-        return peWrDefaultCommitDraft(
+        peWrDefaultCommitDraft(
             title: detail.session.title,
             prompt: detail.session.prompt,
-            synthesis: synInput
+            synthesis: detail.session.synthesis
         )
     }
 }

@@ -72,8 +72,8 @@ struct PRGatePipelineRenderTests {
             repository: "https://github.com/liamphmurphy/vesper.git",
             branch: "feat/unify-pr-gate-pipeline-card",
             configSource: ".vesper/gates.yaml",
-            draftPRURL: "https://github.com/liamphmurphy/vesper/pull/858",
-            draftPRNumber: 858,
+            draftPrUrl: "https://github.com/liamphmurphy/vesper/pull/858",
+            draftPrNumber: 858,
             passedCount: 3,
             runningCount: 1,
             totalCount: 5,
@@ -85,7 +85,7 @@ struct PRGatePipelineRenderTests {
                 ChatPRGateCheck(id: "tests", name: "macOS Swift tests", tier: 2, status: .pending, command: "mac make test-mac-changed"),
             ],
             stage: "self_check",
-            headSHA: "a1b2c3d4e5f6",
+            headSha: "a1b2c3d4e5f6",
             deferredCount: 2
         )
 

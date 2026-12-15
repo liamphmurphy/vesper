@@ -45,7 +45,7 @@ struct ChatGraphCardView: View {
                 Button("Reset") {
                     zoom = 1.0
                     pan = .zero
-                    positions = spec.computeLayout(width: Double(baseWidth), height: Double(baseHeight))
+                    positions = ccChatGraphLayout(spec: spec, width: Double(baseWidth), height: Double(baseHeight))
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: theme.pointSize(.small)))
@@ -98,7 +98,7 @@ struct ChatGraphCardView: View {
         }
         .onAppear {
             if positions.isEmpty {
-                positions = spec.computeLayout(width: Double(baseWidth), height: Double(baseHeight))
+                positions = ccChatGraphLayout(spec: spec, width: Double(baseWidth), height: Double(baseHeight))
             }
         }
         .sheet(isPresented: $showLightbox) {
@@ -380,7 +380,7 @@ struct ChatPlotCardView: View {
                                 .foregroundStyle(p.text)
                                 .frame(width: 48, alignment: .leading)
                             Slider(value: binding, in: param.min...param.max, step: param.step)
-                            Text(ChatChartSpec.compactNumber(binding.wrappedValue))
+                            Text(rbCompactNumber(value: binding.wrappedValue))
                                 .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                                 .foregroundStyle(p.secondaryText)
                                 .frame(width: 48, alignment: .trailing)
@@ -412,22 +412,22 @@ struct ChatPlotCardView: View {
                 func toScreenY(_ y: Double) -> CGFloat { CGFloat((1.0 - (y - curYMin) / dy) * h) }
 
                 // Gridlines & ticks
-                for tx in ChatChartSpec.niceTicks(min: curXMin, max: curXMax, count: 6) {
+                for tx in rbNiceTicks(min: curXMin, max: curXMax, count: 6) {
                     let sx = toScreenX(tx)
                     var grid = Path()
                     grid.move(to: CGPoint(x: sx, y: 0))
                     grid.addLine(to: CGPoint(x: sx, y: size.height))
                     ctx.stroke(grid, with: .color(palette.grid), lineWidth: 1)
-                    let lbl = Text(ChatChartSpec.compactNumber(tx)).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(palette.muted)
+                    let lbl = Text(rbCompactNumber(value: tx)).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(palette.muted)
                     ctx.draw(ctx.resolve(lbl), at: CGPoint(x: sx, y: size.height - 10), anchor: .center)
                 }
-                for ty in ChatChartSpec.niceTicks(min: curYMin, max: curYMax, count: 5) {
+                for ty in rbNiceTicks(min: curYMin, max: curYMax, count: 5) {
                     let sy = toScreenY(ty)
                     var grid = Path()
                     grid.move(to: CGPoint(x: 0, y: sy))
                     grid.addLine(to: CGPoint(x: size.width, y: sy))
                     ctx.stroke(grid, with: .color(palette.grid), lineWidth: 1)
-                    let lbl = Text(ChatChartSpec.compactNumber(ty)).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(palette.muted)
+                    let lbl = Text(rbCompactNumber(value: ty)).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(palette.muted)
                     ctx.draw(ctx.resolve(lbl), at: CGPoint(x: 18, y: sy - 7), anchor: .leading)
                 }
 

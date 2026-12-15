@@ -6,11 +6,13 @@ mod chart;
 mod json;
 mod map;
 mod stats;
+mod timeline_axis;
 
 pub use chart::{
     RbChartAxis, RbChartCalendarDay, RbChartHeatmapData, RbChartHistogramBin, RbChartPoint,
     RbChartSankeyData, RbChartSankeyLink, RbChartSankeyNode, RbChartSeries, RbChartSpec,
-    RbChartType, RbChartWaterfallItem, RbChartWaterfallKind, parse_rb_chart,
+    RbChartTable, RbChartType, RbChartWaterfallItem, RbChartWaterfallKind, parse_rb_chart,
+    rb_chart_format_value, rb_compact_number, rb_nice_ticks, rb_with_unit,
 };
 pub use map::{
     RbMapCanvasOverlayPin, RbMapCanvasOverlayRoute, RbMapCanvasOverlaySpec,
@@ -18,3 +20,4 @@ pub use map::{
     parse_rb_map_canvas_overlay,
 };
 pub use stats::{RbStatsSpec, RbStatsTile, parse_rb_stats};
+pub use timeline_axis::RbTimelineTick;

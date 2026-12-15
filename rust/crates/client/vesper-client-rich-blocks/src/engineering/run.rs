@@ -44,10 +44,6 @@ impl RbRunSummary {
             skipped: clamped(skipped),
         }
     }
-
-    fn total(&self) -> i64 {
-        self.passed + self.failed + self.skipped
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

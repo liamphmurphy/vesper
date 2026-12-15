@@ -4,6 +4,8 @@
 
 use std::collections::BTreeSet;
 
+use vesper_client_store::turn_activity::{TaPrGateCheck, TaPrGateCheckStatus, TaPrGateLiveState};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CcChatPrGateTone {
     Pending,
@@ -11,15 +13,6 @@ pub enum CcChatPrGateTone {
     Passed,
     Failed,
     Warning,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum CcChatPrGateCheckStatus {
-    Pending,
-    Running,
-    Passed,
-    Failed,
-    Skipped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -32,7 +25,7 @@ pub struct CcChatPrGateStage {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatPrGateCell {
-    pub status: CcChatPrGateCheckStatus,
+    pub status: TaPrGateCheckStatus,
     pub tone: CcChatPrGateTone,
     pub label: String,
     pub reused: bool,
@@ -72,55 +65,24 @@ pub struct CcChatPrGatePipeline {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatPrGateCheckInput {
-    pub id: String,
-    pub name: String,
-    pub tier: i64,
-    pub status: CcChatPrGateCheckStatus,
-    pub duration_ms: Option<i64>,
-    pub reused: bool,
-    pub progress_label: Option<String>,
-    pub command: Option<String>,
-    pub outcome: Option<String>,
-    pub cause_code: Option<String>,
-    pub retried: bool,
-    pub subcommand_names: Vec<String>,
-    pub deferred_subcommands: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct CcChatPrGateLiveStateInput {
-    pub is_running: bool,
-    pub duration_ms: Option<i64>,
-    pub passed_count: i64,
-    pub failed_count: i64,
-    pub completed_count: i64,
-    pub total_count: i64,
-    pub verdict: Option<String>,
-    pub error_count: i64,
-    pub deferred_count: i64,
-    pub checks: Vec<CcChatPrGateCheckInput>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatPrGateSelfCheckGateInput {
     pub id: String,
-    pub status: CcChatPrGateCheckStatus,
+    pub status: TaPrGateCheckStatus,
     pub duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatPrGateSelfCheckInput {
-    pub status: CcChatPrGateCheckStatus,
+    pub status: TaPrGateCheckStatus,
     pub passed_count: i64,
     pub total_count: i64,
     pub duration_ms: Option<i64>,
     pub checks: Vec<CcChatPrGateSelfCheckGateInput>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct CcChatPrGateReportInput {
-    pub status: CcChatPrGateCheckStatus,
+    pub status: TaPrGateCheckStatus,
     pub duration_ms: Option<i64>,
     pub passed_count: i64,
     pub failed_count: i64,
@@ -132,7 +94,7 @@ pub struct CcChatPrGateReportInput {
     pub verdict: Option<String>,
     pub error_count: i64,
     pub deferred_count: i64,
-    pub checks: Vec<CcChatPrGateCheckInput>,
+    pub checks: Vec<TaPrGateCheck>,
     pub self_check: Option<CcChatPrGateSelfCheckInput>,
 }
 
@@ -151,13 +113,13 @@ struct ComputedSummary {
     settled_summary: String,
 }
 
-fn check_is_error(c: &CcChatPrGateCheckInput) -> bool {
+fn check_is_error(c: &TaPrGateCheck) -> bool {
     c.outcome
         .as_deref()
         .is_some_and(|o| o.eq_ignore_ascii_case("error"))
 }
 
-fn check_is_deferred(c: &CcChatPrGateCheckInput) -> bool {
+fn check_is_deferred(c: &TaPrGateCheck) -> bool {
     c.outcome
         .as_deref()
         .is_some_and(|o| o.eq_ignore_ascii_case("deferred"))
@@ -175,7 +137,7 @@ fn short_tier1_label(id: &str, fallback_name: &str) -> String {
     }
 }
 
-pub fn infer_pool_badge(c: &CcChatPrGateCheckInput) -> Option<String> {
+pub fn infer_pool_badge(c: &TaPrGateCheck) -> Option<String> {
     if c.tier < 2 {
         return None;
     }
@@ -183,7 +145,12 @@ pub fn infer_pool_badge(c: &CcChatPrGateCheckInput) -> Option<String> {
         return Some("ci".into());
     }
     let mut blob = format!("{} {}", c.name, c.command.as_deref().unwrap_or_default());
-    for sub in &c.subcommand_names {
+    for sub in c
+        .subcommands
+        .iter()
+        .filter(|s| !s.is_deferred_to_ci())
+        .map(|s| &s.name)
+    {
         blob.push(' ');
         blob.push_str(sub);
     }
@@ -229,15 +196,12 @@ struct SummaryCounts<'a> {
     duration_ms: Option<i64>,
 }
 
-fn compute_summary(
-    checks: &[CcChatPrGateCheckInput],
-    counts: SummaryCounts<'_>,
-) -> ComputedSummary {
+fn compute_summary(checks: &[TaPrGateCheck], counts: SummaryCounts<'_>) -> ComputedSummary {
     let inferred_errors = checks.iter().filter(|c| check_is_error(c)).count() as i64;
     let mut error_count = counts.errors.max(inferred_errors);
     let inferred_code_fails = checks
         .iter()
-        .filter(|c| c.status == CcChatPrGateCheckStatus::Failed && !check_is_error(c))
+        .filter(|c| c.status == TaPrGateCheckStatus::Failed && !check_is_error(c))
         .count() as i64;
 
     let verdict_inconclusive = counts
@@ -257,7 +221,7 @@ fn compute_summary(
 
     let cached_count = checks
         .iter()
-        .filter(|c| c.reused && c.status == CcChatPrGateCheckStatus::Passed)
+        .filter(|c| c.reused && c.status == TaPrGateCheckStatus::Passed)
         .count() as i64;
 
     let mut deferred_names = Vec::new();
@@ -266,7 +230,12 @@ fn compute_summary(
         if check_is_deferred(c) && seen_deferred.insert(c.name.clone()) {
             deferred_names.push(c.name.clone());
         }
-        for sub in &c.deferred_subcommands {
+        for sub in c
+            .subcommands
+            .iter()
+            .filter(|s| s.is_deferred_to_ci())
+            .map(|s| &s.name)
+        {
             let trimmed = sub.trim();
             if !trimmed.is_empty() && seen_deferred.insert(trimmed.to_string()) {
                 deferred_names.push(trimmed.to_string());
@@ -275,11 +244,9 @@ fn compute_summary(
     }
     let deferred_count = counts.deferred.max(deferred_names.len() as i64);
 
-    let tier1_passed: Vec<&CcChatPrGateCheckInput> = checks
+    let tier1_passed: Vec<&TaPrGateCheck> = checks
         .iter()
-        .filter(|c| {
-            c.tier == 1 && c.status == CcChatPrGateCheckStatus::Passed && !check_is_error(c)
-        })
+        .filter(|c| c.tier == 1 && c.status == TaPrGateCheckStatus::Passed && !check_is_error(c))
         .collect();
     let (fast_passed_count, fast_passed_duration_ms, fast_passed_labels) =
         if tier1_passed.len() >= 2 {
@@ -300,7 +267,7 @@ fn compute_summary(
 
     let mut active_pools = BTreeSet::new();
     for c in checks {
-        if c.status == CcChatPrGateCheckStatus::Running {
+        if c.status == TaPrGateCheckStatus::Running {
             if let Some(pool) = infer_pool_badge(c) {
                 if pool == "rust + mac" {
                     active_pools.insert("linux-rust".to_string());
@@ -344,9 +311,7 @@ fn compute_summary(
 }
 
 #[uniffi::export]
-pub fn cc_chat_pr_gate_pipeline_from_live(
-    live: CcChatPrGateLiveStateInput,
-) -> CcChatPrGatePipeline {
+pub fn cc_chat_pr_gate_pipeline_from_live(live: TaPrGateLiveState) -> CcChatPrGatePipeline {
     let summary = compute_summary(
         &live.checks,
         SummaryCounts {
@@ -417,7 +382,7 @@ pub fn cc_chat_pr_gate_pipeline_from_live(
 pub fn cc_chat_pr_gate_pipeline_from_report(
     report: CcChatPrGateReportInput,
     push_state_raw: Option<String>,
-    live_self_check: Option<CcChatPrGateLiveStateInput>,
+    live_self_check: Option<TaPrGateLiveState>,
 ) -> CcChatPrGatePipeline {
     let summary = compute_summary(
         &report.checks,
@@ -436,12 +401,12 @@ pub fn cc_chat_pr_gate_pipeline_from_report(
         .as_deref()
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let staging_running = report.status == CcChatPrGateCheckStatus::Running
+    let staging_running = report.status == TaPrGateCheckStatus::Running
         || report.running_count > 0
         || report.checks.iter().any(|c| {
             matches!(
                 c.status,
-                CcChatPrGateCheckStatus::Running | CcChatPrGateCheckStatus::Pending
+                TaPrGateCheckStatus::Running | TaPrGateCheckStatus::Pending
             )
         });
 
@@ -471,7 +436,7 @@ pub fn cc_chat_pr_gate_pipeline_from_report(
                     self_check: gate.map(self_check_cell),
                     staging: Some(staging_cell(
                         check,
-                        gate.map(|g| g.status == CcChatPrGateCheckStatus::Passed)
+                        gate.map(|g| g.status == TaPrGateCheckStatus::Passed)
                             .unwrap_or(false),
                     )),
                 }
@@ -535,7 +500,7 @@ pub fn cc_chat_pr_gate_pipeline_from_report(
                     staging: Some(staging_cell(
                         check,
                         live_gate
-                            .map(|g| g.status == CcChatPrGateCheckStatus::Passed)
+                            .map(|g| g.status == TaPrGateCheckStatus::Passed)
                             .unwrap_or(false),
                     )),
                 }
@@ -625,24 +590,22 @@ fn format_duration(ms: i64) -> String {
     format!("{}m {}s", total_secs / 60, total_secs % 60)
 }
 
-fn status_raw(s: CcChatPrGateCheckStatus) -> &'static str {
+fn status_raw(s: TaPrGateCheckStatus) -> &'static str {
     match s {
-        CcChatPrGateCheckStatus::Pending => "pending",
-        CcChatPrGateCheckStatus::Running => "running",
-        CcChatPrGateCheckStatus::Passed => "passed",
-        CcChatPrGateCheckStatus::Failed => "failed",
-        CcChatPrGateCheckStatus::Skipped => "skipped",
+        TaPrGateCheckStatus::Pending => "pending",
+        TaPrGateCheckStatus::Running => "running",
+        TaPrGateCheckStatus::Passed => "passed",
+        TaPrGateCheckStatus::Failed => "failed",
+        TaPrGateCheckStatus::Skipped => "skipped",
     }
 }
 
-fn tone_for_status(s: CcChatPrGateCheckStatus) -> CcChatPrGateTone {
+fn tone_for_status(s: TaPrGateCheckStatus) -> CcChatPrGateTone {
     match s {
-        CcChatPrGateCheckStatus::Passed => CcChatPrGateTone::Passed,
-        CcChatPrGateCheckStatus::Failed => CcChatPrGateTone::Failed,
-        CcChatPrGateCheckStatus::Running => CcChatPrGateTone::Running,
-        CcChatPrGateCheckStatus::Pending | CcChatPrGateCheckStatus::Skipped => {
-            CcChatPrGateTone::Pending
-        }
+        TaPrGateCheckStatus::Passed => CcChatPrGateTone::Passed,
+        TaPrGateCheckStatus::Failed => CcChatPrGateTone::Failed,
+        TaPrGateCheckStatus::Running => CcChatPrGateTone::Running,
+        TaPrGateCheckStatus::Pending | TaPrGateCheckStatus::Skipped => CcChatPrGateTone::Pending,
     }
 }
 
@@ -659,19 +622,16 @@ fn self_check_stage(s: &CcChatPrGateSelfCheckInput) -> CcChatPrGateStage {
     }
 }
 
-fn live_self_check_stage(
-    s: &CcChatPrGateLiveStateInput,
-    summary: &ComputedSummary,
-) -> CcChatPrGateStage {
+fn live_self_check_stage(s: &TaPrGateLiveState, summary: &ComputedSummary) -> CcChatPrGateStage {
     let total = s.total_count.max(s.checks.len() as i64);
-    let done = s.completed_count;
-    if s.is_running {
+    let done = s.completed_count();
+    if s.is_running() {
         let detail = if summary.active_pool_count > 1 {
             format!("{done}/{total} · {} pools", summary.active_pool_count)
         } else if let Some(first) = s
             .checks
             .iter()
-            .find(|c| c.status == CcChatPrGateCheckStatus::Running)
+            .find(|c| c.status == TaPrGateCheckStatus::Running)
         {
             if let Some(prog) = first.progress_label.as_deref().filter(|p| !p.is_empty()) {
                 format!("{} · {prog}", first.name)
@@ -780,7 +740,7 @@ fn staging_stage(
         } else if let Some(first) = report
             .checks
             .iter()
-            .find(|c| c.status == CcChatPrGateCheckStatus::Running)
+            .find(|c| c.status == TaPrGateCheckStatus::Running)
         {
             if let Some(prog) = first.progress_label.as_deref().filter(|p| !p.is_empty()) {
                 format!("{} · {prog}", first.name)
@@ -865,7 +825,7 @@ fn push_stage(
 
 fn self_check_cell(g: &CcChatPrGateSelfCheckGateInput) -> CcChatPrGateCell {
     let label = match g.status {
-        CcChatPrGateCheckStatus::Passed | CcChatPrGateCheckStatus::Failed => g
+        TaPrGateCheckStatus::Passed | TaPrGateCheckStatus::Failed => g
             .duration_ms
             .map(format_duration)
             .unwrap_or_else(|| status_raw(g.status).into()),
@@ -881,10 +841,10 @@ fn self_check_cell(g: &CcChatPrGateSelfCheckGateInput) -> CcChatPrGateCell {
     }
 }
 
-fn live_self_check_cell(check: &CcChatPrGateCheckInput) -> CcChatPrGateCell {
+fn live_self_check_cell(check: &TaPrGateCheck) -> CcChatPrGateCell {
     if check_is_deferred(check) {
         return CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Skipped,
+            status: TaPrGateCheckStatus::Skipped,
             tone: CcChatPrGateTone::Pending,
             label: "GitHub CI".into(),
             reused: false,
@@ -894,7 +854,7 @@ fn live_self_check_cell(check: &CcChatPrGateCheckInput) -> CcChatPrGateCell {
     }
     if check_is_error(check) {
         return CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Failed,
+            status: TaPrGateCheckStatus::Failed,
             tone: CcChatPrGateTone::Warning,
             label: check
                 .cause_code
@@ -907,8 +867,8 @@ fn live_self_check_cell(check: &CcChatPrGateCheckInput) -> CcChatPrGateCell {
         };
     }
     match check.status {
-        CcChatPrGateCheckStatus::Running => CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Running,
+        TaPrGateCheckStatus::Running => CcChatPrGateCell {
+            status: TaPrGateCheckStatus::Running,
             tone: CcChatPrGateTone::Running,
             label: check
                 .progress_label
@@ -920,24 +880,24 @@ fn live_self_check_cell(check: &CcChatPrGateCheckInput) -> CcChatPrGateCell {
             is_error: false,
             is_deferred: false,
         },
-        CcChatPrGateCheckStatus::Pending => CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Pending,
+        TaPrGateCheckStatus::Pending => CcChatPrGateCell {
+            status: TaPrGateCheckStatus::Pending,
             tone: CcChatPrGateTone::Pending,
             label: "queued".into(),
             reused: false,
             is_error: false,
             is_deferred: false,
         },
-        CcChatPrGateCheckStatus::Skipped => CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Skipped,
+        TaPrGateCheckStatus::Skipped => CcChatPrGateCell {
+            status: TaPrGateCheckStatus::Skipped,
             tone: CcChatPrGateTone::Pending,
             label: "skipped".into(),
             reused: false,
             is_error: false,
             is_deferred: false,
         },
-        CcChatPrGateCheckStatus::Failed => CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Failed,
+        TaPrGateCheckStatus::Failed => CcChatPrGateCell {
+            status: TaPrGateCheckStatus::Failed,
             tone: CcChatPrGateTone::Failed,
             label: check
                 .duration_ms
@@ -947,10 +907,10 @@ fn live_self_check_cell(check: &CcChatPrGateCheckInput) -> CcChatPrGateCell {
             is_error: false,
             is_deferred: false,
         },
-        CcChatPrGateCheckStatus::Passed => {
+        TaPrGateCheckStatus::Passed => {
             if check.reused {
                 return CcChatPrGateCell {
-                    status: CcChatPrGateCheckStatus::Passed,
+                    status: TaPrGateCheckStatus::Passed,
                     tone: CcChatPrGateTone::Passed,
                     label: "cached".into(),
                     reused: true,
@@ -959,7 +919,7 @@ fn live_self_check_cell(check: &CcChatPrGateCheckInput) -> CcChatPrGateCell {
                 };
             }
             CcChatPrGateCell {
-                status: CcChatPrGateCheckStatus::Passed,
+                status: TaPrGateCheckStatus::Passed,
                 tone: CcChatPrGateTone::Passed,
                 label: check
                     .duration_ms
@@ -973,10 +933,10 @@ fn live_self_check_cell(check: &CcChatPrGateCheckInput) -> CcChatPrGateCell {
     }
 }
 
-fn staging_cell(check: &CcChatPrGateCheckInput, self_check_passed: bool) -> CcChatPrGateCell {
+fn staging_cell(check: &TaPrGateCheck, self_check_passed: bool) -> CcChatPrGateCell {
     if check_is_deferred(check) {
         return CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Skipped,
+            status: TaPrGateCheckStatus::Skipped,
             tone: CcChatPrGateTone::Pending,
             label: "GitHub CI".into(),
             reused: false,
@@ -986,7 +946,7 @@ fn staging_cell(check: &CcChatPrGateCheckInput, self_check_passed: bool) -> CcCh
     }
     if check_is_error(check) {
         return CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Failed,
+            status: TaPrGateCheckStatus::Failed,
             tone: CcChatPrGateTone::Warning,
             label: check
                 .cause_code
@@ -999,8 +959,8 @@ fn staging_cell(check: &CcChatPrGateCheckInput, self_check_passed: bool) -> CcCh
         };
     }
     match check.status {
-        CcChatPrGateCheckStatus::Running => CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Running,
+        TaPrGateCheckStatus::Running => CcChatPrGateCell {
+            status: TaPrGateCheckStatus::Running,
             tone: CcChatPrGateTone::Running,
             label: check
                 .progress_label
@@ -1012,34 +972,34 @@ fn staging_cell(check: &CcChatPrGateCheckInput, self_check_passed: bool) -> CcCh
             is_error: false,
             is_deferred: false,
         },
-        CcChatPrGateCheckStatus::Pending => CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Pending,
+        TaPrGateCheckStatus::Pending => CcChatPrGateCell {
+            status: TaPrGateCheckStatus::Pending,
             tone: CcChatPrGateTone::Pending,
             label: "queued".into(),
             reused: false,
             is_error: false,
             is_deferred: false,
         },
-        CcChatPrGateCheckStatus::Skipped => CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Skipped,
+        TaPrGateCheckStatus::Skipped => CcChatPrGateCell {
+            status: TaPrGateCheckStatus::Skipped,
             tone: CcChatPrGateTone::Pending,
             label: "skipped".into(),
             reused: false,
             is_error: false,
             is_deferred: false,
         },
-        CcChatPrGateCheckStatus::Failed => CcChatPrGateCell {
-            status: CcChatPrGateCheckStatus::Failed,
+        TaPrGateCheckStatus::Failed => CcChatPrGateCell {
+            status: TaPrGateCheckStatus::Failed,
             tone: CcChatPrGateTone::Failed,
             label: "failed".into(),
             reused: false,
             is_error: false,
             is_deferred: false,
         },
-        CcChatPrGateCheckStatus::Passed => {
+        TaPrGateCheckStatus::Passed => {
             if check.reused {
                 return CcChatPrGateCell {
-                    status: CcChatPrGateCheckStatus::Passed,
+                    status: TaPrGateCheckStatus::Passed,
                     tone: CcChatPrGateTone::Passed,
                     label: "cached".into(),
                     reused: true,
@@ -1050,7 +1010,7 @@ fn staging_cell(check: &CcChatPrGateCheckInput, self_check_passed: bool) -> CcCh
             let ms = check.duration_ms.map(format_duration);
             if check.tier == 1 && self_check_passed {
                 return CcChatPrGateCell {
-                    status: CcChatPrGateCheckStatus::Passed,
+                    status: TaPrGateCheckStatus::Passed,
                     tone: CcChatPrGateTone::Passed,
                     label: ms
                         .map(|m| format!("re-checked · {m}"))
@@ -1061,7 +1021,7 @@ fn staging_cell(check: &CcChatPrGateCheckInput, self_check_passed: bool) -> CcCh
                 };
             }
             CcChatPrGateCell {
-                status: CcChatPrGateCheckStatus::Passed,
+                status: TaPrGateCheckStatus::Passed,
                 tone: CcChatPrGateTone::Passed,
                 label: ms.unwrap_or_else(|| "passed".into()),
                 reused: false,
@@ -1075,54 +1035,76 @@ fn staging_cell(check: &CcChatPrGateCheckInput, self_check_passed: bool) -> CcCh
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vesper_client_store::turn_activity::TaPrGateSubcommand;
 
-    fn mk_check(
-        id: &str,
-        name: &str,
-        tier: i64,
-        status: CcChatPrGateCheckStatus,
-    ) -> CcChatPrGateCheckInput {
-        CcChatPrGateCheckInput {
+    fn mk_check(id: &str, name: &str, tier: i64, status: TaPrGateCheckStatus) -> TaPrGateCheck {
+        TaPrGateCheck {
             id: id.into(),
             name: name.into(),
             tier,
+            category: "verification".into(),
             status,
-            duration_ms: None,
-            reused: false,
-            progress_label: None,
+            summary: None,
+            detail: None,
             command: None,
+            source: None,
+            duration_ms: None,
+            blocking: true,
+            started_at: None,
+            last_output_at: None,
+            progress_label: None,
+            progress_done: None,
+            progress_total: None,
+            active_detail: None,
+            tail_lines: Vec::new(),
+            tail_total_lines: 0,
+            reused: false,
+            subcommands: Vec::new(),
             outcome: None,
             cause_code: None,
             retried: false,
-            subcommand_names: Vec::new(),
-            deferred_subcommands: Vec::new(),
+        }
+    }
+
+    fn mk_sub(name: &str, outcome: Option<&str>) -> TaPrGateSubcommand {
+        TaPrGateSubcommand {
+            id: name.into(),
+            name: name.into(),
+            command: None,
+            status: TaPrGateCheckStatus::Passed,
+            duration_ms: None,
+            progress_label: None,
+            progress_done: None,
+            progress_total: None,
+            active_detail: None,
+            outcome: outcome.map(Into::into),
+            cause_code: None,
+            retried: false,
         }
     }
 
     #[test]
     fn full_reuse_uses_passed_tone_collapses_fast_checks_and_builds_settled_summary() {
-        let mut c1 = mk_check(
-            "pr_contract",
-            "PR contract",
-            1,
-            CcChatPrGateCheckStatus::Passed,
-        );
+        let mut c1 = mk_check("pr_contract", "PR contract", 1, TaPrGateCheckStatus::Passed);
         c1.duration_ms = Some(2);
         let mut c2 = mk_check(
             "clean_worktree",
             "Clean worktree",
             1,
-            CcChatPrGateCheckStatus::Passed,
+            TaPrGateCheckStatus::Passed,
         );
         c2.duration_ms = Some(6);
-        let mut c3 = mk_check("tests", "Tests pass", 2, CcChatPrGateCheckStatus::Passed);
+        let mut c3 = mk_check("tests", "Tests pass", 2, TaPrGateCheckStatus::Passed);
         c3.reused = true;
         c3.command = Some("make test-rust".into());
-        c3.deferred_subcommands = vec!["Live stack end-to-end tests".into()];
+        c3.subcommands = vec![
+            mk_sub("cargo nextest", None),
+            mk_sub("Live stack end-to-end tests", Some("deferred")),
+        ];
 
         let pipeline = cc_chat_pr_gate_pipeline_from_report(
             CcChatPrGateReportInput {
-                status: CcChatPrGateCheckStatus::Passed,
+                status: TaPrGateCheckStatus::Passed,
                 duration_ms: Some(40),
                 passed_count: 3,
                 failed_count: 0,
@@ -1136,24 +1118,24 @@ mod tests {
                 deferred_count: 1,
                 checks: vec![c1, c2, c3],
                 self_check: Some(CcChatPrGateSelfCheckInput {
-                    status: CcChatPrGateCheckStatus::Passed,
+                    status: TaPrGateCheckStatus::Passed,
                     passed_count: 3,
                     total_count: 3,
                     duration_ms: Some(1700),
                     checks: vec![
                         CcChatPrGateSelfCheckGateInput {
                             id: "pr_contract".into(),
-                            status: CcChatPrGateCheckStatus::Passed,
+                            status: TaPrGateCheckStatus::Passed,
                             duration_ms: Some(1),
                         },
                         CcChatPrGateSelfCheckGateInput {
                             id: "clean_worktree".into(),
-                            status: CcChatPrGateCheckStatus::Passed,
+                            status: TaPrGateCheckStatus::Passed,
                             duration_ms: Some(4),
                         },
                         CcChatPrGateSelfCheckGateInput {
                             id: "tests".into(),
-                            status: CcChatPrGateCheckStatus::Passed,
+                            status: TaPrGateCheckStatus::Passed,
                             duration_ms: Some(1500),
                         },
                     ],
@@ -1194,22 +1176,17 @@ mod tests {
             "lint",
             "Lint & format clean",
             2,
-            CcChatPrGateCheckStatus::Passed,
+            TaPrGateCheckStatus::Passed,
         );
         lint.reused = true;
-        let mut mac_build = mk_check(
-            "build",
-            "macOS Swift build",
-            2,
-            CcChatPrGateCheckStatus::Failed,
-        );
+        let mut mac_build = mk_check("build", "macOS Swift build", 2, TaPrGateCheckStatus::Failed);
         mac_build.command = Some("mac make -C macos build".into());
         mac_build.outcome = Some("error".into());
         mac_build.cause_code = Some("probe_failed".into());
 
         let pipeline = cc_chat_pr_gate_pipeline_from_report(
             CcChatPrGateReportInput {
-                status: CcChatPrGateCheckStatus::Failed,
+                status: TaPrGateCheckStatus::Failed,
                 duration_ms: Some(420),
                 passed_count: 1,
                 failed_count: 0,

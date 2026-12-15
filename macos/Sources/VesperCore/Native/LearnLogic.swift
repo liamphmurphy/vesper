@@ -40,17 +40,6 @@ public enum LearnLogic {
         klLearnCourseBuilding(state: state.rawValue)
     }
 
-    public static let courseStateLabels: [BuildState: String] = [
-        .scoping: "Drafting outline",
-        .outlineReady: "Outline ready",
-        .researching: "Researching",
-        .authoring: "Writing",
-        .verifying: "Reviewing",
-        .ready: "Ready",
-        .stopped: "Stopped",
-        .failed: "Failed",
-    ]
-
     public static func stateLabel(_ state: API.CourseState) -> String {
         klLearnStateLabel(state: state.rawValue)
     }
@@ -216,90 +205,4 @@ public enum LearnLogic {
     public typealias ChartSeries = KlLearnChartSeries
     public typealias ChartSpec = KlLearnChartSpec
     public typealias ChartParseResult = KlLearnChartParseResult
-
-    public static let chartMaxSeries = 8
-    public static let chartMaxScatterSeries = 3
-    public static let chartMaxCategories = 60
-    public static let chartMaxPoints = 500
-}
-
-extension KlLearnBuildState: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .scoping: "scoping"
-        case .outlineReady: "outline_ready"
-        case .researching: "researching"
-        case .authoring: "authoring"
-        case .verifying: "verifying"
-        case .ready: "ready"
-        case .stopped: "stopped"
-        case .failed: "failed"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "scoping": self = .scoping
-        case "outline_ready": self = .outlineReady
-        case "researching": self = .researching
-        case "authoring": self = .authoring
-        case "verifying": self = .verifying
-        case "ready": self = .ready
-        case "stopped": self = .stopped
-        case "failed": self = .failed
-        default: return nil
-        }
-    }
-
-    public init?(courseState: API.CourseState) {
-        self.init(rawValue: courseState.rawValue)
-    }
-}
-
-extension KlLearnChartType: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .bar: "bar"
-        case .line: "line"
-        case .scatter: "scatter"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "bar": self = .bar
-        case "line": self = .line
-        case "scatter": self = .scatter
-        default: return nil
-        }
-    }
-}
-
-extension KlLearnChartSpec {
-    public var type: KlLearnChartType {
-        get { chartType }
-        set { chartType = newValue }
-    }
-
-    public init(
-        type: KlLearnChartType,
-        title: String? = nil,
-        subtitle: String? = nil,
-        xLabel: String? = nil,
-        yLabel: String? = nil,
-        yUnit: String? = nil,
-        categories: [String] = [],
-        series: [KlLearnChartSeries]
-    ) {
-        self.init(
-            chartType: type,
-            title: title,
-            subtitle: subtitle,
-            xLabel: xLabel,
-            yLabel: yLabel,
-            yUnit: yUnit,
-            categories: categories,
-            series: series
-        )
-    }
 }

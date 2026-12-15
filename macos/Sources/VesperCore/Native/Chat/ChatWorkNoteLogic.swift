@@ -10,28 +10,17 @@ public enum ChatWorkNoteLogic {
         isSettling: Bool,
         timingPhase: ChatTurnTimingPhase
     ) -> Bool {
-        let phase: CcChatTimingPhase = switch timingPhase {
-        case .thinking: .thinking
-        case .tool: .tool
-        case .writingReply: .writingReply
-        }
-        return ccChatWorkNoteLiveReadsAsReply(
+        ccChatWorkNoteLiveReadsAsReply(
             liveText: liveText,
             isSettling: isSettling,
-            timingPhase: phase
+            timingPhase: timingPhase
         )
     }
 
     /// A note's decision tag (`New approach:` / `Surprise:`) and the Markdown after it.
     public static func tagged(_ markdown: String) -> (tag: ChatIntentTag?, body: String) {
         let rust = ccChatWorkNoteTagged(markdown: markdown)
-        let tag: ChatIntentTag? = rust.tag.map {
-            switch $0 {
-            case .approach: .approach
-            case .surprise: .surprise
-            }
-        }
-        return (tag, rust.body)
+        return (rust.tag, rust.body)
     }
 
     /// The stored work notes in `messages`, keyed by the id of the reply they belong to.

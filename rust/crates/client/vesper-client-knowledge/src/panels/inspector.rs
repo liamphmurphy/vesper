@@ -1,7 +1,9 @@
 //! Right-rail Knowledge Inspector logic: markdown heading extraction with UTF-16 offsets,
 //! word/char/reading-time stats, outline section builders, screen labels, and tab model builder.
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+use vesper_client_api::generated::domain_schemas::{DomainInt, KnowledgeOutlineHeading};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KlOutlineHeading {
     pub index: i64,
     pub level: i64,
@@ -367,8 +369,20 @@ pub fn build_inspector_tabs(
 }
 
 #[uniffi::export]
-pub fn kl_inspector_extract_headings(segments: Vec<KlProseSegmentInput>) -> Vec<KlOutlineHeading> {
+pub fn kl_inspector_extract_headings(
+    segments: Vec<KlProseSegmentInput>,
+) -> Vec<KnowledgeOutlineHeading> {
     extract_headings(&segments)
+        .into_iter()
+        .map(|h| KnowledgeOutlineHeading {
+            index: DomainInt(h.index),
+            level: DomainInt(h.level),
+            text: h.text,
+            segment_index: DomainInt(h.segment_index),
+            utf16_location: DomainInt(h.utf16_location),
+            utf16_length: DomainInt(h.utf16_length),
+        })
+        .collect()
 }
 
 #[uniffi::export]
@@ -377,17 +391,21 @@ pub fn kl_inspector_parse_heading_index(item_id: String) -> Option<i64> {
 }
 
 #[uniffi::export]
-pub fn kl_inspector_build_outline(headings: Vec<KlOutlineHeading>) -> KlOutlineSectionPayload {
+pub fn kl_inspector_build_outline(
+    headings: Vec<KnowledgeOutlineHeading>,
+) -> KlOutlineSectionPayload {
+    let headings: Vec<KlOutlineHeading> = headings
+        .into_iter()
+        .map(|h| KlOutlineHeading {
+            index: h.index.0,
+            level: h.level.0,
+            text: h.text,
+            segment_index: h.segment_index.0,
+            utf16_location: h.utf16_location.0,
+            utf16_length: h.utf16_length.0,
+        })
+        .collect();
     build_outline_section(&headings)
-}
-
-#[uniffi::export]
-pub fn kl_inspector_screen_label(
-    kind: String,
-    start_kind: Option<String>,
-    folder: Option<String>,
-) -> String {
-    screen_label(&kind, start_kind.as_deref(), folder.as_deref())
 }
 
 #[uniffi::export]

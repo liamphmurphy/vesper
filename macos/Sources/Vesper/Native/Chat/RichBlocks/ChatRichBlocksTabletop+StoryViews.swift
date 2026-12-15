@@ -33,13 +33,13 @@ struct ChatHandoutCardView: View {
         ChatVizCard(
             icon: ChatRichBlockKind.handout.symbol,
             title: spec.title ?? ChatRichBlockKind.handout.displayName,
-            subtitle: spec.style.rawValue.capitalized,
+            subtitle: spec.style.wireName().capitalized,
             supportsLightbox: true,
             isLightboxPresented: $showLightbox
         ) {
             HStack(spacing: 10) {
                 TabHeaderButton(symbol: "doc.on.doc", help: "Copy text") {
-                    context.copyToClipboard(spec.plainText)
+                    context.copyToClipboard(spec.plainText())
                     context.showToast(ToastItemModel(id: "handout.copy", title: "Copied handout text", tone: .success))
                 }
                 if savingImage {
@@ -56,7 +56,7 @@ struct ChatHandoutCardView: View {
                 .frame(maxWidth: .infinity)
         }
         .sheet(isPresented: $showLightbox) {
-            ChatLightboxSheet(title: name, subtitle: spec.style.rawValue.capitalized) {
+            ChatLightboxSheet(title: name, subtitle: spec.style.wireName().capitalized) {
                 TabHandoutSurface(spec: spec, image: image)
                     .frame(maxWidth: 720)
             }
@@ -511,7 +511,7 @@ struct ChatSceneCardView: View {
         let p = theme.palette
         ChatVizCard(icon: ChatRichBlockKind.scene.symbol, title: spec.title ?? ChatRichBlockKind.scene.displayName) {
             TabHeaderButton(symbol: "doc.on.doc", help: "Copy as text") {
-                context.copyToClipboard(spec.plainText)
+                context.copyToClipboard(spec.plainText())
                 context.showToast(ToastItemModel(id: "scene.copy", title: "Copied scene", tone: .success))
             }
         } content: {
@@ -542,7 +542,7 @@ struct ChatSceneCardView: View {
     private func beatView(_ beat: ChatSceneSpec.Beat) -> some View {
         let p = theme.palette
         let size = theme.pointSize(.chat)
-        switch beat.type {
+        switch beat.kind {
         case .narration:
             Text(tabInline(beat.text))
                 .font(.system(size: size, design: .serif))

@@ -88,15 +88,6 @@ public enum LibraryLogic {
 
     // MARK: Uploads
 
-    /// The server's Library upload limit.
-    public static let uploadMaxBytes = 25 * 1024 * 1024
-    public static let uploadImageTypes: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
-    /// What the server refuses outright: executables, installers and disk images. It checks the bytes too.
-    public static let deniedExtensions = [
-        ".exe", ".dll", ".msi", ".scr", ".com", ".pif", ".bat", ".cmd", ".vbs", ".lnk", ".app", ".apk", ".ipa", ".dmg",
-        ".iso", ".img", ".vhd", ".vhdx", ".jar",
-    ]
-
     /// Why a picked file can't be uploaded, or nil (web `checkLibraryUpload`).
     public static func checkUpload(name: String, type: String, size: Int) -> String? {
         klLibraryCheckUpload(name: name, mimeType: type, size: Int64(size))
@@ -255,8 +246,6 @@ public enum LibraryLogic {
     public static func waveBars(_ peaks: [Int]?, count: Int = 64) -> [Double] {
         klLibraryWaveBars(peaks: peaks?.map(Int64.init), count: UInt32(max(0, count)))
     }
-
-    public static let speeds: [Double] = [0.75, 1, 1.25, 1.5, 2]
 
     // MARK: Links
 

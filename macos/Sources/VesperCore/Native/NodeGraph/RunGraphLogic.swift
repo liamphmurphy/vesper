@@ -58,26 +58,6 @@ public enum RunGraphLogic {
 
     // MARK: - Helpers
 
-    public static func subagentFlags(
-        requestedTier: String,
-        tier: String,
-        status: String,
-        toolCalls: Int,
-        queuedMs: Double?,
-        durationMs: Double?,
-        serialInTurn: Bool
-    ) -> [SubagentFlag] {
-        ngSubagentFlags(
-            requestedTier: requestedTier,
-            tier: tier,
-            status: status,
-            toolCalls: Int64(toolCalls),
-            queuedMs: queuedMs,
-            durationMs: durationMs,
-            serialInTurn: serialInTurn
-        )
-    }
-
     private static func jsonString(_ value: JSONValue?) -> String {
         guard let value else { return "" }
         switch value {

@@ -32,8 +32,12 @@ impl TaScriptStatus {
             _ => None,
         }
     }
+}
 
-    pub fn raw_value(self) -> &'static str {
+#[uniffi::export]
+impl TaScriptStatus {
+    /// The wire value (`ok`, `runtime_error`, …) the UI shows for a failed script.
+    pub fn raw_value(&self) -> String {
         match self {
             Self::Running => "running",
             Self::Ok => "ok",
@@ -43,10 +47,11 @@ impl TaScriptStatus {
             Self::LimitExceeded => "limit_exceeded",
             Self::Cancelled => "cancelled",
         }
+        .to_string()
     }
 
-    pub fn failed(self) -> bool {
-        self != Self::Running && self != Self::Ok
+    pub fn failed(&self) -> bool {
+        *self != Self::Running && *self != Self::Ok
     }
 }
 
@@ -107,7 +112,9 @@ pub struct TaScriptFoldResult {
     pub pairings: Vec<TaScriptCallPairing>,
 }
 
+#[uniffi::export]
 impl TaScriptRun {
+    /// One line for a step row: "4 calls · 412 ms · 2.1 KB", or "runtime_error · line 3".
     pub fn summary(&self) -> String {
         let running_count = self.calls.iter().filter(|c| !c.done).count();
         let done_count = self.calls.iter().filter(|c| c.done).count();
@@ -119,6 +126,53 @@ impl TaScriptRun {
             self.duration_ms,
             self.result_bytes,
             self.error.as_deref(),
+        )
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.status == TaScriptStatus::Running
+    }
+
+    pub fn running_call_count(&self) -> i64 {
+        self.calls.iter().filter(|c| !c.done).count() as i64
+    }
+
+    pub fn done_call_count(&self) -> i64 {
+        self.calls.iter().filter(|c| c.done).count() as i64
+    }
+
+    pub fn code_lines(&self) -> Vec<String> {
+        self.code.split('\n').map(str::to_string).collect()
+    }
+
+    /// The line the sandbox blamed, from the "(line N)" it appends to script errors.
+    pub fn error_line(&self) -> Option<i64> {
+        split_error_line(self.error.as_deref()?).line
+    }
+
+    /// The error without its "(line N)" suffix, which the UI shows separately.
+    pub fn error_message(&self) -> Option<String> {
+        let error = self.error.as_deref().filter(|e| !e.is_empty())?;
+        Some(split_error_line(error).message)
+    }
+
+    /// Whether a call to `tool` returned outside content, which the agent must treat as data.
+    pub fn is_untrusted(&self, tool: String) -> bool {
+        self.taint_sources.contains(&bare_tool(&tool))
+    }
+
+    /// Milliseconds the script has run: its reported duration once finished, else since it started.
+    pub fn elapsed_ms(&self, now_epoch: f64) -> Option<i64> {
+        elapsed_ms(self.duration_ms, self.started_at, now_epoch)
+    }
+
+    /// The working card's "0.4s / 15s": how long the script has run against its timeout.
+    pub fn clock_label(&self, now_epoch: f64) -> Option<String> {
+        clock_label(
+            self.duration_ms,
+            self.started_at,
+            self.timeout_ms,
+            now_epoch,
         )
     }
 }

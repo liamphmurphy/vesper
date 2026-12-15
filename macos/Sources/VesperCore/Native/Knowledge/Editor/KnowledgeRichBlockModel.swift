@@ -44,7 +44,7 @@ public enum KnowledgeRichBlockPayload: Sendable, Equatable, Hashable {
 
     public var displayName: String {
         switch self {
-        case .richBlock(let block): block.kind.displayName
+        case .richBlock(let block): block.kind().displayName
         case .embedded(let kind):
             switch kind {
             case .math: "Math"
@@ -80,7 +80,7 @@ public enum KnowledgeRichBlockPayload: Sendable, Equatable, Hashable {
 
     public var symbolName: String {
         switch self {
-        case .richBlock(let block): block.kind.symbol
+        case .richBlock(let block): block.kind().symbol
         case .embedded(let kind):
             switch kind {
             case .math: "function"

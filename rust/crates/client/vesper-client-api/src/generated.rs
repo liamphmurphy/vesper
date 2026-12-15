@@ -186,4 +186,42 @@ mod tests {
         assert_eq!(msg_rt.id, "msg-1");
         assert_eq!(msg_rt.body_md, "Hello from Rust");
     }
+
+    /// `x-vesper-rust-owned` schemas become UniFFI types but must read and write the same JSON
+    /// the plain serde structs did: open enums keep unknown values, null arrays decode empty,
+    /// absent optionals stay absent, and integers stay plain numbers.
+    #[test]
+    fn rust_owned_schemas_keep_their_json() {
+        use super::domain_schemas::DomainInt;
+        use schemas::{CostDay, ScheduledRun, ScheduledRunState, ScheduledRunTrigger};
+
+        let run_json = r#"{"id":"r1","trigger":"catchup","state":"paused_v2","summary":"","error":"","cost_micros":1200,"started_at":"2026-12-07T00:00:00Z"}"#;
+        let run: ScheduledRun = serde_json::from_str(run_json).expect("ScheduledRun decode");
+        assert_eq!(run.trigger, ScheduledRunTrigger::Catchup);
+        assert_eq!(
+            run.state,
+            ScheduledRunState::Unknown("paused_v2".to_string())
+        );
+        assert_eq!(run.cost_micros, DomainInt(1200));
+        assert_eq!(run.finished_at, None);
+        let reencoded: serde_json::Value = serde_json::to_value(&run).unwrap();
+        assert_eq!(
+            reencoded,
+            serde_json::from_str::<serde_json::Value>(run_json).unwrap()
+        );
+
+        let day: CostDay = serde_json::from_str(
+            r#"{"date":"2026-12-07","runs":2,"cost_micros":5,"agents":null,"models":[{"key":"claude/opus","cost_micros":5}]}"#,
+        )
+        .expect("CostDay decode");
+        assert!(day.agents.is_empty());
+        assert_eq!(day.models[0].cost_micros, DomainInt(5));
+
+        let inbox: InboxItem = serde_json::from_str(
+            r#"{"id":"i1","kind":"vm_dep_approval","title":"","summary":"","href":"","created_at":"","resolved":false,"read":false,"needs_you":true,"agent":{"id":"a","name":"Dev","handle":"dev","color_index":3}}"#,
+        )
+        .expect("InboxItem decode");
+        assert_eq!(inbox.kind.as_str(), "vm_dep_approval");
+        assert_eq!(inbox.agent.map(|a| a.color_index), Some(DomainInt(3)));
+    }
 }

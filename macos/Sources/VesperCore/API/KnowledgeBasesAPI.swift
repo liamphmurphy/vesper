@@ -124,13 +124,8 @@ public enum KnowledgeBasesAPI {
             filters: s.filters?.map {
                 ApiKnowledgeBaseFilter(field: $0.field, op: $0.op, valueJson: $0.value.map(KnowledgeBasesRust.encodeJSON))
             },
-            sort: s.sort?.map { ApiKnowledgeBaseSort(field: $0.field, dir: $0.dir) },
-            columns: s.columns?.map {
-                ApiKnowledgeBaseColumn(
-                    key: $0.key, label: $0.label, colType: $0.type,
-                    formula: $0.formula, width: $0.width.map(Int64.init), hidden: $0.hidden
-                )
-            },
+            sort: s.sort,
+            columns: s.columns,
             groupBy: s.groupBy,
             boardColumns: s.boardColumns,
             coverProperty: s.coverProperty,
@@ -154,13 +149,8 @@ public enum KnowledgeBasesAPI {
                     value: $0.valueJson.flatMap { KnowledgeBasesRust.decodeJSON(KnowledgeBaseValue.self, from: $0) }
                 )
             },
-            sort: s.sort?.map { KnowledgeBaseSort(field: $0.field, dir: $0.dir) },
-            columns: s.columns?.map {
-                KnowledgeBaseColumn(
-                    key: $0.key, label: $0.label, type: $0.colType,
-                    formula: $0.formula, width: $0.width.map(Int.init), hidden: $0.hidden
-                )
-            },
+            sort: s.sort,
+            columns: s.columns,
             groupBy: s.groupBy,
             boardColumns: s.boardColumns,
             coverProperty: s.coverProperty,
@@ -218,12 +208,7 @@ public enum KnowledgeBasesAPI {
             name: res.name,
             viewType: KnowledgeBaseViewType(rawValue: res.viewType) ?? .table,
             spec: mapSpec(res.spec),
-            columns: res.columns.map {
-                KnowledgeBaseColumn(
-                    key: $0.key, label: $0.label, type: $0.colType,
-                    formula: $0.formula, width: $0.width.map(Int.init), hidden: $0.hidden
-                )
-            },
+            columns: res.columns,
             discoveredProperties: res.discoveredProperties,
             rows: res.rows.map(mapRow),
             groups: res.groups.map {

@@ -203,6 +203,220 @@ impl RbChartSpec {
 }
 
 #[uniffi::export]
+impl RbChartType {
+    /// The fence spelling (`stacked-bar`, `calendar-heatmap`, …) the card shows as the chart kind.
+    pub fn wire_name(&self) -> String {
+        self.as_str().to_string()
+    }
+}
+
+/// The Show Table view of a chart: one header row and the formatted cells under it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RbChartTable {
+    pub headers: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+#[uniffi::export]
+impl RbChartSpec {
+    /// A value as this chart's card shows it: compact number plus the chart's y unit.
+    pub fn formatted_value(&self, value: f64) -> String {
+        rb_chart_format_value(value, self.y.unit.clone())
+    }
+
+    /// Builds the accessible data table mirroring the chart's underlying values for every chart type.
+    pub fn table_rows(&self) -> RbChartTable {
+        let fmt = |v: f64| rb_chart_format_value(v, self.y.unit.clone());
+        let x_label = |fallback: &str| self.x.label.clone().unwrap_or_else(|| fallback.into());
+        let y_label = |fallback: &str| self.y.label.clone().unwrap_or_else(|| fallback.into());
+        let (headers, rows) = match self.chart_type {
+            RbChartType::Scatter => {
+                let show_series = self.series.len() > 1;
+                let mut headers = vec![x_label("X"), y_label("Y")];
+                if show_series {
+                    headers.insert(0, "Series".into());
+                }
+                let rows = self
+                    .series
+                    .iter()
+                    .flat_map(|s| {
+                        s.points.iter().map(move |p| {
+                            let mut row = vec![json::compact_number(p.x), fmt(p.y)];
+                            if show_series {
+                                row.insert(0, s.name.clone());
+                            }
+                            row
+                        })
+                    })
+                    .collect();
+                (headers, rows)
+            }
+            RbChartType::Histogram => (
+                vec![x_label("Range"), y_label("Count")],
+                self.histogram_bins
+                    .iter()
+                    .map(|b| vec![b.label.clone(), b.count.to_string()])
+                    .collect(),
+            ),
+            RbChartType::Heatmap => match &self.heatmap {
+                None => (Vec::new(), Vec::new()),
+                Some(hm) => {
+                    let mut headers = vec![y_label("Row")];
+                    headers.extend(hm.x_labels.iter().cloned());
+                    let rows = hm
+                        .y_labels
+                        .iter()
+                        .zip(&hm.matrix)
+                        .map(|(label, cells)| {
+                            let mut row = vec![label.clone()];
+                            row.extend(cells.iter().map(|v| v.map_or_else(|| "—".into(), fmt)));
+                            row
+                        })
+                        .collect();
+                    (headers, rows)
+                }
+            },
+            RbChartType::CalendarHeatmap => (
+                vec!["Date".into(), y_label("Value")],
+                self.calendar_days
+                    .iter()
+                    .map(|d| vec![d.date.clone(), fmt(d.value)])
+                    .collect(),
+            ),
+            RbChartType::Sparkline => (
+                vec!["Point".into(), y_label("Value")],
+                self.sparkline_values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| vec![(i + 1).to_string(), fmt(*v)])
+                    .collect(),
+            ),
+            RbChartType::Waterfall => (
+                vec![x_label("Step"), "Change".into(), "Running Total".into()],
+                self.waterfall_items
+                    .iter()
+                    .map(|item| {
+                        let change = if item.kind == RbChartWaterfallKind::Delta && item.value > 0.0
+                        {
+                            format!("+{}", fmt(item.value))
+                        } else {
+                            fmt(item.value)
+                        };
+                        vec![item.label.clone(), change, fmt(item.end_y)]
+                    })
+                    .collect(),
+            ),
+            RbChartType::Sankey => {
+                let (nodes, links) = self
+                    .sankey
+                    .as_ref()
+                    .map_or((&[][..], &[][..]), |s| (&s.nodes[..], &s.links[..]));
+                let labels: HashMap<&str, &str> = nodes
+                    .iter()
+                    .map(|n| (n.id.as_str(), n.label.as_str()))
+                    .collect();
+                let label = |id: &str| labels.get(id).copied().unwrap_or(id).to_string();
+                (
+                    vec!["From".into(), "To".into(), y_label("Flow")],
+                    links
+                        .iter()
+                        .map(|l| vec![label(&l.from), label(&l.to), fmt(l.value)])
+                        .collect(),
+                )
+            }
+            RbChartType::Bar
+            | RbChartType::StackedBar
+            | RbChartType::Line
+            | RbChartType::Area
+            | RbChartType::StackedArea
+            | RbChartType::Radar => {
+                let category = if self.chart_type == RbChartType::Radar {
+                    "Axis"
+                } else {
+                    "Category"
+                };
+                let mut headers = vec![x_label(category)];
+                headers.extend(self.series.iter().map(|s| {
+                    if s.name.is_empty() {
+                        y_label("Value")
+                    } else {
+                        s.name.clone()
+                    }
+                }));
+                let rows = self
+                    .categories
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, cat)| {
+                        let mut row = vec![cat.clone()];
+                        row.extend(self.series.iter().map(|s| {
+                            s.values
+                                .get(idx)
+                                .copied()
+                                .flatten()
+                                .map_or_else(|| "—".into(), fmt)
+                        }));
+                        row
+                    })
+                    .collect();
+                (headers, rows)
+            }
+        };
+        RbChartTable { headers, rows }
+    }
+}
+
+/// Compact representation from 1,000 up: `1K`, `2.5M`, `1.25B`, `3T`; `—` when not finite.
+#[uniffi::export]
+pub fn rb_compact_number(value: f64) -> String {
+    json::compact_number(value)
+}
+
+/// Formats a value string with its unit: currency symbols lead (after `-`), `%`/`°` attach
+/// directly, others follow with a space.
+#[uniffi::export]
+pub fn rb_with_unit(value: String, unit: Option<String>) -> String {
+    json::with_unit(&value, unit.as_deref())
+}
+
+/// A chart value as the card shows it: compact number plus the chart's y unit.
+#[uniffi::export]
+pub fn rb_chart_format_value(value: f64, unit: Option<String>) -> String {
+    json::with_unit(&json::compact_number(value), unit.as_deref())
+}
+
+/// Evenly spaced round numbers covering `min..=max`, widening the endpoints to land on ticks.
+#[uniffi::export(default(count = 5))]
+pub fn rb_nice_ticks(min: f64, max: f64, count: u32) -> Vec<f64> {
+    if min == max {
+        let pad = if min.abs() == 0.0 { 1.0 } else { min.abs() };
+        return rb_nice_ticks(min - pad, max + pad, count);
+    }
+    let lo = min.min(max);
+    let hi = min.max(max);
+    let rough = (hi - lo) / f64::from(count.saturating_sub(1).max(1));
+    let mag = 10_f64.powf(rough.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+        .into_iter()
+        .map(|c| c * mag)
+        .find(|c| *c >= rough)
+        .unwrap_or(10.0 * mag);
+    // A span that overflows, or underflows to a zero step, makes these NaN or infinite; such a
+    // range just gets its endpoints.
+    if !(step.is_finite() && step > 0.0) {
+        return vec![lo, hi];
+    }
+    let as_index =
+        |v: f64| (v.is_finite() && v >= i64::MIN as f64 && v < i64::MAX as f64).then_some(v as i64);
+    match (as_index((lo / step).floor()), as_index((hi / step).ceil())) {
+        (Some(first), Some(last)) if last >= first => (first..=last)
+            .map(|i| json::round_to_precision(i as f64 * step, 12))
+            .collect(),
+        _ => vec![lo, hi],
+    }
+}
+
+#[uniffi::export]
 pub fn parse_rb_chart(source: String) -> Result<RbChartSpec, RbError> {
     let root: Value = serde_json::from_str(&source)
         .map_err(|_| RbError::invalid("This chart isn't valid JSON."))?;
@@ -787,6 +1001,75 @@ mod tests {
 
     fn chart(code: &str) -> Result<RbChartSpec, String> {
         parse_rb_chart(code.into()).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn nice_ticks_land_on_round_steps_and_survive_degenerate_ranges() {
+        assert_eq!(
+            rb_nice_ticks(0.0, 97.0, 5),
+            vec![0.0, 25.0, 50.0, 75.0, 100.0]
+        );
+        assert_eq!(rb_nice_ticks(3.0, 3.0, 5), vec![0.0, 2.0, 4.0, 6.0]);
+        assert_eq!(rb_nice_ticks(-0.3, 0.3, 4), vec![-0.4, -0.2, 0.0, 0.2, 0.4]);
+        assert_eq!(
+            rb_nice_ticks(-f64::MAX, f64::MAX, 5),
+            vec![-f64::MAX, f64::MAX]
+        );
+    }
+
+    #[test]
+    fn formats_values_with_units_and_wire_names() {
+        assert_eq!(rb_chart_format_value(-1500.0, Some("$".into())), "-$1.5K");
+        assert_eq!(rb_chart_format_value(42.0, Some("%".into())), "42%");
+        assert_eq!(
+            rb_chart_format_value(2_500_000.0, Some("req".into())),
+            "2.5M req"
+        );
+        assert_eq!(rb_compact_number(f64::NAN), "—");
+        assert_eq!(rb_with_unit("3".into(), None), "3");
+        assert_eq!(RbChartType::CalendarHeatmap.wire_name(), "calendar-heatmap");
+    }
+
+    #[test]
+    fn table_rows_mirror_each_chart_kind() {
+        let bar = chart(
+            r#"{"type":"bar","x":{"label":"Month"},"y":{"unit":"$"},"categories":["Jan","Feb"],"series":[{"name":"A","values":[1200,null]},{"name":"B","values":[3,null]}]}"#,
+        )
+        .unwrap();
+        let table = bar.table_rows();
+        assert_eq!(table.headers, vec!["Month", "A", "B"]);
+        assert_eq!(
+            table.rows,
+            vec![vec!["Jan", "$1.2K", "$3"], vec!["Feb", "—", "—"]]
+        );
+
+        let scatter = chart(
+            r#"{"type":"scatter","series":[{"name":"a","points":[[1,2]]},{"name":"b","points":[[3,4]]}]}"#,
+        )
+        .unwrap();
+        let table = scatter.table_rows();
+        assert_eq!(table.headers, vec!["Series", "X", "Y"]);
+        assert_eq!(table.rows, vec![vec!["a", "1", "2"], vec!["b", "3", "4"]]);
+
+        let waterfall = chart(
+            r#"{"type":"waterfall","items":[{"label":"Start","value":100,"kind":"start"},{"label":"Up","value":20}]}"#,
+        )
+        .unwrap();
+        let table = waterfall.table_rows();
+        assert_eq!(table.headers, vec!["Step", "Change", "Running Total"]);
+        assert_eq!(table.rows[1], vec!["Up", "+20", "120"]);
+
+        let sankey = chart(
+            r#"{"type":"sankey","nodes":[{"id":"a","label":"Income"},{"id":"b","label":"Rent"}],"links":[{"from":"a","to":"b","value":50}]}"#,
+        )
+        .unwrap();
+        assert_eq!(sankey.table_rows().rows, vec![vec!["Income", "Rent", "50"]]);
+
+        let spark = chart(r#"{"type":"sparkline","values":[1,2]}"#).unwrap();
+        assert_eq!(
+            spark.table_rows().rows,
+            vec![vec!["1", "1"], vec!["2", "2"]]
+        );
     }
 
     #[test]

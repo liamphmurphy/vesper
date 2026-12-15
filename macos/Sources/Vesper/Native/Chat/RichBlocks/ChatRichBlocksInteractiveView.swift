@@ -119,7 +119,7 @@ struct ActCountdown: View {
                     }
                 }
                 .frame(height: 4)
-                Text(ActClock.format(seconds: left))
+                Text(rbFormatCountdown(seconds: left))
                     .font(.system(size: theme.pointSize(.small), design: .monospaced))
                     .foregroundStyle(p.text)
                     .monospacedDigit()
@@ -130,7 +130,7 @@ struct ActCountdown: View {
                     .help("Stop the timer")
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(label), \(ActClock.format(seconds: left)) left")
+            .accessibilityLabel("\(label), \(rbFormatCountdown(seconds: left)) left")
         }
         .task(id: end) {
             let left = end.timeIntervalSinceNow
@@ -245,7 +245,7 @@ struct ChatAskCardView: View {
     }
 
     private func answer(_ field: ChatAskSpec.Field) -> ChatAskSpec.Answer? {
-        state.value("ask.\(field.id)").flatMap(ChatAskSpec.Answer.init(json:)) ?? spec.initialAnswer(for: field)
+        state.value("ask.\(field.id)").flatMap(ChatAskSpec.Answer.init(json:)) ?? field.initialAnswer()
     }
 
     /// Clearing stores an empty answer rather than removing the draft: without a draft the field
@@ -275,8 +275,8 @@ struct ChatAskCardView: View {
     private var form: some View {
         let p = theme.palette
         let answers = spec.effectiveAnswers(drafts: drafts)
-        let missing = spec.missingRequired(answers)
-        let canSend = spec.canSend(answers)
+        let missing = spec.missingRequired(answers: answers)
+        let canSend = spec.canSend(answers: answers)
         return VStack(alignment: .leading, spacing: 14) {
             ForEach(spec.fields) { field in
                 fieldRow(field)
@@ -308,9 +308,9 @@ struct ChatAskCardView: View {
     private func fieldRow(_ field: ChatAskSpec.Field) -> some View {
         let p = theme.palette
         let current = answer(field)
-        let problem = ChatAskSpec.problem(for: field, answer: current)
+        let problem = field.problem(answer: current)
         return VStack(alignment: .leading, spacing: 6) {
-            if field.type != .toggle {
+            if field.kind != .toggle {
                 fieldLabel(field)
             }
             control(field, current: current)
@@ -348,7 +348,7 @@ struct ChatAskCardView: View {
     private func control(_ field: ChatAskSpec.Field, current: ChatAskSpec.Answer?) -> some View {
         let p = theme.palette
         let picks: [String] = if case .choices(let c)? = current { c } else { [] }
-        switch field.type {
+        switch field.kind {
         case .single where field.options.count > 5:
             Picker(field.label, selection: Binding(
                 get: { picks.first ?? "" },
@@ -365,23 +365,23 @@ struct ChatAskCardView: View {
                 ForEach(field.options, id: \.self) { option in
                     let on = picks.contains(option)
                     Button {
-                        if field.type == .single {
+                        if field.kind == .single {
                             setAnswer(field, .choices(on ? [] : [option]))
                         } else {
                             let next = on ? picks.filter { $0 != option } : field.options.filter { picks.contains($0) || $0 == option }
                             setAnswer(field, .choices(next))
                         }
                     } label: {
-                        ActChip(label: option, symbol: field.type == .multi ? (on ? "checkmark" : "plus") : nil, isOn: on)
+                        ActChip(label: option, symbol: field.kind == .multi ? (on ? "checkmark" : "plus") : nil, isOn: on)
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
         case .text, .number:
-            TextField(field.placeholder ?? (field.type == .number ? "Number" : ""), text: textBinding(field, current: current))
+            TextField(field.placeholder ?? (field.kind == .number ? "Number" : ""), text: textBinding(field, current: current))
                 .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: field.type == .number ? 160 : .infinity)
+                .frame(maxWidth: field.kind == .number ? 160 : .infinity)
         case .longtext:
             TextEditor(text: textBinding(field, current: current))
                 .font(.system(size: theme.pointSize(.body)))
@@ -403,15 +403,16 @@ struct ChatAskCardView: View {
                     }
                 }
         case .slider:
-            let value: Double = if case .number(let n)? = current { n } else { field.sliderRange.lowerBound }
+            let range = field.sliderRange()
+            let value: Double = if case .number(let n)? = current { n } else { range.lower }
             HStack(spacing: 10) {
                 Slider(
                     value: Binding(get: { value }, set: { setAnswer(field, .number($0)) }),
-                    in: field.sliderRange,
-                    step: field.sliderStep
+                    in: range.lower...range.upper,
+                    step: field.sliderStep()
                 )
                 .accessibilityLabel(field.label)
-                Text(ActNumber.format(value))
+                Text(rbFormatNumber(value: value))
                     .font(.system(size: theme.pointSize(.body), design: .monospaced))
                     .foregroundStyle(p.text)
                     .frame(minWidth: 44, alignment: .trailing)
@@ -434,7 +435,7 @@ struct ChatAskCardView: View {
             get: {
                 switch current {
                 case .text(let s)?: s
-                case .number(let n)?: ActNumber.format(n, decimals: 6)
+                case .number(let n)?: rbFormatNumber(value: n, decimals: 6)
                 default: ""
                 }
             },
@@ -541,7 +542,7 @@ struct ChatQuizCardView: View {
 
     @ViewBuilder
     private var addAction: some View {
-        let unsaved = spec.unsavedCards.count
+        let unsaved = spec.unsavedCards().count
         if unsaved > 0 {
             let added = state.bool("quiz.added")
             Button {
@@ -554,7 +555,7 @@ struct ChatQuizCardView: View {
                     }
                 } else {
                     Label(
-                        added ? "Added to \(spec.deckName)" : "Add \(unsaved) \(unsaved == 1 ? "card" : "cards") to \(spec.deckName)",
+                        added ? "Added to \(spec.deckName())" : "Add \(unsaved) \(unsaved == 1 ? "card" : "cards") to \(spec.deckName())",
                         systemImage: added ? "checkmark" : "plus.rectangle.on.rectangle"
                     )
                 }
@@ -573,7 +574,7 @@ struct ChatQuizCardView: View {
         let p = theme.palette
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(spec.progressLabel(index: index))
+                Text(spec.progressLabel(index: Int64(index)))
                     .font(.system(size: theme.pointSize(.small), design: .monospaced))
                     .foregroundStyle(p.tertiaryText)
                 Spacer()
@@ -731,8 +732,8 @@ struct ChatQuizCardView: View {
     private func addCards() {
         guard !isAdding, let client = context.store.client else { return }
         state.set("quiz.adding", .bool(true))
-        let cards = spec.unsavedCards
-        let deck = spec.deckName
+        let cards = spec.unsavedCards()
+        let deck = spec.deckName()
         let source = spec.title ?? ""
         Task {
             var failure: String?

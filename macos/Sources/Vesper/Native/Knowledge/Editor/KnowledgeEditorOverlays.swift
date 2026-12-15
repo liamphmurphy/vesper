@@ -251,7 +251,7 @@ struct KnowledgeCompletionPopoverView: View {
         switch kind {
         case .page: return "doc.text"
         case .heading: return "textformat.size"
-        case .blockID: return "number.square"
+        case .blockId: return "number.square"
         case .embed: return "photo"
         case .tag: return "tag"
         }

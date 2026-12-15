@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::generated::domain_schemas::{KnowledgeBaseColumn, KnowledgeBaseSort};
 use crate::transport::{ApiHttpTransport, ApiSessionConfig, ApiTransportClient, ApiTransportError};
 
 const DEFAULT_TIMEOUT_SECS: f64 = 15.0;
@@ -35,18 +36,6 @@ fn hex_upper(nibble: u8) -> char {
 
 fn default_eq() -> String {
     "eq".to_string()
-}
-
-fn default_title() -> String {
-    "title".to_string()
-}
-
-fn default_asc() -> String {
-    "asc".to_string()
-}
-
-fn default_text() -> String {
-    "text".to_string()
 }
 
 fn default_table() -> String {
@@ -157,31 +146,7 @@ pub struct ApiKnowledgeBaseFilter {
     pub value_json: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnowledgeBaseSort {
-    #[serde(default = "default_title")]
-    pub field: String,
-    #[serde(default = "default_asc")]
-    pub dir: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiKnowledgeBaseColumn {
-    #[serde(default)]
-    pub key: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default = "default_text", rename = "type")]
-    pub col_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub formula: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub width: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hidden: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiKnowledgeBaseSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -200,9 +165,9 @@ pub struct ApiKnowledgeBaseSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters: Option<Vec<ApiKnowledgeBaseFilter>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sort: Option<Vec<ApiKnowledgeBaseSort>>,
+    pub sort: Option<Vec<KnowledgeBaseSort>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub columns: Option<Vec<ApiKnowledgeBaseColumn>>,
+    pub columns: Option<Vec<KnowledgeBaseColumn>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,7 +178,7 @@ pub struct ApiKnowledgeBaseSpec {
     pub limit: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiKnowledgeBase {
     pub id: String,
     #[serde(default)]
@@ -287,7 +252,7 @@ pub struct ApiKnowledgeBaseBoardGroup {
     pub rows: Vec<ApiKnowledgeBaseRow>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiKnowledgeBaseQueryResult {
     #[serde(default)]
     pub base_id: Option<String>,
@@ -298,7 +263,7 @@ pub struct ApiKnowledgeBaseQueryResult {
     #[serde(default)]
     pub spec: ApiKnowledgeBaseSpec,
     #[serde(default)]
-    pub columns: Vec<ApiKnowledgeBaseColumn>,
+    pub columns: Vec<KnowledgeBaseColumn>,
     #[serde(default)]
     pub discovered_properties: Vec<String>,
     #[serde(default)]
@@ -311,7 +276,7 @@ pub struct ApiKnowledgeBaseQueryResult {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiKnowledgeBaseListResponse {
     #[serde(default)]
     pub bases: Vec<ApiKnowledgeBase>,
@@ -323,7 +288,7 @@ pub struct ApiKnowledgeBaseDeleteResponse {
     pub deleted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiKnowledgeBaseInput {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -336,7 +301,7 @@ pub struct ApiKnowledgeBaseInput {
     pub spec: ApiKnowledgeBaseSpec,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct ApiKnowledgeBaseQueryBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<ApiKnowledgeBaseSpec>,
@@ -369,7 +334,7 @@ pub struct ApiKnowledgeBasePatchCellsResponse {
     pub updated: Vec<ApiKnowledgeBaseRow>,
 }
 
-fn normalize_columns(columns: &mut [ApiKnowledgeBaseColumn]) {
+fn normalize_columns(columns: &mut [KnowledgeBaseColumn]) {
     for col in columns {
         if col.label.is_empty() {
             col.label = col.key.clone();
@@ -822,16 +787,17 @@ mod tests {
     fn bases_crud_endpoints_paths_methods_and_decode() {
         let fake_list = FakeTransport::new(
             200,
-            br#"{"bases":[{"id":"b1","name":"Roadmap","spec":{"columns":[{"key":"status"}]}}]}"#,
+            br#"{"bases":[{"id":"b1","name":"Roadmap","spec":{"columns":[{"key":"status"}],"sort":[{}]}}]}"#,
         );
         let list = block_ready(api_bases_list(test_config(), fake_list.clone())).expect("list ok");
         assert_eq!(list.bases.len(), 1);
         assert_eq!(list.bases[0].id, "b1");
         assert_eq!(list.bases[0].view_type, "table");
-        assert_eq!(
-            list.bases[0].spec.columns.as_ref().expect("cols")[0].label,
-            "status"
-        );
+        let column = &list.bases[0].spec.columns.as_ref().expect("cols")[0];
+        assert_eq!(column.label, "status");
+        assert_eq!(column.r#type, "text");
+        let sort = &list.bases[0].spec.sort.as_ref().expect("sort")[0];
+        assert_eq!((sort.field.as_str(), sort.dir.as_str()), ("title", "asc"));
         assert_eq!(
             fake_list.captured().url,
             "http://127.0.0.1:8080/api/v1/knowledge/bases"

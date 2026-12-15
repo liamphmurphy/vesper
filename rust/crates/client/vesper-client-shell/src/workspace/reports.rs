@@ -3,6 +3,8 @@
 //! aggregation, and nav commands (`ReportsLogic.swift`).
 
 use std::collections::{HashMap, HashSet};
+use vesper_client_api::generated::domain_schemas::DomainInt;
+use vesper_client_api::generated::schemas::{CostDay, CostPart, HighlightsBucket};
 
 pub const MAX_RANGE_DAYS: i64 = 366;
 pub const OTHER_KEY: &str = "Other";
@@ -19,66 +21,51 @@ pub struct ShWsReportsDateRange {
     pub to: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsReportsCostPart {
-    pub key: String,
-    pub cost_micros: i64,
-}
+// Counts below are `DomainInt` so Swift reads them as `Int`, like the API records they come from.
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsReportsCostDayInput {
-    pub date: String,
-    pub runs: i64,
-    pub cost_micros: i64,
-    pub parts: Vec<ShWsReportsCostPart>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// One day's bar: its segments are the series keys, in order, with that day's spend.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ShWsReportsStackedBar {
     pub date: String,
-    pub runs: i64,
-    pub total_micros: i64,
-    pub segments: Vec<ShWsReportsCostPart>,
+    pub runs: DomainInt,
+    pub total_micros: DomainInt,
+    pub segments: Vec<CostPart>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ShWsReportsStackedSeriesResult {
     pub keys: Vec<String>,
     pub bars: Vec<ShWsReportsStackedBar>,
-    pub totals: Vec<ShWsReportsCostPart>,
+    pub totals: Vec<CostPart>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsReportsHighlightsBucketInput {
-    pub persona_id: String,
-    pub persona: String,
-    pub harness: String,
-    pub model: String,
-    pub effort: String,
-    pub effort_level: String,
-    pub reasons: Vec<String>,
-    pub turns: i64,
-    pub timed_turns: i64,
-    pub duration_ms: i64,
+/// One bar segment of the daily spend chart.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ShWsReportsChartPoint {
+    pub date: String,
+    pub series_key: String,
+    pub series_label: String,
+    pub dollars: f64,
+    pub cost_micros: DomainInt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsReportsHighlightRow {
     pub key: String,
     pub label: String,
-    pub turns: i64,
-    pub automatic: i64,
+    pub turns: DomainInt,
+    pub automatic: DomainInt,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ShWsReportsHighlightsSummary {
-    pub turns: i64,
-    pub automatic: i64,
-    pub chosen: i64,
-    pub unknown: i64,
-    pub raised: i64,
-    pub adjusted: i64,
-    pub timed: i64,
+    pub turns: DomainInt,
+    pub automatic: DomainInt,
+    pub chosen: DomainInt,
+    pub unknown: DomainInt,
+    pub raised: DomainInt,
+    pub adjusted: DomainInt,
+    pub timed: DomainInt,
     pub average_ms: Option<f64>,
     pub personas: Vec<ShWsReportsHighlightRow>,
     pub models: Vec<ShWsReportsHighlightRow>,
@@ -294,6 +281,10 @@ pub fn sh_ws_reports_series_label(
     by: String,
     agent_names: HashMap<String, String>,
 ) -> String {
+    series_label(key, &by, &agent_names)
+}
+
+fn series_label(key: String, by: &str, agent_names: &HashMap<String, String>) -> String {
     if key == OTHER_KEY {
         return OTHER_KEY.to_string();
     }
@@ -306,16 +297,28 @@ pub fn sh_ws_reports_series_label(
     key
 }
 
+/// The day's breakdown `by` groups on: `agents`, else `models`.
+fn cost_day_parts<'a>(day: &'a CostDay, by: &str) -> &'a [CostPart] {
+    if by == "agents" {
+        &day.agents
+    } else {
+        &day.models
+    }
+}
+
+/// Top `top` most expensive keys over the range, folding the rest into `Other`. `by` picks the
+/// day's `agents` or `models` breakdown.
 #[uniffi::export]
 pub fn sh_ws_reports_stack_series(
-    days: Vec<ShWsReportsCostDayInput>,
+    days: Vec<CostDay>,
+    by: String,
     top: i64,
 ) -> ShWsReportsStackedSeriesResult {
     let top_n = top.max(0) as usize;
     let mut totals: HashMap<String, i64> = HashMap::new();
     for day in &days {
-        for part in &day.parts {
-            *totals.entry(part.key.clone()).or_insert(0) += part.cost_micros;
+        for part in cost_day_parts(day, &by) {
+            *totals.entry(part.key.clone()).or_insert(0) += part.cost_micros.0;
         }
     }
     let mut ranked: Vec<(String, i64)> = totals
@@ -347,19 +350,19 @@ pub fn sh_ws_reports_stack_series(
         .iter()
         .map(|day| {
             let mut day_parts: HashMap<&str, i64> = HashMap::new();
-            for part in &day.parts {
+            for part in cost_day_parts(day, &by) {
                 let k = if kept_set.contains(part.key.as_str()) {
                     part.key.as_str()
                 } else {
                     OTHER_KEY
                 };
-                *day_parts.entry(k).or_insert(0) += part.cost_micros;
+                *day_parts.entry(k).or_insert(0) += part.cost_micros.0;
             }
             let segments = keys
                 .iter()
-                .map(|k| ShWsReportsCostPart {
+                .map(|k| CostPart {
                     key: k.clone(),
-                    cost_micros: *day_parts.get(k.as_str()).unwrap_or(&0),
+                    cost_micros: DomainInt(*day_parts.get(k.as_str()).unwrap_or(&0)),
                 })
                 .collect();
             ShWsReportsStackedBar {
@@ -372,15 +375,15 @@ pub fn sh_ws_reports_stack_series(
         .collect();
 
     let other_total: i64 = ranked.iter().skip(keep_count).map(|(_, v)| *v).sum();
-    let series_totals: Vec<ShWsReportsCostPart> = keys
+    let series_totals: Vec<CostPart> = keys
         .iter()
-        .map(|k| ShWsReportsCostPart {
+        .map(|k| CostPart {
             key: k.clone(),
-            cost_micros: if k == OTHER_KEY {
+            cost_micros: DomainInt(if k == OTHER_KEY {
                 other_total
             } else {
                 *totals.get(k).unwrap_or(&0)
-            },
+            }),
         })
         .collect();
 
@@ -389,6 +392,31 @@ pub fn sh_ws_reports_stack_series(
         bars,
         totals: series_totals,
     }
+}
+
+/// The chart's bar segments: every segment with spend, labelled for its series.
+#[uniffi::export]
+pub fn sh_ws_reports_chart_points(
+    stacked: ShWsReportsStackedSeriesResult,
+    by: String,
+    agent_names: HashMap<String, String>,
+) -> Vec<ShWsReportsChartPoint> {
+    let mut points = Vec::new();
+    for bar in stacked.bars {
+        for seg in bar.segments {
+            if seg.cost_micros.0 <= 0 {
+                continue;
+            }
+            points.push(ShWsReportsChartPoint {
+                date: bar.date.clone(),
+                series_label: series_label(seg.key.clone(), &by, &agent_names),
+                series_key: seg.key,
+                dollars: (seg.cost_micros.0 as f64) / 1_000_000.0,
+                cost_micros: seg.cost_micros,
+            });
+        }
+    }
+    points
 }
 
 #[uniffi::export]
@@ -429,7 +457,7 @@ pub fn sh_ws_reports_reason_name(raw: String) -> String {
 
 #[uniffi::export]
 pub fn sh_ws_reports_routing_highlights(
-    buckets: Vec<ShWsReportsHighlightsBucketInput>,
+    buckets: Vec<HighlightsBucket>,
 ) -> ShWsReportsHighlightsSummary {
     let mut turns = 0_i64;
     let mut automatic = 0_i64;
@@ -453,33 +481,34 @@ pub fn sh_ws_reports_routing_highlights(
         let row = map.entry(key.clone()).or_insert(ShWsReportsHighlightRow {
             key,
             label,
-            turns: 0,
-            automatic: 0,
+            turns: DomainInt(0),
+            automatic: DomainInt(0),
         });
-        row.turns += b_turns;
+        row.turns.0 += b_turns;
         if is_auto {
-            row.automatic += b_turns;
+            row.automatic.0 += b_turns;
         }
     };
 
     for b in buckets {
-        turns += b.turns;
-        duration += b.duration_ms;
-        timed += b.timed_turns;
+        let b_turns = b.turns.0;
+        turns += b_turns;
+        duration += b.duration_ms.0;
+        timed += b.timed_turns.0;
         let is_auto = !b.effort_level.is_empty();
         if is_auto {
-            automatic += b.turns;
+            automatic += b_turns;
             if !b.reasons.is_empty() {
-                raised += b.turns;
+                raised += b_turns;
             }
             if !b.effort.is_empty() && b.effort != b.effort_level {
-                adjusted += b.turns;
+                adjusted += b_turns;
             }
             add(
                 &mut levels,
                 b.effort_level.clone(),
                 sh_ws_reports_effort_name(b.effort_level.clone()),
-                b.turns,
+                b_turns,
                 true,
             );
             let unique_reasons: HashSet<String> = b.reasons.into_iter().collect();
@@ -488,14 +517,14 @@ pub fn sh_ws_reports_routing_highlights(
                     &mut reasons,
                     reason.clone(),
                     sh_ws_reports_reason_name(reason),
-                    b.turns,
+                    b_turns,
                     true,
                 );
             }
         } else if !b.effort.is_empty() {
-            chosen += b.turns;
+            chosen += b_turns;
         }
-        add(&mut personas, b.persona_id, b.persona, b.turns, is_auto);
+        add(&mut personas, b.persona_id, b.persona, b_turns, is_auto);
         let model_label = if b.model.is_empty() {
             "Unknown model".to_string()
         } else {
@@ -510,14 +539,14 @@ pub fn sh_ws_reports_routing_highlights(
             &mut models,
             format!("{}/{}", b.harness, b.model),
             model_label,
-            b.turns,
+            b_turns,
             is_auto,
         );
         add(
             &mut efforts,
             b.effort.clone(),
             sh_ws_reports_effort_name(b.effort),
-            b.turns,
+            b_turns,
             is_auto,
         );
     }
@@ -555,13 +584,13 @@ pub fn sh_ws_reports_routing_highlights(
         };
 
     ShWsReportsHighlightsSummary {
-        turns,
-        automatic,
-        chosen,
-        unknown: turns - automatic - chosen,
-        raised,
-        adjusted,
-        timed,
+        turns: DomainInt(turns),
+        automatic: DomainInt(automatic),
+        chosen: DomainInt(chosen),
+        unknown: DomainInt(turns - automatic - chosen),
+        raised: DomainInt(raised),
+        adjusted: DomainInt(adjusted),
+        timed: DomainInt(timed),
         average_ms: if timed > 0 {
             Some((duration as f64) / (timed as f64))
         } else {
@@ -643,30 +672,104 @@ mod tests {
 
     #[test]
     fn stack_series_folds_into_other() {
-        let res = sh_ws_reports_stack_series(
-            vec![ShWsReportsCostDayInput {
-                date: "2026-11-01".into(),
-                runs: 3,
-                cost_micros: 900_000,
-                parts: vec![
-                    ShWsReportsCostPart {
-                        key: "a1".into(),
-                        cost_micros: 500_000,
-                    },
-                    ShWsReportsCostPart {
-                        key: "a2".into(),
-                        cost_micros: 300_000,
-                    },
-                    ShWsReportsCostPart {
-                        key: "a3".into(),
-                        cost_micros: 100_000,
-                    },
-                ],
-            }],
-            2,
-        );
+        let part = |key: &str, micros: i64| CostPart {
+            key: key.into(),
+            cost_micros: DomainInt(micros),
+        };
+        let day = CostDay {
+            date: "2026-11-01".into(),
+            runs: DomainInt(3),
+            cost_micros: DomainInt(900_000),
+            agents: vec![
+                part("a1", 500_000),
+                part("a2", 300_000),
+                part("a3", 100_000),
+            ],
+            models: vec![part("claude/opus", 900_000)],
+        };
+        let res = sh_ws_reports_stack_series(vec![day.clone()], "agents".into(), 2);
         assert_eq!(res.keys, vec!["a1", "Other"]);
-        assert_eq!(res.totals[0].cost_micros, 500_000);
-        assert_eq!(res.totals[1].cost_micros, 400_000);
+        assert_eq!(res.totals[0].cost_micros, DomainInt(500_000));
+        assert_eq!(res.totals[1].cost_micros, DomainInt(400_000));
+        assert_eq!(res.bars[0].runs, DomainInt(3));
+        assert_eq!(
+            res.bars[0].segments,
+            vec![part("a1", 500_000), part("Other", 400_000)]
+        );
+
+        let by_model = sh_ws_reports_stack_series(vec![day], "models".into(), 6);
+        assert_eq!(by_model.keys, vec!["claude/opus"]);
+    }
+
+    #[test]
+    fn chart_points_skip_empty_segments_and_label_series() {
+        let part = |key: &str, micros: i64| CostPart {
+            key: key.into(),
+            cost_micros: DomainInt(micros),
+        };
+        let stacked = ShWsReportsStackedSeriesResult {
+            keys: vec!["dev".into(), "Other".into()],
+            bars: vec![ShWsReportsStackedBar {
+                date: "2026-11-01".into(),
+                runs: DomainInt(2),
+                total_micros: DomainInt(1_500_000),
+                segments: vec![part("dev", 1_500_000), part("Other", 0)],
+            }],
+            totals: vec![],
+        };
+        let names = HashMap::from([("dev".to_string(), "Dev".to_string())]);
+        let points = sh_ws_reports_chart_points(stacked, "agents".into(), names);
+        assert_eq!(
+            points,
+            vec![ShWsReportsChartPoint {
+                date: "2026-11-01".into(),
+                series_key: "dev".into(),
+                series_label: "Dev".into(),
+                dollars: 1.5,
+                cost_micros: DomainInt(1_500_000),
+            }]
+        );
+    }
+
+    #[test]
+    fn routing_highlights_read_api_buckets() {
+        let bucket = |persona: &str, effort: &str, level: &str, reasons: &[&str], turns: i64| {
+            HighlightsBucket {
+                persona_id: persona.to_lowercase(),
+                persona: persona.into(),
+                harness: "claude-code".into(),
+                model: "opus".into(),
+                effort: effort.into(),
+                effort_level: level.into(),
+                reasons: reasons.iter().map(|r| r.to_string()).collect(),
+                turns: DomainInt(turns),
+                duration_ms: DomainInt(turns * 2_000),
+                timed_turns: DomainInt(turns),
+            }
+        };
+        let summary = sh_ws_reports_routing_highlights(vec![
+            bucket(
+                "Judy",
+                "high",
+                "medium",
+                &["confirmation", "confirmation"],
+                4,
+            ),
+            bucket("Iris", "low", "", &[], 2),
+            bucket("Iris", "", "", &[], 1),
+        ]);
+        assert_eq!(summary.turns, DomainInt(7));
+        assert_eq!(summary.automatic, DomainInt(4));
+        assert_eq!(summary.chosen, DomainInt(2));
+        assert_eq!(summary.unknown, DomainInt(1));
+        assert_eq!(summary.raised, DomainInt(4));
+        assert_eq!(summary.adjusted, DomainInt(4));
+        assert_eq!(summary.average_ms, Some(2_000.0));
+        assert_eq!(summary.personas[0].label, "Judy");
+        assert_eq!(summary.personas[1].turns, DomainInt(3));
+        assert_eq!(summary.reasons[0].label, "Go-ahead");
+        assert_eq!(summary.reasons[0].turns, DomainInt(4));
+        let efforts: Vec<&str> = summary.efforts.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(efforts, vec!["low", "high", ""]);
     }
 }

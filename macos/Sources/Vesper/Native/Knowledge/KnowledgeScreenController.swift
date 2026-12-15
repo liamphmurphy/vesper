@@ -173,7 +173,7 @@ final class KnowledgeShellController {
             try await KnowledgeBasesAPI.deleteBase(id: baseId, using: $0)
         }
         _ = await context.store.refetch(Self.basesRequest)
-        if activeDestination.activeBaseId == base.id {
+        if activeDestination.activeBaseId() == base.id {
             context.navigate("/knowledge")
         }
         context.showToast(ToastItemModel(id: "knowledge.base.delete.\(base.id)", title: "Deleted \(base.name)", tone: .success))
@@ -233,7 +233,7 @@ final class KnowledgeShellController {
             return true
         }
 
-        if let activeAttId = activeDestination.activeAttachmentId {
+        if let activeAttId = activeDestination.activeAttachmentId() {
             let all = attachments(in: context)
             guard let idx = all.firstIndex(where: { $0.id == activeAttId }) else { return false }
             let items = all.map { att in
@@ -276,7 +276,7 @@ final class KnowledgeShellController {
             invalidating: KnowledgeAPI.invalidation
         )
         _ = await context.store.refetch(Self.attachmentsRequest)
-        if activeDestination.activeAttachmentId == attachment.id {
+        if activeDestination.activeAttachmentId() == attachment.id {
             publishChrome(for: context)
         }
         context.showToast(ToastItemModel(id: "knowledge.att.rename.\(attachment.id)", title: "Renamed to \(trimmed)", tone: .success))
@@ -288,7 +288,7 @@ final class KnowledgeShellController {
             invalidating: KnowledgeAPI.invalidation
         )
         _ = await context.store.refetch(Self.attachmentsRequest)
-        if activeDestination.activeAttachmentId == attachment.id {
+        if activeDestination.activeAttachmentId() == attachment.id {
             context.navigate("/knowledge")
         }
         context.showToast(ToastItemModel(id: "knowledge.att.delete.\(attachment.id)", title: "Deleted \(attachment.filename)", tone: .success))
@@ -309,7 +309,7 @@ final class KnowledgeShellController {
             context.openInNewTab(href)
             return
         }
-        if activeDestination.activePageId == row.pageId {
+        if activeDestination.activePageId() == row.pageId {
             let headings = currentHeadings(for: row.pageId, loadedPage: context.store.entry(KnowledgeAPI.getPage(id: row.pageId)).data)
             if let matched = matchHeading(headings, text: row.heading, anchor: row.anchor) {
                 jumpToHeading(pageId: row.pageId, heading: matched)
@@ -413,7 +413,7 @@ final class KnowledgeShellController {
 
     func collapseAll() {
         expandedFolders = []
-        if let activeId = activeDestination.activePageId {
+        if let activeId = activeDestination.activePageId() {
             // Keep the active page's path out of view if user explicitly collapsed all.
             _ = activeId
         }
