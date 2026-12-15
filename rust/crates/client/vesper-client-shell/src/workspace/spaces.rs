@@ -2,6 +2,7 @@
 //! knowledge link autocomplete, and connector/memory helpers (`SpacesLogic.swift`).
 
 use crate::nav::api_date::sh_nav_parse_rfc3339;
+use crate::nav::nav_node::{ShNavNode, ShNavNodeAvatar};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -346,6 +347,162 @@ pub fn sh_ws_spaces_subtitle(input: ShWsSpaceSubtitleInput) -> String {
     parts.join(" \u{00B7} ")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShWsSpacesNavSpace {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub chat_count: i64,
+    /// The assigned non-default persona's avatar; `None` falls back to the space initial.
+    pub persona_avatar: Option<ShNavNodeAvatar>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShWsSpacesNavChat {
+    pub sort: ShWsSpaceChatSortInput,
+    pub title: String,
+    /// The space this chat belongs to; `None` for chats outside any space.
+    pub space_id: Option<String>,
+    /// Compact cadence of a persistent scheduled thread; `None` for ordinary chats.
+    pub persistent_cadence: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShWsSpacesNav {
+    pub items: Vec<ShNavNode>,
+    pub selected_id: Option<String>,
+}
+
+const NAV_CHAT_PREFIX: &str = "chat:";
+const NAV_SPACE_PREFIX: &str = "space:";
+const NAV_NEW_CHAT_PREFIX: &str = "new-chat:";
+const NAV_ACTIVE_CHAT_ROWS: usize = 5;
+
+/// Space rows for the Spaces navigator: the active space expands into its newest chats plus
+/// a "New chat" row, and running/unread state rolls up from every space's chats.
+#[uniffi::export]
+pub fn sh_ws_spaces_nav(
+    spaces: Vec<ShWsSpacesNavSpace>,
+    active_space_id: Option<String>,
+    chats: Vec<ShWsSpacesNavChat>,
+    all_space_chats: Vec<ShWsSpacesNavChat>,
+    viewed_chat_id: Option<String>,
+) -> ShWsSpacesNav {
+    let viewed = viewed_chat_id.as_deref();
+    let sort_inputs: Vec<ShWsSpaceChatSortInput> = chats.iter().map(|c| c.sort.clone()).collect();
+    let by_id: BTreeMap<&str, &ShWsSpacesNavChat> = chats
+        .iter()
+        .rev()
+        .map(|c| (c.sort.id.as_str(), c))
+        .collect();
+    let sorted: Vec<&ShWsSpacesNavChat> = sh_ws_spaces_sort_chat_ids(sort_inputs, "newest".into())
+        .iter()
+        .filter_map(|id| by_id.get(id.as_str()).copied())
+        .collect();
+
+    let mut running: HashSet<String> = HashSet::new();
+    let mut unread: BTreeMap<String, i64> = BTreeMap::new();
+    for chat in &all_space_chats {
+        let Some(space_id) = &chat.space_id else {
+            continue;
+        };
+        if chat.sort.state == "running" {
+            running.insert(space_id.clone());
+        }
+        if chat.sort.unread > 0 && Some(chat.sort.id.as_str()) != viewed {
+            *unread.entry(space_id.clone()).or_insert(0) += chat.sort.unread;
+        }
+    }
+    if let Some(active) = &active_space_id {
+        if sorted.iter().any(|c| c.sort.state == "running") {
+            running.insert(active.clone());
+        }
+        if !unread.contains_key(active) {
+            let active_unread: i64 = sorted
+                .iter()
+                .filter(|c| c.sort.unread > 0 && Some(c.sort.id.as_str()) != viewed)
+                .map(|c| c.sort.unread)
+                .sum();
+            if active_unread > 0 {
+                unread.insert(active.clone(), active_unread);
+            }
+        }
+    }
+
+    let items = spaces
+        .into_iter()
+        .map(|sp| {
+            let is_active = active_space_id.as_deref() == Some(sp.id.as_str());
+            let avatar = sp
+                .persona_avatar
+                .clone()
+                .unwrap_or_else(|| ShNavNodeAvatar {
+                    initials: sh_ws_spaces_initial(sp.name.clone()),
+                    color: Some(sh_ws_spaces_color_hex(sp.color.clone())),
+                    image_url: None,
+                });
+            let children = is_active.then(|| {
+                let mut rows: Vec<ShNavNode> = sorted
+                    .iter()
+                    .take(NAV_ACTIVE_CHAT_ROWS)
+                    .map(|chat| {
+                        let is_running = chat.sort.state == "running";
+                        let unseen = chat.sort.unread > 0 && Some(chat.sort.id.as_str()) != viewed;
+                        ShNavNode {
+                            id: format!("{NAV_CHAT_PREFIX}{}", chat.sort.id),
+                            title: if chat.title.is_empty() {
+                                "New chat".to_string()
+                            } else {
+                                chat.title.clone()
+                            },
+                            subtitle: chat.persistent_cadence.clone(),
+                            icon: (!is_running && chat.persistent_cadence.is_some())
+                                .then(|| "clock".to_string()),
+                            badge_text: unseen.then(|| chat.sort.unread.to_string()),
+                            badge_tone: unseen.then(|| "human".to_string()),
+                            status_tone: is_running.then(|| "done".to_string()),
+                            href: Some(format!("/chat/{}", chat.sort.id)),
+                            open_in_new_tab: true,
+                            ..Default::default()
+                        }
+                    })
+                    .collect();
+                rows.push(ShNavNode {
+                    id: format!("{NAV_NEW_CHAT_PREFIX}{}", sp.id),
+                    title: "New chat".to_string(),
+                    icon: Some("plus".to_string()),
+                    href: Some(format!("/spaces/{}", sp.id)),
+                    ..Default::default()
+                });
+                rows
+            });
+            let unread_total = unread.get(&sp.id).copied().unwrap_or(0);
+            ShNavNode {
+                id: format!("{NAV_SPACE_PREFIX}{}", sp.id),
+                title: sp.name,
+                avatar: Some(avatar),
+                badge_text: (unread_total > 0).then(|| unread_total.to_string()),
+                badge_tone: (unread_total > 0).then(|| "human".to_string()),
+                status_tone: running.contains(&sp.id).then(|| "done".to_string()),
+                trailing: (unread_total == 0 && sp.chat_count > 0)
+                    .then(|| sp.chat_count.to_string()),
+                href: Some(format!("/spaces/{}", sp.id)),
+                children,
+                expanded: is_active.then_some(true),
+                open_in_new_tab: true,
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let selected_id = match (viewed, &active_space_id) {
+        (Some(chat), _) => Some(format!("{NAV_CHAT_PREFIX}{chat}")),
+        (None, Some(space)) => Some(format!("{NAV_SPACE_PREFIX}{space}")),
+        (None, None) => None,
+    };
+    ShWsSpacesNav { items, selected_id }
+}
+
 #[uniffi::export]
 pub fn sh_ws_spaces_nav_action(
     command_kind: String,
@@ -626,6 +783,78 @@ pub fn sh_ws_spaces_memory_count_label(count: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nav_chat(id: &str, space: &str, state: &str, unread: i64, at: &str) -> ShWsSpacesNavChat {
+        ShWsSpacesNavChat {
+            sort: ShWsSpaceChatSortInput {
+                id: id.into(),
+                last_message_at: Some(at.into()),
+                created_at: at.into(),
+                state: state.into(),
+                unread,
+            },
+            title: format!("Chat {id}"),
+            space_id: Some(space.into()),
+            persistent_cadence: None,
+        }
+    }
+
+    fn nav_space(id: &str, count: i64) -> ShWsSpacesNavSpace {
+        ShWsSpacesNavSpace {
+            id: id.into(),
+            name: format!("space {id}"),
+            color: "blue".into(),
+            chat_count: count,
+            persona_avatar: None,
+        }
+    }
+
+    #[test]
+    fn nav_expands_active_space_and_rolls_up_unread() {
+        let active = vec![
+            nav_chat("a", "s1", "idle", 2, "2026-11-01T10:00:00Z"),
+            nav_chat("b", "s1", "running", 0, "2026-11-02T10:00:00Z"),
+        ];
+        let all = vec![
+            active[0].clone(),
+            nav_chat("c", "s2", "running", 3, "2026-11-03T10:00:00Z"),
+        ];
+        let nav = sh_ws_spaces_nav(
+            vec![nav_space("s1", 2), nav_space("s2", 4)],
+            Some("s1".into()),
+            active,
+            all,
+            Some("a".into()),
+        );
+        assert_eq!(nav.selected_id.as_deref(), Some("chat:a"));
+        let s1 = &nav.items[0];
+        assert_eq!(s1.expanded, Some(true));
+        assert_eq!(s1.status_tone.as_deref(), Some("done"));
+        assert_eq!(s1.trailing.as_deref(), Some("2"));
+        let kids = s1.children.as_ref().unwrap();
+        assert_eq!(kids[0].id, "chat:b");
+        assert_eq!(kids[0].status_tone.as_deref(), Some("done"));
+        assert_eq!(kids[1].badge_text, None);
+        assert_eq!(kids.last().unwrap().id, "new-chat:s1");
+        let s2 = &nav.items[1];
+        assert_eq!(s2.badge_text.as_deref(), Some("3"));
+        assert_eq!(s2.trailing, None);
+        assert!(s2.children.is_none());
+        assert_eq!(s2.avatar.as_ref().unwrap().initials, "S");
+    }
+
+    #[test]
+    fn nav_selects_space_without_viewed_chat() {
+        let nav = sh_ws_spaces_nav(
+            vec![nav_space("s1", 0)],
+            Some("s1".into()),
+            vec![],
+            vec![],
+            None,
+        );
+        assert_eq!(nav.selected_id.as_deref(), Some("space:s1"));
+        assert_eq!(nav.items[0].trailing, None);
+    }
 
     #[test]
     fn tokens_bare_url_and_initial() {

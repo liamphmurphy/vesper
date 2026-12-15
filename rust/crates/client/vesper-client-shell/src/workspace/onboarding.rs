@@ -1,6 +1,7 @@
 //! First-run Welcome Wizard state machine, copy, validation, harness setup, and draft evaluation
 //! (`OnboardingLogic.swift`).
 
+use crate::nav::nav_node::ShNavNode;
 use std::collections::{HashMap, HashSet};
 
 pub const NAME_MAX: usize = 80;
@@ -37,21 +38,11 @@ pub struct ShWsOnboardingDraftEvaluation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsOnboardingNavItem {
-    pub id: String,
-    pub title: String,
-    pub icon: String,
-    pub status_tone: Option<String>,
-    pub trailing: Option<String>,
-    pub disabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ShWsOnboardingNavModel {
     pub id: String,
     pub title: String,
     pub section_title: String,
-    pub items: Vec<ShWsOnboardingNavItem>,
+    pub items: Vec<ShNavNode>,
     pub selected_id: Option<String>,
 }
 
@@ -152,7 +143,7 @@ pub fn sh_ws_onboarding_sidebar_nav_model(mode: String, step: i64) -> ShWsOnboar
     } else {
         vec![1, 2, 3, 4]
     };
-    let items: Vec<ShWsOnboardingNavItem> = steps
+    let items: Vec<ShNavNode> = steps
         .iter()
         .enumerate()
         .map(|(idx, &item_step)| {
@@ -172,17 +163,18 @@ pub fn sh_ws_onboarding_sidebar_nav_model(mode: String, step: i64) -> ShWsOnboar
                 "current" => Some("Now".to_string()),
                 _ => None,
             };
-            ShWsOnboardingNavItem {
+            ShNavNode {
                 id: format!("step:{item_step}"),
                 title: title.to_string(),
-                icon: if state == "done" {
+                icon: Some(if state == "done" {
                     "check".to_string()
                 } else {
                     step_icon.to_string()
-                },
+                }),
                 status_tone,
                 trailing,
-                disabled: state != "done",
+                disabled: Some(state != "done"),
+                ..Default::default()
             }
         })
         .collect();
@@ -554,6 +546,17 @@ mod tests {
         assert_eq!(sh_ws_onboarding_greeting(8), "Good morning");
         assert_eq!(sh_ws_onboarding_greeting(14), "Good afternoon");
         assert_eq!(sh_ws_onboarding_greeting(21), "Good evening");
+    }
+
+    #[test]
+    fn sidebar_rows_mark_completed_steps_clickable() {
+        let nav = sh_ws_onboarding_sidebar_nav_model("full".into(), 2);
+        assert_eq!(nav.items.len(), 4);
+        assert_eq!(nav.items[0].icon.as_deref(), Some("check"));
+        assert_eq!(nav.items[0].disabled, Some(false));
+        assert_eq!(nav.items[1].status_tone.as_deref(), Some("accent"));
+        assert_eq!(nav.items[2].disabled, Some(true));
+        assert_eq!(nav.selected_id.as_deref(), Some("step:2"));
     }
 
     #[test]

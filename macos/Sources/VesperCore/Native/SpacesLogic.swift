@@ -234,116 +234,54 @@ public enum SpacesLogic {
         origin: URL? = nil
     ) -> NavModel {
         let personaById = Dictionary(personas.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let sortedChats = sortChats(chats, sort: .newest)
-        var runningSpaceIds = Set<String>()
-        var unreadBySpaceId: [String: Int] = [:]
-        for chat in allSpaceChats {
-            guard let sid = chat.space?.id else { continue }
-            if chat.state == .running {
-                runningSpaceIds.insert(sid)
+        let navSpaces = spaces.map { sp -> ShWsSpacesNavSpace in
+            let assigned = sp.personaId.flatMap { personaById[$0] }
+            let personaAvatar = assigned.flatMap { persona -> ShNavNodeAvatar? in
+                guard !persona.isDefault else { return nil }
+                let avatar = ChatNav.avatar(name: persona.name, color: persona.color, imageUrl: persona.avatarUrl, origin: origin)
+                return ShNavNodeAvatar(initials: avatar.initials, color: avatar.color, imageUrl: avatar.imageUrl)
             }
-            if chat.unread > 0 && chat.id != viewedChatId {
-                unreadBySpaceId[sid, default: 0] += chat.unread
-            }
-        }
-        if let activeSpaceId {
-            if sortedChats.contains(where: { $0.state == .running }) {
-                runningSpaceIds.insert(activeSpaceId)
-            }
-            if unreadBySpaceId[activeSpaceId] == nil {
-                let activeUnread = sortedChats
-                    .filter { $0.unread > 0 && $0.id != viewedChatId }
-                    .reduce(0) { $0 + $1.unread }
-                if activeUnread > 0 {
-                    unreadBySpaceId[activeSpaceId] = activeUnread
-                }
-            }
-        }
-
-        let spaceItems = spaces.map { sp -> NavItem in
-            let isActive = sp.id == activeSpaceId
-            let assignedPersona = sp.personaId.flatMap { personaById[$0] }
-            let rowAvatar: Avatar
-            if let assigned = assignedPersona, !assigned.isDefault {
-                rowAvatar = ChatNav.avatar(
-                    name: assigned.name,
-                    color: assigned.color,
-                    imageUrl: assigned.avatarUrl,
-                    origin: origin
-                )
-            } else {
-                rowAvatar = Avatar(initials: shWsSpacesInitial(name: sp.name), color: colorHex(for: sp.color))
-            }
-
-            var children: [NavItem]?
-            if isActive {
-                var rows = sortedChats.prefix(5).map { chat in
-                    let isRunning = chat.state == .running
-                    let sched = chat.scheduledTask?.isPersistentThread == true ? chat.scheduledTask : nil
-                    return NavItem(
-                        id: "\(chatPrefix)\(chat.id)",
-                        title: chat.title.isEmpty ? "New chat" : chat.title,
-                        subtitle: sched.map { ScheduledLogic.compactCadence($0) },
-                        icon: (!isRunning && sched != nil) ? "clock" : nil,
-                        badge: chat.unread > 0 && chat.id != viewedChatId
-                            ? NavBadge(text: "\(chat.unread)", tone: .human)
-                            : nil,
-                        status: isRunning ? .done : nil,
-                        href: "/chat/\(chat.id)",
-                        contextMenu: [MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external")]
-                    )
-                }
-                rows.append(NavItem(
-                    id: "\(newChatPrefix)\(sp.id)",
-                    title: "New chat",
-                    icon: "plus",
-                    href: "/spaces/\(sp.id)"
-                ))
-                children = rows
-            }
-
-            let hasRunning = runningSpaceIds.contains(sp.id)
-            let unreadTotal = unreadBySpaceId[sp.id] ?? 0
-            return NavItem(
-                id: "\(spacePrefix)\(sp.id)",
-                title: sp.name,
-                avatar: rowAvatar,
-                badge: unreadTotal > 0 ? NavBadge(text: "\(unreadTotal)", tone: .human) : nil,
-                status: hasRunning ? .done : nil,
-                trailing: unreadTotal == 0 && sp.chatCount > 0 ? "\(sp.chatCount)" : nil,
-                href: "/spaces/\(sp.id)",
-                children: children,
-                expanded: isActive ? true : nil,
-                contextMenu: [MenuItem(id: openNewTabMenu, label: "Open in New Tab", icon: "external")]
+            return ShWsSpacesNavSpace(
+                id: sp.id,
+                name: sp.name,
+                color: sp.color.rawValue,
+                chatCount: Int64(sp.chatCount),
+                personaAvatar: personaAvatar
             )
         }
-
-        let sections: [NavSection] = [
-            NavSection(
-                id: "spaces",
-                title: "Spaces",
-                items: spaceItems,
-                badge: spaceItems.isEmpty ? nil : NavBadge(text: "\(spaceItems.count)"),
-                emptyText: "No spaces yet."
-            ),
-        ]
-
-        let selectedId: String? = if let viewedChatId {
-            "\(chatPrefix)\(viewedChatId)"
-        } else if let activeSpaceId {
-            "\(spacePrefix)\(activeSpaceId)"
-        } else {
-            nil
-        }
-
+        let built = shWsSpacesNav(
+            spaces: navSpaces,
+            activeSpaceId: activeSpaceId,
+            chats: chats.map(projectNavChat),
+            allSpaceChats: allSpaceChats.map(projectNavChat),
+            viewedChatId: viewedChatId
+        )
         return NavModel(
             id: navId,
             title: "Spaces",
             actions: [
                 NavAction(id: newSpaceAction, label: "New space", icon: "plus", accent: true),
             ],
-            sections: sections,
-            selectedId: selectedId
+            sections: [
+                NavSection(
+                    id: "spaces",
+                    title: "Spaces",
+                    items: built.items.map(NavItem.init(node:)),
+                    badge: built.items.isEmpty ? nil : NavBadge(text: "\(built.items.count)"),
+                    emptyText: "No spaces yet."
+                ),
+            ],
+            selectedId: built.selectedId
+        )
+    }
+
+    private static func projectNavChat(_ chat: API.ChatSession) -> ShWsSpacesNavChat {
+        let persistent = chat.scheduledTask?.isPersistentThread == true ? chat.scheduledTask : nil
+        return ShWsSpacesNavChat(
+            sort: projectChatSort(chat),
+            title: chat.title,
+            spaceId: chat.space?.id,
+            persistentCadence: persistent.map { ScheduledLogic.compactCadence($0) }
         )
     }
 
@@ -426,4 +364,27 @@ public enum SpacesLogic {
 
 public extension API.ChatSpaceBranch {
     var spaceBranchKey: String { "\(chatId)|\(repoUrl)|\(branch)" }
+}
+
+extension NavItem {
+    /// Builds the Swift row from the record a Rust navigator builder returns.
+    public init(node: ShNavNode) {
+        self.init(
+            id: node.id,
+            title: node.title,
+            subtitle: node.subtitle,
+            icon: node.icon,
+            avatar: node.avatar.map { Avatar(initials: $0.initials, color: $0.color, imageUrl: $0.imageUrl) },
+            badge: node.badgeText.map { NavBadge(text: $0, tone: node.badgeTone.flatMap(Tone.init(rawValue:))) },
+            status: node.statusTone.flatMap(Tone.init(rawValue:)),
+            trailing: node.trailing,
+            href: node.href,
+            children: node.children?.map(NavItem.init(node:)),
+            expanded: node.expanded,
+            disabled: node.disabled,
+            contextMenu: node.openInNewTab
+                ? [MenuItem(id: SpacesLogic.openNewTabMenu, label: "Open in New Tab", icon: "external")]
+                : nil
+        )
+    }
 }
