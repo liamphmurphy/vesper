@@ -148,6 +148,7 @@ impl Workspace {
     pub(super) fn check_demo(&self, window: &Window, cx: &mut Context<Self>) {
         match std::env::args().nth(3).as_deref() {
             Some(mode @ ("--smoke" | "--decline")) => self.smoke(mode == "--smoke", window, cx),
+            Some("--engineering") => self.engineering_check(window, cx),
             Some("--pages") => self.hub_check(window, cx),
             Some("--multi") => self.multi_check(window, cx),
             Some("--spaces") => self.spaces_check(window, cx),

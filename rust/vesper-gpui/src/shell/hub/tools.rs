@@ -2,6 +2,8 @@
 //! Inputs live only in memory and are never serialized into Chat's draft store.
 use super::*;
 use std::rc::Rc;
+#[cfg(feature = "snapshots")]
+mod checks;
 mod flows;
 mod reviews;
 mod settings;

@@ -90,7 +90,7 @@ house in the sidebar to pick a persona and repository, start a chat, switch
 between All, Personal and Engineering, or check the agenda and reminders.
 Home and Chat keep separate drafts. Home also lists Saved pages, spaces and
 custom apps. The app directory shows cards and tools. Use SwiftUI to run
-embedded app interfaces or edit the full calendar and workflows.
+embedded app interfaces or edit the full calendar.
 
 Open **Mission Control** with ⌘0 or use the inbox tray in the toolbar.
 Use J/K to move and Return to open an item. Where available, A and D request
@@ -109,6 +109,33 @@ Open notes in Knowledge to edit them.
 The Mac bundle includes a separate PDFKit and AVKit viewer for PDFs, audio
 and video. Highlight selected PDF text and use **Save annotated copy…** to
 keep a local copy. This leaves the server file unchanged.
+
+## Engineering and Settings
+
+Open **Workflows**, **PR Workbench** or **War Room** from the Home sidebar
+or the View menu. Connected edits go to your server and are visible to other
+clients using the same account.
+
+- **Workflows** lets you drag nodes, connect steps, validate a draft, publish
+  a version, schedule runs and inspect live gates. Select a step before
+  adding its successor. Advanced step options use JSON. New event triggers
+  start paused. Scheduled runs are enabled when you save the schedule.
+- **PR Workbench** groups your GitHub queue by review status. Paste a GitHub
+  PR URL in the filter to open a specific review. Pick a file in risk order,
+  switch between unified and split views, or click a line to draft a comment. Check the diff again if the head changes. Submitting a
+  review or merging requires confirmation. A thread reply posts directly
+  when you click **Post reply**.
+- **War Room** collects independent opinions from two to six panelists.
+  Pick personas or add temporary guests. Inspect the synthesis, record
+  the decision, and return to the ledger for outcomes and calibration.
+
+Open **Settings** with ⌘, or from the app menu. Search the sidebar for a
+section. Chat text and avatar sizes, width, contrast, reduced motion and
+badge preferences belong to the GPUI profile. Server settings such as personas, templates,
+connectors and repository policies are shared. Secret inputs are masked and
+excluded from saved drafts. Settings opens in a tab and the app uses a dark
+palette. Use SwiftUI for local stack controls, backup administration, pairing,
+system security settings, shortcut customization and editor integration.
 
 ## Run a live test chat
 
@@ -185,12 +212,18 @@ python3 demo.py --interrupt
 python3 demo.py --spaces
 python3 demo.py --workflows
 python3 demo.py --pages
+python3 demo.py --engineering
 python3 demo.py --knowledge
 VESPER_GPUI_NARROW=1 python3 demo.py --knowledge
 target/debug/vesper-gpui --web-check
 VESPER_GPUI_SNAPSHOT=target/desktop.png target/debug/vesper-gpui
 VESPER_GPUI_NARROW=1 VESPER_GPUI_SNAPSHOT=target/narrow.png target/debug/vesper-gpui
 ```
+
+The engineering check publishes a workflow, opens the unconfigured GitHub
+queue, records a decision, creates a persona and prompt template, and opens
+all 26 settings sections. It uses a disposable account. GitHub submission,
+merges and external provider credentials need separate integration testing.
 
 The pages check sends a chat from Home, fetches the Mission Control queues
 and exercises Library uploads, previews, rename, removal, image references
@@ -257,12 +290,14 @@ Keep the window visible and the machine idle for consistent comparisons.
 cargo +stable build --release --locked --features snapshots
 target/release/vesper-gpui --scroll-bench 200
 target/release/vesper-gpui --scroll-bench 1000
+VESPER_GPUI_PAGE=prs target/release/vesper-gpui --scroll-bench 1000
 for page in home mission library; do
     VESPER_GPUI_PAGE="$page" target/release/vesper-gpui --scroll-bench 200
 done
 ```
 
 The Chat fixture alternates user messages and Markdown replies with lists and code.
+The PR fixture repeats a five-line hunk for each entry.
 The other fixtures use synthetic queue entries and Library tiles without live
 image downloads.
 It drives pixel scroll events in both directions and measures 120 successive

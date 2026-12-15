@@ -21,6 +21,7 @@ fn main() {
                 | "--multi"
                 | "--resume"
                 | "--pages"
+                | "--engineering"
                 | "--workflows"
                 | "--interrupt"
                 | "--spaces"

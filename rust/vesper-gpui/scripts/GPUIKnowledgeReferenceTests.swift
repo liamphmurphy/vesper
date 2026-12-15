@@ -19,13 +19,37 @@ struct GPUIKnowledgeReferenceTests {
     }
 
     @Test("Capture native destinations in an isolated Mac window",
-          arguments: [false, true], ["knowledge", "home", "mission", "library"])
+          arguments: [false, true], ["knowledge", "home", "mission", "library", "workflows", "prs", "war-room", "settings"])
     func wholeWindow(compact: Bool, page: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let app = AppModel(dataDirectory: dir, stack: nil, devConnection: nil)
         app.openWindowsAutomatically = false
+        if page == "settings" {
+            guard compact, let destination = ProcessInfo.processInfo.environment["VESPER_UI_SNAPSHOT_DIR"] else { return }
+            let navigation = SettingsNavigation()
+            navigation.apply(.pane(pane: .appearance))
+            let host = NSHostingController(rootView: SettingsView(aux: app.aux, navigation: navigation))
+            host.sizingOptions = []
+            let window = NSWindow(contentViewController: host)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.orderFront(nil)
+            defer { window.close() }
+            for width: CGFloat in [1280, 860, 780] {
+                window.setContentSize(NSSize(width: width, height: 720))
+                try await Task.sleep(for: .milliseconds(250))
+                let root = try #require(window.contentView?.superview)
+                root.layoutSubtreeIfNeeded()
+                let rep = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+                root.cacheDisplay(in: root.bounds, to: rep)
+                let png = try #require(rep.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: destination, isDirectory: true)
+                    .appendingPathComponent("settings-\(Int(width)).png"))
+            }
+            return
+        }
         let store = app.system.store
         let id = "00000000-1111-2222-3333-444444444444"
         let sample = KnowledgePage(id: id, title: "Design review", path: "Projects/Design review", bodyMd: """
@@ -49,6 +73,7 @@ struct GPUIKnowledgeReferenceTests {
         store.setData(HomeSummary(), for: HomeAPI.summary())
         store.setData(API.ListInboxResponse(items: []), for: API.listInbox())
         store.setData(API.ListChatsResponse(chats: [], hasMore: false), for: API.listChats(archived: false))
+        store.setData(API.Workflows(workflows: []), for: API.listWorkflows())
         store.setData(API.WorkflowRuns(runs: []), for: API.listWorkflowRuns())
         store.setData(API.ListCustomAppsResponse(apps: []), for: API.listCustomApps())
         store.setData(API.LibraryList(hasMore: false, items: []), for: API.listLibraryItems(kind: .image))
