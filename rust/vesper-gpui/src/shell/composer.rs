@@ -3,6 +3,7 @@ mod context;
 mod models;
 mod paste;
 mod people;
+mod start;
 pub(super) use context::ContextPicker;
 use gpui_component::input::{Escape, IndentInline, MoveDown, MoveUp};
 use gpui_component::{

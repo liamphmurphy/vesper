@@ -401,6 +401,13 @@ impl Workspace {
     fn chat(&self, index: usize, small: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = &self.pages[index];
         let session = tab.session.as_ref();
+        if tab.existing.is_none()
+            && !tab.deleted
+            && tab.page.messages.is_empty()
+            && session.is_none_or(|s| !s.busy && s.partial.is_none() && s.proposal.is_none())
+        {
+            return self.chat_start(index, small, cx);
+        }
         let transcript = self.history(index, cx);
         div()
             .flex()

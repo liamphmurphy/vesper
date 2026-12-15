@@ -67,7 +67,7 @@ impl Workspace {
             count += 1;
         }
         if let Some(session) = &d.session {
-            count += usize::from(messages == 0) + usize::from(session.partial.is_some());
+            count += usize::from(session.partial.is_some());
         }
         #[cfg(target_os = "macos")]
         if index == 0 && self.embed.is_some() {
@@ -123,22 +123,6 @@ impl Workspace {
         ix -= tab.page.messages.len();
         if let Some(live) = &tab.session {
             let speaker = tab.speaker(self.account.demo);
-            if tab.page.messages.is_empty() {
-                if ix == 0 {
-                    let title = div()
-                        .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("Chat with {speaker}"));
-                    return div().pt_5().child(title)
-                        .when(self.account.demo, |v| {
-                            v.child(div().mt_2().text_color(rgb(MUTED)).child(
-                                "Try persona: Atlas to review a new persona in this temporary space.",
-                            ))
-                        })
-                        .into_any_element();
-                }
-                ix -= 1;
-            }
             if ix == 0
                 && let Some(text) = &live.partial
             {

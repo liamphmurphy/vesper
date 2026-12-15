@@ -581,6 +581,19 @@ impl Workspace {
             .as_array_mut()
             .unwrap()
             .push(json!({"id":"carbon","label":"Gemini 4 Carbon"}));
+        if mode == "new-chat" {
+            self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
+            self.pages[0].existing = Some("recent".into());
+            self.repos.push(vesper_app_core::RepositorySummary {
+                id: "repo".into(),
+                name: "Vesper".into(),
+                url: "vesper".into(),
+            });
+            self.open_chat(w, cx);
+            let i = self.nav.current();
+            self.pages[i].session = Some(Session::fixture());
+            self.update_personas(&json!({"personas":[{"name":"Iris","id":"iris","is_default":true,"color":"#9b72cc"}]}),w,cx);
+        }
         if mode == "model" {
             self.model_picker = Some(0);
         }

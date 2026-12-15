@@ -181,7 +181,7 @@ pub(super) fn portrait(id: usize, author: &str, persona: &Value, state: State) -
     sized_portrait(id, author, persona, state, 36.)
 }
 
-fn sized_portrait(
+pub(super) fn sized_portrait(
     id: usize,
     author: &str,
     persona: &Value,
