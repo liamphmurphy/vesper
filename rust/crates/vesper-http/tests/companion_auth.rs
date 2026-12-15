@@ -219,15 +219,14 @@ async fn cli_auth_start_approve_poll_and_authenticate_me() {
     assert_eq!(pending.status(), StatusCode::OK);
     assert_eq!(body_json(pending).await["status"], "pending");
 
-    // 3. Unauthenticated verify page redirects to /sign-in?next=...
-    let redir = send_json(&app, Method::GET, &format!("/auth/cli/{code}"), None, &[]).await;
-    assert_eq!(redir.status(), StatusCode::SEE_OTHER);
-    assert!(
-        redir.headers()[header::LOCATION]
-            .to_str()
-            .unwrap()
-            .starts_with("/sign-in?next=")
-    );
+    // 3. Unauthenticated verify page offers passkey sign-in, keeps the
+    //    password sign-in as a fallback, and reveals nothing about the code.
+    let anon = send_json(&app, Method::GET, &format!("/auth/cli/{code}"), None, &[]).await;
+    assert_eq!(anon.status(), StatusCode::OK);
+    let anon_html = body_text(anon).await;
+    assert!(anon_html.contains("Sign in with a passkey"));
+    assert!(anon_html.contains("href=\"/sign-in?next=%2Fauth%2Fcli%2F"));
+    assert!(!anon_html.contains("dev-laptop"));
 
     // 4. Signed-in browser loads verify page and approves with CSRF token
     let page = send_json(
