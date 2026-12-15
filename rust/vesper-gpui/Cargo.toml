@@ -1,0 +1,19 @@
+[package]
+name = "vesper-gpui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Keep the experimental GPU and windowing stack out of the shipping builds.
+[workspace]
+resolver = "3"
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+gpui = { version = "=0.3.0", default-features = false }
+gpui-component = "=1.0.0"
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["x11", "wayland", "runtime_shaders"] }
+vesper-client-markdown = { path = "../crates/client/vesper-client-markdown" }
+
+[profile.dev]
+debug = 0
