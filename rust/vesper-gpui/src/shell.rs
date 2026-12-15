@@ -345,7 +345,12 @@ impl Workspace {
             self.enter_route(route, window, cx);
             return;
         }
-        if matches!(self.area, sidebar::Area::Home | sidebar::Area::Library) {
+        if index != NOTE && !self.account.demo && self.pages[index].space_id.is_some() {
+            self.area = sidebar::Area::Spaces;
+        } else if matches!(self.area, sidebar::Area::Home | sidebar::Area::Library)
+            || (self.area == sidebar::Area::Knowledge && index != NOTE)
+            || (self.area == sidebar::Area::Spaces && index != SPACES && !self.account.demo)
+        {
             self.area = if index == SPACES {
                 sidebar::Area::Spaces
             } else {
@@ -369,13 +374,6 @@ impl Workspace {
             self.switch_note_tab(window, cx);
             self.enter_knowledge(window, cx);
             return;
-        }
-        if self.area == sidebar::Area::Knowledge && index != NOTE {
-            self.area = if index == SPACES {
-                sidebar::Area::Spaces
-            } else {
-                sidebar::Area::Chats
-            };
         }
         if index == SPACES {
             self.ensure_space_draft(window, cx);

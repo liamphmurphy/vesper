@@ -62,6 +62,7 @@ impl Workspace {
             && !d.deleted
             && !d.archived
             && !d.options.temporary
+            && d.extra["temporary"] != true
             && d.space_id.is_none()
             && (self.client.is_none() || d.existing.is_some() || d.session.is_some())
             && d.options
@@ -596,11 +597,14 @@ fn chats_returns_to_the_users_personal_draft(cx: &mut TestAppContext) {
             s.focus_document(w,cx);
             s.new_in_space(Some("work".into()),w,cx);
             let work=s.nav.current();
+            assert!(s.area == Area::Spaces);
+            assert_eq!(s.personal_chat, Some(personal));
             s.pages[work].session = Some(Session::fixture());
             s.pages[work].options.persona = Some("b".into());
             s.update_personas(&people,w,cx);
             assert_eq!(s.pages[work].speaker(false),"Judy");
             s.show_personal_chat(w,cx);
+            assert!(s.area == Area::Chats);
             assert_eq!(s.nav.current(),personal);
             assert_eq!(s.pages[personal].editor.read(cx).value().as_ref(),"My draft");
             assert!(!s.results(cx).contains(&work));

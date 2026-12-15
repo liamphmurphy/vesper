@@ -27,7 +27,7 @@ impl Document {
             .clone()
             .or_else(|| self.fallback_persona.clone())
             .unwrap_or_else(|| {
-                if self.session.is_none() {
+                if self.session.is_none() && self.existing.is_none() {
                     "Judy"
                 } else if demo {
                     "Nova"
