@@ -8,6 +8,7 @@ struct SpaceContextPanel: View {
     static let width: CGFloat = 320
 
     let spaceId: String
+    @Binding var requestedSection: String?
     let onEditSpace: () -> Void
     let onManageSources: () -> Void
     let onClose: () -> Void
@@ -22,11 +23,19 @@ struct SpaceContextPanel: View {
                     Text("Context")
                         .font(.system(size: theme.pointSize(.heading), weight: .semibold))
                         .foregroundStyle(p.text)
-                    Text("What every chat in this space starts with")
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Shared by chats in this space")
                         .font(.system(size: theme.pointSize(.small) - 0.5))
                         .foregroundStyle(p.tertiaryText)
                 }
                 Spacer(minLength: 4)
+                Button(action: onEditSpace) {
+                    Image(systemName: "slider.horizontal.3").frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(p.secondaryText)
+                .help("Edit space")
+                .accessibilityLabel("Edit space")
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .medium))
@@ -49,7 +58,8 @@ struct SpaceContextPanel: View {
                 tabId: "context",
                 onEditSpace: onEditSpace,
                 onManageSources: onManageSources,
-                layout: .panel
+                layout: .panel,
+                requestedSection: $requestedSection
             )
             .id("space-context-panel:\(spaceId)")
 

@@ -25,6 +25,14 @@ struct NewSpaceScreen: View {
         let personas = context.store.entry(Self.personasRequest).data?.personas ?? []
         let connectors = context.store.entry(Self.connectorsRequest).data?.connectors ?? []
         let spaces = context.store.entry(Self.spacesRequest).data?.spaces ?? []
+        let chrome = NativeChrome(
+            title: "New space",
+            navigator: SpacesLogic.navModel(
+                spaces: spaces, activeSpaceId: nil,
+                allSpaceChats: context.store.entry(SpacesLogic.allSpaceChatsRequest).data?.chats ?? [],
+                personas: personas, origin: context.baseURL()
+            )
+        )
         let canCreate = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !creating
 
         ScrollView {
@@ -200,17 +208,10 @@ struct NewSpaceScreen: View {
             .padding(28)
             .frame(maxWidth: .infinity)
         }
-        .onChange(of: spaces.map(\.id), initial: true) { _, _ in
-            context.chrome = NativeChrome(
-                title: "New space",
-                navigator: SpacesLogic.navModel(spaces: spaces, activeSpaceId: nil, personas: personas, origin: context.baseURL())
-            )
-        }
+        .onChange(of: chrome, initial: true) { _, next in context.chrome = next }
         .onAppear {
-            context.chrome = NativeChrome(
-                title: "New space",
-                navigator: SpacesLogic.navModel(spaces: spaces, activeSpaceId: nil, personas: personas, origin: context.baseURL())
-            )
+            context.store.observe(SpacesLogic.allSpaceChatsRequest)
+            context.store.load(SpacesLogic.allSpaceChatsRequest)
             context.onCommand = { cmd in
                 guard let action = SpacesLogic.navAction(for: cmd) else { return }
                 switch action {
@@ -229,6 +230,7 @@ struct NewSpaceScreen: View {
         .onDisappear {
             context.onCommand = nil
             context.store.stopObserving(Self.spacesRequest.key)
+            context.store.stopObserving(SpacesLogic.allSpaceChatsRequest.key)
         }
     }
 

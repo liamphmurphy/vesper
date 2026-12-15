@@ -232,7 +232,8 @@ public enum SpacesLogic {
         viewedChatId: String? = nil,
         personas: [API.Persona] = [],
         origin: URL? = nil,
-        activeGoalChatIds: Set<String> = []
+        activeGoalChatIds: Set<String> = [],
+        showingAllSpaces: Bool = false
     ) -> NavModel {
         let personaById = Dictionary(personas.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let navSpaces = spaces.map { sp -> ShWsSpacesNavSpace in
@@ -257,22 +258,39 @@ public enum SpacesLogic {
             allSpaceChats: allSpaceChats.map { projectNavChat($0, activeGoalChatIds: activeGoalChatIds) },
             viewedChatId: viewedChatId
         )
+        var sections = [
+            NavSection(
+                id: "spaces",
+                title: "Spaces",
+                items: built.items.map(NavItem.init(node:)),
+                badge: built.items.isEmpty ? nil : NavBadge(text: "\(built.items.count)"),
+                emptyText: "No spaces yet."
+            ),
+        ]
+        if activeSpaceId == nil {
+            let known = Set(spaces.map(\.id))
+            let recent = sortChats(allSpaceChats.filter { known.contains($0.space?.id ?? "") }, sort: .newest)
+            let rows = recent.prefix(pageChatsLimit).map { chat in
+                NavItem(
+                    id: chatPrefix + chat.id,
+                    title: chat.title.isEmpty ? "New chat" : chat.title,
+                    subtitle: chat.space?.name,
+                    icon: "msg",
+                    badge: chat.unread > 0 ? NavBadge(text: "\(chat.unread)", tone: .human) : nil,
+                    status: chat.state == .running ? .done : nil,
+                    href: "/chat/\(chat.id)"
+                )
+            }
+            if !rows.isEmpty { sections.append(NavSection(id: "recent", title: "Recent chats", items: rows)) }
+        }
         return NavModel(
             id: navId,
             title: "Spaces",
             actions: [
                 NavAction(id: newSpaceAction, label: "New space", icon: "plus", accent: true),
             ],
-            sections: [
-                NavSection(
-                    id: "spaces",
-                    title: "Spaces",
-                    items: built.items.map(NavItem.init(node:)),
-                    badge: built.items.isEmpty ? nil : NavBadge(text: "\(built.items.count)"),
-                    emptyText: "No spaces yet."
-                ),
-            ],
-            selectedId: built.selectedId
+            sections: sections,
+            selectedId: showingAllSpaces ? "all" : built.selectedId
         )
     }
 

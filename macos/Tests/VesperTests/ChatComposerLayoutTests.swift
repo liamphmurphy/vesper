@@ -488,6 +488,15 @@ extension ChatComposerLayoutTests {
         session.effort = .high
         session.space = API.ChatSpaceRef(color: .init(rawValue: "blue"), hasInstructions: true,
                                          id: "space", name: "Vesper", sourceCount: 3, spaceMemory: true)
+        let space = API.ChatSpace(
+            chatCount: 1, color: .blue, connectorIds: [], createdAt: session.createdAt, description: "",
+            id: "space", inlineTokens: 0, instructions: "", memoryCount: 0, name: "Vesper",
+            sourceCount: 3, spaceMemory: true, updatedAt: session.updatedAt
+        )
+        store.setData(.init(spaces: [space]), for: API.listChatSpaces())
+        let chats = API.ListChatsResponse(chats: [session], hasMore: false)
+        store.setData(chats, for: SpacesLogic.spaceChatsRequest(spaceId: space.id))
+        store.setData(chats, for: SpacesLogic.allSpaceChatsRequest)
         session.effectiveAutoRolloverTokens = 500_000
         let exec = API.ChatExecution(approvalMode: .prompt, backend: .microvm, containedRunIds: [],
                                      hostNodes: [], hostRunIds: [], hostToolAllows: [], locked: false,

@@ -103,7 +103,7 @@ struct TriageAndSpaceRenderTests {
     func rendersSpaceBoard() throws {
         let store = QueryStore(client: nil)
         let spaceId = "sp-1"
-        store.setData(API.ChatSpace(
+        let space = API.ChatSpace(
             chatCount: 6, color: API.ChatSpaceColor(rawValue: "blue"), connectorIds: [], coordinatorChatId: "c-coord",
             createdAt: "2026-11-01T00:00:00Z",
             description: "Native macOS app", id: spaceId, inlineTokens: 0,
@@ -113,13 +113,17 @@ struct TriageAndSpaceRenderTests {
             prGates: PRGateConfigDisplay.presetPolicy(.standard),
             repoCount: 1, sourceCount: 3, spaceMemory: true,
             updatedAt: "2026-12-06T11:00:00Z"
-        ), for: API.getChatSpace(spaceId: spaceId))
-        store.setData(API.ListChatsResponse(chats: [
+        )
+        store.setData(space, for: API.getChatSpace(spaceId: spaceId))
+        store.setData(.init(spaces: [space]), for: API.listChatSpaces())
+        let chats = API.ListChatsResponse(chats: [
             Self.chat("c-wait", title: "PR Workbench focus reader", at: "2026-12-06T11:56:00Z"),
             Self.chat("c-run", title: "Triage queue + Spaces mockups", state: .running, at: "2026-12-06T11:58:00Z"),
             Self.chat("c-review", title: "Chat tables as cards", at: "2026-12-05T12:00:00Z"),
             Self.chat("c-talk", title: "Which apps need a UI rework next?", at: "2026-12-06T11:40:00Z", preview: "Mockups drafted for Mission Control and Spaces"),
-        ], hasMore: false), for: SpacesLogic.spaceChatsRequest(spaceId: spaceId))
+        ], hasMore: false)
+        store.setData(chats, for: SpacesLogic.spaceChatsRequest(spaceId: spaceId))
+        store.setData(chats, for: SpacesLogic.allSpaceChatsRequest)
         store.setData(API.SpaceCoordinatorThreadsResponse(
             activeCount: 1, defaultTier: .standard, maxParallel: 3, spaceId: spaceId,
             threads: [
@@ -133,7 +137,13 @@ struct TriageAndSpaceRenderTests {
             API.ChatSpaceTask(createdAt: "2026-12-06T00:00:00Z", done: false, id: "t2", notes: "", position: 1, spaceId: spaceId, title: "Light-theme pass on the PR focus reader", updatedAt: "2026-12-06T00:00:00Z"),
         ]), for: API.listChatSpaceTasks(spaceId: spaceId))
 
-        let rep = try render(Route(screen: .spaceDetail, path: "/spaces/\(spaceId)", params: ["id": spaceId]), store: store)
+        let route = Route(screen: .spaceDetail, path: "/spaces/\(spaceId)", params: ["id": spaceId])
+        let directory = try render(Route(screen: .spacesHome, path: "/spaces", params: [:]), store: store)
+        #expect(Self.distinctColors(in: directory, xRange: 0.15...0.50) > 8)
+        try Self.keep(directory, as: "spaces-home.png")
+        let overview = try render(route, store: store)
+        try Self.keep(overview, as: "space-overview.png")
+        let rep = try render(route, store: store, showContext: true)
         #expect(Self.distinctColors(in: rep, xRange: 0.03...0.70) > 8, "the work board is blank")
         #expect(Self.distinctColors(in: rep, xRange: 0.80...0.97) > 8, "the Context panel is blank")
         try Self.keep(rep, as: "space-board.png")
@@ -165,7 +175,7 @@ struct TriageAndSpaceRenderTests {
         var params: [String: String]
     }
 
-    private func render(_ route: Route, store: QueryStore) throws -> NSBitmapImageRep {
+    private func render(_ route: Route, store: QueryStore, showContext: Bool = false) throws -> NSBitmapImageRep {
         let context = NativeScreenContext(
             match: NativeRouteMatch(screen: route.screen, path: route.path, params: route.params),
             store: store
@@ -174,7 +184,14 @@ struct TriageAndSpaceRenderTests {
         let size = NSSize(width: 1440, height: 900)
         let defaults = try #require(UserDefaults(suiteName: "TriageAndSpaceRender.\(route.screen)"))
 
-        let root: AnyView = route.screen == .mission ? AnyView(MissionControlScreen()) : AnyView(SpaceScreen())
+        let key = SpaceBoardLogic.contextPanelOpenDefaultsKey
+        if showContext { defaults.set(true, forKey: key) }
+        defer { defaults.removeObject(forKey: key) }
+        let root: AnyView = switch route.screen {
+        case .mission: AnyView(MissionControlScreen())
+        case .spacesHome: AnyView(SpacesHomeScreen())
+        default: AnyView(SpaceScreen())
+        }
         let host = NSHostingView(rootView: root
             .frame(width: size.width, height: size.height)
             .background(theme.palette.background)

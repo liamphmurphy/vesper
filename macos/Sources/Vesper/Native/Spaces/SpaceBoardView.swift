@@ -1,107 +1,241 @@
 import SwiftUI
 import VesperCore
 
-/// The Space hub's work board: Waiting on You, Working, Ready for Review, the Backlog (the space's
-/// tasks), Conversations (chats that aren't tracked work) and a collapsed Done This Week. Built
-/// by `SpaceBoardLogic`; every row opens its chat.
 struct SpaceBoardView: View {
     let space: API.ChatSpace
     let board: SpaceBoardLogic.Board
+    let tasks: [API.ChatSpaceTask]
+    let chats: [API.ChatSession]
+    let hasMore: Bool
     let chatsLoading: Bool
     let chatsError: String?
+    let tasksLoading: Bool
+    let tasksError: String?
     let startingChat: Bool
-    @Binding var showAllConversations: Bool
-    @Binding var showDone: Bool
     let onStartTask: (API.ChatSpaceTask) -> Void
+    let onNewChat: () -> Void
+    let onContext: () -> Void
 
     @Environment(NativeScreenContext.self) private var context
     @Environment(\.vesperTheme) private var theme
 
+    @State private var tab = SpaceBoardTab.overview
     @State private var hoveredId: String?
     @State private var busyChatIds: Set<String> = []
     @State private var newTaskTitle = ""
     @State private var addingTask = false
-    @State private var showTaskComposer = false
+    @State private var showCompleted = false
+    @State private var showDone = false
+    @State private var search = ""
+    @State private var personaId = ""
+    @State private var olderChats: [API.ChatSession] = []
+    @State private var reachedEnd = false
+    @State private var loadingOlder = false
+    @State private var historyError: String?
+    @State private var historyGeneration = 0
+    @FocusState private var addingTaskFocused: Bool
 
     var body: some View {
         let p = theme.palette
-        let firstWaitingId = board.unlinkedAttention.isEmpty ? board.waitingOnYou.first?.chatId : nil
+        let groups = SpaceTaskGroups(open: board.backlog, all: tasks)
+        let history = SpaceChatHistory(chats: tab == .chats ? chats + olderChats : [], search: search, personaId: personaId)
+        let entries = SpaceBoardLogic.findEntries(findBoard(groups: groups, history: history))
+        let current = context.find.current.flatMap { entries.indices.contains($0) ? entries[$0].target : nil }
 
-        VStack(alignment: .leading, spacing: 22) {
-            if board.waitingCount > 0 {
-                section(title: "Waiting on you", count: board.waitingCount, color: waitingColor, hint: nil, p: p) {
-                    EmptyView()
-                } content: {
-                    ForEach(Array(board.unlinkedAttention.enumerated()), id: \.element.id) { index, item in
-                        attentionRow(item, primary: index == 0, p: p)
+        VStack(spacing: 0) {
+            switcher(p: p)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if let chatsError, tab != .tasks {
+                            loadError(chatsError) { _ = await context.store.refetch(SpacesLogic.spaceChatsRequest(spaceId: space.id)) }
+                        }
+                        if let tasksError, tab != .chats {
+                            loadError(tasksError) { _ = await context.store.refetch(API.listChatSpaceTasks(spaceId: space.id)) }
+                        }
+                        switch tab {
+                        case .overview:
+                            overview(p: p)
+                        case .tasks:
+                            taskList(groups, p: p)
+                        case .chats:
+                            chatList(history, p: p)
+                        }
                     }
-                    ForEach(board.waitingOnYou) { row in
-                        threadRow(row, primary: row.chatId == firstWaitingId, p: p)
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 18)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .id(tab)
+                .onChange(of: current) { _, target in
+                    if let target { reveal(target, proxy: proxy) }
                 }
             }
-
-            if !board.working.isEmpty {
-                section(title: "Working", count: board.working.count, color: workingColor, hint: nil, p: p) {
-                    EmptyView()
-                } content: {
-                    ForEach(board.working) { row in
-                        threadRow(row, primary: false, p: p)
-                    }
-                }
-            }
-
-            if !board.readyForReview.isEmpty {
-                section(title: "Ready for review", count: board.readyForReview.count, color: reviewColor, hint: nil, p: p) {
-                    EmptyView()
-                } content: {
-                    ForEach(board.readyForReview) { row in
-                        threadRow(row, primary: false, p: p)
-                    }
-                }
-            }
-
-            backlogSection(p: p)
-
-            conversationsSection(p: p)
-
-            if board.doneCount > 0 {
-                doneSection(p: p)
-            }
+        }
+        .onChange(of: entries.map(\.text), initial: true) { _, texts in
+            context.find.texts = texts
+        }
+        .onDisappear { context.find.texts = [] }
+        .onChange(of: chats.map(\.id)) { _, _ in
+            historyGeneration += 1
+            olderChats = []
+            reachedEnd = false
+            historyError = nil
         }
     }
 
-    // MARK: - Sections
+    private func switcher(p: NativePalette) -> some View {
+        HStack(spacing: 12) {
+            Picker("Space view", selection: $tab) {
+                Text("Overview").tag(SpaceBoardTab.overview)
+                Text("Tasks  \(tasksLoading ? space.openTaskCount ?? 0 : board.backlog.count)").tag(SpaceBoardTab.tasks)
+                Text("Chats  \(hasMore || chatsLoading ? space.chatCount : chats.count)").tag(SpaceBoardTab.chats)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            Spacer(minLength: 0)
+            Button {
+                context.window()?.showFindBar()
+            } label: {
+                Label("Find", systemImage: "magnifyingglass")
+                    .font(theme.font(.small))
+                    .foregroundStyle(p.secondaryText)
+            }
+            .buttonStyle(.plain)
+            .help("Find in \(tab.rawValue) (⌘F)")
+        }
+        .padding(.horizontal, 26)
+        .padding(.bottom, 12)
+    }
+
+    private func loadError(_ error: String, retry: @escaping @MainActor () async -> Void) -> some View {
+        HStack {
+            Text(error).foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+            Button("Retry") { Task { await retry() } }
+        }
+        .padding(.horizontal, 10)
+    }
+
+    private func findBoard(groups: SpaceTaskGroups, history: SpaceChatHistory) -> SpaceBoardLogic.Board {
+        var visible = SpaceBoardLogic.Board()
+        switch tab {
+        case .overview:
+            visible = board
+            if !chats.isEmpty { visible.backlog = [] }
+            visible.doneTasks = []
+        case .tasks:
+            visible.backlog = groups.linked + groups.pending
+            visible.doneTasks = groups.completed
+        case .chats:
+            visible.conversations = history.groups.flatMap(\.chats)
+        }
+        return visible
+    }
+
+    private func reveal(_ target: SpaceBoardLogic.FindTarget, proxy: ScrollViewProxy) {
+        let anchor: String
+        switch target {
+        case .row(let section, let chatId):
+            if section == .done { showDone = true }
+            anchor = "row:\(chatId)"
+        case .attention(let id):
+            anchor = "attention:\(id)"
+        case .task(let id):
+            if tasks.contains(where: { $0.id == id && $0.done }) { showCompleted = true }
+            anchor = "task:\(id)"
+        case .conversation(_, let chatId):
+            anchor = "chat:\(chatId)"
+        }
+        // A disclosure or a search can materialize the matched row on the next layout.
+        DispatchQueue.main.async { proxy.scrollTo(anchor, anchor: .center) }
+    }
+
+    @ViewBuilder
+    private func overview(p: NativePalette) -> some View {
+        let firstWaitingId = board.unlinkedAttention.isEmpty ? board.waitingOnYou.first?.chatId : nil
+        if board.waitingCount > 0 {
+            section(title: "Waiting on you", count: board.waitingCount, color: waitingColor, p: p) {
+                ForEach(Array(board.unlinkedAttention.enumerated()), id: \.element.id) { index, item in
+                    attentionRow(item, primary: index == 0, p: p)
+                }
+                ForEach(board.waitingOnYou) { row in
+                    threadRow(row, primary: row.chatId == firstWaitingId, p: p)
+                }
+            }
+        }
+        if !board.working.isEmpty {
+            section(title: "In progress", count: board.working.count, color: workingColor, p: p) {
+                ForEach(board.working) { threadRow($0, primary: false, p: p) }
+            }
+        }
+        if !board.readyForReview.isEmpty {
+            section(title: "Ready for review", count: board.readyForReview.count, color: reviewColor, p: p) {
+                ForEach(board.readyForReview) { threadRow($0, primary: false, p: p) }
+            }
+        }
+        if !board.conversations.isEmpty {
+            let limit = context.find.query.isEmpty ? SpacesLogic.pageChatsLimit : board.conversations.count
+            section(title: "Recent chats", count: board.conversations.count, color: p.tertiaryText, p: p) {
+                ForEach(board.conversations.prefix(limit), id: \.id) { conversationRow($0, p: p) }
+                Button("View all chats") { tab = .chats }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(p.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+            }
+        }
+        if !board.doneThisWeek.isEmpty {
+            DisclosureGroup("Done this week  \(board.doneThisWeek.count)", isExpanded: $showDone) {
+                ForEach(board.doneThisWeek) { threadRow($0, primary: false, p: p) }
+            }
+            .padding(.horizontal, 10)
+        }
+        if chats.isEmpty && !tasks.isEmpty {
+            if !board.backlog.isEmpty {
+                section(title: "Open tasks", count: board.backlog.count, color: p.secondaryText, p: p) {
+                    ForEach(board.backlog, id: \.id) { taskRow($0, p: p) }
+                }
+            }
+            Button("View all tasks") { tab = .tasks }
+                .buttonStyle(.plain)
+                .foregroundStyle(p.accent)
+                .padding(.horizontal, 10)
+        }
+        if chatsLoading || tasksLoading {
+            ProgressView().frame(maxWidth: .infinity)
+        } else if chats.isEmpty && tasks.isEmpty && board.waitingCount == 0 && board.bucketedChatIds.isEmpty && chatsError == nil && tasksError == nil {
+            VStack(spacing: 12) {
+                Image(systemName: "square.stack.3d.up")
+                    .font(theme.scaledFont(size: 30)).foregroundStyle(p.accent)
+                Text("Get started in \(space.name)").vesperText(.heading, theme)
+                Text("Start a chat below, add a task, or set the context your chats will share.")
+                    .vesperText(.body, theme).foregroundStyle(p.secondaryText)
+                    .multilineTextAlignment(.center).frame(maxWidth: 380)
+                HStack {
+                    Button("Start chat", action: onNewChat).buttonStyle(.borderedProminent)
+                    Button("Add a task") { tab = .tasks }
+                    Button("Set up context", action: onContext)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 32)
+        }
+    }
 
     private var waitingColor: Color { theme.swiftUIColor("state-waiting", fallback: .orange) }
     private var workingColor: Color { theme.swiftUIColor("state-done", fallback: .green) }
     private var reviewColor: Color { theme.swiftUIColor("state-review", fallback: .purple) }
 
-    private func section<Content: View, Trailing: View>(
-        title: String,
-        count: Int,
-        color: Color,
-        hint: String?,
-        p: NativePalette,
-        @ViewBuilder trailing: () -> Trailing,
-        @ViewBuilder content: () -> Content
+    private func section<Content: View>(
+        title: String, count: Int, color: Color, p: NativePalette, @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                sectionTitle(title, count: count, color: color, p: p)
-                Spacer(minLength: 8)
-                if let hint {
-                    Text(hint)
-                        .font(.system(size: theme.pointSize(.small) - 1))
-                        .foregroundStyle(p.tertiaryText)
-                        .lineLimit(1)
-                }
-                trailing()
-            }
-            .padding(.horizontal, 10)
-            VStack(spacing: 2) {
-                content()
-            }
+            sectionTitle(title, count: count, color: color, p: p)
+                .padding(.horizontal, 10)
+            VStack(spacing: 2) { content() }
         }
     }
 
@@ -119,141 +253,134 @@ struct SpaceBoardView: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    private func backlogSection(p: NativePalette) -> some View {
-        section(
-            title: "Backlog",
-            count: board.backlog.count,
-            color: theme.swiftUIColor("state-backlog", fallback: p.tertiaryText),
-            hint: "Tasks become chats when you start them",
-            p: p
-        ) {
-            Button {
-                showTaskComposer.toggle()
-            } label: {
-                Image(systemName: showTaskComposer ? "xmark" : "plus")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(p.secondaryText)
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(showTaskComposer ? "Done adding tasks" : "Add a task")
-            .accessibilityLabel(showTaskComposer ? "Done adding tasks" : "Add a task")
-        } content: {
-            if showTaskComposer {
-                HStack(spacing: 8) {
-                    TextField("Add a task for \(space.name)\u{2026}", text: $newTaskTitle)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: theme.pointSize(.body)))
-                        .onSubmit { createTask() }
-                    Button(addingTask ? "Adding\u{2026}" : "Add") { createTask() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(addingTask || newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+    @ViewBuilder
+    private func taskList(_ groups: SpaceTaskGroups, p: NativePalette) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "plus").foregroundStyle(p.tertiaryText)
+            TextField("Add a task", text: $newTaskTitle)
+                .textFieldStyle(.plain)
+                .font(theme.font(.body))
+                .focused($addingTaskFocused)
+                .onSubmit { createTask() }
+                .disabled(addingTask)
+            Button(addingTask ? "Adding…" : "Add", action: createTask)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(addingTask || newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(10)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(p.border))
+        .padding(.horizontal, 10)
+
+        if tasksLoading {
+            ProgressView().frame(maxWidth: .infinity)
+        } else if board.backlog.isEmpty && tasksError == nil {
+            Text("No open tasks. Add one above to start a chat from it.")
+                .font(theme.font(.body))
+                .foregroundStyle(p.secondaryText)
                 .padding(.horizontal, 10)
-                .padding(.bottom, 4)
+        }
+        if !groups.linked.isEmpty {
+            section(title: "With chats", count: groups.linked.count, color: workingColor, p: p) {
+                ForEach(groups.linked, id: \.id) { taskRow($0, p: p) }
             }
-            if board.backlog.isEmpty && !showTaskComposer {
-                Text("No open tasks. Add one to start it as a chat later.")
-                    .font(.system(size: theme.pointSize(.small)))
-                    .foregroundStyle(p.tertiaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+        }
+        if !groups.pending.isEmpty {
+            section(title: "To do", count: groups.pending.count, color: p.secondaryText, p: p) {
+                ForEach(groups.pending, id: \.id) { taskRow($0, p: p) }
             }
-            ForEach(board.backlog, id: \.id) { task in
-                taskRow(task, p: p)
+        }
+        if !groups.completed.isEmpty {
+            DisclosureGroup("Completed  \(groups.completed.count)", isExpanded: $showCompleted) {
+                ForEach(groups.completed, id: \.id) { taskRow($0, p: p) }
             }
+            .padding(.horizontal, 10)
         }
     }
 
     @ViewBuilder
-    private func conversationsSection(p: NativePalette) -> some View {
-        let conversations = board.conversations
-        let visible = showAllConversations ? conversations : Array(conversations.prefix(SpacesLogic.pageChatsLimit))
-        let remaining = conversations.count - visible.count
-        let nothingElse = board.waitingCount == 0 && board.working.isEmpty && board.readyForReview.isEmpty && board.doneCount == 0
-
-        section(
-            title: "Conversations",
-            count: conversations.count,
-            color: p.tertiaryText,
-            hint: "Chats that aren\u{2019}t tracked work",
-            p: p
-        ) {
-            EmptyView()
-        } content: {
-            if let chatsError {
-                Text("Couldn\u{2019}t load chats: \(chatsError)")
-                    .font(.system(size: theme.pointSize(.body)))
-                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            } else if chatsLoading {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            } else if conversations.isEmpty {
-                Text(nothingElse ? "No chats in \(space.name) yet. Start one above." : "Every chat here is tracked work.")
-                    .font(.system(size: theme.pointSize(.body)))
-                    .foregroundStyle(p.secondaryText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            } else {
-                ForEach(visible, id: \.id) { chat in
-                    conversationRow(chat, p: p)
+    private func chatList(_ history: SpaceChatHistory, p: NativePalette) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(p.tertiaryText)
+                TextField("Search chats", text: $search)
+                    .textFieldStyle(.plain)
+                    .onExitCommand { search = "" }
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(p.tertiaryText)
+                        .accessibilityLabel("Clear chat search")
                 }
-                if remaining > 0 {
-                    Button("Show \(remaining) more") {
-                        showAllConversations = true
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: theme.pointSize(.body)))
-                    .foregroundStyle(p.accent)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(7)
+            .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border))
+            Picker("Persona", selection: $personaId) {
+                Text("All personas").tag("")
+                if history.hasAssistant { Text("Assistant").tag("none") }
+                ForEach(history.personas, id: \.id) { person in Text(person.name).tag(person.id) }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(maxWidth: 170)
+        }
+        .padding(.horizontal, 10)
+        if chatsLoading {
+            ProgressView().frame(maxWidth: .infinity)
+        } else if history.groups.isEmpty && chatsError == nil && !loadingOlder {
+            Text(chats.isEmpty ? "Start your first chat below." : "No chats match your filters.")
+                .foregroundStyle(p.secondaryText)
+                .padding(.horizontal, 10)
+        }
+        ForEach(history.groups) { group in
+            LazyVStack(alignment: .leading, spacing: 2) {
+                sectionTitle(group.id, count: group.chats.count, color: p.tertiaryText, p: p)
                     .padding(.horizontal, 10)
-                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+                ForEach(group.chats, id: \.id) { conversationRow($0, p: p) }
+            }
+        }
+        if hasMore && !reachedEnd {
+            HStack {
+                if let historyError {
+                    Text(historyError).foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
                 }
+                if loadingOlder {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("Load older chats") { Task { await loadOlder() } }
+                }
+            }
+            .padding(.horizontal, 10)
+            .task(id: !search.isEmpty || !personaId.isEmpty) {
+                guard !search.isEmpty || !personaId.isEmpty else { return }
+                await loadOlder(all: true)
             }
         }
     }
 
-    private func doneSection(p: NativePalette) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) { showDone.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: showDone ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(p.tertiaryText)
-                        .frame(width: 10)
-                    sectionTitle("Done this week", count: board.doneCount, color: p.tertiaryText, p: p)
-                    Spacer()
-                }
-                .contentShape(Rectangle())
+    private func loadOlder(all: Bool = false) async {
+        guard !loadingOlder else { return }
+        let generation = historyGeneration
+        loadingOlder = true
+        defer { loadingOlder = false }
+        historyError = nil
+        repeat {
+            let request = API.listChats(personaId: "all", space: space.id, offset: chats.count + olderChats.count)
+            let entry = await context.store.refetch(request)
+            guard !Task.isCancelled, generation == historyGeneration else { return }
+            if let error = entry.error {
+                historyError = error.userMessage
+                return
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 10)
-            .accessibilityLabel("Done this week, \(board.doneCount)")
-            .accessibilityValue(showDone ? "Expanded" : "Collapsed")
-
-            if showDone {
-                VStack(spacing: 2) {
-                    ForEach(board.doneThisWeek) { row in
-                        threadRow(row, primary: false, p: p)
-                    }
-                    ForEach(board.doneTasks, id: \.id) { task in
-                        taskRow(task, p: p)
-                    }
-                }
-            }
-        }
+            guard let page = entry.data else { return }
+            let known = Set((chats + olderChats).map(\.id))
+            let more = page.chats.filter { !known.contains($0.id) }
+            olderChats.append(contentsOf: more)
+            reachedEnd = !page.hasMore || more.isEmpty
+        } while all && !reachedEnd
     }
 
     // MARK: - Rows
@@ -289,7 +416,6 @@ struct SpaceBoardView: View {
         .modifier(BoardRowChrome(
             id: rowId,
             highlighted: context.find.matches(SpaceBoardLogic.findText(row)),
-            hoveredId: $hoveredId,
             onOpen: { context.navigate("/chat/\(row.chatId)") }
         ))
         .accessibilityLabel("\(row.title), \(row.status.label)")
@@ -298,6 +424,10 @@ struct SpaceBoardView: View {
     private func attentionRow(_ item: API.InboxItem, primary: Bool, p: NativePalette) -> some View {
         let status = SpaceBoardLogic.attentionStatus(item.kind).status
         let href = item.href
+        let open: () -> Void = {
+            if href.hasPrefix("/") { context.navigate(href) }
+            else if !href.isEmpty { context.openExternal(href) }
+        }
         return HStack(spacing: 10) {
             Image(systemName: "hand.raised")
                 .font(.system(size: 11.5))
@@ -320,15 +450,14 @@ struct SpaceBoardView: View {
             ageLabel(item.createdAt, p: p)
             statusPill(status, p: p)
             if !href.isEmpty {
-                actionButton("Open", primary: primary) { context.navigate(href) }
+                actionButton("Open", primary: primary, action: open)
                     .accessibilityLabel("Open: \(item.title)")
             }
         }
         .modifier(BoardRowChrome(
             id: "attention:\(item.id)",
             highlighted: context.find.matches(SpaceBoardLogic.findText(item)),
-            hoveredId: $hoveredId,
-            onOpen: { if !href.isEmpty { context.navigate(href) } }
+            onOpen: open
         ))
         .accessibilityLabel("\(item.title), \(status.label)")
     }
@@ -370,15 +499,22 @@ struct SpaceBoardView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
+            if chat.unread > 0 {
+                Text("\(chat.unread) unread")
+                    .font(theme.font(.small))
+                    .foregroundStyle(p.accent)
+            }
             ageLabel(chat.lastMessageAt ?? chat.createdAt, p: p)
         }
         .modifier(BoardRowChrome(
             id: "chat:\(chat.id)",
             highlighted: context.find.matches(SpaceBoardLogic.findText(chat)),
-            hoveredId: $hoveredId,
             onOpen: { context.navigate("/chat/\(chat.id)") }
         ))
         .accessibilityLabel(title.isEmpty ? "Untitled chat" : title)
+        .contextMenu {
+            Button("Open in New Tab") { context.openInNewTab("/chat/\(chat.id)") }
+        }
     }
 
     private func taskRow(_ task: API.ChatSpaceTask, p: NativePalette) -> some View {
@@ -408,6 +544,7 @@ struct SpaceBoardView: View {
                     .buttonStyle(.plain)
                     .font(.system(size: theme.pointSize(.small) - 0.5, weight: .medium))
                     .foregroundStyle(p.accent)
+                    .accessibilityLabel("Open chat for \(task.title)")
             } else if !task.done {
                 Button("Start chat \u{203A}") { onStartTask(task) }
                     .buttonStyle(.plain)
@@ -552,6 +689,7 @@ struct SpaceBoardView: View {
                     invalidating: SpaceBoardLogic.taskInvalidation
                 )
                 newTaskTitle = ""
+                addingTaskFocused = true
             } catch {
                 context.showToast(ToastItemModel(id: "space.task.add", title: SpaceCoordinatorActions.errorMessage(error), tone: .error))
             }
@@ -589,7 +727,7 @@ struct SpaceBoardView: View {
 private struct BoardRowChrome: ViewModifier {
     let id: String
     let highlighted: Bool
-    @Binding var hoveredId: String?
+    @State private var hovered = false
     let onOpen: () -> Void
 
     @Environment(\.vesperTheme) private var theme
@@ -600,16 +738,15 @@ private struct BoardRowChrome: ViewModifier {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(
-                highlighted ? p.selected : (hoveredId == id ? p.hover : Color.clear),
+                highlighted ? p.selected : (hovered ? p.hover : Color.clear),
                 in: RoundedRectangle(cornerRadius: 8)
             )
             .contentShape(Rectangle())
             .onTapGesture(perform: onOpen)
-            .onHover { inside in
-                if inside { hoveredId = id } else if hoveredId == id { hoveredId = nil }
-            }
+            .onHover { hovered = $0 }
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onOpen() }
             .accessibilityAction(named: "Open", onOpen)
             .id(id)
     }
