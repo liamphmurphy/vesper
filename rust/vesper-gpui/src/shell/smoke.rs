@@ -22,6 +22,7 @@ impl Workspace {
             "Can we fix the header and move the model next to the microphone?".into();
         page.messages[1].body = "**Chat now has its own header.**\n\nThe model and effort sit beside the microphone. Attachments and persona selection stay on the left.".into();
         if let Ok(name) = std::env::var("VESPER_GPUI_CARD") {
+            page.messages[0].body = format!("Show me an example of the {name} block.");
             page.messages[1].body = rich::samples::fixture(&name);
         }
         let d = &mut self.pages[0];

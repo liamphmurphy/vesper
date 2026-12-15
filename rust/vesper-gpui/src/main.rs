@@ -77,6 +77,7 @@ fn main() {
             #[cfg(feature = "snapshots")]
             let (width, height) = match reference.as_deref() {
                 Some("1280") => (1280., 720.),
+                Some("tall") => (1280., 1080.),
                 Some("860") => (860., 720.),
                 Some("760") => (760., 720.),
                 None if matches!(
@@ -87,7 +88,7 @@ fn main() {
                     (if width == 760. { width } else { 1280. }, 720.)
                 }
                 None => (width, height),
-                _ => panic!("Use 1280, 860 or 760 for VESPER_GPUI_REFERENCE"),
+                _ => panic!("Use tall, 1280, 860 or 760 for VESPER_GPUI_REFERENCE"),
             };
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             let frame = if persistent {

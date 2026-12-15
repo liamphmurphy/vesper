@@ -58,6 +58,17 @@ the disposable server below to evaluate destructive actions or test credentials.
   up to five files for upload on send. The sidebar filters local titles.
   **Search messages** sends the query to the server. Select a result to
   open its chat and load older pages until the message is visible.
+- Click the model name to choose a model and its supported reasoning effort.
+  Auto clears the draft override. A model switch keeps a compatible effort.
+  The waveform stays in place while typing. Live Voice requires an idle chat
+  with an empty draft and no outstanding permission requests.
+- If a permission list fails to load, Chat retries the read once. Hover over
+  the amber icon in the header to see which list failed and click to retry.
+  Decisions require an explicit action.
+- Inspect a rich block with **Source**, expand individual command outputs
+  in run cards, or switch charts to their data view. Map previews are offline
+  diagrams. Comparison and annotation previews require an explicit load
+  from the connected server. External media links open separately.
 - Type `@` to select context or mention a persona and `/` to find prompts
   and skills. Review any inserted text or attached context before sending.
 - Use the inspector for turn activity, diffs, visual captures, trace, push
@@ -184,7 +195,16 @@ VESPER_GPUI_NARROW=1 VESPER_GPUI_SNAPSHOT=target/narrow.png target/debug/vesper-
 The pages check sends a chat from Home, fetches the Mission Control queues
 and exercises Library uploads, previews, rename, removal, image references
 and Fridge moments on a disposable server. It uses this README and a generated
-PNG. Run `./scripts/knowledge-reference.sh` and `./scripts/compare-pages.sh`
+PNG. To inspect a rich reply or the open model picker with the snapshot build,
+run these from this directory. The fixtures use local sample data.
+
+```sh
+cargo build --locked --features snapshots
+VESPER_GPUI_REFERENCE=tall VESPER_GPUI_CARD=run VESPER_GPUI_SNAPSHOT=target/run.png target/debug/vesper-gpui
+VESPER_GPUI_REFERENCE=760 VESPER_GPUI_PICKER=1 VESPER_GPUI_SNAPSHOT=target/picker.png target/debug/vesper-gpui
+```
+
+Run `./scripts/knowledge-reference.sh` and `./scripts/compare-pages.sh`
 on macOS to compare the native and GPUI fixtures in `target/comparison`.
 The latter requires the debug build with snapshots enabled.
 
