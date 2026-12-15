@@ -65,9 +65,12 @@ struct ChatChromeBridge: View {
         chatId.map { API.getCosts(chat: $0) }
     }
 
+    // A Space conversation opened from history keeps the history navigator.
+    private var fromHistory: Bool { context.match.query["history"] == "1" }
+
     private var watchKey: String {
         let spaceId = session?.space?.id ?? ""
-        return "\(chatId ?? "")|\(spaceId)|\(model.viewMode)|\(model.selectedSpaceId)|\(model.selectedPersonaId)|\(model.searchQuery)"
+        return "\(fromHistory)|\(chatId ?? "")|\(spaceId)|\(model.viewMode)|\(model.selectedSpaceId)|\(model.selectedPersonaId)|\(model.searchQuery)"
     }
 
     var body: some View {
@@ -207,7 +210,7 @@ struct ChatChromeBridge: View {
 
         let navigator: NavModel
         let areaOverride: AreaId?
-        if let spaceId = session?.space?.id, session?.scheduledTask?.isPersistentThread != true {
+        if !fromHistory, let spaceId = session?.space?.id, session?.scheduledTask?.isPersistentThread != true {
             let spaceChats = context.store.entry(SpacesLogic.spaceChatsRequest(spaceId: spaceId)).data?.chats ?? []
             let allSpaceChats = context.store.entry(SpacesLogic.allSpaceChatsRequest).data?.chats ?? []
             navigator = SpacesLogic.navModel(
@@ -267,7 +270,7 @@ struct ChatChromeBridge: View {
         track(Self.scheduledTasksRequest)
         track(Self.activeGoalsRequest)
         if let goalStateRequest { track(goalStateRequest) }
-        if let spaceId = session?.space?.id, session?.scheduledTask?.isPersistentThread != true {
+        if !fromHistory, let spaceId = session?.space?.id, session?.scheduledTask?.isPersistentThread != true {
             track(SpacesLogic.spaceChatsRequest(spaceId: spaceId))
             track(SpacesLogic.allSpaceChatsRequest)
         }

@@ -169,6 +169,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             sidebar.view.wantsLayer = true
             let item = NSSplitViewItem(sidebarWithViewController: sidebar)
             item.allowsFullHeightLayout = true
+            if initialActive.kind == .vesper,
+               let screen = app.nativeRoutes.resolve(initialActive.pendingPath)?.screen,
+               screen == .chat || screen == .chatDetail {
+                item.preferredThicknessFraction = 244 / (Self.defaultSize.width - RailBarView.width)
+            }
             item.minimumThickness = 185
             item.maximumThickness = 400
             item.canCollapse = true
@@ -302,7 +307,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         if InspectorLogic.handlesToggleNatively(model: state.inspector, poppedOut: false) {
             let targetCollapsed = !isInspectorCollapsed
-            let widthClass = InspectorLogic.activeTab(in: state.inspector)?.width ?? .regular
+            let widthClass = state.dockedWidth(for: InspectorLogic.activeTab(in: state.inspector))
             let applyDesired = !targetCollapsed && widthClass != lastInspectorWidthClass
             if applyDesired {
                 lastInspectorWidthClass = widthClass
@@ -361,7 +366,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 }
                 let currentlyOpen = InspectorLogic.shouldShowNativeInspector(model: model, poppedOut: false)
                 if !currentlyOpen {
-                    let widthClass = targetTab.width ?? .regular
+                    let widthClass = state.dockedWidth(for: targetTab)
                     let applyDesired = widthClass != lastInspectorWidthClass
                     if applyDesired {
                         lastInspectorWidthClass = widthClass
@@ -475,8 +480,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func syncInspectorVisibility(tabId: ObjectIdentifier?, model: InspectorModel?) {
         guard let item = inspectorItem else { return }
         let active = InspectorLogic.activeTab(in: model)
-        let widthClass = active?.width ?? .regular
-        let thickness = InspectorLogic.thickness(for: active?.width)
+        let widthClass = state.dockedWidth(for: active)
+        let thickness = InspectorLogic.thickness(for: widthClass)
 
         let wantOpen = InspectorLogic.shouldShowNativeInspector(model: model, poppedOut: inspectorController?.isPoppedOut == true)
         let targetCollapsed = !wantOpen
@@ -542,7 +547,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func animateInspector(collapsed: Bool, widthClass: InspectorWidth? = nil, applyDesiredWidth: Bool = false) {
         guard let item = inspectorItem, item.isCollapsed != collapsed else { return }
-        let effectiveWidth = widthClass ?? InspectorLogic.activeTab(in: state.inspector)?.width
+        let effectiveWidth = widthClass ?? state.dockedWidth(for: InspectorLogic.activeTab(in: state.inspector))
         let thickness = InspectorLogic.thickness(for: effectiveWidth)
         let pinnedForAnimation = !collapsed && applyDesiredWidth && split.splitView.bounds.width > 0
         if pinnedForAnimation {
@@ -562,7 +567,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             guard let self else { return }
             if pinnedForAnimation, self.isAnimatingPinnedWidth, let insp = self.inspectorItem {
                 self.isAnimatingPinnedWidth = false
-                let activeWidth = InspectorLogic.activeTab(in: self.state.inspector)?.width ?? effectiveWidth
+                let activeWidth = InspectorLogic.activeTab(in: self.state.inspector).map { self.state.dockedWidth(for: $0) } ?? effectiveWidth
                 let current = InspectorLogic.thickness(for: activeWidth)
                 insp.minimumThickness = CGFloat(current.min)
                 insp.maximumThickness = CGFloat(current.max)
