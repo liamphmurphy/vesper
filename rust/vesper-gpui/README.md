@@ -5,7 +5,14 @@ with offline samples, an existing Vesper server or a disposable authenticated
 server. The disposable server uses the repository’s fake harness for scripted
 replies. It needs no provider account or installed Vesper data.
 
-The [feasibility report](FEASIBILITY.md) records the initial prototype.
+Use the [SwiftUI comparison](PARITY.md) to see what you can try, remaining
+differences and verification limits. The [feasibility report](FEASIBILITY.md)
+records the initial prototype.
+
+Open the command palette with ⌘K, find a loaded message or list item with
+⌘F and use ⌥⌘F for server message search. Split right with ⌘D or down with
+⇧⌘D. Use Control-Command and H, J, K or L to focus a pane. ⌘P opens a
+text preview for chats, Knowledge pages and artifacts in the Mac bundle.
 
 ## Build on macOS
 
@@ -89,8 +96,22 @@ Fresh sign-ins open **Home**. Returning accounts restore their tabs. Use the
 house in the sidebar to pick a persona and repository, start a chat, switch
 between All, Personal and Engineering, or check the agenda and reminders.
 Home and Chat keep separate drafts. Home also lists Saved pages, spaces and
-custom apps. The app directory shows cards and tools. Use SwiftUI to run
-embedded app interfaces or edit the full calendar.
+custom apps. On macOS, open a custom app from its card to start an isolated
+WebKit session. Review each request for access before approving it.
+
+Home also opens Calendar, Scheduled tasks, Reports, Recorder, Learn, Eval
+Studio, HTTP Client, Desktops, Artifacts, Canvases, Slides and Designs.
+Starting a task or evaluation, sending HTTP requests, accepting proposals,
+saving a recording or controlling a desktop can affect the connected server.
+Closing a console disconnects the viewer and leaves the guest running.
+
+The Mac bundle built with the macOS 26 SDK can capture microphone audio
+for up to an hour. Choose Finish to review or Discard to cancel. Transcription
+requires an installed speech model. Save explicitly to upload the recording.
+Use the arrow keys to move through a presentation and Escape to leave it.
+PNG and JPEG assets load from the connected canvas. Export waits for
+the images to be available. The client limits downloads to 128 images,
+64 MB per document and 24 megapixels per image.
 
 Open **Mission Control** with ⌘0 or use the inbox tray in the toolbar.
 Use J/K to move and Return to open an item. Where available, A and D request
@@ -213,12 +234,18 @@ python3 demo.py --spaces
 python3 demo.py --workflows
 python3 demo.py --pages
 python3 demo.py --engineering
+python3 demo.py --destinations
+python3 scripts/check-parity.py
 python3 demo.py --knowledge
 VESPER_GPUI_NARROW=1 python3 demo.py --knowledge
 target/debug/vesper-gpui --web-check
 VESPER_GPUI_SNAPSHOT=target/desktop.png target/debug/vesper-gpui
 VESPER_GPUI_NARROW=1 VESPER_GPUI_SNAPSHOT=target/narrow.png target/debug/vesper-gpui
 ```
+
+The destinations check exercises the additional Home tools with temporary
+accounts, synthetic audio, versioned documents and local fixtures. It
+does not start a VM, capture a microphone or send external HTTP requests.
 
 The engineering check publishes a workflow, opens the unconfigured GitHub
 queue, records a decision, creates a persona and prompt template, and opens
