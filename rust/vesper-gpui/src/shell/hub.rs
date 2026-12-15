@@ -528,7 +528,7 @@ impl Workspace {
                 }
                 let id = id.to_owned();
                 let from = self.nav.current();
-                let new_tab = w.modifiers().secondary(cx);
+                let new_tab = self.wants_tab(w, cx);
                 self.request(
                     Method::GET,
                     format!("/api/v1/chats/{id}"),

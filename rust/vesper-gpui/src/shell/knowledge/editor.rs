@@ -184,6 +184,24 @@ impl Workspace {
         }
     }
 
+    fn open_cursor_link(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.knowledge.editor.read(cx);
+        let text = editor.value();
+        let offset = editor.selected_range().start;
+        let cursor = utf16::byte_to_utf16(&text, offset);
+        let target = syntax::hit_test_link(cursor, &text, None).or_else(|| {
+            text.get(..offset)?
+                .ends_with("]]")
+                .then(|| syntax::hit_test_link(cursor.saturating_sub(1), &text, None))
+                .flatten()
+        });
+        if let Some(target) = target.filter(|t| !t.is_embed) {
+            w.prevent_default();
+            cx.stop_propagation();
+            self.resolve_wiki(target.ref_str, true, w, cx);
+        }
+    }
+
     fn note_keystroke(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         use toolbar::Tool;
         let stroke = &e.keystroke;
@@ -192,15 +210,7 @@ impl Workspace {
             return;
         }
         if mods.secondary(cx) && stroke.key == "enter" && !mods.alt && !mods.shift {
-            let editor = self.knowledge.editor.read(cx);
-            let text = editor.value();
-            let cursor = utf16::byte_to_utf16(&text, editor.selected_range().start);
-            if let Some(target) = syntax::hit_test_link(cursor, &text, None).filter(|t| !t.is_embed)
-            {
-                w.prevent_default();
-                cx.stop_propagation();
-                self.resolve_wiki(target.ref_str, true, w, cx);
-            }
+            self.open_cursor_link(w, cx);
             return;
         }
         if mods.secondary(cx) {
@@ -289,7 +299,9 @@ impl Workspace {
                         this.note_input_action("backspace", w, cx)
                     }))
                     .capture_action(cx.listener(|this, e: &Enter, w, cx| {
-                        if !e.shift && !e.secondary {
+                        if e.secondary && !e.shift {
+                            this.open_cursor_link(w, cx);
+                        } else if !e.shift {
                             this.note_input_action("enter", w, cx);
                         }
                     }))

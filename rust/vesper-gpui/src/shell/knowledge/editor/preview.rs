@@ -192,7 +192,8 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if target.target.is_empty()
+        if !self.wants_tab(w, cx)
+            && target.target.is_empty()
             && let Some(anchor) = target.anchor
         {
             self.jump_note_anchor(anchor, w, cx);

@@ -673,6 +673,7 @@ impl Workspace {
         let active = self.nav.current() == index;
         div()
             .id(("side", index))
+            .debug_selector(move || format!("side-{index}"))
             .role(Role::Button)
             .aria_label(title.clone())
             .tab_index(0)

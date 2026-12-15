@@ -195,7 +195,7 @@ impl Workspace {
         if !valid(&id) {
             return;
         }
-        self.open_linked_note(id, None, w.modifiers().secondary(cx), w, cx);
+        self.open_linked_note(id, None, self.wants_tab(w, cx), w, cx);
     }
     pub(super) fn new_note(
         &mut self,
@@ -564,7 +564,7 @@ impl Workspace {
         cx.notify()
     }
     fn follow_wiki(&mut self, target: String, w: &mut Window, cx: &mut Context<Self>) {
-        self.resolve_wiki(target, w.modifiers().secondary(cx), w, cx)
+        self.resolve_wiki(target, self.wants_tab(w, cx), w, cx)
     }
     fn resolve_wiki(
         &mut self,

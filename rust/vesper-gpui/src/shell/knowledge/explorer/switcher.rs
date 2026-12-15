@@ -415,7 +415,7 @@ impl Workspace {
             .flex_col()
             .min_h_0()
             .capture_action(cx.listener(|ws, e: &input::Enter, w, cx| {
-                ws.explorer_confirm(e.shift, w, cx);
+                ws.with_tab_modifier(e.secondary, |s| s.explorer_confirm(e.shift, w, cx));
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|ws, _: &input::MoveDown, _, cx| {

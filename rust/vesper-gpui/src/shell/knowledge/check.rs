@@ -4,7 +4,7 @@ use super::*;
 use crate::desktop::{Login, Store};
 use vesper_transport::{AuthConfig, Profile};
 
-const SAMPLE: &str = "# Design review\n\nCompare the **desktop clients** during a normal writing session.\n\n## Before release\n\n- [x] Restore the open tabs\n- [ ] Review [[Release checklist]]\n- [ ] Check keyboard shortcuts";
+const SAMPLE: &str = "# Design review\n\nCompare the **desktop clients** during a normal writing session.\n\n## Before release\n\n- [x] Restore the open tabs\n- [ ] Review [[Release checklist#Release checklist|Test]]\n- [ ] Check keyboard shortcuts";
 const HOME_DRAFT: &str = "Home draft — keep separate";
 const DRAFT: &str = "Unsent draft — 日本語";
 impl Workspace {
@@ -177,12 +177,23 @@ impl Workspace {
                     ws.hub_open("/knowledge/connect", w, cx);
                     assert!(ws.knowledge.graph_open);
                     ws.leave_graph(w, cx);
-                    ws.resolve_wiki(
-                        "Release checklist#Release checklist|Test".into(),
-                        true,
-                        w,
-                        cx,
-                    );
+                    let pos = SAMPLE.find("[[Release").unwrap() + 5;
+                    ws.knowledge.editor.update(cx, |s, cx| {
+                        s.focus(w, cx);
+                        s.set_selected_range(pos..pos, cx);
+                    });
+                    w.on_next_frame(|w, cx| {
+                        w.dispatch_keystroke(
+                            Keystroke::parse(if cfg!(target_os = "macos") {
+                                "cmd-enter"
+                            } else {
+                                "ctrl-enter"
+                            })
+                            .unwrap(),
+                            cx,
+                        );
+                    });
+                    w.refresh();
                 }
                 10 => {
                     if k.page["title"] != "Release checklist" {
@@ -196,6 +207,7 @@ impl Workspace {
                     ws.nav.close(ws.nav.active(), || unreachable!());
                     ws.focus_document(w, cx);
                     assert_eq!(ws.knowledge.id.as_ref(), Some(&original));
+                    assert_eq!(ws.knowledge.editor.read(cx).value().as_ref(), SAMPLE);
                 }
                 11 => {
                     assert_eq!(k.id.as_ref(), Some(&original));

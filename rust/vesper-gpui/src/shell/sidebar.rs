@@ -271,7 +271,12 @@ impl Workspace {
                             "enter" => {
                                 if let Some(index) = this.results(cx).first() {
                                     this.searching = false;
-                                    this.navigate(*index, w, cx);
+                                    this.navigate_to(
+                                        *index,
+                                        e.keystroke.modifiers.secondary(cx),
+                                        w,
+                                        cx,
+                                    );
                                 } else if this.searching || this.area == Area::Chats {
                                     this.search_messages(w, cx);
                                 }

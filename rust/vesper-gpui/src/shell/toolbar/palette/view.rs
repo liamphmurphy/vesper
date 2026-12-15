@@ -324,7 +324,7 @@ impl Workspace {
             .bg(rgb(0x252527))
             .border_1()
             .border_color(rgb(0x49494e))
-            .on_key_down(cx.listener(Self::palette_key))
+            .capture_key_down(cx.listener(Self::palette_key))
             .child(
                 row()
                     .px_5()

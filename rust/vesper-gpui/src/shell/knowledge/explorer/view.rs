@@ -595,7 +595,10 @@ impl Workspace {
             let row = tree.cursor.and_then(|i| tree.rows.get(i));
             match key {
                 "up" | "down" => tree.step(key == "down"),
-                "enter" | "space" => self.explorer_activate(w, cx),
+                "enter" | "space" => self
+                    .with_tab_modifier(e.keystroke.modifiers.secondary(cx), |s| {
+                        s.explorer_activate(w, cx)
+                    }),
                 "left" | "right" => {
                     let Some(row) = row else {
                         return;

@@ -565,6 +565,9 @@ impl Workspace {
                 }
             }
             Target::Page(i) => self.navigate(i, w, cx),
+            Target::Tab(i) if self.wants_tab(w, cx) => {
+                self.navigate_to(self.nav.page(i), true, w, cx)
+            }
             Target::Tab(i) => {
                 self.nav.select(i);
                 self.focus_document(w, cx)
@@ -603,7 +606,10 @@ impl Workspace {
             "enter" => {
                 let rows = self.palette_rows(p, cx);
                 if let Some(hit) = rows.get(p.selected.min(rows.len().saturating_sub(1))) {
-                    self.choose_hit(hit.target.clone(), w, cx)
+                    let target = hit.target.clone();
+                    self.with_tab_modifier(e.keystroke.modifiers.secondary(cx), |s| {
+                        s.choose_hit(target, w, cx)
+                    })
                 }
             }
             _ => return,

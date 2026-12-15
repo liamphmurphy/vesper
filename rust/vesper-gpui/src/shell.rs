@@ -163,6 +163,7 @@ pub struct Workspace {
     desktop: restore::Desktop,
     hub: hub::Hub,
     knowledge: knowledge::Knowledge,
+    keyboard_tab: Option<bool>,
     note_slot: u64,
     parked_notes: std::collections::HashMap<u64, knowledge::Knowledge>,
     restored_notes: std::collections::HashMap<u64, knowledge::Recovery>,
@@ -245,6 +246,7 @@ impl Workspace {
             desktop: Default::default(),
             hub: hub::Hub::new(window, cx),
             knowledge: knowledge::Knowledge::new(window, cx),
+            keyboard_tab: None,
             note_slot: 0,
             parked_notes: Default::default(),
             restored_notes: Default::default(),
@@ -283,8 +285,21 @@ impl Workspace {
         }
     }
 
+    // GPUI key actions carry modifiers independently from the mouse state.
+    // Capture the disposition before a lookup crosses an async boundary.
+    fn with_tab_modifier(&mut self, modified: bool, action: impl FnOnce(&mut Self)) {
+        let previous = self.keyboard_tab.replace(modified);
+        action(self);
+        self.keyboard_tab = previous;
+    }
+
+    fn wants_tab(&self, window: &Window, cx: &App) -> bool {
+        self.keyboard_tab
+            .unwrap_or_else(|| window.modifiers().secondary(cx))
+    }
+
     fn navigate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate_to(index, window.modifiers().secondary(cx), window, cx)
+        self.navigate_to(index, self.wants_tab(window, cx), window, cx)
     }
     fn navigate_to(
         &mut self,
@@ -879,6 +894,15 @@ mod tests {
         assert_eq!(current(cx), (0, NOTE));
         cx.simulate_keystrokes(handle.into(), "secondary-k escape");
         assert!(!cx.read(|cx| view.read(cx).searching));
+        cx.simulate_keystrokes(handle.into(), "secondary-k r e p o r t s secondary-enter");
+        assert_ne!(
+            current(cx).0,
+            0,
+            "modified Return should preserve the source tab"
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).nav.len()), 3);
+        cx.simulate_keystrokes(handle.into(), "secondary-w secondary-1");
+        assert_eq!(current(cx), (0, NOTE));
         cx.simulate_keystrokes(handle.into(), "secondary-k r e p o r t s enter");
         assert_eq!(
             cx.read(|cx| view.read(cx).route()),
@@ -886,6 +910,34 @@ mod tests {
         );
         cx.simulate_keystrokes(handle.into(), "secondary-k escape");
         assert!(cx.read(|cx| view.read(cx).palette.is_none()));
+    }
+
+    #[gpui::test]
+    fn command_click_chat_preserves_the_selected_tab(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1280.), px(760.)), |w, cx| {
+            let ws = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(ws.clone());
+            Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let target = visual.debug_bounds("side-0").unwrap().center();
+        let mods = gpui::Modifiers {
+            platform: true,
+            control: true,
+            ..Default::default()
+        };
+        visual.simulate_click(target, mods);
+        visual.run_until_parked();
+        cx.read(|cx| {
+            let nav = &view.read(cx).nav;
+            assert_eq!(nav.len(), 3);
+            assert_eq!(nav.current(), 0);
+            assert_eq!(nav.page(0), 0);
+        });
     }
 
     #[gpui::test]
