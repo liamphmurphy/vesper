@@ -17,7 +17,6 @@ extension CcChatSlashCommand: Identifiable {
 }
 
 public typealias ChatParsedCommand = CcChatParsedCommand
-public typealias ChatCommandMenuState = CcChatCommandMenuState
 
 public typealias ChatCompareOption = CcChatCompareOption
 
@@ -25,8 +24,6 @@ extension CcChatCompareOption: Identifiable {
     public var id: String { "\(harness):\(model)" }
 }
 
-public typealias ChatCompareResolution = CcChatCompareResolution
-public typealias ChatThinkingToggleResolution = CcChatThinkingToggleResolution
 
 /// Persistent preference for streaming reasoning blocks inline in Chat transcripts (`false` by default).
 public enum ChatLiveThinkingPreference {
@@ -42,8 +39,6 @@ public enum ChatLiveThinkingPreference {
 }
 
 public enum ChatSlashCommandLogic {
-    public static let docDraft = "Create a doc: "
-
     public static func matchingCommands(query: String, isRunning: Bool = false) -> [ChatSlashCommand] {
         _ = isRunning
         return ccChatComposerMatchingCommands(query: query)
@@ -118,10 +113,6 @@ public enum ChatAttachmentRules {
     public static let allowedExtensions: [String] = [
         "pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "md", "csv", "json", "zip",
     ]
-
-    public static func problem(filename: String, sizeBytes: Int) -> String? {
-        ccChatComposerAttachmentProblem(filename: filename, sizeBytes: Int64(sizeBytes))
-    }
 
     public static func canAdd(currentCount: Int, filename: String, sizeBytes: Int) -> String? {
         ccChatComposerAttachmentCanAdd(currentCount: Int64(currentCount), filename: filename, sizeBytes: Int64(sizeBytes))
@@ -254,8 +245,6 @@ public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifia
 /// Active `[[query` inline context-pinning trigger detected at the composer caret.
 
 public enum ChatComposerContextLogic {
-    public static let maxContextRefs = 20
-
     /// Detects an open `[[query` token ending at `cursorUTF16` (no closing `]]` or newline).
     public static func detectWikiLinkTrigger(in text: String, cursorUTF16: Int) -> ChatWikiLinkTrigger? {
         ccChatComposerDetectWikiLinkTrigger(text: text, cursorUtf16: Int64(cursorUTF16)).map {
@@ -465,10 +454,6 @@ public enum ChatHarnessCapabilityLogic {
         caps?.vision ?? true
     }
 
-    public static func isOfflineTier(_ caps: API.HarnessCapabilities?) -> Bool {
-        caps?.offlineTier ?? false
-    }
-
     public static func diffLineSteerHelpText(path: String, line: Int, supportsSteer: Bool) -> String {
         ccChatCapabilityDiffLineSteerHelp(path: path, line: Int64(line), supportsSteer: supportsSteer)
     }
@@ -488,11 +473,6 @@ public enum ChatHarnessCapabilityLogic {
 public typealias ChatDictationAnchor = CcChatDictationAnchor
 
 public enum ChatComposerDictationLogic {
-    /// Minimum press duration (seconds) that activates press-and-hold push-to-talk.
-    public static let holdThresholdSeconds: TimeInterval = 0.28
-
-    public typealias ReleaseAction = CcChatDictationReleaseAction
-
     /// Splits `text` at a UTF-16 cursor offset (clamped to valid bounds) into prefix and suffix.
     public static func anchor(in text: String, cursorUTF16: Int) -> ChatDictationAnchor {
         ccChatDictationAnchor(text: text, cursorUtf16: Int64(cursorUTF16))
@@ -553,10 +533,6 @@ public enum ChatHarnessUsageLogic {
         }
     }
 }
-
-// MARK: - Multi-Persona Roundtable (`/roundtable`)
-
-public typealias ChatRoundtableResolution = CcChatRoundtableResolution
 
 // MARK: - Model & Reasoning Effort Picker
 
