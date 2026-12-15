@@ -1,6 +1,7 @@
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 compile_error!("Vesper GPUI supports macOS and Linux only");
 
+mod desktop;
 mod live;
 mod model;
 mod navigation;
@@ -41,6 +42,9 @@ fn main() {
             assert!(!token.trim().is_empty(), "missing demo session");
             (port, token)
         });
+    // Fixtures must never connect to a remembered server or touch a real keychain.
+    let persistent = !cfg!(feature = "snapshots") && demo.is_none();
+    let startup = persistent.then(desktop::Store::load);
     gpui_platform::application()
         .with_assets(gpui_kit_assets::AllAssets)
         .run(move |cx| {
@@ -75,9 +79,14 @@ fn main() {
                 _ => panic!("Use 1280, 860 or 760 for VESPER_GPUI_REFERENCE"),
             };
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+            let frame = if persistent {
+                desktop::Frame::restore(cx)
+            } else {
+                None
+            };
             cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_bounds: Some(frame.unwrap_or(WindowBounds::Windowed(bounds))),
                     window_min_size: Some(size(px(700.), px(480.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("Vesper GPUI".into()),
@@ -106,6 +115,9 @@ fn main() {
                         }
                         workspace
                     });
+                    if let Some(startup) = startup {
+                        view.update(cx, |view, cx| view.resume_desktop(startup, window, cx));
+                    }
                     #[cfg(feature = "snapshots")]
                     #[cfg(target_os = "macos")]
                     if std::env::args().nth(1).as_deref() == Some("--web-check") {

@@ -2,7 +2,7 @@
 pub mod media;
 mod network;
 use async_channel::{Receiver, Sender};
-pub use network::{Login, login, origin};
+pub use network::{EXPIRED, Login, login, origin};
 use network::{Work, request};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
@@ -13,7 +13,8 @@ use vesper_app_core::{
 };
 use vesper_transport::{Method, Profile, SseEvent, VesperHttpClient};
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Choices {
     pub space: Option<String>,
     pub persona: Option<String>,
@@ -118,6 +119,11 @@ struct Conversation {
     commands: Receiver<Intent>,
     events: Sender<Update>,
 }
+pub enum Change {
+    Online(bool),
+    Expired,
+    Knowledge,
+}
 pub struct Client(Sender<Work>);
 impl Client {
     pub fn start(profile: Profile, demo: bool) -> (Self, Receiver<Result<network::Directory>>) {
@@ -131,6 +137,11 @@ impl Client {
     ) -> Receiver<Result<Value>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::Request(method, path, body, tx));
+        rx
+    }
+    pub fn changes(&self) -> Receiver<Change> {
+        let (tx, rx) = async_channel::bounded(12);
+        let _ = self.0.try_send(Work::Watch(tx));
         rx
     }
     pub fn preview(&self, path: String) -> Receiver<Result<media::Preview>> {
@@ -168,6 +179,7 @@ async fn conversation(
         events.send(Update::Failed(e)).await.ok();
     }
     let mut online = false;
+    let mut connected_once = false;
     let mut hints = app.subscribe_sse();
     // Coalesce hints, but don't let a stream of events from unrelated chats
     // restart the timer indefinitely.
@@ -176,6 +188,10 @@ async fn conversation(
         status.borrow_and_update();
         let connected = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
         if online != connected {
+            if connected && connected_once && id.is_some() {
+                refresh_at = Some(tokio::time::Instant::now() + Duration::from_millis(250));
+            }
+            connected_once |= connected;
             online = connected;
             if events.send(Update::Connection(online)).await.is_err() {
                 break;

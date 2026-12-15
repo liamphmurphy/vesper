@@ -2,7 +2,7 @@ use super::*;
 use gpui_component::Icon;
 use gpui_kit_assets::IconName as Glyph;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Area {
     Home,
     Chats,
@@ -50,6 +50,10 @@ impl Workspace {
                         Area::Home => true,
                     };
                 relevant
+                    && !(self.client.is_some()
+                        && !matches!(index, NOTE | SPACES)
+                        && page.session.is_none()
+                        && page.existing.is_none())
                     && !self.is_inline_draft(index)
                     && !page.deleted
                     && page.archived
@@ -322,7 +326,9 @@ impl Workspace {
                     }),
             )
             .when(
-                self.client.is_none() && self.pages[0].session.is_none(),
+                self.client.is_none()
+                    && self.desktop.login.is_none()
+                    && self.pages[0].session.is_none(),
                 |v| {
                     v.child(
                         Button::new("connect")
@@ -337,6 +343,20 @@ impl Workspace {
                     )
                 },
             )
+            .when(self.desktop.login.is_some(), |v| {
+                v.child(
+                    Button::new("server-account")
+                        .small()
+                        .ghost()
+                        .w_full()
+                        .label("Sign out…")
+                        .tooltip(self.account.server.clone())
+                        .on_click(cx.listener(|ws, _, _, cx| {
+                            ws.desktop.sign_out = true;
+                            cx.notify()
+                        })),
+                )
+            })
             .when(self.client.is_some(), |v| {
                 v.child(div().text_xs().text_color(rgb(MUTED)).truncate().child(
                     if self.account.demo {

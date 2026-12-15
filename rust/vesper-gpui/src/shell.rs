@@ -9,6 +9,7 @@ mod inspector;
 mod media;
 mod permissions;
 mod research;
+mod restore;
 mod rich;
 mod spaces;
 mod transcript;
@@ -145,6 +146,7 @@ pub struct Workspace {
     client: Option<crate::live::Client>,
     history_failed: bool,
     account: account::Account,
+    desktop: restore::Desktop,
     voice: voice::Voice,
     media: media::Media,
     space_view: spaces::Spaces,
@@ -212,6 +214,7 @@ impl Workspace {
             client: None,
             history_failed: false,
             account: account::Account::new(window, cx),
+            desktop: Default::default(),
             voice: Default::default(),
             media: Default::default(),
             space_view: spaces::Spaces::new(window, cx),
@@ -424,7 +427,7 @@ impl Render for Workspace {
                             if tab.saved {
                                 "Remove from saved pages"
                             } else {
-                                "Save page for this session"
+                                "Add to saved pages"
                             },
                             gpui_kit_assets::IconName::Bookmark,
                         )
@@ -453,6 +456,7 @@ impl Render for Workspace {
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .child(self.navbar(cx))
+            .child(self.desktop_status(cx))
             .when(self.account.showing, |v| v.child(self.account_panel(cx)))
             .child(
                 div()

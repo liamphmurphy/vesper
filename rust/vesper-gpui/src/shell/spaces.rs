@@ -29,8 +29,8 @@ enum Tab {
 use Tab::{Branches, Chats, Coordinator, Memory, Settings, SharedContext, Sources, Tasks};
 
 pub(super) struct Spaces {
-    drafts: BTreeMap<String, usize>,
-    id: Option<String>,
+    pub(super) drafts: BTreeMap<String, usize>,
+    pub(super) id: Option<String>,
     tab: Tab,
     generation: u64,
     data: BTreeMap<&'static str, Value>,
@@ -205,6 +205,9 @@ impl Workspace {
         self.navigate(i, w, cx);
     }
 
+    pub(super) fn restore_space(&mut self, id: Option<String>, w: &mut Window, cx: &mut Cx) {
+        self.load_space_tab(id, Chats, w, cx)
+    }
     fn load_space_tab(&mut self, id: Option<String>, tab: Tab, w: &mut Window, cx: &mut Cx) {
         let v = &mut self.space_view;
         v.generation += 1;

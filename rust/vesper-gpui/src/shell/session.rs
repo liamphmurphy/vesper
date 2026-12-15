@@ -154,6 +154,7 @@ impl Workspace {
         let Some(client) = &self.client else {
             return;
         };
+        let epoch = self.account.epoch;
         let (commands, updates) = client.conversation(self.pages[page].existing.clone());
         let tab = &mut self.pages[page];
         if self.account.demo && tab.existing.is_none() {
@@ -198,7 +199,9 @@ impl Workspace {
             while let Ok(update) = updates.recv().await {
                 if this
                     .update_in(cx, |view, window, cx| {
-                        view.receive(page, update, window, cx)
+                        if view.account.epoch == epoch {
+                            view.receive(page, update, window, cx)
+                        }
                     })
                     .is_err()
                 {
@@ -251,7 +254,11 @@ impl Workspace {
             Update::Connection(connected) => session.online = connected,
             Update::Opened(_) => unreachable!(),
             Update::Invalidated => {
-                if !tab.deleted && !tab.mutating && session.error.is_none() {
+                if !tab.deleted
+                    && !tab.mutating
+                    && (session.error.is_none()
+                        || session.error == Some("Could not load conversation"))
+                {
                     session.submit(Intent::Refresh);
                 }
             }

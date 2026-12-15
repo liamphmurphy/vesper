@@ -8,7 +8,8 @@ pub(super) struct Account {
     pub url: Entity<InputState>,
     pub showing: bool,
     pending: Option<async_channel::Receiver<Login>>,
-    error: Option<&'static str>,
+    pub(super) error: Option<&'static str>,
+    pub(super) epoch: u64,
     verify: Option<String>,
     pub demo: bool,
     pub loading: bool,
@@ -21,6 +22,7 @@ impl Account {
             showing: false,
             pending: None,
             error: None,
+            epoch: 0,
             verify: None,
             demo: false,
             loading: false,
@@ -44,6 +46,7 @@ impl Workspace {
             &mut Context<Workspace>,
         ) + 'static,
     ) {
+        let epoch = self.account.epoch;
         let rx = self
             .client
             .as_ref()
@@ -55,6 +58,12 @@ impl Workspace {
                 Err("Sign in to connect to Vesper")
             };
             let _ = this.update_in(cx, |view, w, cx| {
+                if view.account.epoch != epoch {
+                    return;
+                }
+                if result == Err(live::EXPIRED) {
+                    view.desktop.expired = true;
+                }
                 callback(view, result, w, cx);
                 cx.notify();
             });
@@ -112,7 +121,7 @@ impl Workspace {
         let waiting = a.pending.is_some() || a.loading;
         div().w_full().flex().flex_col().gap_2().p_4().bg(rgb(SURFACE))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Connect to Vesper"))
-            .child("Use an existing server. Approve this device in your browser. The session stays in memory until you quit.")
+            .child("Use an existing server. Approve this device in your browser. On Mac, this app remembers the session in its own Keychain entry.")
             .child(div().flex().items_center().gap_2()
                 .child(Input::new(&a.url).aria_label("Server URL").disabled(waiting))
                 .when(!waiting,|v|v.child(Button::new("login").primary().label("Sign in")
@@ -140,7 +149,9 @@ impl Workspace {
         self.account.loading = true;
         self.account.server = profile.url.clone();
         self.account.demo = demo;
-        let (client, recent) = live::Client::start(profile, demo);
+        let reconnecting = self.desktop.retry;
+        self.desktop.retry = false;
+        let (client, recent) = live::Client::start(profile.clone(), demo);
         cx.spawn_in(w, async move |this, cx| {
             let result = recent.recv().await.unwrap_or(Err("Could not connect"));
             let _ = this.update_in(cx, |view, w, cx| {
@@ -149,15 +160,60 @@ impl Workspace {
                 let data = match result {
                     Ok(directory) => directory,
                     Err(error) => {
+                        if view.desktop.login.is_some() && !view.account.showing {
+                            view.desktop.expired = error == live::EXPIRED;
+                            view.desktop.offline = !view.desktop.expired;
+                            view.desktop.retry = view.desktop.offline;
+                            return;
+                        }
                         view.history_failed = true;
                         view.account.error = Some(error);
                         view.account.showing = true;
                         return;
                     }
                 };
+                let login = crate::desktop::Login {
+                    profile,
+                    user: data.user,
+                };
+                let scope = login.identity();
+                if !demo
+                    && let Some(previous) = &view.desktop.login
+                    && previous.identity() != scope
+                {
+                    view.account.error = Some("Sign in to the same account or sign out first.");
+                    view.account.showing = true;
+                    return;
+                }
+                let reauth = view.client.is_some();
+                if !demo {
+                    if !reauth && !view.flush_desktop(cx) {
+                        view.account.showing = true;
+                        view.account.error = Some("Save local drafts before switching workspaces.");
+                        return;
+                    }
+                    view.desktop.offline = false;
+                    view.desktop.expired = false;
+                    view.account.error = None;
+                    if !cfg!(feature = "snapshots")
+                        && view.desktop.store.is_some()
+                        && !reconnecting
+                        && view
+                            .desktop
+                            .login
+                            .as_ref()
+                            .is_none_or(|l| l.profile != login.profile)
+                        && let Err(e) = crate::desktop::remember(&login)
+                    {
+                        view.desktop.warning = Some(e)
+                    }
+                    view.desktop.login = Some(login);
+                }
                 view.history_failed = false;
                 view.account.showing = false;
+                view.account.epoch += 1;
                 view.client = Some(client);
+                view.watch_connection(w, cx);
                 view.spaces = data.spaces;
                 view.personas = data.personas;
                 view.repos = data.repos;
@@ -172,9 +228,13 @@ impl Workspace {
                     view.attach_chat(0, w, cx);
                     #[cfg(feature = "snapshots")]
                     view.check_demo(w, cx);
-                } else {
-                    // Never send an offline draft as part of signing in.
+                } else if reauth {
+                    view.replace_sessions(w, cx);
+                } else if !view.restore_snapshot(scope, w, cx) {
+                    // Leave offline tabs and drafts in the scratch workspace.
                     view.new_in_space(None, w, cx);
+                    view.nav = Navigation::single(view.nav.current());
+                    view.focus_document(w, cx);
                 }
             });
         })

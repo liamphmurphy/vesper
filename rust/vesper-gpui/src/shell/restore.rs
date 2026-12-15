@@ -1,0 +1,512 @@
+//! Session snapshots contain only user work and stable server identifiers.
+//! Transcripts, approvals, recording consent and pending requests are never replayed.
+use super::*;
+use crate::{
+    desktop::{self, Frame, Login, Store},
+    navigation::SavedTabs,
+};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, time::Duration};
+
+#[derive(Default)]
+pub(super) struct Desktop {
+    pub(super) store: Option<Store>,
+    pub(super) login: Option<Login>,
+    scope: Option<String>,
+    pub(super) warning: Option<&'static str>,
+    pub(super) offline: bool,
+    pub(super) expired: bool,
+    pub(super) retry: bool,
+    pub(super) sign_out: bool,
+    pending: bool,
+    frame: Option<Frame>,
+    last_frame: Option<Frame>,
+    hash: Option<ring::digest::Digest>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    version: u32,
+    tabs: SavedTabs,
+    pages: Vec<Draft>,
+    area: sidebar::Area,
+    sidebar: bool,
+    compact: bool,
+    inspector: bool,
+    space: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+struct Draft {
+    index: usize,
+    id: Option<String>,
+    space: Option<String>,
+    title: String,
+    text: String,
+    choices: crate::live::Choices,
+    saved: bool,
+    inline: bool,
+    local: bool,
+    archived: bool,
+    #[serde(default)]
+    editing: bool,
+}
+const LOCAL: &str = "scratch-v1";
+const BAD_FILE: &str = "Saved workspace unreadable. The file was left in place.";
+impl Workspace {
+    pub fn resume_desktop(
+        &mut self,
+        startup: Result<(Store, Option<Login>), &'static str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (store, login) = match startup {
+            Ok(data) => data,
+            Err(e) => {
+                self.desktop.warning = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        self.desktop.store = Some(store);
+        self.desktop.frame = Some(Frame::from(w.window_bounds()));
+        self.desktop.pending = true;
+        cx.observe_window_bounds(w, |this, w, _| {
+            this.desktop.frame = Some(Frame::from(w.window_bounds()));
+        })
+        .detach();
+        cx.observe_self(|this, _| this.desktop.pending = true)
+            .detach();
+        cx.on_release(|this, cx| {
+            this.flush_desktop(cx);
+        })
+        .detach();
+        cx.on_app_quit(|this, cx| {
+            this.flush_desktop(cx);
+            async {}
+        })
+        .detach();
+        if let Some(login) = login {
+            self.account
+                .url
+                .update(cx, |u, cx| u.set_value(login.profile.url.clone(), w, cx));
+            self.desktop.login = Some(login.clone());
+            self.begin(login.profile, false, w, cx);
+        } else {
+            self.restore_snapshot(LOCAL.into(), w, cx);
+        }
+        cx.spawn_in(w, async move |this, cx| {
+            let mut tick = 0u32;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(750))
+                    .await;
+                tick = tick.wrapping_add(1);
+                if this
+                    .update_in(cx, |ws, w, cx| {
+                        if (ws.desktop.pending || ws.desktop.frame != ws.desktop.last_frame)
+                            && !ws.flush_desktop(cx)
+                        {
+                            cx.notify();
+                        }
+                        if tick.is_multiple_of(12) && ws.desktop.retry && !ws.account.loading {
+                            ws.retry_connection(w, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn snapshot(&self, cx: &App) -> Snapshot {
+        let pages = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                if d.deleted || d.options.temporary || d.extra["temporary"] == true {
+                    return None;
+                }
+                // A sign-in never transfers local scratch documents or their contents.
+                let local = d.session.is_none() && d.existing.is_none();
+                if self.desktop.login.is_some() && local && !matches!(i, NOTE | SPACES) {
+                    return None;
+                }
+                let inline = self.is_inline_draft(i);
+                let text = d.editor.read(cx).value();
+                let blank = text.is_empty()
+                    && d.options.files.is_empty()
+                    && d.options.context_refs.is_empty();
+                let visible = (0..self.nav.len()).any(|n| self.nav.page(n) == i);
+                if i > SPACES && blank && !visible && !d.saved && d.existing.is_none() && inline {
+                    return None;
+                }
+                let mut choices = d.options.clone();
+                choices.voice = false;
+                Some(Draft {
+                    index: i,
+                    id: d.existing.clone(),
+                    space: d.space_id.clone(),
+                    title: d.page.title.clone(),
+                    text: if local && self.desktop.login.is_some() {
+                        String::new()
+                    } else {
+                        text.to_string()
+                    },
+                    choices,
+                    saved: d.saved,
+                    inline,
+                    local: d.existing.is_none() && d.session.is_none(),
+                    archived: d.archived,
+                    editing: d.editing,
+                })
+            })
+            .collect();
+        Snapshot {
+            version: 1,
+            tabs: self.nav.snapshot(),
+            pages,
+            area: self.area,
+            sidebar: self.sidebar_open,
+            compact: self.compact,
+            inspector: self.inspector,
+            space: self.space_view.id.clone(),
+        }
+    }
+
+    pub(super) fn flush_desktop(&mut self, cx: &App) -> bool {
+        self.desktop.pending = false;
+        if self.desktop.frame != self.desktop.last_frame
+            && let Some(frame) = self.desktop.frame
+        {
+            if !cfg!(feature = "snapshots") {
+                frame.save();
+            }
+            self.desktop.last_frame = Some(frame);
+        }
+        let (Some(store), Some(scope)) = (&self.desktop.store, &self.desktop.scope) else {
+            return true;
+        };
+        let Ok(bytes) = serde_json::to_vec(&self.snapshot(cx)) else {
+            return false;
+        };
+        let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
+        if self
+            .desktop
+            .hash
+            .as_ref()
+            .is_some_and(|h| h.as_ref() == hash.as_ref())
+        {
+            return true;
+        }
+        if let Err(e) = store.write(scope, bytes) {
+            self.desktop.warning = Some(e);
+            self.desktop.pending = true;
+            return false;
+        }
+        self.desktop.hash = Some(hash);
+        true
+    }
+
+    pub(super) fn restore_snapshot(
+        &mut self,
+        scope: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(store) = &self.desktop.store else {
+            return false;
+        };
+        self.desktop.scope = None;
+        self.desktop.hash = None;
+        let data = match store.read(&scope) {
+            Ok(data) => data,
+            Err(e) => {
+                self.desktop.warning = Some(e);
+                return false;
+            }
+        };
+        let Some(bytes) = data else {
+            self.desktop.scope = Some(scope);
+            return false;
+        };
+        let Ok(saved) = serde_json::from_slice::<Snapshot>(&bytes) else {
+            self.desktop.warning = Some(BAD_FILE);
+            return false;
+        };
+        if saved.version != 1 {
+            self.desktop.warning = Some(BAD_FILE);
+            return false;
+        }
+        self.desktop.scope = Some(scope);
+        self.apply_snapshot(saved, w, cx)
+    }
+
+    fn apply_snapshot(&mut self, saved: Snapshot, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut ids = HashMap::new();
+        for draft in saved.pages {
+            let index = if draft.index <= SPACES {
+                draft.index
+            } else if let Some(i) = draft.id.as_ref().and_then(|id| {
+                self.pages
+                    .iter()
+                    .position(|d| d.existing.as_ref() == Some(id))
+            }) {
+                i
+            } else {
+                self.pages
+                    .push(Document::new(Page::chat(&draft.title), false, w, cx));
+                self.pages.len() - 1
+            };
+            ids.insert(draft.index, index);
+            let d = &mut self.pages[index];
+            d.existing = draft.id;
+            d.space_id = draft.space;
+            d.saved = draft.saved;
+            d.archived = draft.archived;
+            d.options = draft.choices;
+            if draft.inline
+                && let Some(space) = &d.space_id
+            {
+                self.space_view.drafts.insert(space.clone(), index);
+            }
+            // Never re-arm an edit against a potentially different last message.
+            if draft.editing {
+                d.notice = Some("Recovered edit as an unsent draft.".into());
+            }
+            if !draft.local
+                && (d.existing.is_none()
+                    || !draft.text.is_empty()
+                    || !d.options.files.is_empty()
+                    || !d.options.context_refs.is_empty())
+            {
+                self.attach_chat(index, w, cx);
+            }
+            self.pages[index]
+                .editor
+                .update(cx, |s, cx| s.set_value(draft.text, w, cx));
+        }
+        self.area = saved.area;
+        self.sidebar_open = saved.sidebar;
+        self.compact = saved.compact;
+        self.inspector = saved.inspector;
+        let Some(nav) = Navigation::restore(saved.tabs, &ids) else {
+            return false;
+        };
+        self.nav = nav;
+        if self.client.is_some() && (self.nav.current() == SPACES || saved.space.is_some()) {
+            self.restore_space(saved.space, w, cx);
+        }
+        self.focus_document(w, cx);
+        true
+    }
+
+    pub(super) fn retry_connection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.account.loading || self.desktop.expired {
+            return;
+        }
+        if let Some(login) = self.desktop.login.clone() {
+            self.begin(login.profile, false, w, cx);
+        }
+    }
+
+    pub(super) fn forget_login(&mut self, cx: &mut Context<Self>) {
+        self.desktop.sign_out = false;
+        if !self.flush_desktop(cx) {
+            cx.notify();
+            return;
+        }
+        if !cfg!(feature = "snapshots")
+            && let Err(e) = desktop::forget()
+        {
+            self.desktop.warning = Some(e);
+            cx.notify();
+            return;
+        }
+        self.desktop.scope = None;
+        self.desktop.login = None;
+        cx.quit();
+    }
+    pub(super) fn desktop_status(&self, cx: &mut Context<Self>) -> Div {
+        let state = &self.desktop;
+        let mut row = div()
+            .flex()
+            .items_center()
+            .px_4()
+            .py_1()
+            .gap_2()
+            .text_xs()
+            .bg(rgb(SURFACE));
+        if state.sign_out {
+            row = row
+                .child(
+                    "Forget this device’s sign-in and quit? Drafts remain encrypted on this Mac.",
+                )
+                .child(
+                    Button::new("forget")
+                        .small()
+                        .label("Sign out and quit")
+                        .on_click(cx.listener(|this, _, _, cx| this.forget_login(cx))),
+                )
+                .child(
+                    Button::new("stay")
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.desktop.sign_out = false;
+                            cx.notify()
+                        })),
+                );
+        } else if let Some(e) = state.warning {
+            row = row.child(e).text_color(rgb(0xffbe75)).child(
+                Button::new("dismiss-warning")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Close)
+                    .on_click(cx.listener(|ws, _, _, cx| {
+                        ws.desktop.warning = None;
+                        cx.notify()
+                    })),
+            );
+        } else if state.expired {
+            row = row.child("Session expired. Your drafts are safe.").child(
+                Button::new("reauth")
+                    .small()
+                    .label("Sign in")
+                    .on_click(cx.listener(|ws, _, _, cx| {
+                        ws.account.showing = true;
+                        cx.notify()
+                    })),
+            );
+        } else if self.account.loading && !self.account.showing {
+            row = row.child("Connecting to Vesper…");
+        } else if state.offline {
+            row = row.child("Offline · Reconnecting…").child(
+                Button::new("retry-desktop")
+                    .small()
+                    .label("Retry")
+                    .on_click(cx.listener(|this, _, w, cx| this.retry_connection(w, cx))),
+            );
+        } else {
+            row = row.hidden();
+        }
+        row
+    }
+}
+
+impl Workspace {
+    pub(super) fn watch_connection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let changes = self.client.as_ref().unwrap().changes();
+        let epoch = self.account.epoch;
+        cx.spawn_in(w, async move |this, cx| {
+            while let Ok(change) = changes.recv().await {
+                if !matches!(
+                    this.update_in(cx, |ws, w, cx| {
+                        if ws.account.epoch != epoch {
+                            return false;
+                        }
+                        match change {
+                            crate::live::Change::Online(online) => {
+                                ws.desktop.offline = !online;
+                                if online && ws.nav.current() == SPACES {
+                                    ws.restore_space(ws.space_view.id.clone(), w, cx);
+                                }
+                            }
+                            crate::live::Change::Expired => ws.desktop.expired = true,
+                            crate::live::Change::Knowledge => {}
+                        }
+                        cx.notify();
+                        true
+                    }),
+                    Ok(true)
+                ) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn replace_sessions(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        for i in 0..self.pages.len() {
+            if self.pages[i].session.is_some() {
+                let draft = self.pages[i].editor.read(cx).value();
+                self.pages[i].mutating = false;
+                self.attach_chat(i, w, cx);
+                self.pages[i]
+                    .editor
+                    .update(cx, |s, cx| s.set_value(draft, w, cx));
+            }
+        }
+        self.focus_document(w, cx);
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+mod tests {
+    use super::*;
+    use gpui_component::Root;
+    use vesper_transport::{AuthConfig, Profile};
+
+    #[gpui::test]
+    fn scratch_temporary_and_deleted_drafts_never_enter_the_account_file(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let handle = cx.open_window(size(px(900.), px(680.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            Root::new(view, w, cx)
+        });
+        handle
+            .update(cx, |_, w, cx| {
+                let ws = cx.new(|cx| Workspace::new(w, cx));
+                ws.update(cx, |ws, cx| {
+                    ws.pages[0]
+                        .editor
+                        .update(cx, |s, cx| s.set_value("local sample", w, cx));
+                    ws.pages[NOTE]
+                        .editor
+                        .update(cx, |s, cx| s.set_value("local page", w, cx));
+                    let scratch = serde_json::to_string(&ws.snapshot(cx)).unwrap();
+                    assert!(scratch.contains("local sample") && scratch.contains("local page"));
+                    ws.desktop.login = Some(Login {
+                        user: "one".into(),
+                        profile: Profile {
+                            url: "https://example.invalid".into(),
+                            auth: AuthConfig::Bearer {
+                                token: "never serialize this".into(),
+                            },
+                            ..Default::default()
+                        },
+                    });
+                    for name in ["private", "temporary", "removed", "ordinary"] {
+                        let mut doc = Document::new(Page::chat(name), false, w, cx);
+                        doc.existing = Some(format!("{name}-id"));
+                        doc.options.temporary = name == "private";
+                        doc.extra = serde_json::json!({"temporary":name=="temporary"});
+                        doc.deleted = name == "removed";
+                        doc.options.voice = true;
+                        doc.editor
+                            .update(cx, |s, cx| s.set_value(format!("{name}-text"), w, cx));
+                        ws.pages.push(doc);
+                    }
+                    let snapshot = ws.snapshot(cx);
+                    let data = serde_json::to_string(&snapshot).unwrap();
+                    assert!(data.contains("ordinary-text"));
+                    for bad in [
+                        "never serialize this",
+                        "local sample",
+                        "local page",
+                        "private-text",
+                        "temporary-text",
+                        "removed-text",
+                    ] {
+                        assert!(!data.contains(bad));
+                    }
+                    assert!(snapshot.pages.iter().all(|d| !d.choices.voice));
+                })
+            })
+            .unwrap();
+    }
+}

@@ -13,6 +13,13 @@ fn path(page: usize) -> String {
 }
 
 impl Navigation {
+    pub fn single(page: usize) -> Self {
+        Self {
+            tabs: vec![sh_nav_history_new(path(page), 100)],
+            active: 0,
+            closed: vec![],
+        }
+    }
     pub fn new() -> Self {
         Self {
             tabs: vec![
@@ -164,4 +171,93 @@ mod tests {
         nav.reopen();
         assert_eq!(nav.current(), 1);
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SavedTabs {
+    tabs: Vec<(Vec<usize>, usize)>,
+    active: usize,
+    closed: Vec<usize>,
+}
+
+fn number(route: &str) -> Option<usize> {
+    route.strip_prefix("/local/")?.parse().ok()
+}
+
+impl Navigation {
+    pub fn snapshot(&self) -> SavedTabs {
+        SavedTabs {
+            tabs: self
+                .tabs
+                .iter()
+                .map(|t| {
+                    (
+                        t.entries.iter().filter_map(|e| number(e)).collect(),
+                        t.index as usize,
+                    )
+                })
+                .collect(),
+            active: self.active(),
+            closed: self.closed.iter().filter_map(|e| number(e)).collect(),
+        }
+    }
+    pub fn restore(
+        saved: SavedTabs,
+        pages: &std::collections::HashMap<usize, usize>,
+    ) -> Option<Self> {
+        let mut tabs = Vec::new();
+        let mut active = 0;
+        for (i, (entries, index)) in saved.tabs.into_iter().enumerate() {
+            let Some(current) = entries.get(index).and_then(|e| pages.get(e)) else {
+                continue;
+            };
+            if i <= saved.active {
+                active = tabs.len() as u32;
+            }
+            let at = entries[..index]
+                .iter()
+                .filter(|e| pages.contains_key(*e))
+                .count();
+            let history = entries
+                .into_iter()
+                .filter_map(|e| pages.get(&e).map(|id| path(*id)))
+                .collect::<Vec<_>>();
+            let mut tab = sh_nav_history_new(path(*current), 100);
+            if history.len() <= 100 {
+                tab.entries = history;
+                tab.index = at as u32;
+            }
+            tabs.push(tab);
+        }
+        let closed = saved
+            .closed
+            .into_iter()
+            .filter_map(|e| pages.get(&e).map(|id| path(*id)))
+            .collect();
+        (!tabs.is_empty()).then_some(Self {
+            tabs,
+            active,
+            closed,
+        })
+    }
+}
+
+#[test]
+fn launch_remaps_server_rows_and_removes_missing_history() {
+    let mut nav = Navigation::new();
+    nav.visit(5);
+    nav.visit(9);
+    nav.visit(6);
+    nav.open(12);
+    nav.close(nav.active(), || 0);
+    nav.select(0);
+    let map = [(0, 0), (1, 1), (5, 7), (6, 4), (12, 8)]
+        .into_iter()
+        .collect();
+    let mut restored = Navigation::restore(nav.snapshot(), &map).unwrap();
+    assert_eq!(restored.current(), 4);
+    restored.step(true);
+    assert_eq!(restored.current(), 7);
+    restored.reopen();
+    assert_eq!(restored.current(), 8);
 }

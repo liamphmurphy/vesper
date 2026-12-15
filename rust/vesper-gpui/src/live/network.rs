@@ -6,6 +6,7 @@ use vesper_client_api::client::api_auth_header;
 use vesper_transport::{Profile, TransportError};
 
 pub struct Directory {
+    pub user: String,
     pub spaces: Vec<SpaceSummary>,
     pub personas: Vec<PersonaSummary>,
     pub repos: Vec<RepositorySummary>,
@@ -88,6 +89,7 @@ pub fn login(base: String) -> Receiver<Login> {
 }
 
 pub(super) enum Work {
+    Watch(Sender<Change>),
     Open(Conversation),
     Preview(String, Sender<Result<media::Preview>>),
     Source(String, PathBuf, Sender<Result<String>>),
@@ -129,6 +131,7 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                 let app = app.clone();
                 tokio::spawn(async move {
                     match work {
+                        Work::Watch(tx) => watch(&app, tx).await,
                         Work::Open(Conversation {
                             existing,
                             commands,
@@ -169,7 +172,47 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
     (Client(tx), recent)
 }
 
+async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
+    let mut events = app.subscribe_sse();
+    let mut disconnected = false;
+    let mut dirty = false;
+    let mut next = tokio::time::interval(Duration::from_millis(450));
+    next.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut check = tokio::time::interval(Duration::from_secs(30));
+    check.tick().await;
+    loop {
+        let change = tokio::select! {
+            _=tx.closed()=>return,
+            _=check.tick(),if disconnected=>{
+                if matches!(request(app,Method::GET,"/api/v1/me",None).await,Err(EXPIRED)){Some(Change::Expired)}else{None}
+            }
+            _=next.tick(), if dirty=>{dirty=false;Some(Change::Knowledge)}
+            event=events.recv()=>match event {
+                Ok(SseEvent::Disconnected{..})=>{disconnected=true;Some(Change::Online(false))}
+                Ok(SseEvent::Connected{reconnected})=>{disconnected=false;dirty|=reconnected;Some(Change::Online(true))}
+                Ok(SseEvent::Server(ev))=>{
+                    dirty|=ev.event_type=="reset"||["knowledge","artifact","wiki"].iter().any(|prefix|ev.event_type.starts_with(prefix));
+                    None
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{dirty=true;None}
+                Err(_)=>return,
+            }
+        };
+        if let Some(change) = change
+            && tx.send(change).await.is_err()
+        {
+            break;
+        }
+    }
+}
+
+pub const EXPIRED: &str = "Session expired. Sign in again.";
 async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
+    let user = request(app, Method::GET, "/api/v1/me", None).await?["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("Missing user identity")?
+        .to_owned();
     let spaces = app.api().list_spaces().await.map_err(classify)?;
     let scope = if demo {
         &spaces
@@ -190,6 +233,7 @@ async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
         )
     );
     Ok(Directory {
+        user,
         spaces,
         chats: chats.map_err(classify)?,
         personas: personas.unwrap_or_default(),
@@ -200,7 +244,7 @@ async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
 
 fn classify(e: TransportError) -> &'static str {
     match e {
-        TransportError::Unauthorized { .. } => "Session expired. Sign in again.",
+        TransportError::Unauthorized { .. } => EXPIRED,
         TransportError::HttpStatus { status: 409, .. } => {
             "This changed on the server. Refresh and try again."
         }
@@ -255,32 +299,7 @@ pub(super) async fn upload(
         }
         _ => return Err("Invalid space"),
     };
-    let (name, bytes) = tokio::task::spawn_blocking(move || {
-        use std::io::Read;
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or("Invalid file name")?
-            .to_owned();
-        if !path
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() <= limit)
-        {
-            return Err("Choose a regular file within the upload limit");
-        }
-        let mut data = vec![];
-        std::fs::File::open(path)
-            .map_err(|_| "Cannot open attachment")?
-            .take(limit + 1)
-            .read_to_end(&mut data)
-            .map_err(|_| "Cannot read attachment")?;
-        if data.is_empty() || data.len() as u64 > limit {
-            return Err("Empty or oversized attachment");
-        }
-        Ok((name, data))
-    })
-    .await
-    .map_err(|_| "Attachment failed")??;
+    let (name, bytes) = file_bytes(path, limit).await?;
     let http = app.http();
     let header = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
     let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
@@ -309,6 +328,34 @@ pub(super) async fn upload(
         .ok_or("Missing attachment id")
 }
 
+async fn file_bytes(path: PathBuf, limit: u64) -> Result<(String, Vec<u8>)> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid file name")?
+            .to_owned();
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= limit)
+        {
+            return Err("Choose a regular file within the upload limit");
+        }
+        let mut data = vec![];
+        std::fs::File::open(path)
+            .map_err(|_| "Cannot open attachment")?
+            .take(limit + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| "Cannot read attachment")?;
+        if data.is_empty() || data.len() as u64 > limit {
+            return Err("Empty or oversized attachment");
+        }
+        Ok((name, data))
+    })
+    .await
+    .map_err(|_| "Attachment failed")?
+}
 #[cfg(test)]
 mod tests {
     use super::*;
