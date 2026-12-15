@@ -308,6 +308,7 @@ impl Workspace {
             self.sync_permissions(page, window, cx);
         }
         if settled {
+            self.reveal_match(page, window, cx);
             self.preview_recent(page, window, cx);
             self.refresh_context(page, window, cx);
             if follow {

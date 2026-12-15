@@ -350,7 +350,38 @@ impl Workspace {
                                 view.show_spaces(view.pages[i].space_id.clone(), w, cx);
                             }
                             35 => {
-                                crate::capture(w, "target/space-chats.png".into(), 25);
+                                if !view.space_view_ready() {
+                                    return false;
+                                }
+                                w.render_to_image()
+                                    .unwrap()
+                                    .save("target/space-chats.png")
+                                    .unwrap();
+                                view.searching = true;
+                                view.search
+                                    .update(cx, |s, cx| s.set_value("Revised draft", w, cx));
+                                view.search_messages(w, cx);
+                            }
+                            36 => {
+                                let Some(hit) = view
+                                    .matches
+                                    .hits
+                                    .iter()
+                                    .find(|hit| hit["chat_title"] == "Renamed")
+                                    .cloned()
+                                else {
+                                    return false;
+                                };
+                                view.open_hit(&hit, w, cx);
+                            }
+                            37 => {
+                                if view.nav.current() != 0 {
+                                    return false;
+                                }
+                                assert!(view.pages[0].jump.is_none());
+                                assert_eq!(view.pages[0].items[0].body_md, "Revised draft");
+                                println!("Found a message by body and opened the original chat.");
+                                crate::capture(w, "target/chat-result.png".into(), 8);
                                 return true;
                             }
                             _ => unreachable!(),

@@ -78,27 +78,44 @@ impl Workspace {
         }
         doc.loading_more = true;
         let path = format!("/api/v1/chats/{chat}/messages?before={seq}&limit=200");
-        self.request(Method::GET, path, None, w, cx, move |this, result, _, _| {
-            let doc = &mut this.pages[i];
-            doc.loading_more = false;
-            if doc.meta.first().and_then(|m| m["seq"].as_u64()) != Some(seq) {
-                return;
-            }
-            match result.and_then(|data| Transcript::parse(&data)) {
-                Ok(mut page) => {
-                    let count = page.items.len();
-                    doc.more = page.more && count > 0;
-                    page.items.append(&mut doc.items);
-                    page.meta.append(&mut doc.meta);
-                    doc.items = page.items;
-                    doc.meta = page.meta;
-                    doc.rebuild();
-                    doc.scroll
-                        .scroll_to_top_of_item(count + usize::from(doc.more));
+        self.request(
+            Method::GET,
+            path,
+            None,
+            w,
+            cx,
+            move |this, result, w, cx| {
+                let doc = &mut this.pages[i];
+                doc.loading_more = false;
+                if doc.meta.first().and_then(|m| m["seq"].as_u64()) != Some(seq) {
+                    return;
                 }
-                Err(error) => doc.notice = Some(error.into()),
-            }
-        });
+                match result.and_then(|data| Transcript::parse(&data)) {
+                    Ok(mut page) => {
+                        let count = page.items.len();
+                        if page
+                            .meta
+                            .last()
+                            .is_some_and(|m| m["seq"].as_u64().is_none_or(|last| last >= seq))
+                        {
+                            doc.notice = Some("Could not load a distinct earlier page".into());
+                            doc.jump = None;
+                            return;
+                        }
+                        doc.more = page.more && count > 0;
+                        page.items.append(&mut doc.items);
+                        page.meta.append(&mut doc.meta);
+                        doc.items = page.items;
+                        doc.meta = page.meta;
+                        doc.rebuild();
+                        doc.scroll
+                            .scroll_to_top_of_item(count + usize::from(doc.more));
+                        this.reveal_match(i, w, cx);
+                    }
+                    Err(error) => doc.notice = Some(error.into()),
+                }
+            },
+        );
     }
 
     pub(super) fn intervene(

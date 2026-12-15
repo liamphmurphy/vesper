@@ -138,6 +138,8 @@ impl Workspace {
                                 if let Some(index) = this.results(cx).first() {
                                     this.searching = false;
                                     this.navigate(*index, w, cx);
+                                } else if this.searching || this.area == Area::Chats {
+                                    this.search_messages(w, cx);
                                 }
                             }
                             "escape" => {
@@ -157,6 +159,9 @@ impl Workspace {
                     .tab_group()
                     .flex_1()
                     .overflow_y_scroll()
+                    .when(self.searching || self.area == Area::Chats, |v| {
+                        v.child(self.message_search(cx))
+                    })
                     .when(self.history_failed && chats, |v| {
                         v.child(
                             div()

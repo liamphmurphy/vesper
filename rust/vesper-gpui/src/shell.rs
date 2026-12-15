@@ -21,6 +21,7 @@ pub use toolbar::install_menu;
 #[cfg(target_os = "macos")]
 mod embed;
 mod row;
+mod search;
 mod session;
 mod sidebar;
 #[cfg(feature = "snapshots")]
@@ -74,6 +75,7 @@ struct Document {
     execution: Value,
     followups: Vec<Value>,
     dismissed: bool,
+    jump: Option<String>,
     loading_more: bool,
     name: Entity<InputState>,
     generation: u64,
@@ -125,6 +127,7 @@ impl Document {
             execution: Value::Null,
             followups: vec![],
             dismissed: false,
+            jump: None,
             loading_more: false,
             name: cx.new(|cx| InputState::new(window, cx)),
             generation: 0,
@@ -161,6 +164,7 @@ pub struct Workspace {
     inspector: bool,
     searching: bool,
     search: Entity<InputState>,
+    matches: search::Search,
 }
 
 fn tool(id: &'static str, icon: impl Into<gpui_component::Icon>) -> Button {
@@ -210,6 +214,7 @@ impl Workspace {
             compact: true,
             focus,
             search,
+            matches: Default::default(),
             inspector: false,
             searching: false,
         }

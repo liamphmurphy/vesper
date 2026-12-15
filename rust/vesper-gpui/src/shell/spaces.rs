@@ -130,6 +130,12 @@ impl Spaces {
 }
 
 impl Workspace {
+    #[cfg(feature = "snapshots")]
+    pub(super) fn space_view_ready(&self) -> bool {
+        let v = &self.space_view;
+        assert!(v.failures.is_empty(), "{:?}", v.failures);
+        v.loading.is_empty() && !v.rows("chats").is_empty()
+    }
     pub(super) fn show_spaces(
         &mut self,
         id: Option<String>,
