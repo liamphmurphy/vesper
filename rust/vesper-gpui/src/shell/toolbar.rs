@@ -714,3 +714,35 @@ impl Workspace {
             }))
     }
 }
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn sidebar_toggles_preserve_every_destination(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(800.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    for route in routes() {
+        for open in [false, true] {
+            handle
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |ws, cx| {
+                        let index = ws.route_index(route, w, cx);
+                        ws.nav.visit(index);
+                        let doc = ws.pages[index].editor.entity_id();
+                        ws.command(Command::Sidebar, w, cx);
+                        assert_eq!(ws.nav.current(), index);
+                        assert_eq!(ws.pages[index].editor.entity_id(), doc);
+                        assert_eq!(ws.sidebar_open, open);
+                    });
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.read(|cx| assert_eq!(view.read(cx).side_slide.target(), open));
+        }
+    }
+}

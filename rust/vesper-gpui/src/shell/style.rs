@@ -78,6 +78,11 @@ pub(super) struct Slide {
     start: Option<Instant>,
 }
 impl Slide {
+    #[cfg(all(test, feature = "snapshots"))]
+    pub(super) fn target(&self) -> bool {
+        self.to
+    }
+
     pub(super) fn frame(&mut self, open: bool, still: bool, w: &mut Window) -> f32 {
         let (value, moving) = self.sample(open, still, Instant::now());
         if moving {
