@@ -1683,10 +1683,11 @@ fn default_sample_payload_for_trigger(kind: &str) -> Map<String, Value> {
             "reason": "Travel receipt detected",
         }),
         TRIGGER_PR_EVENT => json!({
-            "event_type": "ci_failed",
+            "event_type": "approved",
             "repo": "liamphmurphy/vesper",
             "pr_number": 758,
             "title": "feat: automations and context fabric",
+            "approver": "julia",
         }),
         TRIGGER_KNOWLEDGE_UPDATED => json!({
             "path": "Projects/Vesper/Roadmap",

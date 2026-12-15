@@ -309,6 +309,19 @@ impl AppWorkers {
             ));
         }
 
+        // 6b. Write-driven automation triggers (Knowledge saves, mail triage,
+        //     finished recordings, PR approvals) from the trigger-fed outbox.
+        {
+            let runs = Arc::clone(&deps.runs);
+            let cancel = cancel.clone();
+            tasks.push((
+                "automation-outbox",
+                tokio::spawn(async move {
+                    runs.run_automation_outbox(cancel).await;
+                }),
+            ));
+        }
+
         let (node_wake_tx, node_wake_rx) = watch::channel::<u64>(0);
         // Host approval card explanations wake on their own `vesper_work`
         // payload, sent only when a card is queued. Not on `approval.updated`:
