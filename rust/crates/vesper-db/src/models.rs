@@ -241,6 +241,15 @@ pub struct AutomationEvent {
     pub created_at: DateTime<Utc>,
 }
 
+/// A `automation_outbox` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct AutomationOutbox {
+    pub id: i64,
+    pub kind: String,
+    pub source_id: Uuid,
+    pub enqueued_at: DateTime<Utc>,
+}
+
 /// A `backup_encryption` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct BackupEncryption {
@@ -3840,6 +3849,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("artifacts", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("type", "text", false), ("title", "text", false), ("number", "int4", true), ("summary", "text", false), ("author_type", "text", false), ("author_id", "uuid", false), ("current_version_id", "uuid", true), ("search_text", "text", false), ("search", "tsvector", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("path", "text", true), ("audience", "text", false), ("owner_user_id", "uuid", true), ("persona_direct", "bool", false), ("persona_paused", "bool", false), ("chat_session_id", "uuid", true), ("canvas_id", "uuid", true), ("sheet_workbook_id", "uuid", true)]),
     ("auth_profiles", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("name", "text", false), ("display_name", "text", false), ("kind", "text", false), ("source", "text", false), ("access_mode", "text", false), ("config", "jsonb", false), ("secret_id", "uuid", true), ("egress_allow", "_text", false), ("discovered_from", "text", true), ("created_by_user_id", "uuid", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("automation_events", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("trigger_id", "uuid", false), ("workflow_run_id", "uuid", true), ("event_kind", "text", false), ("dedup_key", "text", false), ("causation_depth", "int4", false), ("origin_run_id", "uuid", true), ("status", "text", false), ("detail", "text", false), ("payload_json", "jsonb", false), ("created_at", "timestamptz", false)]),
+    ("automation_outbox", &[("id", "int8", false), ("kind", "text", false), ("source_id", "uuid", false), ("enqueued_at", "timestamptz", false)]),
     ("backup_encryption", &[("workspace_id", "uuid", false), ("nonce", "bytea", false), ("ciphertext", "bytea", false), ("updated_at", "timestamptz", false)]),
     ("browser_copilot_commands", &[("id", "uuid", false), ("share_id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("persona_id", "uuid", true), ("kind", "text", false), ("payload", "jsonb", false), ("status", "text", false), ("gate_reason", "text", false), ("gate_summary", "text", false), ("result", "jsonb", false), ("error", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("completed_at", "timestamptz", true)]),
     ("browser_extension_tokens", &[("user_id", "uuid", false), ("token_hash", "bytea", false), ("created_at", "timestamptz", false)]),

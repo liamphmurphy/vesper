@@ -8,6 +8,7 @@
 pub mod approvals;
 pub mod attachments;
 pub mod audio;
+pub mod automation_outbox;
 pub mod automations;
 pub mod brief;
 pub mod chat;

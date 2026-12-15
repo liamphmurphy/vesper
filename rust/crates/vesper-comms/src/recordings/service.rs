@@ -16,8 +16,7 @@ use vesper_core::error::AppError;
 use vesper_db::models::MeetingRecording;
 
 use super::ports::{
-    OnRecordingReadyFn, ReminderSyncer, SemanticSearcher, WikiExporter, WikiSave, WikiSaveMode,
-    WikiSaveResult,
+    ReminderSyncer, SemanticSearcher, WikiExporter, WikiSave, WikiSaveMode, WikiSaveResult,
 };
 
 pub const SOURCE_MEETING: &str = "meeting";
@@ -54,7 +53,6 @@ pub struct Service {
     pub wiki: Option<Arc<dyn WikiExporter>>,
     pub semantic: Option<Arc<dyn SemanticSearcher>>,
     pub calendar: Option<Arc<dyn ReminderSyncer>>,
-    pub on_recording_ready: Option<OnRecordingReadyFn>,
 }
 
 impl Service {
@@ -66,7 +64,6 @@ impl Service {
             wiki: None,
             semantic: None,
             calendar: None,
-            on_recording_ready: None,
         }
     }
 }
@@ -546,7 +543,6 @@ impl Service {
                 .await
                 .map_err(map_sqlx_err)?,
         );
-        let prev_status = cur.status.clone();
 
         if let Some(ref title) = input.title {
             let t = title.trim();
@@ -718,14 +714,6 @@ impl Service {
                 .map_err(AppError::internal)?,
         );
         tx.commit().await.map_err(AppError::internal)?;
-
-        if prev_status != STATUS_READY
-            && updated.status == STATUS_READY
-            && let Some(cb) = &self.on_recording_ready
-        {
-            let fut = cb(updated.clone());
-            tokio::spawn(fut);
-        }
         Ok(updated)
     }
 

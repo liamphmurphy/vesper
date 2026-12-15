@@ -20,11 +20,11 @@ use super::queries::{
     lock_artifact, lock_paths, lock_suggestion,
 };
 use super::reviews::ReviewDecision;
-use super::service::{PageSavedEvent, Service};
+use super::service::Service;
 use crate::artifacts::{
     self, Actor, NewVersion, NoteMetadata, PUBLISHED, PageChange, Properties, REJECTED, SUGGESTED,
     decode_properties, derived_note_path_in_folder, normalize_properties, note_audience,
-    note_segment, rename_note_title_tx, string_list, valid_note_path, valid_page_title,
+    note_segment, rename_note_title_tx, valid_note_path, valid_page_title,
 };
 use crate::links::{self, resolve::ARTIFACT_COLUMNS};
 
@@ -354,38 +354,9 @@ RETURNING {ARTIFACT_COLUMNS}"
                 )
                 .await?;
             tx.commit().await.map_err(db)?;
-            if res.version.is_some()
-                && !input.note.starts_with("Automation:")
-                && !input.note.starts_with("Workflow:")
-            {
-                self.fire_page_saved(ws, user, &res, &input.note);
-            }
             Ok(res)
         })
         .await
-    }
-
-    fn fire_page_saved(&self, ws: Uuid, user: Uuid, res: &SaveResult, note: &str) {
-        let (Some(hook), Some(path), Some(v)) = (
-            self.on_page_saved.clone(),
-            res.note.path.clone(),
-            res.version.as_ref(),
-        ) else {
-            return;
-        };
-        let props = decode_properties(&v.properties);
-        let tags = string_list(props.get("tags")).unwrap_or_default();
-        let ev = PageSavedEvent {
-            workspace_id: ws,
-            user_id: user,
-            page_id: res.note.id,
-            version_id: v.id,
-            path,
-            title: res.note.title.clone(),
-            tags,
-            note: note.to_owned(),
-        };
-        tokio::spawn(async move { hook(ev).await });
     }
 
     /// Moves a note to a new path. Links are stored by id so backlinks
@@ -439,9 +410,6 @@ RETURNING {ARTIFACT_COLUMNS}"
                 )
                 .await?;
             tx.commit().await.map_err(db)?;
-            if res.version.is_some() {
-                self.fire_page_saved(ws, user, &res, &input.note);
-            }
             Ok(res)
         })
         .await

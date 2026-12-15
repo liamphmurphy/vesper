@@ -9,7 +9,6 @@
 
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 use vesper_core::blob;
@@ -18,36 +17,15 @@ use vesper_core::error::AppError;
 use super::queries::{db, lock_paths};
 use crate::artifacts;
 
-/// Emitted after a Knowledge page is saved by a person.
-#[derive(Debug, Clone)]
-pub struct PageSavedEvent {
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub page_id: Uuid,
-    pub version_id: Uuid,
-    pub path: String,
-    pub title: String,
-    pub tags: Vec<String>,
-    pub note: String,
-}
-
-/// Hook called after a page is saved.
-pub type PageSavedHook = Arc<dyn Fn(PageSavedEvent) -> BoxFuture<'static, ()> + Send + Sync>;
-
 #[derive(Clone)]
 pub struct Service {
     pub pool: PgPool,
     pub artifacts: artifacts::Service,
-    pub on_page_saved: Option<PageSavedHook>,
 }
 
 impl Service {
     pub fn new(pool: PgPool, artifacts: artifacts::Service) -> Self {
-        Self {
-            pool,
-            artifacts,
-            on_page_saved: None,
-        }
+        Self { pool, artifacts }
     }
 
     /// Namespace lock precedes row locks for every wiki write. This keeps path
