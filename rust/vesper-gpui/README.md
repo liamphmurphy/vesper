@@ -19,16 +19,31 @@ cargo +stable build --locked
 cargo +stable run --locked
 ```
 
-This opens the offline shell. File drops insert names only in this mode.
-Closing the window discards drafts, saved pages and scratch notes.
+The first launch opens local samples. File drops insert names only in this mode.
+On macOS the local scratch workspace is separate from any server account.
 
 ## Connect to an existing server
 
 Choose **Connect to Vesper** from the sidebar, enter the server origin
 (HTTPS or loopback HTTP), choose **Sign in**, then **Open browser**. Approve
-the device in the browser. Authentication and drafts live in memory until
-the client quits. An offline draft stays separate from the new server chat.
-The GPUI client starts no local backend and does not import SwiftUI settings.
+the device in the browser. On macOS the next launch reconnects automatically.
+The GPUI client starts no backend and does not import SwiftUI settings.
+
+The regular Mac build keeps its login and workspace encryption key in separate
+Keychain entries under `dev.vesper.gpui.local`. Window geometry and encrypted
+workspace files live under `~/Library/Application Support/dev.vesper.gpui.local`.
+Server origin and verified user ID select the workspace. Tabs, history, saved
+pages, unsent messages, Space drafts and the current Knowledge document return
+after sign-in. File selections store paths. Voice consent, temporary chats,
+pending actions and transcripts are excluded. Recovered edits stay unsent.
+
+Use **Sign out…** in Chats to forget the local credential and quit. This retains
+encrypted drafts for the next sign-in to that account. It does not revoke the
+session on the server. If Keychain is unavailable, the app warns that the
+session is memory-only. Linux has no credential storage implementation yet.
+A cold launch needs a connection to verify the account before restoring it.
+An open workspace retains edits while reconnecting. Snapshot builds and demos
+bypass the regular startup profile.
 
 **Connected actions affect the chosen server.** Messages, approvals, uploads,
 space edits and deletions use the account that approved the connection. Use
@@ -81,7 +96,7 @@ python3 demo.py
    bundled HTML, available in the first tab on macOS.
 4. Close the window to stop the server, stop PostgreSQL and remove the
    temporary data. Each new chat tab uses the same authenticated connection. A server chat
-   is created only on its first send. Knowledge remains an offline scratchpad.
+   is created only on its first send. Knowledge uses the same disposable account.
 
 The launcher binds the API and database to loopback on temporary ports.
 It verifies HTTP 401 without a session, redeems a one-time sign-in code,
@@ -92,7 +107,27 @@ The client requests the first page of chats for Desktop Lab and fetches each
 transcript on first selection. If a turn is already active, the composer waits
 for settlement. The multi-chat check launches a second client after closing
 the first, against the same temporary database, and checks both transcripts.
-This does not restore unsent drafts or the window layout across launches.
+Use the separate Knowledge check below to exercise encrypted draft recovery.
+
+## Knowledge
+
+Open the book in the sidebar while connected. Use the folder tree, Home,
+Today, Quick capture or All Notes. Command-O opens the page switcher. The
+ellipsis menu imports a new Markdown document, exports the current buffer,
+attaches files and opens the graph. Command-click a wiki link in the editor
+or click it in preview. Headings and block anchors work across documents.
+
+The editor keeps Markdown markers visible while typing. Use split view or
+preview for rendered text, task lists, tables and supported embeds. Command-F
+finds text and Command-S saves immediately. Automatic saves use the version
+you edited. A competing revision pauses autosave and offers comparison,
+copying, saving a separate page or an explicit choice of version.
+
+The inspector contains links, properties, queries, version history and
+persona reviews. History compares the first 5,000 characters and restores
+the full version. The graph and Connections use the server network. Bases
+support tables and scalar edits. Dedicated canvas, slide and sheet editors,
+folder synchronization and printing are outside this build.
 
 ## Reproduce the checks
 
@@ -111,10 +146,20 @@ python3 demo.py --multi
 python3 demo.py --interrupt
 python3 demo.py --spaces
 python3 demo.py --workflows
+python3 demo.py --knowledge
+VESPER_GPUI_NARROW=1 python3 demo.py --knowledge
 target/debug/vesper-gpui --web-check
 VESPER_GPUI_SNAPSHOT=target/desktop.png target/debug/vesper-gpui
 VESPER_GPUI_NARROW=1 VESPER_GPUI_SNAPSHOT=target/narrow.png target/debug/vesper-gpui
 ```
+
+The Knowledge check uses two client processes, one disposable server and a
+temporary state directory. It covers version-checked writes, an intervening
+edit, a conflicting write, draft recovery, expired login, a version comparison
+and server read-back. Screenshots are written as `target/kn-*.png`.
+On a Mac with an unlocked Keychain, `cargo +stable test --locked
+isolated_keychain_round_trip -- --ignored` tests sign-in storage with a unique
+temporary service and removes its test entries.
 
 The interruption check queues and removes a follow-up, steers a running
 turn, stops it and checks draft retention. The workflow check exercises
@@ -138,14 +183,13 @@ native window behavior remain unverified.
 ## Side-by-side Mac development
 
 Run `./scripts/build-macos.sh` from this directory. Open
-`target/dev/Vesper GPUI.app` to use the offline client. The script signs the
+`target/dev/Vesper GPUI.app` for daily use. The script signs the
 local build ad hoc and verifies it. Pass `--features snapshots` to enable the
 test-only capture and demo checks. Rebuild without that flag for daily use.
 
 The development bundle uses `dev.vesper.gpui.local`. It stays inside the
 ignored target tree and registers no URL handlers, updater or login items.
-The app keeps its current drafts and connections in memory. It neither starts
-the shipping service nor reads the installed client's profile. The demo script
+The app leaves the shipping service and installed client’s profile alone. The demo script
 uses its own temporary server and database.
 
 ## Compare the Mac conversation layout
@@ -159,9 +203,15 @@ Swift side captures AppKit chrome. The GPUI scene omits system traffic
 lights. Both fixtures include the pull request, canvas count, suggested
 prompts and model controls. The second tab is a scratch note in GPUI.
 
-The sidebar filters in-memory pages. Command-K searches those pages, Return
+Run `./scripts/knowledge-reference.sh` for a SwiftUI test window with the same
+sample Markdown used by `demo.py --knowledge`. It copies a test fixture into
+the Mac test target only for the run and cleans it up on exit. Compare
+`target/comparison/knowledge-compact-1280.png` with `target/kn-page.png` and
+`target/kn-preview.png` from the wide check.
+
+The Chats sidebar filters in-memory pages. Command-K searches those pages, Return
 opens the first match in the current tab and Escape dismisses search. The
-bookmark button keeps a page in Saved pages for this session. Command-T opens
+bookmark button keeps a page in Saved pages. Command-T opens
 a new tab, Command-Shift-T duplicates the current page, Command-W closes a
 tab and Command-Option-T reopens it. Tabs have independent history. Two tabs
 on the same page share a draft and scroll position.
