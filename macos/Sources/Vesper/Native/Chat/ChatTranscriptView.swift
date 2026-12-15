@@ -30,6 +30,8 @@ struct ChatTranscriptView: View {
     var isDocked: Bool = false
     /// The host pins the running turn's plan above its composer (`ChatLivePlanBar`).
     var pinsPlanBar: Bool = false
+    var dockActions: ChatDockActions?
+    @State private var dockFeed = ChatDockFeed()
     /// Omit inline ` ```map ` cards and placeholders because the host renders them on a main map canvas.
     var suppressInlineMaps: Bool = false
     /// Posts a reply as the person; returns the error to show, nil once it's posted.
@@ -304,7 +306,7 @@ struct ChatTranscriptView: View {
                         // Regular VStack over the bounded tail window (initialLimit = 30):
                         // gives .defaultScrollAnchor(.bottom) exact MarkdownTextView heights on
                         // pass 1 so switching to an active running chat cannot blank the viewport.
-                        VStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: dockActions == nil ? 18 : 32) {
                             if hiddenCount > 0 {
                                 earlierMessagesButton(hiddenCount: hiddenCount) {
                                     let anchorId = visibleMessages.first?.message.id
@@ -386,7 +388,7 @@ struct ChatTranscriptView: View {
                                     personas: personas,
                                     harnessModels: harnessModels,
                                     findRow: idx,
-                                    morphNamespace: isLastMessage ? activityMorphNamespace : nil,
+                                    morphNamespace: isLastMessage && isNearBottom && !reduceMotion ? activityMorphNamespace : nil,
                                     actions: rowActions,
                                     actionsPresent: rowActions.present,
                                     editRequestToken: isLastUser ? editLastUserMessageToken : 0,
@@ -505,10 +507,11 @@ struct ChatTranscriptView: View {
                                         isStopping: isStopping,
                                         isSettling: !isRunning,
                                         pinsPlanBar: pinsPlanBar,
+                                        dockFeed: dockActions == nil ? nil : dockFeed,
                                         suppressInlineMaps: suppressInlineMaps,
                                         hasLivePushRequest: !pushes.live.isEmpty || pushes.trailing.contains { $0.state == .staging },
                                         morphId: effectiveLiveSince.map { "turn-card-\($0)" },
-                                        morphNamespace: activityMorphNamespace,
+                                        morphNamespace: dockActions == nil ? activityMorphNamespace : nil,
                                         avatarSize: chatAvatarSize,
                                         chatEnteredAt: chatEnteredAt,
                                         onLiveTextGrowth: {
@@ -607,13 +610,17 @@ struct ChatTranscriptView: View {
                                 .frame(height: 1)
                                 .id("transcript-bottom")
                         }
+                        .padding(.vertical, dockActions == nil ? 20 : 30)
+                        .frame(maxWidth: dockActions == nil ? 812 : 768, alignment: .leading)
                         .padding(.horizontal, 24)
-                        .padding(.vertical, 20)
-                        .frame(maxWidth: 860, alignment: .leading)
                         .frame(maxWidth: .infinity)
                     }
                     .defaultScrollAnchor(.bottom)
+                    .defaultScrollAnchor(dockActions == nil ? .bottom : .top, for: .alignment)
                     .onScrollGeometryChange(for: Bool.self) { geo in
+                        if geo.contentSize.height + geo.contentInsets.bottom <= geo.containerSize.height {
+                            return true
+                        }
                         let distance = csScrollDistanceFromBottom(
                             contentHeight: geo.contentSize.height,
                             containerHeight: geo.containerSize.height,
@@ -831,6 +838,29 @@ struct ChatTranscriptView: View {
                 .id(chatId)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let dockActions, showLiveTurn || isRunning {
+                let turn = ChatDockFeed.Turn(chatId: chatId, runId: effectiveLiveRunId, since: effectiveLiveSince)
+                let dock = ChatActivityDock(
+                    feed: dockFeed, turn: turn, stopping: isStopping, settling: !isRunning,
+                    onStop: dockActions.stop, onChanges: { dockActions.model.toggleChanges(ChatChangeTarget(runId: $0, liveSince: turn.since)) }, onInspect: dockActions.inspect
+                )
+                Group {
+                    if let id = turn.morphID, !reduceMotion, isNearBottom {
+                        dock.matchedGeometryEffect(id: id, in: activityMorphNamespace)
+                    } else {
+                        dock
+                    }
+                }
+                .frame(maxWidth: 768)
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity)
+                .background(theme.palette.background)
+                .transition(.opacity)
+            }
+        }
+        .animation(dockActions != nil && isNearBottom && !reduceMotion && !showLiveTurn
+            ? .spring(response: 0.34, dampingFraction: 0.9) : nil, value: showLiveTurn)
         .onChange(of: chatId) { _, _ in
             parseCache.removeAll()
             pendingPrependAnchor = nil
@@ -994,6 +1024,7 @@ final class ChatTranscriptRowActions {
         static let saveAsTemplate = Present(rawValue: 1 << 10)
         static let editSchedulePrompt = Present(rawValue: 1 << 11)
         static let makeRecurring = Present(rawValue: 1 << 12)
+        static let changes = Present(rawValue: 1 << 13)
     }
 
     private var host: ChatTranscriptView?
@@ -1017,8 +1048,11 @@ final class ChatTranscriptRowActions {
         if host.onSaveAsTemplate != nil { present.insert(.saveAsTemplate) }
         if host.onEditSchedulePrompt != nil { present.insert(.editSchedulePrompt) }
         if host.onMakeRecurring != nil { present.insert(.makeRecurring) }
+        if host.dockActions != nil { present.insert(.changes) }
         self.present = present
     }
+
+    var reviewModel: ChatScreenModel? { host?.dockActions?.model }
 
     var sendReply: @MainActor (String) async -> String? {
         { [weak self] body in
@@ -1441,8 +1475,8 @@ private struct ChatMessageRowView: View, Equatable {
                             }
                         }
                     }
-                    .padding(.horizontal, 15)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 17)
+                    .padding(.vertical, 13)
                     .background {
                         RoundedRectangle(cornerRadius: 16)
                             .fill(theme.swiftUIColor("surface-raised", fallback: p.surface))
@@ -1585,12 +1619,6 @@ private struct ChatMessageRowView: View, Equatable {
                             .help("Switch between regenerated reply variants")
                         }
                         Spacer(minLength: 8)
-                        ChatHoverRevealSlot(
-                            hoverState: hoverState,
-                            alwaysVisible: isLastAssistantMessage || isReadingAloud
-                        ) {
-                            assistantActionBar
-                        }
                     }
 
                     // The turn's work log (reasoning, notes, steps) folds to one line above the reply.
@@ -1710,6 +1738,18 @@ private struct ChatMessageRowView: View, Equatable {
                         }
 
                         ChatSourcesChipsView(sources: parsed.sources, citations: message.citations ?? [], messageId: message.id)
+                        if actionsPresent.contains(.changes), let model = actions.reviewModel, let logRunId {
+                            ChatChangeReceipt(
+                                target: ChatChangeTarget(runId: logRunId, message: message, window: turnWindow),
+                                model: model
+                            )
+                        }
+                        ChatHoverRevealSlot(
+                            hoverState: hoverState,
+                            alwaysVisible: isLastAssistantMessage || isReadingAloud
+                        ) {
+                            assistantActionBar
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1724,7 +1764,7 @@ private struct ChatMessageRowView: View, Equatable {
         let otherPersonas = personas.filter { $0.id != personaId }
         let availableModels = harnessModels.filter { $0.available && !$0.models.isEmpty }
 
-        HStack(spacing: 2) {
+        HStack(spacing: 9) {
             if isFoldableReply {
                 Button {
                     isReplyCollapsed.toggle()
@@ -1737,28 +1777,36 @@ private struct ChatMessageRowView: View, Equatable {
                 .help(isReplyCollapsed ? "Expand reply" : "Collapse reply")
             }
 
-            if let onQuoteMessage {
-                Button {
-                    onQuoteMessage(message.bodyMd, speakerName)
-                } label: {
-                    Image(systemName: "arrowshape.turn.up.left")
-                        .imageScale(.small)
-                        .modifier(ChatActionIconPill())
-                }
-                .buttonStyle(.plain)
-                .help("Quote in composer")
+            Button {
+                context.copyToClipboard(displayedBodyMd)
+                context.showToast(ToastItemModel(id: "chat.copy.\(message.id)", title: "Copied message", tone: .success))
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .imageScale(.small)
+                    .modifier(ChatActionIconPill())
             }
+            .buttonStyle(.plain)
+            .help("Copy markdown")
 
-            if let onOpenThread {
-                Button {
-                    onOpenThread(message.id)
-                } label: {
-                    Image(systemName: "bubble.left.and.bubble.right")
+            Button {
+                toggleBookmark()
+            } label: {
+                Image(systemName: message.bookmarked == true ? "bookmark.fill" : "bookmark")
+                    .imageScale(.small)
+                    .modifier(ChatActionIconPill(active: message.bookmarked == true))
+            }
+            .buttonStyle(.plain)
+            .disabled(togglingBookmark)
+            .help(message.bookmarked == true ? "Remove bookmark" : "Bookmark message")
+
+            if let onForkMessage {
+                Button { onForkMessage(message) } label: {
+                    Image(systemName: "arrow.triangle.branch")
                         .imageScale(.small)
                         .modifier(ChatActionIconPill())
                 }
                 .buttonStyle(.plain)
-                .help("Start thread on this message")
+                .help("Fork conversation from here")
             }
 
             if let onToggleReadAloud {
@@ -1773,79 +1821,31 @@ private struct ChatMessageRowView: View, Equatable {
                 .help(isReadingAloud ? "Stop reading aloud" : "Read message aloud")
             }
 
-            Button {
-                toggleBookmark()
-            } label: {
-                Image(systemName: message.bookmarked == true ? "bookmark.fill" : "bookmark")
-                    .imageScale(.small)
-                    .modifier(ChatActionIconPill(active: message.bookmarked == true))
-            }
-            .buttonStyle(.plain)
-            .disabled(togglingBookmark)
-            .help(message.bookmarked == true ? "Remove bookmark" : "Bookmark message")
-
-            if isLastAssistantMessage,
-               let userId = lastUserMessageId,
-               let userBody = lastUserMessageBody,
-               let onRegenerateMessage {
-                Button {
-                    triggerRegenerate(userId: userId, userBody: userBody, harness: nil, modelId: nil, handler: onRegenerateMessage)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .imageScale(.small)
-                        .modifier(ChatActionIconPill())
+            Menu {
+                if let onQuoteMessage {
+                    Button("Quote in composer") { onQuoteMessage(message.bodyMd, nil) }
                 }
-                .buttonStyle(.plain)
-                .disabled(regenerating)
-                .help("Regenerate reply")
-            }
-
-            if let onSecondOpinion, !availableModels.isEmpty {
-                Menu {
-                    ForEach(availableModels, id: \.harness.rawValue) { group in
-                        Section(group.label) {
-                            ForEach(group.models, id: \.id) { item in
-                                Button(item.label) {
-                                    onSecondOpinion(message, group.harness, item.id)
+                if let onOpenThread {
+                    Button("Start thread") { onOpenThread(message.id) }
+                }
+                if isLastAssistantMessage, let userId = lastUserMessageId,
+                   let userBody = lastUserMessageBody, let onRegenerateMessage {
+                    Button("Regenerate reply") {
+                        triggerRegenerate(userId: userId, userBody: userBody, harness: nil, modelId: nil, handler: onRegenerateMessage)
+                    }
+                    .disabled(regenerating)
+                }
+                if let onSecondOpinion, !availableModels.isEmpty {
+                    Menu("Second opinion") {
+                        ForEach(availableModels, id: \.harness.rawValue) { group in
+                            Section(group.label) {
+                                ForEach(group.models, id: \.id) { item in
+                                    Button(item.label) { onSecondOpinion(message, group.harness, item.id) }
                                 }
                             }
                         }
                     }
-                } label: {
-                    Image(systemName: "rectangle.split.2x1")
-                        .imageScale(.small)
-                        .modifier(ChatActionIconPill())
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Second opinion from another model")
-            }
-
-            Button {
-                context.copyToClipboard(displayedBodyMd)
-                context.showToast(ToastItemModel(id: "chat.copy.\(message.id)", title: "Copied message", tone: .success))
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .imageScale(.small)
-                    .modifier(ChatActionIconPill())
-            }
-            .buttonStyle(.plain)
-            .help("Copy markdown")
-
-            if isScheduledReply, let onEditSchedulePrompt {
-                Button {
-                    onEditSchedulePrompt()
-                } label: {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .imageScale(.small)
-                        .modifier(ChatActionIconPill())
-                }
-                .buttonStyle(.plain)
-                .help("Edit schedule prompt")
-            }
-
-            Menu {
                 if isScheduledReply, let onEditSchedulePrompt {
                     Button("Edit schedule prompt…") {
                         onEditSchedulePrompt()
@@ -1881,11 +1881,6 @@ private struct ChatMessageRowView: View, Equatable {
                                 onQuoteMessage(message.bodyMd, other.name)
                             }
                         }
-                    }
-                }
-                if let onForkMessage {
-                    Button("Fork conversation from here…") {
-                        onForkMessage(message)
                     }
                 }
                 if let onSaveWiki {
@@ -2124,8 +2119,9 @@ private struct ChatActionIconPill: ViewModifier {
     func body(content: Content) -> some View {
         let p = theme.palette
         content
-            .foregroundStyle(active ? p.accent : (isHovered ? p.text : p.tertiaryText))
-            .frame(width: 24, height: 22)
+            .foregroundStyle(active ? p.accent : (isHovered ? p.text : p.secondaryText))
+            .font(.system(size: theme.pointSize(.chat)))
+            .frame(width: 24, height: 24)
             .background(
                 isHovered ? p.hover : .clear,
                 in: RoundedRectangle(cornerRadius: 5, style: .continuous)

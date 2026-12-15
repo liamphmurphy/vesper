@@ -19,7 +19,7 @@ private struct ChatLiveDiffAnimationKey: Equatable {
 }
 
 /// `+N −M` with digits that roll as the counts grow during a turn.
-private struct ChatLiveDiffCounts: View {
+struct ChatLiveDiffCounts: View {
     @Environment(\.vesperTheme) private var theme
     let additions: Int
     let deletions: Int

@@ -42,11 +42,14 @@ final class ChatScreenModel {
     @ObservationIgnored var prefillToken = 0
     var editLastUserMessageToken = 0
 
+    var changeTarget: ChatChangeTarget?
     var inspectorOpen = false {
         // A focus is a one-off request; reopening the Turn tab later should show the latest turn.
-        didSet { if !inspectorOpen { focusedScriptId = nil } }
+        didSet { if !inspectorOpen { focusedScriptId = nil; changeTarget = nil } }
     }
-    var inspectorTabId = ""
+    var inspectorTabId = "" {
+        didSet { if inspectorTabId != ChatInspectorLogic.turnTabId { changeTarget = nil } }
+    }
     /// The `run_script` call the Turn Inspector expands and scrolls to.
     var focusedScriptId: String?
     var activeDesignId: String?
@@ -105,6 +108,7 @@ final class ChatScreenModel {
     }
 
     func openScriptInspector(scriptId: String) {
+        changeTarget = nil
         focusedScriptId = scriptId
         inspectorTabId = ChatInspectorLogic.turnTabId
         inspectorOpen = true
@@ -803,6 +807,16 @@ struct ChatScreen: View {
             isStopping: model.stoppingChatId == chatId,
             isSendingMessage: model.submittingChatId == chatId,
             pinsPlanBar: true,
+            dockActions: ChatDockActions(
+                stop: { await cancelActiveTurn() },
+                model: model,
+                inspect: {
+                    model.changeTarget = nil
+                    model.workbenchInitialMode = .live
+                    model.inspectorTabId = ChatInspectorLogic.turnTabId
+                    model.inspectorOpen = true
+                }
+            ),
             onSendReply: { body in
                 await sendMessage(body, activePersona: activePersona)
             },

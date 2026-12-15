@@ -268,8 +268,9 @@ struct ChatComposerLayoutTests {
         let wideWidth: CGFloat = 920
         let (_, wideEditor, _, wideWindow) = mountComposer(width: wideWidth, docked: false)
         withExtendedLifetime(wideWindow) {
-            // Wide composer keeps the centered maxWidth 860 spine (card 860 - 24 inner = 836).
-            #expect(wideEditor.width >= 820 && wideEditor.width <= 860)
+            // The full-size composer and transcript share a 768 pt column.
+            #expect(wideEditor.width >= 720 && wideEditor.width <= 768)
+            #expect(abs(wideEditor.midX - wideWidth / 2) < 1)
             #expect(wideEditor.minX > 0)
             #expect(wideEditor.maxX < wideWidth)
         }
@@ -377,5 +378,98 @@ struct ChatComposerLayoutTests {
 
         #expect(interfaceScaledSize.height > wideSize.height + 10, "Expected Interface text scale (125%) to increase rail height (\(interfaceScaledSize.height) vs \(wideSize.height))")
         #expect(contentScaledSize.height > wideSize.height + 15, "Expected Content text scale (135%) to increase rail height (\(contentScaledSize.height) vs \(wideSize.height))")
+    }
+}
+
+extension ChatComposerLayoutTests {
+    @Test("Standalone Chat keeps the same editor while live work settles into history")
+    func standaloneTurnHandoff() throws {
+        let fixture = makeFixture(state: .running)
+        var session = fixture.session
+        session.title = "Voice note playback"
+        let store = fixture.context.store
+        let route = NativeRouteMatch(screen: .chatDetail, path: "/chat/\(session.id)", params: ["id": session.id], query: [:])
+        let context = NativeScreenContext(match: route, store: store) { _, _ in }
+        store.setData(API.PersonaList(personas: [fixture.persona]), for: API.listPersonas())
+        store.setData(fixture.harnessModels, for: API.listChatModels())
+        store.setData(fixture.repositories, for: API.searchRepositories())
+        let start = Date().addingTimeInterval(-8)
+        func timestamp(_ second: TimeInterval) -> String { start.addingTimeInterval(second).ISO8601Format() }
+        let ask = API.ChatMessage(bodyMd: "Add Skip Silence. Keep it off by default.",
+                                  createdAt: timestamp(0), id: "ask", role: .user, runId: "run-1", seq: 1)
+        let messages = API.listChatMessages(id: session.id, limit: 200)
+        store.setData(session, for: API.getChat(id: session.id))
+        store.setData(API.ListChatMessagesResponse(hasMore: false, messages: [ask]), for: messages)
+        let note = API.RunEvent(at: timestamp(0), payload: ["role": .string("assistant"), "text": .string("I’m checking that skipping a pause leaves bookmarks intact.")],
+                                seq: 0, type: .init(rawValue: "message"))
+        let call = API.RunEvent(at: timestamp(1), payload: [
+            "id": .string("tests"), "tool": .string("Bash"), "input": .object(["command": .string("swift test")])
+        ], seq: 1, type: .init(rawValue: "tool_call"))
+        store.setData(API.RunEventList(events: [note, call]), for: ChatTurnActivity.liveEventsRequest(runId: "run-1", since: ask.createdAt))
+        let theme = ThemeTokens(mode: .dark, colors: [
+            "bg": "#14141C", "surface": "#1B1B26", "surface-raised": "#232330",
+            "text": "#F2F1F8", "text-secondary": "#ACAEC2", "text-tertiary": "#9395AB",
+            "accent": "#BDAAFF", "border": "#424256", "state-done": "#65E1BA", "text-on-accent": "#14141C"
+        ])
+        let host = NSHostingView(rootView: ChatScreen()
+            .frame(width: 992, height: 786)
+            .background(theme.palette.background)
+            .environment(context)
+            .environment(\.vesperTheme, theme)
+            .environment(\.colorScheme, .dark))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 992, height: 786),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        func capture(_ name: String) throws -> ComposerNSTextView {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            host.layoutSubtreeIfNeeded()
+            let editor = try #require(collectSubviews(of: ComposerNSTextView.self, in: host).first)
+            if let dir = ProcessInfo.processInfo.environment["VESPER_UI_SNAPSHOT_DIR"], !dir.isEmpty {
+                let url = URL(fileURLWithPath: dir, isDirectory: true)
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let png = try #require(rep.representation(using: .png, properties: [:]))
+                try png.write(to: url.appendingPathComponent("chat-\(name).png"))
+            }
+            return editor
+        }
+        let live = try capture("running")
+        let reply = API.ChatMessage(
+            bodyMd: "Skip Silence is off by default. Bookmarks still use the original recording time.",
+            codeChanges: [.init(additions: 1, binary: false, deletions: 1, patch: "@@ -1 +1 @@\n-old\n+new",
+                                path: "VoicePlayer.swift", status: .modified, truncated: false)],
+            createdAt: timestamp(8), id: "reply", role: .assistant, runId: "run-1", seq: 2
+        )
+        let result = API.RunEvent(at: timestamp(7), payload: [
+            "id": .string("tests"), "is_error": .bool(false), "output": .string("Passed")
+        ], seq: 2, type: .init(rawValue: "tool_result"))
+        store.setData(API.RunEventList(events: [note, call, result]), for: API.listRunEvents(id: "run-1"))
+        session.state = .idle
+        store.setData(session, for: API.getChat(id: session.id))
+        store.setData(API.ListChatMessagesResponse(hasMore: false, messages: [ask, reply]), for: messages)
+        let finished = try capture("finished")
+        #expect(live === finished)
+        if let dir = ProcessInfo.processInfo.environment["VESPER_UI_SNAPSHOT_DIR"], !dir.isEmpty {
+            let target = ChatChangeTarget(runId: "run-1", message: reply,
+                                          window: ChatTurnActivity.turnWindows(for: [ask, reply])[reply.id])
+            let panel = NSHostingView(rootView: ChatTurnChangesView(chatId: session.id, target: target, showReview: {})
+                .frame(width: 360, height: 720)
+                .background(theme.palette.background)
+                .environment(context)
+                .environment(\.vesperTheme, theme)
+                .environment(\.colorScheme, .dark))
+            let review = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 720),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            review.contentView = panel
+            panel.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            let rep = try #require(panel.bitmapImageRepForCachingDisplay(in: panel.bounds))
+            panel.cacheDisplay(in: panel.bounds, to: rep)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("chat-inspector.png"))
+        }
+        #expect(collectSubviews(of: MarkdownTextView.self, in: host).contains { $0.string.contains("Bookmarks") })
     }
 }

@@ -81,6 +81,7 @@ struct ChatComposerView: View {
     @State var errorMessage: String? = nil
     @State var dictationSettingsURL: URL? = nil
     @State private var showFileImporter = false
+    @State private var showingGoal = false
     @State private var showingModelPicker = false
     @State private var showingContextPicker = false
     @State var wikiLinkResults: [SemanticRelatedItem] = []
@@ -102,6 +103,10 @@ struct ChatComposerView: View {
     @State var watchedFollowupsKey: QueryKey? = nil
     @State private var isEditorFocused = false
     @State private var isDragTargeted = false
+
+    private var presentation: ChatComposerPresentation {
+        ChatComposerPresentation(inline: inline, docked: docked, hasLivePlan: livePlan != nil)
+    }
 
     var isRunning: Bool { session?.state == .running }
     private var personaName: String { activePersona?.name ?? session?.agent.name ?? "Vesper" }
@@ -151,7 +156,7 @@ struct ChatComposerView: View {
         let messages = chatId.flatMap { context.store.entry(API.listChatMessages(id: $0, limit: 200)).data?.messages } ?? []
 
         VStack(alignment: .leading, spacing: 6) {
-            if isRunning, let livePlan {
+            if isRunning, presentation.showsLiveBars, let livePlan {
                 ChatLivePlanBar(source: livePlan)
                 ChatLiveDiffDockHost(source: livePlan)
             }
@@ -235,12 +240,13 @@ struct ChatComposerView: View {
                     onEditLastUserMessage: onEditLastUserMessage
                 )
                 .frame(minWidth: 0, maxWidth: .infinity)
-                .frame(height: editorHeight)
+                .frame(height: max(editorHeight, presentation.standalone ? 49 : 34), alignment: .top)
 
                 controlsBar
             }
-            .padding(.horizontal, docked ? 10 : 12)
+            .padding(.horizontal, presentation.standalone ? 16 : (docked ? 10 : 12))
             .padding(.vertical, docked ? 8 : 10)
+            .frame(minHeight: presentation.minHeight)
             .background {
                 // Shadow belongs on the static opaque backdrop shape, not the VStack (which holds
                 // the text view and animated harness canvas) and not `.ultraThinMaterial` (whose
@@ -249,12 +255,12 @@ struct ChatComposerView: View {
                 let focusGlow = isDragTargeted
                     ? p.accent.opacity(0.24)
                     : (isEditorFocused ? p.accent.opacity(theme.mode == .dark ? 0.14 : 0.10) : Color.black.opacity(theme.mode == .dark ? 0.24 : 0.10))
-                RoundedRectangle(cornerRadius: 15)
+                RoundedRectangle(cornerRadius: presentation.cornerRadius)
                     .fill(theme.swiftUIColor("surface-raised", fallback: p.surface))
                     .shadow(color: focusGlow, radius: isEditorFocused || isDragTargeted ? 14 : 12, y: 4)
             }
             .overlay(
-                RoundedRectangle(cornerRadius: 15)
+                RoundedRectangle(cornerRadius: presentation.cornerRadius)
                     .strokeBorder(
                         isDragTargeted
                             ? p.accent
@@ -265,13 +271,13 @@ struct ChatComposerView: View {
             .animation(.easeOut(duration: 0.16), value: isEditorFocused)
             .animation(.easeOut(duration: 0.14), value: isDragTargeted)
         }
-        .frame(maxWidth: inline ? .infinity : 860, alignment: .leading)
+        .frame(maxWidth: presentation.maxWidth, alignment: .leading)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, inline ? 0 : (docked ? 10 : 24))
         .padding(.top, inline || docked ? 0 : 12)
-        .padding(.bottom, inline ? 0 : (docked ? 10 : 14))
+        .padding(.bottom, inline ? 0 : (docked ? 10 : 20))
         .background {
-            if !inline && !docked {
+            if presentation.standalone {
                 // Soft fade scrim so transcript content glides behind the floating composer.
                 LinearGradient(
                     stops: [
@@ -325,6 +331,7 @@ struct ChatComposerView: View {
             dictationSettingsURL = nil
             completionDismissedText = nil
             sendModeWhileRunning = .queue
+            showingGoal = false
             focusComposerIfEligible()
         }
         .onChange(of: contextChips) { _, _ in
@@ -524,105 +531,42 @@ struct ChatComposerView: View {
 
     private var controlsBar: some View {
         let p = theme.palette
+        let showsStop = presentation.showsStop(isRunning: isRunning, hasContent: hasDraftText || !attachments.isEmpty)
         return ChatComposerControlsLayout(spacing: 6, rowSpacing: 6, minGap: 8) {
-            Button {
-                showFileImporter = true
-            } label: {
-                Image(systemName: "plus.circle")
-                    .font(.system(size: 15))
-                    .foregroundStyle(p.secondaryText)
-                    .frame(width: 24, height: 24)
-                    .modifier(ChatComposerGhostPill(active: false))
+            // Keep the standalone pickers in source order even when the layout wraps.
+            if presentation.standalone {
+                addMenu
+                    .popover(isPresented: $showingContextPicker, arrowEdge: .top) { contextPicker }
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
+            } else {
+                attachmentAndContextButtons
             }
-            .buttonStyle(.plain)
-            .help(ccChatCapabilityAttachmentHelp(supportsVision: harnessSupportsVision))
-            .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
-
-            Button {
-                showingContextPicker.toggle()
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "link.badge.plus")
-                        .font(.system(size: 12, weight: .medium))
-                    if !contextChips.isEmpty {
-                        Text("\(contextChips.count)")
-                            .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
-                    }
-                }
-                .foregroundStyle(showingContextPicker || !contextChips.isEmpty ? p.accent : p.secondaryText)
-                .padding(.horizontal, contextChips.isEmpty ? 6 : 7)
-                .frame(height: 24)
-                .modifier(ChatComposerGhostPill(active: showingContextPicker))
-            }
-            .buttonStyle(.plain)
-            .help("Pin context from Knowledge, meetings, mail, calendar, highlights, or sheets (or type [[)")
-            .popover(isPresented: $showingContextPicker, arrowEdge: .top) {
-                ChatContextPickerPopover(
-                    spaceId: session?.space?.id,
-                    selectedChips: contextChips,
-                    onToggleChip: { chip in
-                        if contextChips.contains(where: { $0.key == chip.key }) {
-                            contextChips = ChatComposerContextLogic.removeChip(key: chip.key, from: contextChips)
-                        } else {
-                            contextChips = ChatComposerContextLogic.addChip(chip, to: contextChips)
-                        }
-                    },
-                    onDismiss: { showingContextPicker = false }
-                )
-                .environment(context)
-                .environment(\.vesperTheme, theme)
-            }
-            .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
 
             personaPickerMenu
                 .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
+
+            if presentation.standalone {
+                harnessUsage
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
+                modelAndEffortMenu
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
+            }
 
             if canCode {
                 repositoryPickerMenu
                     .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
             }
 
-            if canCode, let chatId {
-                ChatGoalComposerPill(
-                    chatId: chatId,
-                    personas: personas,
-                    harnessModels: harnessModels,
-                    repoName: (selectedRepoUrl ?? session?.pendingRepoUrl ?? session?.repoUrl).map { Self.repoShortName($0) },
-                    draftText: trimmedDraft,
-                    onGoalStarted: {
-                        setDraftProgrammatically("", cursorUTF16: 0, save: false)
-                    }
-                )
-                .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
-            }
-
-            Button {
-                researchMode.toggle()
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(researchMode ? p.accent : p.secondaryText)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .modifier(ChatComposerGhostPill(active: researchMode))
-            }
-            .buttonStyle(.plain)
-            .help("Research mode (plan before answering)")
-            .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
-
-            modelAndEffortMenu
-                .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingPicker)
-
-            ChatHarnessUsageButton(
-                activeHarnessId: activeHarnessId,
-                harnesses: harnesses,
-                isWorking: isRunning
-            )
-            .layoutValue(key: ChatComposerControlGroupKey.self, value: .usage)
-
-            if isRunning {
-                sendModeSwitcher
-                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .runningMode)
+            if !presentation.standalone {
+                secondaryControls
+                modelAndEffortMenu
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingPicker)
+                harnessUsage
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .usage)
+                if isRunning {
+                    sendModeSwitcher
+                        .layoutValue(key: ChatComposerControlGroupKey.self, value: .runningMode)
+                }
             }
 
             dictateButton
@@ -643,32 +587,211 @@ struct ChatComposerView: View {
             .accessibilityLabel("Start Live Voice")
             .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
 
-            if isRunning && !hasDraftText && attachments.isEmpty {
+            if showsStop {
                 Button(action: cancelTurn) {
                     Label(isCancelling ? "Stopping…" : "Stop", systemImage: "stop.fill")
                 }
                 .buttonStyle(.vesper(.danger))
                 .disabled(isCancelling)
                 .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
-            } else {
+            }
+            if presentation.standalone || !showsStop {
                 let resolvedMode = ChatComposerSendLogic.resolveSendMode(
                     isRunning: isRunning,
                     preferredWhileRunning: sendModeWhileRunning,
                     parsedCommand: parsedSlashCommand
                 )
-                Button(action: submit) {
-                    Label(
-                        isSending ? "Sending…" : ccChatCapabilityActionLabel(mode: resolvedMode, supportsSteer: harnessSupportsSteer),
-                        systemImage: resolvedMode.sendButtonSystemImage
+                if presentation.standalone && isRunning {
+                    ChatRunningSendControls(
+                        selection: $sendModeWhileRunning,
+                        resolvedMode: resolvedMode,
+                        supportsSteer: harnessSupportsSteer,
+                        hasCommand: parsedSlashCommand != nil,
+                        canSubmit: canSubmit,
+                        isSending: isSending,
+                        submit: submit
                     )
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
+                } else {
+                    submitButton(mode: resolvedMode)
+                        .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
                 }
-                .buttonStyle(ChatSendButtonStyle(mode: resolvedMode))
-                .disabled(!canSubmit)
-                .help(ccChatCapabilityModeHint(mode: resolvedMode, supportsSteer: harnessSupportsSteer))
-                .keyboardShortcut(.return, modifiers: [.command])
-                .layoutValue(key: ChatComposerControlGroupKey.self, value: .trailingAction)
             }
         }
+    }
+
+    private func submitButton(mode: ChatSendMode) -> some View {
+        let label = isSending ? "Sending…" : ccChatCapabilityActionLabel(mode: mode, supportsSteer: harnessSupportsSteer)
+        return Button(action: submit) {
+            if presentation.standalone {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .semibold))
+                    .accessibilityLabel(label)
+            } else {
+                Label(label, systemImage: mode.sendButtonSystemImage)
+            }
+        }
+        .buttonStyle(ChatSendButtonStyle(mode: mode, circular: presentation.standalone))
+        .disabled(!canSubmit)
+        .help(ccChatCapabilityModeHint(mode: mode, supportsSteer: harnessSupportsSteer))
+        .keyboardShortcut(.return, modifiers: [.command])
+    }
+
+    private var harnessUsage: some View {
+        ChatHarnessUsageButton(
+            activeHarnessId: activeHarnessId,
+            harnesses: harnesses,
+            isWorking: isRunning,
+            characterOnly: presentation.standalone
+        )
+    }
+
+    @ViewBuilder
+    private var attachmentAndContextButtons: some View {
+        let p = theme.palette
+        Button {
+            showFileImporter = true
+        } label: {
+            Image(systemName: "plus.circle")
+                .font(.system(size: 15))
+                .foregroundStyle(p.secondaryText)
+                .frame(width: 24, height: 24)
+                .modifier(ChatComposerGhostPill(active: false))
+        }
+        .buttonStyle(.plain)
+        .help(ccChatCapabilityAttachmentHelp(supportsVision: harnessSupportsVision))
+        .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
+
+        Button {
+            showingContextPicker.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "link.badge.plus")
+                    .font(.system(size: 12, weight: .medium))
+                if !contextChips.isEmpty {
+                    Text("\(contextChips.count)")
+                        .font(.system(size: theme.pointSize(.micro), weight: .semibold, design: .monospaced))
+                }
+            }
+            .foregroundStyle(showingContextPicker || !contextChips.isEmpty ? p.accent : p.secondaryText)
+            .padding(.horizontal, contextChips.isEmpty ? 6 : 7)
+            .frame(height: 24)
+            .modifier(ChatComposerGhostPill(active: showingContextPicker))
+        }
+        .buttonStyle(.plain)
+        .help("Pin context from Knowledge, meetings, mail, calendar, highlights, or sheets (or type [[)")
+        .popover(isPresented: $showingContextPicker, arrowEdge: .top) { contextPicker }
+        .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
+    }
+
+    @ViewBuilder
+    private var addMenu: some View {
+        if canCode, let chatId {
+            let state = context.chatGoalState(chatId)
+            let pending = state?.proposals.contains { $0.status == "pending" } == true
+            addMenuButton(goalPending: pending)
+                .observingChatGoal(chatId: chatId)
+                .popover(isPresented: $showingGoal, arrowEdge: .top) {
+                    ChatGoalContractPopover(
+                        chatId: chatId,
+                        personas: personas,
+                        harnessModels: harnessModels,
+                        repoName: (selectedRepoUrl ?? session?.pendingRepoUrl ?? session?.repoUrl).map { Self.repoShortName($0) },
+                        initialDraftText: trimmedDraft,
+                        initialSeed: nil,
+                        onDismiss: { showingGoal = false },
+                        onStarted: {
+                            showingGoal = false
+                            setDraftProgrammatically("", cursorUTF16: 0, save: false)
+                        }
+                    )
+                    .environment(context)
+                    .environment(\.vesperTheme, theme)
+                }
+        } else {
+            addMenuButton(goalPending: false)
+        }
+    }
+
+    private func addMenuButton(goalPending: Bool) -> some View {
+        Menu {
+            Button("Attach files…", systemImage: "paperclip") { showFileImporter = true }
+                .help(ccChatCapabilityAttachmentHelp(supportsVision: harnessSupportsVision))
+            Button("Pin context…", systemImage: "link.badge.plus") { showingContextPicker = true }
+            Divider()
+            Toggle("Research mode", isOn: $researchMode)
+            if canCode, chatId != nil {
+                Button(goalPending ? "Review goal proposal…" : "Manage goal…", systemImage: "scope") {
+                    showingGoal = true
+                }
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(theme.palette.secondaryText)
+                .frame(width: 28, height: 28)
+                .modifier(ChatComposerGhostPill(active: showingContextPicker || showingGoal || researchMode))
+                .overlay(alignment: .topTrailing) {
+                    if goalPending {
+                        Circle().fill(theme.palette.accent).frame(width: 6, height: 6)
+                    }
+                }
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Attachments, context and tools")
+        .help("Attachments, context and tools")
+    }
+
+    private var contextPicker: some View {
+        ChatContextPickerPopover(
+            spaceId: session?.space?.id,
+            selectedChips: contextChips,
+            onToggleChip: { chip in
+                if contextChips.contains(where: { $0.key == chip.key }) {
+                    contextChips = ChatComposerContextLogic.removeChip(key: chip.key, from: contextChips)
+                } else {
+                    contextChips = ChatComposerContextLogic.addChip(chip, to: contextChips)
+                }
+            },
+            onDismiss: { showingContextPicker = false }
+        )
+        .environment(context)
+        .environment(\.vesperTheme, theme)
+    }
+
+    @ViewBuilder
+    private var secondaryControls: some View {
+        let p = theme.palette
+        if canCode, let chatId {
+            ChatGoalComposerPill(
+                chatId: chatId,
+                personas: personas,
+                harnessModels: harnessModels,
+                repoName: (selectedRepoUrl ?? session?.pendingRepoUrl ?? session?.repoUrl).map { Self.repoShortName($0) },
+                draftText: trimmedDraft,
+                onGoalStarted: {
+                    setDraftProgrammatically("", cursorUTF16: 0, save: false)
+                }
+            )
+            .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
+        }
+
+        Button {
+            researchMode.toggle()
+        } label: {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(researchMode ? p.accent : p.secondaryText)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .modifier(ChatComposerGhostPill(active: researchMode))
+        }
+        .buttonStyle(.plain)
+        .help("Research mode (plan before answering)")
+        .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingTool)
+
     }
 
     @ViewBuilder
@@ -845,7 +968,7 @@ struct ChatComposerView: View {
                     .truncationMode(.tail)
                 if participants.count > 1 {
                     Text("+\(participants.count - 1)")
-                        .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                        .font(.system(size: theme.pointSize(presentation.standalone ? .body : .micro), weight: .semibold))
                         .foregroundStyle(p.tertiaryText)
                 }
                 Image(systemName: "chevron.down")
@@ -876,13 +999,18 @@ struct ChatComposerView: View {
         )
 
         let offlineSummary = ChatHarnessCapabilityLogic.offlineTierBadgeSummary(activeHarnessCapabilities)
+        let harness = harnessModels.first { $0.harness.rawValue == activeHarnessId }?.label ?? activeHarnessId
+        let effort = (selectedEffort ?? session?.effort).map(ChatModelEffortPickerLogic.effortLabel)
+        let shortLabel = [harness, effort].compactMap { $0 }.joined(separator: " · ")
         return Button {
             showingModelPicker.toggle()
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: offlineSummary != nil ? "desktopcomputer" : "slider.horizontal.3")
-                    .imageScale(.small)
-                Text(state.pillLabel)
+                if !presentation.standalone || offlineSummary != nil {
+                    Image(systemName: offlineSummary != nil ? "desktopcomputer" : "slider.horizontal.3")
+                        .imageScale(.small)
+                }
+                Text(presentation.standalone ? shortLabel : state.pillLabel)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if offlineSummary != nil {
@@ -897,7 +1025,7 @@ struct ChatComposerView: View {
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(p.tertiaryText)
             }
-            .font(.system(size: theme.pointSize(.micro), weight: .medium))
+            .font(.system(size: theme.pointSize(presentation.standalone ? .body : .micro), weight: .medium))
             .foregroundStyle(p.secondaryText)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
@@ -905,7 +1033,7 @@ struct ChatComposerView: View {
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: false, vertical: true)
-        .help(offlineSummary ?? "Model & reasoning effort")
+        .help(offlineSummary ?? "Model & reasoning effort · \(state.pillLabel)")
         .popover(isPresented: $showingModelPicker, arrowEdge: .top) {
             ChatModelEffortPickerPopover(
                 state: state,
@@ -955,14 +1083,14 @@ struct ChatComposerView: View {
             HStack(spacing: 4) {
                 Image(systemName: "arrow.triangle.branch")
                     .imageScale(.small)
-                Text(shortName)
+                Text(presentation.standalone ? String(shortName.split(separator: "/").last ?? Substring(shortName)) : shortName)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(p.tertiaryText)
             }
-            .font(.system(size: theme.pointSize(.micro), weight: .medium))
+            .font(.system(size: theme.pointSize(presentation.standalone ? .body : .micro), weight: .medium))
             .foregroundStyle(p.secondaryText)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
@@ -972,6 +1100,6 @@ struct ChatComposerView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize(horizontal: false, vertical: true)
-        .help("Active repository")
+        .help("Active repository · \(shortName)")
     }
 }

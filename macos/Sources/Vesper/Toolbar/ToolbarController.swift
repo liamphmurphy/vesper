@@ -3,10 +3,11 @@ import VesperCore
 
 /// The unified toolbar: sidebar toggle, back/forward (navigational, so they sit before the window
 /// title), the title's own menu, the page's items, search, then the inspector tracking separator
-/// and toggle. New Chat lives in the sidebar, on the first day's header in Chats.
+/// and toggle. New Chat lives in the sidebar, above the scrolling chat history.
 /// Title and subtitle are the window's.
 @MainActor
 final class ToolbarController: NSObject, NSToolbarDelegate {
+    private static let chat = NSToolbarItem.Identifier("vesper.chat")
     private static let nav = NSToolbarItem.Identifier("vesper.nav")
     private static let tabStrip = NSToolbarItem.Identifier("vesper.tabs")
     private static let search = NSToolbarItem.Identifier("vesper.search")
@@ -18,6 +19,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
 
     private weak var owner: MainWindowController?
     let toolbar: NSToolbar
+    private var chatView: NSView?
     private var navItem: NSToolbarItemGroup?
     private var pageItems: [String: ToolbarItem] = [:]
     private var shownItems: [ToolbarItem] = []
@@ -57,6 +59,11 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
             guard let self, items != self.shownItems || menu != self.shownTitleMenu else { return }
             self.shownItems = items
             self.shownTitleMenu = menu
+            self.rebuildPageItems()
+        }
+        track({ [weak owner] in owner?.state.chatToolbar.view }) { [weak self] view in
+            guard let self, self.chatView !== view else { return }
+            self.chatView = view
             self.rebuildPageItems()
         }
         track({ [weak owner] in (owner?.content.displayTitle ?? "", owner?.state.subtitle ?? "") }) { [weak self] title, subtitle in
@@ -111,7 +118,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [Self.titleMenu, Self.titleLabel] + pageItems.keys.map { NSToolbarItem.Identifier($0) }
+        toolbarDefaultItemIdentifiers(toolbar) + [Self.chat, Self.titleMenu, Self.titleLabel] + pageItems.keys.map { NSToolbarItem.Identifier($0) }
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
@@ -147,6 +154,13 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
             return tabStripItem
         case Self.search:
             return button(identifier, label: "Search", symbol: "magnifyingglass", tip: "Search (⌘K)", action: #selector(searchTapped))
+        case Self.chat:
+            guard let chatView else { return nil }
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "Conversation"
+            item.view = chatView
+            item.visibilityPriority = .user
+            return item
         case Self.titleMenu:
             return makeTitleMenuItem(identifier)
         case Self.titleLabel:
@@ -196,7 +210,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
     private func rebuildPageItems() {
         for index in toolbar.items.indices.reversed() {
             let id = toolbar.items[index].itemIdentifier
-            if id == Self.titleMenu || id == Self.titleLabel || id.rawValue.hasPrefix(Self.pagePrefix) { toolbar.removeItem(at: index) }
+            if id == Self.chat || id == Self.titleMenu || id == Self.titleLabel || id.rawValue.hasPrefix(Self.pagePrefix) { toolbar.removeItem(at: index) }
         }
         generation += 1
         pageItems = [:]
@@ -223,8 +237,11 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
         // Leading items sit beside the title, which the system would otherwise stretch across the free
         // space: draw the title ourselves in that case and hide the window's.
         let ownTitle = owner?.compact != true && (shownTitleMenu != nil || shownItems.contains { $0.placement == .leading })
-        owner?.window?.titleVisibility = ownTitle || owner?.compact == true ? .hidden : .visible
-        if ownTitle {
+        owner?.window?.titleVisibility = chatView != nil || ownTitle || owner?.compact == true ? .hidden : .visible
+        if chatView != nil {
+            toolbar.insertItem(withItemIdentifier: Self.chat, at: at)
+            at += 1
+        } else if ownTitle {
             toolbar.insertItem(withItemIdentifier: Self.titleLabel, at: at)
             at += 1
         }

@@ -28,6 +28,7 @@ final class ShellState {
     }
     /// Custom native sidebar content (e.g., Knowledge's compact NSOutlineView explorer), replacing NavModel list when set.
     var nativeSidebar: AnyView?
+    let chatToolbar = ChatToolbarSlot()
     /// Custom native inspector body builder keyed by tab id, used by `.native` inspector tabs when non-nil.
     var nativeInspectorView: ((String) -> AnyView?)?
 
@@ -59,6 +60,13 @@ final class ShellState {
             path: route
         )
     }
+    /// The docked Chat workbench shares the transcript's window. Design and
+    /// canvas tabs still need their wider editing surfaces.
+    func dockedWidth(for tab: InspectorTab?) -> InspectorWidth {
+        if nativeArea == .chat, tab?.id == ChatInspectorLogic.turnTabId { return .regular }
+        return tab?.width ?? .regular
+    }
+
     var route: String?
     /// The native screen's area, set with it by the shell.
     var nativeArea: AreaId?

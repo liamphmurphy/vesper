@@ -504,8 +504,48 @@ pub struct TaTurnActivity {
     pub scripts: Vec<TaScriptRun>,
 }
 
+/// A check may span the end of the visible event window. Only a matching
+/// result can establish success, even when the overall turn finished normally.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TaTestCommand {
+    pub seq: i64,
+    pub command: String,
+    pub done: bool,
+    pub failed: bool,
+    pub output: Option<String>,
+}
+
+fn test_commands(calls: &[InternalCall]) -> Vec<TaTestCommand> {
+    calls
+        .iter()
+        .filter_map(|entry| {
+            let command =
+                val_str(&entry.input, "command").or_else(|| val_str(&entry.input, "cmd"))?;
+            let call = &entry.call;
+            if status_of_tool(&call.tool, &entry.input).kind != "tests" {
+                return None;
+            }
+            Some(TaTestCommand {
+                seq: call.key,
+                command: command.to_owned(),
+                done: call.done,
+                failed: call.failed,
+                output: call.output.as_deref().map(|text| {
+                    const LIMIT: usize = 8192;
+                    if text.len() <= LIMIT {
+                        return text.to_owned();
+                    }
+                    format!("…{}", &text[text.ceil_char_boundary(text.len() - LIMIT)..])
+                }),
+            })
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct TaFinishedTurn {
+    #[uniffi(default = [])]
+    pub test_commands: Vec<TaTestCommand>,
     #[uniffi(default = [])]
     pub steps: Vec<TaTurnStep>,
     #[uniffi(default = None)]
@@ -1042,6 +1082,7 @@ pub fn fold_finished_turn(
 
     if tool_call_count == 0 {
         return TaFinishedTurn {
+            test_commands: vec![],
             steps: Vec::new(),
             duration_ms,
             thinking_duration_ms,
@@ -1079,6 +1120,7 @@ pub fn fold_finished_turn(
     }
 
     TaFinishedTurn {
+        test_commands: test_commands(&parsed.calls),
         steps,
         duration_ms,
         thinking_duration_ms,

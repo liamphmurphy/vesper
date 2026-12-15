@@ -316,6 +316,8 @@ extension ChatScreen {
         } catch {
             if model.stoppingChatId == chatId {
                 model.stoppingChatId = nil
+                let message = (error as? APIError)?.userMessage ?? error.localizedDescription
+                context.showToast(ToastItemModel(id: "chat.stop.\(chatId)", title: message, tone: .error))
             }
         }
     }

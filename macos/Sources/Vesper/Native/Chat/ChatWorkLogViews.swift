@@ -55,13 +55,27 @@ struct ChatWorkLogView: View {
     var body: some View {
         let p = theme.palette
         let working = isWorking
+        let compact = !isExpanded && !working
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
                     userExpanded = !isExpanded
                 }
             } label: {
-                header(palette: p)
+                if compact {
+                    HStack(spacing: 9) {
+                        leadingIcon(palette: p)
+                        Text(title).fixedSize()
+                        Image(systemName: "chevron.right").imageScale(.small)
+                        if let accessory { accessory }
+                    }
+                    .font(.system(size: theme.pointSize(.small), weight: .medium))
+                    .foregroundStyle(p.secondaryText)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                } else {
+                    header(palette: p)
+                }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(accessibilityTitle)
@@ -72,10 +86,10 @@ struct ChatWorkLogView: View {
                 logBody(palette: p)
             }
         }
-        .background(theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 12))
+        .background(compact ? Color.clear : theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(borderColor(palette: p, working: working))
+                .stroke(compact ? Color.clear : borderColor(palette: p, working: working))
         )
     }
 
@@ -92,12 +106,12 @@ struct ChatWorkLogView: View {
             return "Working"
         case .finished(let outcome, let durationMs):
             let verb = switch outcome {
-            case .done: "Worked"
+            case .done: "Finished"
             case .failed: "Failed"
             case .stopped: "Stopped"
             }
             guard let ms = durationMs, ms >= 1000 else { return verb }
-            let preposition = outcome == .done ? "for" : "after"
+            let preposition = outcome == .done ? "in" : "after"
             return "\(verb) \(preposition) \(ChatTurnActivity.formatSpan(ms: ms))"
         }
     }

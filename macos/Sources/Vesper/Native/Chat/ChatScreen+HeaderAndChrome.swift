@@ -5,6 +5,7 @@ import VesperCore
 extension ChatScreen {
     // MARK: - Header Bar
 
+    @ViewBuilder
     func headerBar(
         session: API.ChatSession?,
         personas: [API.Persona],
@@ -12,172 +13,189 @@ extension ChatScreen {
         messages: [API.ChatMessage],
         pinnedCount: Int
     ) -> some View {
+        if let session {
+            ChatToolbarAnchor {
+                activeHeader(session: session, personas: personas, activePersona: activePersona,
+                             messages: messages, pinnedCount: pinnedCount)
+                    .id(session.id)
+                    .foregroundStyle(theme.palette.text)
+                    .tint(theme.palette.accent)
+                    .environment(\.vesperTheme, theme)
+                    .environment(\.colorScheme, colorScheme)
+                    .environment(context)
+            }
+            .onAppear { context.store.load(API.listConnectors()) }
+        } else {
+            newConversationHeader(personas: personas, activePersona: activePersona)
+        }
+    }
+
+    private func activeHeader(
+        session: API.ChatSession, personas: [API.Persona], activePersona: API.Persona?,
+        messages: [API.ChatMessage], pinnedCount: Int
+    ) -> some View {
         let p = theme.palette
-        let participants = session?.participants ?? []
-
-        return HStack(spacing: 10) {
-            if let session {
-                if let parentId = session.parentCoordinatorChatId, !parentId.isEmpty {
-                    coordinatorChildBreadcrumb(session: session, parentCoordinatorChatId: parentId)
-                } else if session.isCoordinator == true {
-                    coordinatorHeaderPill(session: session)
-                }
-
-                WorkPersonaAvatarView(
-                    id: session.persona?.id,
-                    handle: nil,
-                    name: session.persona?.name ?? session.agent.name,
-                    size: 22,
-                    state: session.state == .running ? .working : .idle,
-                    active: session.state == .running,
-                    preferCharacter: true
-                )
-                ChatHeaderTitleView(
-                    session: session,
-                    isEditing: model.inlineRenamingChatId == session.id,
-                    isSaving: model.inlineRenameSaving,
-                    draft: $model.inlineRenameDraft,
-                    onBeginEdit: {
-                        model.inlineRenameDraft = session.title
-                        model.inlineRenamingChatId = session.id
-                    },
-                    onCommit: { commitInlineRename(session: session) },
-                    onCancel: {
-                        model.inlineRenamingChatId = nil
-                        model.inlineRenameDraft = ""
-                    }
-                )
-
-                if session.temporary == true {
-                    HStack(spacing: 4) {
-                        Image(systemName: "eye.slash")
-                            .imageScale(.small)
-                        Text("Temporary")
-                    }
-                    .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                    .foregroundStyle(p.secondaryText)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(p.surface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(p.border, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-                    .help("Temporary chat: no memory reads or writes, excluded from search, auto-deleted after 24h idle.")
-                }
-
-                if let vmDepsResp = context.store.entry(API.listChatVMDependencies(id: session.id)).data,
-                   let vmPill = VMDepsDisplay.headerPillSummary(response: vmDepsResp) {
-                    ChatVMHeaderPillView(response: vmDepsResp, summary: vmPill)
-                }
-
-                ChatExecutionHeaderPill(session: session)
-
-                let chatMiningJobs = context.store.entry(SkillProposalsAPI.listMiningJobs(chatId: session.id, limit: 10)).data?.jobs ?? []
-                let chatPendingSkillProposals = (context.store.entry(SkillProposalsAPI.list(status: "pending")).data?.proposals ?? [])
-                    .filter { $0.chatId == session.id }
-                if let learningPill = SkillLearningDisplay.headerPillSummary(
-                    jobs: chatMiningJobs,
-                    pendingProposals: chatPendingSkillProposals
-                ) {
-                    ChatSkillLearningHeaderPill(
-                        chatId: session.id,
-                        jobs: chatMiningJobs,
-                        pendingProposals: chatPendingSkillProposals,
-                        summary: learningPill
-                    )
-                }
-
-                if let space = session.space,
-                   session.isCoordinator != true,
-                   (session.parentCoordinatorChatId ?? "").isEmpty {
-                    ChatSpaceHeaderChip(space: space) {
-                        context.navigate("/spaces/\(space.id)")
-                    }
-                }
-
-                activePluginsHeaderPill(session: session)
-
-                if let sched = session.scheduledTask {
-                    ChatScheduleHeaderPill(
-                        summary: sched,
-                        isRunning: session.state == .running || sched.lastRunState == .running,
-                        isMutating: model.mutatingScheduleTaskId == sched.id,
-                        onToggleEnabled: { enabled in
-                            toggleScheduledTaskEnabled(taskId: sched.id, enabled: enabled)
-                        },
-                        onRunNow: {
-                            runScheduledTaskNow(taskId: sched.id, name: sched.name)
-                        },
-                        onEditSchedule: {
-                            openScheduleEditor(taskId: sched.id)
-                        },
-                        onOpenAllSchedules: {
-                            context.navigate("/scheduled")
+        return HStack(spacing: 6) {
+            // Keep More reachable even at the minimum window width or large type sizes.
+            GeometryReader { bounds in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        if let space = session.space {
+                            ChatSpaceHeaderChip(space: space) { context.navigate("/spaces/\(space.id)") }
+                                .frame(maxWidth: 120)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(p.tertiaryText)
+                                .accessibilityHidden(true)
                         }
-                    )
-                }
-
-                if personas.count > 1 || participants.count > 1 {
-                    ChatParticipantsPopoverView(
-                        session: session,
-                        allPersonas: personas,
-                        onSendRoundtable: { prompt in
-                            await sendMessage(prompt, activePersona: activePersona)
-                        }
-                    )
-                }
-            } else {
-                Text("New conversation")
-                    .font(.system(size: theme.pointSize(.body), weight: .semibold))
-                if !personas.isEmpty {
-                    Picker("Persona", selection: Binding(
-                        get: { model.newChatPersonaId ?? activePersona?.id ?? "" },
-                        set: { model.newChatPersonaId = $0.isEmpty ? nil : $0 }
-                    )) {
-                        ForEach(personas, id: \.id) { persona in
-                            Text(persona.name).tag(persona.id)
-                        }
-                    }
-                    .frame(maxWidth: 170)
-                }
-
-                Button {
-                    model.temporaryMode.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: model.temporaryMode ? "eye.slash.fill" : "eye.slash")
-                            .imageScale(.small)
-                        Text("Temporary")
-                            .lineLimit(1)
-                    }
-                    .font(.system(size: theme.pointSize(.small), weight: model.temporaryMode ? .semibold : .regular))
-                    .foregroundStyle(model.temporaryMode ? p.accent : p.secondaryText)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(model.temporaryMode ? p.selected : p.surface, in: Capsule())
-                    .overlay(
-                        Capsule().strokeBorder(
-                            model.temporaryMode ? p.accent.opacity(0.7) : p.border,
-                            style: StrokeStyle(lineWidth: 1, dash: model.temporaryMode ? [4, 2] : [])
+                        ChatHeaderTitleView(
+                            session: session,
+                            isEditing: model.inlineRenamingChatId == session.id,
+                            isSaving: model.inlineRenameSaving,
+                            draft: $model.inlineRenameDraft,
+                            onBeginEdit: {
+                                model.inlineRenameDraft = session.title
+                                model.inlineRenamingChatId = session.id
+                            },
+                            onCommit: { commitInlineRename(session: session) },
+                            onCancel: {
+                                model.inlineRenamingChatId = nil
+                                model.inlineRenameDraft = ""
+                            }
                         )
-                    )
+                        .frame(maxWidth: max(140, bounds.size.width * 0.32), alignment: .leading)
+
+                        headerStatus(session)
+                        Spacer(minLength: 4)
+                        ChatExecutionHeaderPill(session: session)
+                        ChatContextMeterView(
+                            session: session,
+                            messages: messages,
+                            pinnedCount: pinnedCount,
+                            openRequestToken: model.contextPopoverToken,
+                            onCompact: { focus in await compactChat(focus: focus) }
+                        )
+                        .fixedSize()
+                    }
+                    .frame(minWidth: bounds.size.width, minHeight: bounds.size.height)
                 }
-                .buttonStyle(.plain)
-                .help("Temporary chat (/temp): no memory reads or writes, excluded from search, auto-deleted after 24h idle.")
-                .accessibilityLabel(model.temporaryMode ? "Disable temporary chat" : "Enable temporary chat")
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
             }
+            ChatHeaderMore {
+                headerActions(session: session, personas: personas, activePersona: activePersona, messages: messages)
+            }
+        }
+    }
 
-            Spacer(minLength: 8)
+    @ViewBuilder
+    private func headerStatus(_ session: API.ChatSession) -> some View {
+        HStack(spacing: 5) {
+            if session.temporary == true {
+                Image(systemName: "eye.slash")
+                    .accessibilityLabel("Temporary chat")
+                    .help("Temporary chat: no memory reads or writes, excluded from search, auto-deleted after 24h idle.")
+            }
+            if session.scheduledTask != nil {
+                Image(systemName: "calendar.badge.clock")
+                    .accessibilityLabel("Scheduled chat")
+                    .help("Schedule controls in More")
+            }
+            if session.isCoordinator == true || !(session.parentCoordinatorChatId ?? "").isEmpty {
+                let status = session.coordinatorState.map { SpaceCoordinatorLogic.stateLabel($0) } ?? "Coordinator"
+                Image(systemName: "point.3.connected.trianglepath")
+                    .accessibilityLabel(status)
+                    .help(status)
+            }
+            if let count = session.participants?.count, count > 1 {
+                Label("\(count)", systemImage: "person.2")
+                    .help("Manage participants in More")
+            }
+            if let response = context.store.entry(API.listChatVMDependencies(id: session.id)).data,
+               let summary = VMDepsDisplay.headerPillSummary(response: response), summary.pendingCount > 0 {
+                Image(systemName: "shippingbox.fill")
+                    .foregroundStyle(theme.swiftUIColor("state-human", fallback: .orange))
+                    .accessibilityLabel(summary.label)
+                    .help(summary.label)
+            }
+        }
+        .font(theme.font(.small))
+        .foregroundStyle(theme.palette.secondaryText)
+        .fixedSize()
+    }
 
-            if let session, let sched = session.scheduledTask {
-                ChatFreshContextHeaderBadge(freshPerRun: sched.freshContextPerRun)
-                ChatRunNowHeaderButton(
+    private func headerActions(
+        session: API.ChatSession, personas: [API.Persona], activePersona: API.Persona?, messages: [API.ChatMessage]
+    ) -> some View {
+        let p = theme.palette
+        let participants = session.participants ?? []
+        return VStack(alignment: .leading, spacing: 10) {
+            if let parentId = session.parentCoordinatorChatId, !parentId.isEmpty {
+                coordinatorChildBreadcrumb(session: session, parentCoordinatorChatId: parentId)
+            } else if session.isCoordinator == true {
+                coordinatorHeaderPill(session: session)
+            }
+            if let vmDepsResp = context.store.entry(API.listChatVMDependencies(id: session.id)).data,
+               let vmPill = VMDepsDisplay.headerPillSummary(response: vmDepsResp) {
+                ChatVMHeaderPillView(response: vmDepsResp, summary: vmPill)
+            }
+            let chatMiningJobs = context.store.entry(SkillProposalsAPI.listMiningJobs(chatId: session.id, limit: 10)).data?.jobs ?? []
+            let chatPendingSkillProposals = (context.store.entry(SkillProposalsAPI.list(status: "pending")).data?.proposals ?? [])
+                .filter { $0.chatId == session.id }
+            if let learningPill = SkillLearningDisplay.headerPillSummary(
+                jobs: chatMiningJobs,
+                pendingProposals: chatPendingSkillProposals
+            ) {
+                ChatSkillLearningHeaderPill(
+                    chatId: session.id,
+                    jobs: chatMiningJobs,
+                    pendingProposals: chatPendingSkillProposals,
+                    summary: learningPill
+                )
+            }
+            activePluginsHeaderPill(session: session)
+
+            if let sched = session.scheduledTask {
+                ChatScheduleHeaderPill(
+                    summary: sched,
                     isRunning: session.state == .running || sched.lastRunState == .running,
-                    disabled: model.mutatingScheduleTaskId == sched.id
-                ) {
-                    runScheduledTaskNow(taskId: sched.id, name: sched.name)
-                }
+                    isMutating: model.mutatingScheduleTaskId == sched.id,
+                    onToggleEnabled: { enabled in
+                        toggleScheduledTaskEnabled(taskId: sched.id, enabled: enabled)
+                    },
+                    onRunNow: {
+                        runScheduledTaskNow(taskId: sched.id, name: sched.name)
+                    },
+                    onEditSchedule: {
+                        openScheduleEditor(taskId: sched.id)
+                    },
+                    onOpenAllSchedules: {
+                        context.navigate("/scheduled")
+                    }
+                )
             }
 
-            if let session, Self.hasDesktopRepositoryOrBranch(session) {
+            if personas.count > 1 || participants.count > 1 {
+                ChatParticipantsPopoverView(
+                    session: session,
+                    allPersonas: personas,
+                    onSendRoundtable: { prompt in
+                        await sendMessage(prompt, activePersona: activePersona)
+                    }
+                )
+            }
+            if let sched = session.scheduledTask {
+                HStack(spacing: 6) {
+                    ChatFreshContextHeaderBadge(freshPerRun: sched.freshContextPerRun)
+                    ChatRunNowHeaderButton(
+                        isRunning: session.state == .running || sched.lastRunState == .running,
+                        disabled: model.mutatingScheduleTaskId == sched.id
+                    ) {
+                        runScheduledTaskNow(taskId: sched.id, name: sched.name)
+                    }
+                }
+            }
+            if Self.hasDesktopRepositoryOrBranch(session) {
                 let target = Self.desktopRepositoryAndBranch(for: session)
                 Button {
                     openBranchInDesktop(repoUrl: target.repoUrl, branch: target.branch)
@@ -200,48 +218,88 @@ extension ChatScreen {
                 .disabled(model.openingInDesktop)
                 .help("Open this chat\u{2019}s repository branch in a Desktop VM")
             }
+            HStack(spacing: 8) {
+                thinkingButton
+                if !messages.isEmpty {
+                    exportChatMenu(session: session, activePersona: activePersona, messages: messages)
+                }
+            }
+        }
+        .padding(12)
+    }
 
-            if let session {
-                ChatContextMeterView(
-                    session: session,
-                    messages: messages,
-                    pinnedCount: pinnedCount,
-                    openRequestToken: model.contextPopoverToken,
-                    onCompact: { focus in await compactChat(focus: focus) }
-                )
+    private func newConversationHeader(personas: [API.Persona], activePersona: API.Persona?) -> some View {
+        let p = theme.palette
+        return HStack(spacing: 10) {
+            Text("New conversation")
+                .font(.system(size: theme.pointSize(.body), weight: .semibold))
+            if !personas.isEmpty {
+                Picker("Persona", selection: Binding(
+                    get: { model.newChatPersonaId ?? activePersona?.id ?? "" },
+                    set: { model.newChatPersonaId = $0.isEmpty ? nil : $0 }
+                )) {
+                    ForEach(personas, id: \.id) { persona in
+                        Text(persona.name).tag(persona.id)
+                    }
+                }
+                .frame(maxWidth: 170)
             }
 
             Button {
-                showLiveThinking.toggle()
+                model.temporaryMode.toggle()
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "brain.head.profile")
+                    Image(systemName: model.temporaryMode ? "eye.slash.fill" : "eye.slash")
                         .imageScale(.small)
-                    Text("Thinking")
+                    Text("Temporary")
                         .lineLimit(1)
                 }
-                .font(.system(size: theme.pointSize(.small), weight: showLiveThinking ? .semibold : .regular))
-                .foregroundStyle(showLiveThinking ? p.accent : p.secondaryText)
+                .font(.system(size: theme.pointSize(.small), weight: model.temporaryMode ? .semibold : .regular))
+                .foregroundStyle(model.temporaryMode ? p.accent : p.secondaryText)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(showLiveThinking ? p.selected : Color.clear, in: Capsule())
-                .overlay(Capsule().stroke(showLiveThinking ? p.accent.opacity(0.45) : Color.clear))
-                .contentShape(Capsule())
+                .background(model.temporaryMode ? p.selected : p.surface, in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(
+                        model.temporaryMode ? p.accent.opacity(0.7) : p.border,
+                        style: StrokeStyle(lineWidth: 1, dash: model.temporaryMode ? [4, 2] : [])
+                    )
+                )
             }
             .buttonStyle(.plain)
-            .help(showLiveThinking ? "Hide live thinking blocks (/thinking off)" : "Stream live thinking blocks inline (/thinking on)")
-            .accessibilityLabel(showLiveThinking ? "Hide live thinking" : "Show live thinking")
-
-            if let session, !messages.isEmpty {
-                exportChatMenu(session: session, activePersona: activePersona, messages: messages)
-            }
+            .help("Temporary chat (/temp): no memory reads or writes, excluded from search, auto-deleted after 24h idle.")
+            .accessibilityLabel(model.temporaryMode ? "Disable temporary chat" : "Enable temporary chat")
+            Spacer(minLength: 8)
+            thinkingButton
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(p.background)
-        .onAppear {
-            context.store.load(API.listConnectors())
+        .onAppear { context.store.load(API.listConnectors()) }
+    }
+
+    private var thinkingButton: some View {
+        let p = theme.palette
+        return Button {
+            showLiveThinking.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "brain.head.profile")
+                    .imageScale(.small)
+                Text("Thinking")
+                    .lineLimit(1)
+            }
+            .font(.system(size: theme.pointSize(.small), weight: showLiveThinking ? .semibold : .regular))
+            .foregroundStyle(showLiveThinking ? p.accent : p.secondaryText)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(showLiveThinking ? p.selected : Color.clear, in: Capsule())
+            .overlay(Capsule().stroke(showLiveThinking ? p.accent.opacity(0.45) : Color.clear))
+            .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .help(showLiveThinking ? "Hide live thinking blocks (/thinking off)" : "Stream live thinking blocks inline (/thinking on)")
+        .accessibilityLabel(showLiveThinking ? "Hide live thinking" : "Show live thinking")
     }
 
     // MARK: - Active Plugins Toolbar Pill
@@ -614,6 +672,7 @@ extension ChatScreen {
                 return AnyView(
                     ChatTurnInspectorView(
                         chatId: currentChatId,
+                        reviewModel: model,
                         forceShowCode: model.forceShowCode,
                         initialMode: model.workbenchInitialMode,
                         onConsumeInitialMode: {
@@ -782,14 +841,14 @@ extension ChatScreen {
             case .openAllSchedules(let newTab):
                 if newTab { context.openInNewTab("/scheduled") } else { context.navigate("/scheduled") }
             case .selectChat(let id, let newTab):
-                let suffix = model.viewMode == .archived ? "?view=archived" : ""
-                let path = "/chat/\(id)\(suffix)"
+                let suffix = model.viewMode == .archived ? "&view=archived" : ""
+                let path = "/chat/\(id)?history=1\(suffix)"
                 if newTab { context.openInNewTab(path) } else { context.navigate(path) }
             case .selectSearchHit(let messageId, let newTab):
                 let trimmed = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.count >= 2,
                    let hit = context.store.entry(API.searchChats(q: trimmed)).data?.hits.first(where: { $0.messageId == messageId }) {
-                    let path = "/chat/\(hit.chatId)?message=\(hit.messageId)"
+                    let path = "/chat/\(hit.chatId)?history=1&message=\(hit.messageId)"
                     if newTab { context.openInNewTab(path) } else { context.navigate(path) }
                 }
             case .selectSpace(let id, let newTab):
@@ -828,5 +887,22 @@ extension ChatScreen {
                 openScheduleEditor(taskId: scheduledTaskInfo(forChatId: chatId)?.id)
             }
         }
+    }
+}
+
+private struct ChatHeaderMore<Content: View>: View {
+    @State private var presented = false
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Button { presented.toggle() } label: {
+            Image(systemName: "ellipsis")
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("More conversation actions")
+        .help("More conversation actions")
+        .popover(isPresented: $presented, arrowEdge: .bottom, content: content)
     }
 }

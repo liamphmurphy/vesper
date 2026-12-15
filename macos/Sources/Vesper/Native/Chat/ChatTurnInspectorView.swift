@@ -17,6 +17,7 @@ struct ChatTurnInspectorView: View {
     typealias Mode = ChatInspectorLogic.WorkbenchMode
 
     let chatId: String
+    var reviewModel: ChatScreenModel?
     var forceShowCode: Bool = false
     var initialMode: Mode? = nil
     var onConsumeInitialMode: () -> Void = {}
@@ -107,10 +108,22 @@ struct ChatTurnInspectorView: View {
     }
 
     var body: some View {
+        if let reviewModel, let target = reviewModel.changeTarget {
+            ChatTurnChangesView(chatId: chatId, target: target) {
+                reviewModel.workbenchInitialMode = .branch
+                reviewModel.changeTarget = nil
+            }
+            .id(target.message?.id ?? target.runId)
+        } else {
+            workbench
+        }
+    }
+
+    private var workbench: some View {
         let p = theme.palette
         let currentSummary = summary
 
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             workbenchHeader(summary: currentSummary, p: p)
 
             switch mode {

@@ -31,6 +31,23 @@ struct SidebarView: View {
     let openInNewTab: (String) -> Void
     @Environment(\.vesperTheme) private var theme
 
+    // Keep New Chat above the scrolling history, respecting the navigator's
+    // disabled state and leaving other navigators' section actions in place.
+    static func headerActions(in nav: NavModel) -> [NavAction] {
+        var actions = nav.actions ?? []
+        if nav.id == ChatNav.id,
+           let compose = nav.sections.lazy.compactMap({ section in
+               section.actions?.first { $0.id == ChatNav.newChatAction }
+           }).first {
+            actions.append(compose)
+        }
+        return actions
+    }
+
+    static func sectionActions(_ section: NavSection, in nav: NavModel) -> [NavAction] {
+        (section.actions ?? []).filter { nav.id != ChatNav.id || $0.id != ChatNav.newChatAction }
+    }
+
     static func isCommandClick() -> Bool {
         NSEvent.modifierFlags.contains(.command) || NSApp.currentEvent?.modifierFlags.contains(.command) == true
     }
@@ -80,7 +97,7 @@ struct SidebarView: View {
                     }
                     .listStyle(.sidebar)
                     // Denser rows than the sidebar default, so a long chat list or file tree shows more of itself.
-                    .environment(\.defaultMinListRowHeight, max(20, (22 * theme.typeScale).rounded()))
+                    .environment(\.defaultMinListRowHeight, max(20, ((state.navigator?.id == ChatNav.id ? 32 : 22) * theme.typeScale).rounded()))
                     .task(id: scrollTarget) {
                         guard let target = scrollTarget, !state.recentlyActivated(target.itemId) else { return }
                         // Let newly expanded DisclosureGroups materialize child rows in NSOutlineView before scrolling.
@@ -221,8 +238,7 @@ private struct NavContent: View {
 }
 
 /// The screen's header, pinned above the list: one compact line of title, search toggle and actions,
-/// then the filters and picker. Search is a field that opens from the magnifier, so it costs a row
-/// only while it's in use.
+/// then the filters and picker. Chat history keeps search visible without stealing composer focus.
 private struct NavHeader: View {
     let nav: NavModel
     let send: (NativeCommand) -> Void
@@ -238,8 +254,8 @@ private struct NavHeader: View {
     }
 
     @ViewBuilder private var actionButtons: some View {
-        ForEach(nav.actions ?? []) { action in
-            ActionButton(action: action) { menuId in
+        ForEach(SidebarView.headerActions(in: nav)) { action in
+            ActionButton(action: action, history: nav.id == ChatNav.id) { menuId in
                 send(.navAction(navigatorId: nav.id, actionId: action.id, itemId: nil, menuItemId: menuId))
             }
         }
@@ -248,6 +264,7 @@ private struct NavHeader: View {
     /// Closing clears the text too, so the list isn't left filtered by a field that's no longer showing.
     private func closeSearch() {
         search = ""
+        searchFocused = false
         searchOpen = false
     }
 
@@ -260,8 +277,8 @@ private struct NavHeader: View {
                 let p = theme.palette
                 HStack(spacing: 5) {
                     if let title = nav.title {
-                        Text(title)
-                            .font(theme.scaledFont(size: 12, weight: .semibold))
+                        Text(nav.id == ChatNav.id ? "Chats" : title)
+                            .font(theme.scaledFont(size: nav.id == ChatNav.id ? 21 : 12, weight: .semibold))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                             .layoutPriority(1)
@@ -270,7 +287,7 @@ private struct NavHeader: View {
                         BadgeView(text: promotedBadge.text, tone: promotedBadge.tone)
                     }
                     Spacer(minLength: 4)
-                    if nav.search != nil {
+                    if nav.search != nil, nav.id != ChatNav.id {
                         Button {
                             if searchOpen { closeSearch() } else { searchOpen = true }
                         } label: {
@@ -318,14 +335,14 @@ private struct NavHeader: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if let s = nav.search, searchOpen {
-                TextField(s.placeholder, text: $search)
+            if let s = nav.search, searchOpen || nav.id == ChatNav.id {
+                TextField(nav.id == ChatNav.id ? "Find in chats" : s.placeholder, text: $search)
                     .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
+                    .controlSize(nav.id == ChatNav.id ? .regular : .small)
                     .focused($searchFocused)
-                    // Esc closes the field (clearing it), as the web's search does.
+                    // Escape clears history search and dismisses transient search fields.
                     .onExitCommand { closeSearch() }
-                    .onAppear { searchFocused = true }
+                    .onAppear { if nav.id != ChatNav.id { searchFocused = true } }
             }
         }
         .padding(.horizontal, 12)
@@ -354,6 +371,7 @@ private struct NavHeader: View {
 
 private struct ActionButton: View {
     let action: NavAction
+    var history = false
     let onChoose: (String?) -> Void
     @Environment(\.vesperTheme) private var theme
     @State private var hovered = false
@@ -391,7 +409,14 @@ private struct ActionButton: View {
     @ViewBuilder private var buttonFace: some View {
         let p = theme.palette
         let symbol = SidebarIcons.symbolName(action.icon)
-        if action.showsLabel == true {
+        if history {
+            Image(systemName: action.id == ChatNav.newChatAction ? "square.and.pencil" : "line.3.horizontal.decrease")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(action.id == ChatNav.newChatAction ? p.accent : p.secondaryText)
+                .frame(width: 30, height: 28)
+                .contentShape(Rectangle())
+                .accessibilityLabel(action.label)
+        } else if action.showsLabel == true {
             let accent = action.accent == true
             HStack(spacing: 4) {
                 Image(systemName: symbol)
@@ -554,7 +579,7 @@ private struct NavSectionView: View {
                 if let badge = section.badge { BadgeView(text: badge.text, tone: badge.tone) }
                 Spacer(minLength: 0)
             }
-            ForEach(section.actions ?? []) { action in
+            ForEach(SidebarView.sectionActions(section, in: nav)) { action in
                 ActionButton(action: action) { menuId in
                     send(.navAction(navigatorId: nav.id, actionId: action.id, itemId: nil, menuItemId: menuId))
                 }

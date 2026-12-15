@@ -89,10 +89,11 @@ struct ChatSendButtonStyle: ButtonStyle {
     @Environment(\.vesperTheme) private var theme
     @Environment(\.isEnabled) private var isEnabled
     let mode: ChatSendMode
+    var circular = false
 
-    func makeBody(configuration: Configuration) -> some View {
+    static func colors(for mode: ChatSendMode, theme: ThemeTokens) -> (fg: Color, bg: Color) {
         let p = theme.palette
-        let (fg, bg): (Color, Color) = switch mode {
+        return switch mode {
         case .send, .queue:
             (theme.swiftUIColor("text-on-accent", fallback: .white), p.accent)
         case .steer:
@@ -102,12 +103,16 @@ struct ChatSendButtonStyle: ButtonStyle {
         case .interrupt:
             (theme.swiftUIColor("approve-fg", fallback: .white), theme.swiftUIColor("state-human", fallback: .orange))
         }
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let (fg, bg) = Self.colors(for: mode, theme: theme)
         return configuration.label
             .font(.system(size: theme.pointSize(.body), weight: .medium))
             .foregroundStyle(fg)
-            .padding(.horizontal, 10)
-            .frame(minHeight: 28)
-            .background(bg.opacity(configuration.isPressed ? 0.85 : 1), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, circular ? 0 : 10)
+            .frame(minWidth: circular ? 36 : nil, minHeight: circular ? 36 : 28)
+            .background(bg.opacity(configuration.isPressed ? 0.85 : 1), in: RoundedRectangle(cornerRadius: circular ? 18 : 7))
             .opacity(isEnabled ? 1 : 0.5)
             .contentShape(Rectangle())
     }
