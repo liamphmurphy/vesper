@@ -163,7 +163,36 @@ if __name__ == "__main__":
     args = parser.parse_args()
     extra = ["--" + key for key, enabled in vars(args).items() if enabled]
     with server() as demo:
+        if args.pages or args.knowledge:
+            # A small valid PNG, generated locally without image dependencies.
+            import struct
+            import zlib
+            def chunk(kind, data):
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+            png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0))
+            png += chunk(b"IDAT", zlib.compress((b"\0" + b"\x41\x97\xff" * 64) * 64)) + chunk(b"IEND", b"")
+            (HERE / "target/hub-sample.png").write_bytes(png)
         if args.knowledge:
+            if os.uname().sysname == "Darwin":
+                sp.run(["xcrun","swiftc","-parse-as-library","src/shell/hub/library/Reader.swift",
+                        "-o","target/debug/VesperReader"], cwd=HERE, check=True)
+            # Two distinct vector pages, so paging exercises real PDF rendering.
+            objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+                       b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>"]
+            for n in (5, 6):
+                objects.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 480 280] "
+                               b"/Resources << /Font << /F 7 0 R >> >> /Contents %d 0 R >>" % n)
+            for n in (1, 2):
+                stream = b"0.18 0.32 0.54 rg BT /F 28 Tf 55 130 Td (Design review - page %d) Tj ET" % n
+                objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+            objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            pdf = b"%PDF-1.4\n"
+            xref = b"xref\n0 8\n0000000000 65535 f \n"
+            for i, obj in enumerate(objects,1):
+                xref += b"%010d 00000 n \n" % len(pdf)
+                pdf += b"%d 0 obj\n" % i + obj + b"\nendobj\n"
+            pdf += xref + b"trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % len(pdf)
+            (HERE / "target/review.pdf").write_bytes(pdf)
             with TemporaryDirectory(prefix="gpui-state-",dir="/tmp") as state:
                 user = demo.api("me")["id"]
                 demo.api("wiki/pages", {"title":"Release checklist","path":"Release checklist","body_md":"# Release checklist"})
@@ -180,15 +209,6 @@ if __name__ == "__main__":
                 assert "Recovered note" in body and "Remote addition" in body
                 print("Verified encrypted relaunch, unsent chat draft, note recovery and server state.")
             raise SystemExit(0)
-        if args.pages:
-            # A small valid PNG, generated locally without image dependencies.
-            import struct
-            import zlib
-            def chunk(kind, data):
-                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-            png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0))
-            png += chunk(b"IDAT", zlib.compress((b"\0" + b"\x41\x97\xff" * 64) * 64)) + chunk(b"IEND", b"")
-            (HERE / "target/hub-sample.png").write_bytes(png)
         if args.workflows:
             demo.verify_login()
         sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), *extra],

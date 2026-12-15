@@ -50,9 +50,6 @@ impl Workspace {
             }
             Tool::View(mode) => {
                 self.knowledge.edit.mode = mode;
-                if mode != Mode::Edit {
-                    self.load_note_images(w, cx);
-                }
                 self.refresh_note_preview(cx);
                 if mode != Mode::Preview {
                     editor.focus_handle(cx).focus(w, cx);

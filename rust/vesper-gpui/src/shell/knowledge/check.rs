@@ -40,6 +40,7 @@ impl Workspace {
         let mut step = if again { 29 } else { 0 };
         let mut checked_search = false;
         let mut sidebar_step = 0;
+        let mut media_step = 0;
         let mut since = 0;
         let mut original = String::new();
         let mut advance = move |ws: &mut Workspace,
@@ -199,13 +200,78 @@ impl Workspace {
                     if k.dirty || k.saving || !body(&k.page).ends_with("Later edit") {
                         return false;
                     }
-                    ws.drop_note_files(vec!["README.md".into()], w, cx);
+                    k.editor.update(cx, |s, cx| s.set_selected_range(0..0, cx));
+                    ws.drop_note_files(
+                        vec![
+                            "target/hub-sample.png".into(),
+                            "target/review.pdf".into(),
+                            "README.md".into(),
+                        ],
+                        w,
+                        cx,
+                    );
                 }
                 13 => {
                     if k.dirty || k.saving || !body(&k.page).contains("README") {
                         return false;
                     }
-                    capture("attachment", w);
+                    if ticks < 5 {
+                        return false;
+                    }
+                    if media_step < 6 {
+                        match media_step {
+                            0 => {
+                                capture("attachment", w);
+                                k.editor.update(cx, |s, cx| {
+                                    s.set_selected_range(0..0, cx);
+                                    s.set_scroll_offset(point(px(0.), px(0.)), cx);
+                                });
+                            }
+                            1 => {
+                                capture("inline", w);
+                                if !ws.check_inline(1, true, w, cx) {
+                                    return false;
+                                }
+                            }
+                            2 => {
+                                k.editor.update(cx, |s, cx| {
+                                    s.set_scroll_offset(point(px(0.), px(-299.)), cx)
+                                });
+                            }
+                            3 => {
+                                capture("page-two", w);
+                                if !ws.check_inline(2, false, w, cx) {
+                                    return false;
+                                }
+                                ws.note_tool(
+                                    editor::toolbar::Tool::View(editor::Mode::Preview),
+                                    w,
+                                    cx,
+                                );
+                            }
+                            4 => {
+                                capture("inline-preview", w);
+                                ws.note_tool(
+                                    editor::toolbar::Tool::View(editor::Mode::Split),
+                                    w,
+                                    cx,
+                                );
+                            }
+                            _ => {
+                                capture("inline-split", w);
+                                ws.note_tool(
+                                    editor::toolbar::Tool::View(editor::Mode::Edit),
+                                    w,
+                                    cx,
+                                );
+                            }
+                        }
+                        w.refresh();
+                        cx.notify();
+                        media_step += 1;
+                        since = tick;
+                        return false;
+                    }
                     let patch =
                         write_body(&k.page, &format!("{}\n\nRemote addition", body(&k.page)))
                             .unwrap();

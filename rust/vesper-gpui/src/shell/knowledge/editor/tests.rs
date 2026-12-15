@@ -115,7 +115,7 @@ fn links_and_image_loads_are_constrained() {
     let mut embed =
         json!({"available":true,"content_type":"image/png","url":"/api/v1/knowledge/assets/a-b"});
     assert_eq!(
-        preview::image_path(&embed),
+        inline::media_path(&embed),
         Some("/api/v1/knowledge/assets/a-b")
     );
     for path in [
@@ -124,7 +124,7 @@ fn links_and_image_loads_are_constrained() {
         "/api/v1/library/a/content?q",
     ] {
         embed["url"] = json!(path);
-        assert!(preview::image_path(&embed).is_none());
+        assert!(inline::media_path(&embed).is_none());
     }
 }
 

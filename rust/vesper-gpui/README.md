@@ -204,6 +204,12 @@ ellipsis menu imports a new Markdown document, exports the current buffer,
 attaches files and opens the graph. Command-click a wiki link in the editor
 or click it in preview. Headings and block anchors work across documents.
 
+Knowledge and Library images and PDFs appear at the embed in the editor,
+split view and preview. Page through PDFs with the arrows on the card.
+The Mac bundle uses PDFKit and can open the full viewer from the card.
+Linux inline PDFs require the Poppler tools `pdfinfo` and `pdftoppm`.
+Only server-resolved content is fetched. The attachment bar still offers downloads.
+
 The editor keeps Markdown markers visible while typing. Use split view or
 preview for rendered text, task lists, tables and supported embeds. Command-F
 finds text and Command-S saves immediately. Automatic saves use the version

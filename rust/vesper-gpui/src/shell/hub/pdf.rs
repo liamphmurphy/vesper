@@ -4,17 +4,7 @@ fn source(href: &str) -> Option<(String, bool, String)> {
     let query = href.split_once('?')?.1.split('#').next()?;
     let fields = url::form_urlencoded::parse(query.as_bytes()).collect::<HashMap<_, _>>();
     let src = fields.get("src")?;
-    let (id, library) = if let Some(id) = src
-        .strip_prefix("/api/v1/library/")
-        .and_then(|s| s.strip_suffix("/content"))
-    {
-        (id, true)
-    } else {
-        (src.strip_prefix("/api/v1/knowledge/assets/")?, false)
-    };
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return None;
-    }
+    let (id, library) = crate::live::media::document_resource(src)?;
     let title = fields.get("title").map_or("Document.pdf", |v| v.as_ref());
     Some((id.to_owned(), library, knowledge::suggested_name(title)))
 }
@@ -25,7 +15,20 @@ impl Workspace {
                 Some("This PDF source isn’t supported. Open a Library or Knowledge PDF.".into());
             return;
         };
+        self.open_pdf_reader(id, from_library, name, w, cx);
+    }
+
+    pub(in crate::shell) fn open_pdf_reader(
+        &self,
+        id: String,
+        from_library: bool,
+        name: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let Some(client) = &self.client else { return };
+        let origin = self.nav.current();
+        let editor = self.knowledge.editor.entity_id();
         let rx = if from_library {
             client.library_bytes(id)
         } else {
@@ -36,7 +39,9 @@ impl Workspace {
             let data = rx.recv().await;
             if !this
                 .update_in(cx, |s, _, _| {
-                    s.account.epoch == epoch && s.route() == Some(Route::Library)
+                    s.account.epoch == epoch
+                        && s.nav.current() == origin
+                        && (origin != NOTE || s.knowledge.editor.entity_id() == editor)
                 })
                 .unwrap_or(false)
             {
@@ -53,7 +58,11 @@ impl Workspace {
             if let Err(e) = result {
                 let _ = this.update_in(cx, |s, _, cx| {
                     if s.account.epoch == epoch {
-                        s.hub.notice = Some(e.into());
+                        if origin == NOTE {
+                            s.desktop.warning = Some(e);
+                        } else {
+                            s.hub.notice = Some(e.into());
+                        }
                         cx.notify()
                     }
                 });

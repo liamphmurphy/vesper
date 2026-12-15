@@ -215,7 +215,7 @@ impl Workspace {
         if inserted {
             k.assets.inserted = Some(markdown_embed_block(&refs[..1]));
             k.assets.pending.clear();
-            k.assets.collapsed = false;
+            k.assets.collapsed = true;
             self.save_note(w, cx);
         }
         cx.notify();

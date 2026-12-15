@@ -13,6 +13,8 @@ use vesper_client_knowledge::editor::{
 };
 
 mod grid;
+mod inline;
+mod pdf;
 mod preview;
 mod suggest;
 #[cfg(test)]
@@ -35,7 +37,7 @@ pub(in crate::shell) struct Edit {
     suggestions: suggest::Suggestions,
     selection_observer: Option<Subscription>,
     preview: Option<preview::Preview>,
-    pictures: preview::Pictures,
+    pictures: inline::Pictures,
 }
 
 impl Edit {
@@ -134,6 +136,7 @@ impl Workspace {
         {
             self.knowledge.edit.grid = None;
         }
+        self.sync_note_media(cx);
         self.refresh_note_preview(cx);
         self.update_note_menu(w, cx);
         cx.notify();
@@ -253,6 +256,8 @@ impl Workspace {
                 div()
                     .size_full()
                     .max_w(px(764.))
+                    .relative()
+                    .overflow_hidden()
                     .capture_action(
                         cx.listener(|this, _: &MoveUp, w, cx| this.note_input_action("up", w, cx)),
                     )
@@ -297,7 +302,8 @@ impl Workspace {
                             this.note_follow_target(target, w, cx);
                         }
                     }))
-                    .child(input),
+                    .child(input)
+                    .children(self.note_media_layer(cx)),
             )
     }
 

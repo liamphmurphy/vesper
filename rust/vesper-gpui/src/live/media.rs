@@ -9,6 +9,21 @@ pub enum Preview {
     Text(String),
 }
 
+// Keep credentials confined to canonical attachment and Library routes.
+pub(crate) fn document_resource(path: &str) -> Option<(&str, bool)> {
+    let (id, library) = if let Some(id) = path.strip_prefix("/api/v1/knowledge/assets/") {
+        (id, false)
+    } else {
+        (
+            path.strip_prefix("/api/v1/library/")?
+                .strip_suffix("/content")?,
+            true,
+        )
+    };
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .then_some((id, library))
+}
+
 pub fn attachment_path(file: &Value) -> Option<String> {
     let id = file["id"].as_str()?;
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {

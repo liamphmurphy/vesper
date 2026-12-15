@@ -399,6 +399,8 @@ impl Workspace {
         if self.knowledge.panel {
             self.refresh_note_panels(w, cx)
         }
+        self.sync_note_media(cx);
+        self.refresh_note_preview(cx);
         self.refresh_assets(w, cx);
         cx.notify()
     }

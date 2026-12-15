@@ -13,6 +13,25 @@ final class LibraryReader: NSObject, NSWindowDelegate {
     private var temporaryDirectory: URL?
 
     static func main() throws {
+        // Render one bounded page without opening a window or writing the PDF to disk.
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--inline-page" {
+            let data = FileHandle.standardInput.readDataToEndOfFile()
+            guard let number = Int(CommandLine.arguments[2]), number > 0,
+                  let document = PDFDocument(data: data), !document.isLocked,
+                  number <= document.pageCount, let page = document.page(at: number - 1)
+            else { exit(1) }
+            let bounds = page.bounds(for: .cropBox)
+            guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0
+            else { exit(1) }
+            let thumb = page.thumbnail(of: NSSize(width: 1440, height: 1440), for: .cropBox)
+            guard let bitmap = thumb.tiffRepresentation.flatMap({ NSBitmapImageRep(data: $0) }),
+                  let png = bitmap.representation(using: .png, properties: [:])
+            else { exit(1) }
+            let output = FileHandle.standardOutput
+            output.write(Data("\(document.pageCount)\n".utf8))
+            output.write(png)
+            return
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let reader = LibraryReader()

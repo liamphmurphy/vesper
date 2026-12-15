@@ -154,6 +154,7 @@ impl Assets {
         if self.generation != generation {
             *self = Self {
                 generation,
+                collapsed: true,
                 ..Self::default()
             };
         }

@@ -1,5 +1,6 @@
+use super::inline::Pictures;
 use super::*;
-use gpui_component::text::MarkdownExtensions;
+use gpui_component::text::{MarkdownExtensions, MarkdownNode};
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock},
@@ -12,28 +13,11 @@ use vesper_client_knowledge::editor::{
 static MARKDOWN: LazyLock<MarkdownExtensions> =
     LazyLock::new(|| MarkdownExtensions::default().raw_html(false));
 
-#[derive(Default)]
-pub(super) struct Pictures {
-    // Only resolved, visible page embeds are eligible for authenticated loads.
-    by_path: HashMap<String, Option<Arc<Image>>>,
-}
-
-pub(super) fn image_path(embed: &Value) -> Option<&str> {
-    if embed["available"] != true || !embed["content_type"].as_str()?.starts_with("image/") {
-        return None;
-    }
-    let path = embed["url"].as_str()?;
-    let id = path.strip_prefix("/api/v1/knowledge/assets/").or_else(|| {
-        path.strip_prefix("/api/v1/library/")?
-            .strip_suffix("/content")
-    })?;
-    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then_some(path)
-}
-
 pub(super) struct Preview {
     pub(super) rendered: SharedString,
     source: SharedString,
     tables: HashMap<usize, usize>,
+    media_offsets: Arc<HashMap<usize, usize>>,
     // Unchanged preview spans and where they start in the Markdown buffer.
     unchanged: Vec<(Range<usize>, usize)>,
 }
@@ -53,6 +37,7 @@ impl Preview {
     pub(super) fn build(source: SharedString, page: &Value, pictures: &Pictures) -> Self {
         let mut rendered = String::with_capacity(source.len());
         let mut unchanged = Vec::new();
+        let mut media_offsets = HashMap::new();
         let (mut start, mut unit) = (0, 0);
         for token in syntax::scan(&source) {
             let target = match token.kind {
@@ -79,10 +64,9 @@ impl Preview {
                     .into_iter()
                     .flatten()
                     .find(|e| e["ref"].as_str() == Some(target.raw.as_str()));
-                if let Some(path) = resolved.and_then(image_path)
-                    && pictures.by_path.get(path).is_some_and(Option::is_some)
-                {
-                    rendered.push_str(&format!("![{label}]({path})"));
+                if let Some(index) = pictures.at(token.range.location) {
+                    media_offsets.insert(rendered.len() + 2, index);
+                    rendered.push_str(&format!("\n\nvesper-inline-{index}\n\n"));
                 } else if let Some(body) = resolved.and_then(|e| e["markdown"].as_str()) {
                     rendered.push_str(&format!("\n\n> **{label}**\n"));
                     for line in body.lines() {
@@ -111,6 +95,7 @@ impl Preview {
             rendered: rendered.into(),
             unchanged,
             tables: HashMap::new(),
+            media_offsets: Arc::new(media_offsets),
         };
         result.tables = result.table_offsets();
         result
@@ -237,7 +222,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn refresh_note_preview(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell::knowledge) fn refresh_note_preview(&mut self, cx: &mut Context<Self>) {
         let note = &mut self.knowledge;
         note.edit.preview = (note.edit.mode != Mode::Edit).then(|| {
             Preview::build(
@@ -246,45 +231,6 @@ impl Workspace {
                 &note.edit.pictures,
             )
         });
-    }
-
-    pub(super) fn load_note_images(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(client) = &self.client else { return };
-        let note = &mut self.knowledge;
-        let generation = note.generation;
-        for path in note.page["embeds"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(image_path)
-        {
-            let cache = &mut note.edit.pictures.by_path;
-            if cache.contains_key(path) || cache.len() >= 12 {
-                continue;
-            }
-            let path = path.to_owned();
-            cache.insert(path.clone(), None);
-            let rx = client.preview(path.clone());
-            cx.spawn_in(w, async move |this, cx| {
-                let Ok(Ok(crate::live::media::Preview::Png(bytes))) = rx.recv().await else {
-                    return;
-                };
-                let _ = this.update_in(cx, |this, _, cx| {
-                    if this.knowledge.generation != generation {
-                        return;
-                    }
-                    let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
-                    this.knowledge
-                        .edit
-                        .pictures
-                        .by_path
-                        .insert(path, Some(image));
-                    this.refresh_note_preview(cx);
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
     }
 
     pub(super) fn note_preview_view(
@@ -298,19 +244,26 @@ impl Workspace {
         let tables = links.clone();
         let offsets = preview.tables.clone();
         let task_source = preview.source.clone();
-        let pictures = self.knowledge.edit.pictures.by_path.clone();
+        let media = links.clone();
+        let media_offsets = preview.media_offsets.clone();
         let text = TextView::markdown(
             ("note-rendered", generation as usize),
             preview.rendered.clone(),
         )
         .markdown_extensions(MARKDOWN.clone())
         .selectable(true)
-        .image_source(move |uri| {
-            pictures
-                .get(&uri.to_string())
-                .and_then(Clone::clone)
-                .map(ImageSource::Image)
-                .unwrap_or_else(|| ImageSource::Custom(Arc::new(|_, _| None)))
+        .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+        .markdown_block_parser(move |node, ctx| {
+            let offset = ctx.offset() + node.position()?.start.offset;
+            let &index = media_offsets.get(&offset)?;
+            let raw = ctx.node_source(node)?;
+            if raw.strip_prefix("vesper-inline-")?.parse::<usize>().ok()? != index {
+                return None;
+            }
+            Some(MarkdownNode::new("note-media", index).text("Attachment"))
+        })
+        .markdown_block_renderer("note-media", move |node, _, cx| {
+            inline::preview_card(media.clone(), *node.data::<usize>().unwrap(), cx)
         })
         .link(|link, _| destination(&link.url).map(|_| link.clone()))
         .link_tooltip(|url, window, cx| {
