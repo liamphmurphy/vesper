@@ -462,6 +462,10 @@ impl CcChatRichBlock {
             CcChatRichBlock::Decision(s) => s.markdown_fallback(),
             CcChatRichBlock::Positions(s) => s.markdown_fallback(),
             CcChatRichBlock::Annotate(s) => s.markdown_fallback(),
+            CcChatRichBlock::Statblock(s) => s.markdown_fallback(),
+            CcChatRichBlock::Initiative(s) => s.markdown_fallback(),
+            CcChatRichBlock::Handout(s) => s.markdown_fallback(),
+            CcChatRichBlock::Scene(s) => s.markdown_fallback(),
             _ => return None,
         })
     }

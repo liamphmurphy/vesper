@@ -57,19 +57,15 @@ extension CcChatRichBlock {
         if let portable = portableMarkdownFallback() { return portable }
         switch self {
         case .week(let week): return ChatWeekSpec(week)?.markdownFallback ?? ""
-        case .gauge(let gauge): return gauge.markdownFallback
-        case .estimate(let s): return s.markdownFallback
-        case .palette(let s): return s.markdownFallback
+        case .gauge(let gauge): return gauge.markdownFallback()
+        case .estimate(let s): return s.markdownFallback()
+        case .palette(let s): return s.markdownFallback()
         case .ask(let s): return s.markdownFallback
         case .quiz(let s): return s.markdownFallback
         case .workout(let s): return s.markdownFallback
         case .recipe(let s): return s.markdownFallback
         case .itinerary(let s): return s.markdownFallback
         case .briefing(let s): return s.markdownFallback
-        case .statblock(let s): return s.markdownFallback
-        case .initiative(let s): return ChatInitiativeSpec(s).markdownFallback
-        case .handout(let s): return s.markdownFallback
-        case .scene(let s): return s.markdownFallback
         default: return ""
         }
     }

@@ -59,8 +59,8 @@ struct ChatPaletteCardView: View {
         let p = theme.palette
         let rgb = color.rgb(mode)
         return Button {
-            context.copyToClipboard(rgb.hex)
-            context.showToast(ToastItemModel(id: "palette.copy", title: "Copied \(rgb.hex)", tone: .success))
+            context.copyToClipboard(rgb.hex())
+            context.showToast(ToastItemModel(id: "palette.copy", title: "Copied \(rgb.hex())", tone: .success))
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 RoundedRectangle(cornerRadius: 6)
@@ -77,7 +77,7 @@ struct ChatPaletteCardView: View {
                         .foregroundStyle(p.secondaryText)
                         .lineLimit(1)
                 }
-                Text(rgb.hex)
+                Text(rgb.hex())
                     .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                     .foregroundStyle(p.secondaryText)
                 HStack(spacing: 8) {
@@ -88,8 +88,8 @@ struct ChatPaletteCardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Copy \(rgb.hex)")
-        .accessibilityLabel("\(color.displayName), \(rgb.hex). Copy hex")
+        .help("Copy \(rgb.hex())")
+        .accessibilityLabel("\(color.displayName), \(rgb.hex()). Copy hex")
     }
 
     private func pairs(mode: ChatPaletteMode) -> some View {
@@ -175,7 +175,7 @@ struct ChatGaugeCardView: View {
     let env: ChatRichBlockEnv
 
     var body: some View {
-        let met = spec.items.filter(\.met).count
+        let met = spec.items.filter { $0.met() }.count
         ChatVizCard(
             icon: ChatRichBlockKind.gauge.symbol,
             title: spec.title ?? ChatRichBlockKind.gauge.displayName,
@@ -194,10 +194,10 @@ struct ChatGaugeCardView: View {
     private func row(_ item: ChatGaugeItem) -> some View {
         let p = theme.palette
         let done = theme.swiftUIColor("state-done", fallback: .green)
-        let fill = item.met ? done : p.accent
+        let fill = item.met() ? done : p.accent
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if item.met {
+                if item.met() {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(done)
                         .accessibilityLabel("Target met")
@@ -206,7 +206,7 @@ struct ChatGaugeCardView: View {
                     .font(.system(size: theme.pointSize(.small), weight: .semibold))
                     .foregroundStyle(p.text)
                 Spacer(minLength: 8)
-                Text(item.progressText)
+                Text(item.progressText())
                     .font(.system(size: theme.pointSize(.small)).monospacedDigit())
                     .foregroundStyle(p.text)
             }
@@ -217,7 +217,7 @@ struct ChatGaugeCardView: View {
                         .frame(height: 8)
                     RoundedRectangle(cornerRadius: 3)
                         .fill(fill)
-                        .frame(width: geo.size.width * item.fraction, height: 8)
+                        .frame(width: geo.size.width * item.fraction(), height: 8)
                     Rectangle()
                         .fill(p.text)
                         .frame(width: 2, height: 14)
@@ -228,9 +228,9 @@ struct ChatGaugeCardView: View {
             .frame(height: 14)
             .accessibilityHidden(true)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(item.met ? "Target met" : item.percentText)
+                Text(item.met() ? "Target met" : item.percentText())
                     .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                    .foregroundStyle(item.met ? done : p.secondaryText)
+                    .foregroundStyle(item.met() ? done : p.secondaryText)
                 if let note = item.note {
                     Text(note)
                         .font(.system(size: theme.pointSize(.micro)))

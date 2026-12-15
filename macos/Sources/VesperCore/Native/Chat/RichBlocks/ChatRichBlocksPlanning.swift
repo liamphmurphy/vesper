@@ -4,43 +4,10 @@ import VesperClient
 // MARK: - Planning and design rich blocks
 //
 // estimate, decision and positions here; palette, gauge and annotate in
-// ChatRichBlocksPlanning+Design.swift. The Rust core parses the fence bodies
-// (`rust/vesper-client/src/rich_blocks/planning`); everything the cards compute from the result
-// (totals, formatting, contrast ratios, progress fractions, the decision's Knowledge page) lives in
-// these files so it's unit-tested; the cards in the app only draw it.
-
-// MARK: - Shared helpers
-
-/// Formatting bits the planning kinds share.
-enum PlanParse {
-    /// `value` rounded to an `Int`, clamped so the conversion can never trap; NaN reads 0.
-    static func whole(_ value: Double) -> Int {
-        value.isNaN ? 0 : Int(min(9e18, max(-9e18, value.rounded())))
-    }
-
-    /// A markdown table cell: pipes escaped and line breaks flattened so the row stays one line.
-    static func cell(_ text: String) -> String {
-        text.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
-    }
-
-    /// A number with grouping and at most `maxFraction` decimals, in a fixed locale so the cards
-    /// and the tests agree.
-    static func grouped(_ value: Double, maxFraction: Int = 2) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = true
-        formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = maxFraction
-        return formatter.string(from: NSNumber(value: value)) ?? String(value)
-    }
-
-    /// One decimal place, dropped when it's zero ("1.2", "150").
-    static func oneDecimal(_ value: Double) -> String {
-        let rounded = (value * 10).rounded() / 10
-        return rounded == rounded.rounded() ? String(whole(rounded)) : String(format: "%.1f", rounded)
-    }
-}
+// ChatRichBlocksPlanning+Design.swift. The Rust core parses the fence bodies and derives what the
+// cards show (totals, figure formatting, contrast ratios, progress fractions, the markdown
+// fallbacks; `rust/crates/client/vesper-client-rich-blocks/src/planning`). These files only name
+// the generated types for the cards and add the pieces that need Foundation or the theme.
 
 // MARK: - estimate
 
@@ -56,184 +23,49 @@ extension RbEstimateRange {
 /// The risk of extra iterations, lowest to highest.
 public typealias ChatEstimateRisk = RbEstimateRisk
 
-extension RbEstimateRisk: Comparable {
-    private var rank: Int {
-        switch self {
-        case .low: 0
-        case .medium: 1
-        case .high: 2
-        }
-    }
-
-    public var label: String {
-        switch self {
-        case .low: "Low"
-        case .medium: "Medium"
-        case .high: "High"
-        }
-    }
+extension RbEstimateRisk {
+    public var label: String { rbEstimateRiskLabel(risk: self) }
 
     /// The tone name `ChatVizPalette.toneColor` reads: green, amber, red.
-    public var tone: String {
-        switch self {
-        case .low: "positive"
-        case .medium: "warning"
-        case .high: "negative"
-        }
-    }
-
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
+    public var tone: String { rbEstimateRiskTone(risk: self) }
 }
 
 public typealias ChatEstimateItem = RbEstimateItem
 
 /// The footer row: each figure summed over the items that give it, nil when none do.
-public struct ChatEstimateTotals: Sendable, Equatable, Hashable {
-    public var agentMinutes: ChatEstimateRange?
-    public var reviewMinutes: ChatEstimateRange?
-    public var tokens: Double?
-    public var costUsd: Double?
-    /// The highest risk any item carries.
-    public var risk: ChatEstimateRisk?
-    /// The sums some rows left out of, so the footer can mark them "≥" rather than pass a partial
-    /// sum off as the whole. Risk is a maximum, not a sum, so it's never partial.
-    public var partial: ChatEstimateColumns
-
-    /// A total as the footer shows it: "≥ $4.50" when some rows gave no figure.
-    public static func text(_ figure: String?, partial: Bool) -> String? {
-        figure.map { partial ? "≥ \($0)" : $0 }
-    }
-}
+public typealias ChatEstimateTotals = RbEstimateTotals
 
 /// Which optional columns have data in at least one row; the others are hidden.
+public typealias ChatEstimateColumns = RbEstimateColumns
+
+extension RbEstimateTotals {
+    /// A total as the footer shows it: "≥ $4.50" when some rows gave no figure.
+    public static func text(_ figure: String?, partial: Bool) -> String? {
+        rbEstimateTotalText(figure: figure, partial: partial)
+    }
+}
 
 public typealias ChatEstimateSpec = RbEstimate
 
 extension RbEstimate {
-    // MARK: Derived
-
-    public var totals: ChatEstimateTotals {
-        func sum(_ ranges: [ChatEstimateRange]) -> ChatEstimateRange? {
-            guard !ranges.isEmpty else { return nil }
-            return ChatEstimateRange(low: ranges.reduce(0) { $0 + $1.low }, high: ranges.reduce(0) { $0 + $1.high })
-        }
-        func sum(_ values: [Double]) -> Double? {
-            values.isEmpty ? nil : values.reduce(0, +)
-        }
-        func partial(_ given: (ChatEstimateItem) -> Bool) -> Bool {
-            items.contains(where: given) && !items.allSatisfy(given)
-        }
-        return ChatEstimateTotals(
-            agentMinutes: sum(items.compactMap(\.agentMinutes)),
-            reviewMinutes: sum(items.compactMap(\.reviewMinutes)),
-            tokens: sum(items.compactMap(\.tokens)),
-            costUsd: sum(items.compactMap(\.costUsd)),
-            risk: items.compactMap(\.risk).max(),
-            partial: ChatEstimateColumns(
-                agentTime: partial { $0.agentMinutes != nil },
-                tokens: partial { $0.tokens != nil },
-                cost: partial { $0.costUsd != nil },
-                risk: false,
-                review: partial { $0.reviewMinutes != nil }
-            )
-        )
-    }
-
-    public var columns: ChatEstimateColumns {
-        ChatEstimateColumns(
-            agentTime: items.contains { $0.agentMinutes != nil },
-            tokens: items.contains { $0.tokens != nil },
-            cost: items.contains { $0.costUsd != nil },
-            risk: items.contains { $0.risk != nil },
-            review: items.contains { $0.reviewMinutes != nil }
-        )
-    }
-
-    // MARK: Formatting
-
     /// "8 min", "8–12 min", "1 h 20 min", "2 h", "1–2 h", "45 min–1 h 30 min".
     public static func formatMinutes(_ range: ChatEstimateRange) -> String {
-        let low = range.low.rounded()
-        let high = range.high.rounded()
-        if low == high { return formatMinutes(range.low) }
-        if high < 60 { return "\(PlanParse.whole(low))–\(PlanParse.whole(high)) min" }
-        if low >= 60 { return "\(PlanParse.oneDecimal(low / 60))–\(PlanParse.oneDecimal(high / 60)) h" }
-        return "\(formatMinutes(low))–\(formatMinutes(high))"
+        rbEstimateFormatMinutesRange(range: range)
     }
 
     /// "8 min", "1 h 20 min", "2 h"; under half a minute reads "<1 min".
     public static func formatMinutes(_ minutes: Double) -> String {
-        if minutes > 0 && minutes < 0.5 { return "<1 min" }
-        let total = PlanParse.whole(minutes)
-        guard total >= 60 else { return "\(total) min" }
-        let hours = total / 60
-        let rest = total % 60
-        return rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"
+        rbEstimateFormatMinutes(minutes: minutes)
     }
 
     /// "850", "1.5k", "150k", "1.2M".
     public static func formatTokens(_ tokens: Double) -> String {
-        func compact(_ scaled: Double, _ suffix: String) -> String {
-            (scaled < 10 ? PlanParse.oneDecimal(scaled) : String(PlanParse.whole(scaled))) + suffix
-        }
-        if tokens >= 999_500 { return compact(tokens / 1_000_000, "M") }
-        if tokens >= 1000 { return compact(tokens / 1000, "k") }
-        return String(PlanParse.whole(tokens))
+        rbEstimateFormatTokens(tokens: tokens)
     }
 
     /// "$4.50", "$1,234.00"; a fraction of a cent reads "<$0.01".
     public static func formatCost(_ usd: Double) -> String {
-        if usd > 0 && usd < 0.005 { return "<$0.01" }
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.numberStyle = .currency
-        formatter.currencyCode = "USD"
-        return formatter.string(from: NSNumber(value: usd)) ?? String(format: "$%.2f", usd)
-    }
-
-    // MARK: Markdown
-
-    public var markdownFallback: String {
-        let cols = columns
-        var header = ["Task"]
-        if cols.agentTime { header.append("Agent time") }
-        if cols.tokens { header.append("Tokens") }
-        if cols.cost { header.append("Cost") }
-        if cols.risk { header.append("Risk") }
-        if cols.review { header.append("Your review") }
-
-        func row(
-            task: String, agent: ChatEstimateRange?, tokens: Double?, cost: Double?, risk: ChatEstimateRisk?,
-            review: ChatEstimateRange?, partial: ChatEstimateColumns? = nil
-        ) -> String {
-            func cell(_ figure: String?, _ isPartial: Bool?) -> String {
-                ChatEstimateTotals.text(figure, partial: isPartial ?? false) ?? ""
-            }
-            var cells = [task]
-            if cols.agentTime { cells.append(cell(agent.map(Self.formatMinutes), partial?.agentTime)) }
-            if cols.tokens { cells.append(cell(tokens.map(Self.formatTokens), partial?.tokens)) }
-            if cols.cost { cells.append(cell(cost.map(Self.formatCost), partial?.cost)) }
-            if cols.risk { cells.append(risk?.label ?? "") }
-            if cols.review { cells.append(cell(review.map(Self.formatMinutes), partial?.review)) }
-            return "| " + cells.joined(separator: " | ") + " |"
-        }
-
-        var lines: [String] = []
-        if let title { lines += ["**\(title)**", ""] }
-        lines.append("| " + header.joined(separator: " | ") + " |")
-        lines.append("|" + Array(repeating: " --- |", count: header.count).joined())
-        for item in items {
-            var task = PlanParse.cell(item.task)
-            if let note = item.note { task += " _(\(PlanParse.cell(note)))_" }
-            lines.append(row(task: task, agent: item.agentMinutes, tokens: item.tokens, cost: item.costUsd, risk: item.risk, review: item.reviewMinutes))
-        }
-        let t = totals
-        lines.append(row(
-            task: "**Total**", agent: t.agentMinutes, tokens: t.tokens, cost: t.costUsd, risk: t.risk,
-            review: t.reviewMinutes, partial: t.partial
-        ))
-        if let notes { lines += ["", notes] }
-        return lines.joined(separator: "\n")
+        rbEstimateFormatCost(usd: usd)
     }
 }
 

@@ -110,7 +110,7 @@ struct ChatEstimateCardView: View {
             subtitle: subtitle
         ) {
             PlanHeaderButton(symbol: "doc.on.doc", help: "Copy as markdown") {
-                context.copyToClipboard(spec.markdownFallback)
+                context.copyToClipboard(spec.markdownFallback())
                 context.showToast(ToastItemModel(id: "estimate.copy", title: "Copied estimate", tone: .success))
             }
         } content: {
@@ -130,7 +130,7 @@ struct ChatEstimateCardView: View {
     /// "2 tasks · 23–37 min agent time".
     private var subtitle: String {
         var parts = ["\(spec.items.count) \(spec.items.count == 1 ? "task" : "tasks")"]
-        let totals = spec.totals
+        let totals = spec.totals()
         if let agent = ChatEstimateTotals.text(totals.agentMinutes.map(ChatEstimateSpec.formatMinutes), partial: totals.partial.agentTime) {
             parts.append("\(agent) agent time")
         }
@@ -139,8 +139,8 @@ struct ChatEstimateCardView: View {
 
     private var table: some View {
         let p = theme.palette
-        let cols = spec.columns
-        let totals = spec.totals
+        let cols = spec.columns()
+        let totals = spec.totals()
         return Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 0) {
             GridRow {
                 header("Task")

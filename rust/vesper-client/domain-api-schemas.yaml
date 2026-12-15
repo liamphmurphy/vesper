@@ -1602,30 +1602,6 @@ structs:
         init_default: "0"
       - name: "text"
         type: "String"
-  - name: "ChatCompareCriterion"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]
-    has_public_init: true
-    fields:
-      - name: "id"
-        type: "Int"
-      - name: "name"
-        type: "String"
-      - name: "weight"
-        type: "Double?"
-        init_default: "nil"
-      - name: "dealbreaker"
-        type: "Bool"
-        init_default: "false"
-      - name: "winner"
-        type: "String?"
-        init_default: "nil"
-      - name: "values"
-        type: "[String: String]"
-        init_default: "[:]"
-      - name: "scores"
-        type: "[String: Double]"
-        init_default: "[:]"
   - name: "ChatComposerPrefill"
     rust_owned: true
     conformances: ["Sendable", "Equatable"]
@@ -1637,20 +1613,6 @@ structs:
       - name: "text"
         type: "String"
         let_binding: true
-  - name: "ChatEstimateColumns"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Hashable"]
-    fields:
-      - name: "agentTime"
-        type: "Bool"
-      - name: "tokens"
-        type: "Bool"
-      - name: "cost"
-        type: "Bool"
-      - name: "risk"
-        type: "Bool"
-      - name: "review"
-        type: "Bool"
   - name: "ChatHistogramBin"
     rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
