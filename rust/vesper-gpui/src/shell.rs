@@ -6,6 +6,7 @@ mod activity;
 mod character;
 mod composer;
 mod inspector;
+mod knowledge;
 mod media;
 mod permissions;
 mod research;
@@ -147,6 +148,7 @@ pub struct Workspace {
     history_failed: bool,
     account: account::Account,
     desktop: restore::Desktop,
+    knowledge: knowledge::Knowledge,
     voice: voice::Voice,
     media: media::Media,
     space_view: spaces::Spaces,
@@ -215,6 +217,7 @@ impl Workspace {
             history_failed: false,
             account: account::Account::new(window, cx),
             desktop: Default::default(),
+            knowledge: knowledge::Knowledge::new(window, cx),
             voice: Default::default(),
             media: Default::default(),
             space_view: spaces::Spaces::new(window, cx),
@@ -251,6 +254,17 @@ impl Workspace {
         let index = self.nav.current();
         self.pages[index].unread = false;
         self.mark_read(index, window, cx);
+        if index == NOTE && self.client.is_some() {
+            self.enter_knowledge(window, cx);
+            return;
+        }
+        if self.area == sidebar::Area::Knowledge && index != NOTE {
+            self.area = if index == SPACES {
+                sidebar::Area::Spaces
+            } else {
+                sidebar::Area::Chats
+            };
+        }
         if index == SPACES {
             self.ensure_space_draft(window, cx);
             window.focus(&self.focus, cx);
@@ -357,6 +371,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let index = self.nav.current();
         let tab = &self.pages[index];
+        let knowledge = index == NOTE && self.client.is_some();
         let narrow = window.viewport_size().width < px(820.) || self.inspector;
         let main = div()
             .flex()
@@ -465,14 +480,23 @@ impl Render for Workspace {
                     .min_h_0()
                     .when(
                         self.sidebar_open
+                            && !(knowledge
+                                && self.knowledge.panel
+                                && self.knowledge.id.is_some()
+                                && !self.knowledge.graph_open
+                                && window.viewport_size().width < px(950.))
                             && !(self.inspector
                                 && !matches!(index, NOTE | SPACES)
                                 && window.viewport_size().width < px(1030.)),
                         |v| v.child(self.sidebar(cx)),
                     )
                     .when(index == SPACES, |v| v.child(self.spaces_screen(narrow, cx)))
+                    .when(knowledge, |v| {
+                        v.child(self.knowledge_screen(window.viewport_size().width, cx))
+                    })
                     .when(
                         index != SPACES
+                            && !knowledge
                             && !(self.inspector
                                 && index != NOTE
                                 && window.viewport_size().width < px(800.)),

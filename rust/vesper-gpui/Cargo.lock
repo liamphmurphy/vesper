@@ -7796,6 +7796,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesper-client-knowledge"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex 0.21.0",
+ "regex",
+ "serde",
+ "serde_json",
+ "uniffi",
+ "vesper-client-api",
+ "vesper-client-foundation",
+ "vesper-client-markdown",
+ "vesper-client-rich-blocks",
+]
+
+[[package]]
 name = "vesper-client-markdown"
 version = "0.1.0"
 dependencies = [
@@ -7893,6 +7908,7 @@ dependencies = [
  "vesper-app-core",
  "vesper-client-api",
  "vesper-client-chat",
+ "vesper-client-knowledge",
  "vesper-client-markdown",
  "vesper-client-rich-blocks",
  "vesper-client-scenes",

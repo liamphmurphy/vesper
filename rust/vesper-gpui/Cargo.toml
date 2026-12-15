@@ -34,6 +34,7 @@ async-channel = "2"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 ring = "0.17"
+vesper-client-knowledge = { path = "../crates/client/vesper-client-knowledge" }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 
 [profile.dev]

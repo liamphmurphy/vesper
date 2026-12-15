@@ -156,9 +156,27 @@ if __name__ == "__main__":
     mode.add_argument("--workflows", action="store_true", help="chat mutations and Spaces lifecycle")
     mode.add_argument("--interrupt", action="store_true", help="exercise queue, steer and stop")
     mode.add_argument("--spaces", action="store_true", help="check task linking, chat moves and cleanup")
+    mode.add_argument("--knowledge", action="store_true", help="check Knowledge and an encrypted two-launch session")
     args = parser.parse_args()
     extra = ["--" + key for key, enabled in vars(args).items() if enabled]
     with server() as demo:
+        if args.knowledge:
+            with TemporaryDirectory(prefix="gpui-state-",dir="/tmp") as state:
+                user = demo.api("me")["id"]
+                demo.api("wiki/pages", {"title":"Release checklist","path":"Release checklist","body_md":"# Release checklist"})
+                for step in ("--knowledge", "--relaunch"):
+                    sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), step, state, user],
+                           input=demo.cookie, text=True, cwd=HERE, check=True, timeout=85)
+                    files = list(Path(state).glob("*.workspace"))
+                    assert len(files)==1
+                    raw = files[0].read_bytes()
+                    assert b"Unsent draft" not in raw and demo.cookie.encode() not in raw
+                pages = demo.api("knowledge/pages")["rows"]
+                note = next(p for p in pages if p["title"] == "Design review")
+                body = demo.api("knowledge/pages/" + note["id"])["body_md"]
+                assert "Recovered note" in body and "Remote addition" in body
+                print("Verified encrypted relaunch, unsent chat draft, note recovery and server state.")
+            raise SystemExit(0)
         if args.workflows:
             demo.verify_login()
         sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), *extra],

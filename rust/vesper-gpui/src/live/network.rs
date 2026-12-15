@@ -90,6 +90,8 @@ pub fn login(base: String) -> Receiver<Login> {
 
 pub(super) enum Work {
     Watch(Sender<Change>),
+    AssetUpload(PathBuf, Sender<Result<Value>>),
+    AssetBytes(String, Sender<Result<Vec<u8>>>),
     Open(Conversation),
     Preview(String, Sender<Result<media::Preview>>),
     Source(String, PathBuf, Sender<Result<String>>),
@@ -132,6 +134,24 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                 tokio::spawn(async move {
                     match work {
                         Work::Watch(tx) => watch(&app, tx).await,
+                        Work::AssetUpload(path, reply) => {
+                            let _ = reply
+                                .send(
+                                    timeout(Duration::from_secs(90), asset_upload(&app, path))
+                                        .await
+                                        .unwrap_or(Err("Upload timed out")),
+                                )
+                                .await;
+                        }
+                        Work::AssetBytes(id, reply) => {
+                            let _ = reply
+                                .send(
+                                    timeout(Duration::from_secs(60), asset_bytes(&app, id))
+                                        .await
+                                        .unwrap_or(Err("Download timed out")),
+                                )
+                                .await;
+                        }
                         Work::Open(Conversation {
                             existing,
                             commands,
@@ -355,6 +375,59 @@ async fn file_bytes(path: PathBuf, limit: u64) -> Result<(String, Vec<u8>)> {
     })
     .await
     .map_err(|_| "Attachment failed")?
+}
+const MAX_ASSET: u64 = 64 * 1024 * 1024;
+async fn asset_upload(app: &VesperAppRuntime, path: PathBuf) -> Result<Value> {
+    let (name, bytes) = file_bytes(path, MAX_ASSET).await?;
+    let http = app.http();
+    let auth = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
+    let url = format!(
+        "{}/api/v1/knowledge/assets",
+        http.base_url().trim_end_matches('/')
+    );
+    let url = url::Url::parse_with_params(&url, [("filename", name)])
+        .map_err(|_| "Invalid attachment URL")?;
+    let res = http
+        .raw_client()
+        .post(url)
+        .header(auth.name, auth.value)
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|_| "Could not upload attachment")?;
+    if !res.status().is_success() {
+        return Err("Attachment rejected");
+    }
+    res.json().await.map_err(|_| "Invalid upload response")
+}
+async fn asset_bytes(app: &VesperAppRuntime, id: String) -> Result<Vec<u8>> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("Invalid asset identifier");
+    }
+    let http = app.http();
+    let auth = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
+    let url = format!(
+        "{}/api/v1/knowledge/assets/{id}",
+        http.base_url().trim_end_matches('/')
+    );
+    let mut res = http
+        .raw_client()
+        .get(url)
+        .header(auth.name, auth.value)
+        .send()
+        .await
+        .map_err(|_| "Cannot load attachment")?;
+    if !res.status().is_success() {
+        return Err("Attachment unavailable");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| "Download interrupted")? {
+        if bytes.len() + chunk.len() > MAX_ASSET as usize {
+            return Err("Attachment exceeds 64 MB");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 #[cfg(test)]
 mod tests {

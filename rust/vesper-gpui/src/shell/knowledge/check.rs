@@ -1,0 +1,287 @@
+//! A disposable account, test encryption key and temporary state root.
+//! The second process uses the ordinary startup, restore and save paths.
+use super::*;
+use crate::desktop::{Login, Store};
+use vesper_transport::{AuthConfig, Profile};
+
+const SAMPLE: &str = "# Design review\n\nCompare the **desktop clients** during a normal writing session.\n\n## Before release\n\n- [x] Restore the open tabs\n- [ ] Review [[Release checklist]]\n- [ ] Check keyboard shortcuts";
+const DRAFT: &str = "Unsent draft — 日本語";
+impl Workspace {
+    pub(crate) fn knowledge_check(
+        &mut self,
+        port: u16,
+        token: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let again = std::env::args().nth(3).unwrap() == "--relaunch";
+        let login = Login {
+            user: std::env::args().nth(5).unwrap(),
+            profile: Profile {
+                url: format!("http://127.0.0.1:{port}"),
+                auth: AuthConfig::Cookie {
+                    cookie_name: "vesper_session".into(),
+                    token,
+                },
+                ..Default::default()
+            },
+        };
+        let root = std::path::PathBuf::from(std::env::args().nth(4).unwrap());
+        let store = Store::new(root, [47; 32]).unwrap();
+        let mut initial = login.clone();
+        if again {
+            initial.profile.auth = AuthConfig::Cookie {
+                cookie_name: "vesper_session".into(),
+                token: "expired-fixture".into(),
+            };
+        }
+        self.resume_desktop(Ok((store, Some(initial))), w, cx);
+        let mut step = if again { 29 } else { 0 };
+        let mut since = 0;
+        let mut original = String::new();
+        let mut advance = move |ws: &mut Workspace,
+                                w: &mut Window,
+                                cx: &mut Context<Workspace>,
+                                tick: u32| {
+            let ticks = tick - since;
+
+            assert_eq!(ws.account.error, None);
+            assert_eq!(ws.desktop.warning, None);
+            if step == 29 && ws.desktop.expired && !ws.account.loading {
+                assert!(ws.client.is_none());
+                ws.begin(login.profile.clone(), false, w, cx);
+                println!("Expired session refused. Reauthorizing the same disposable account.");
+                step = 30;
+                return false;
+            }
+            if ws.client.is_none() || ws.knowledge.loading {
+                return false;
+            }
+            let k = &ws.knowledge;
+            let capture = |name: &str, w: &mut Window| {
+                w.render_to_image()
+                    .unwrap()
+                    .save(format!("target/kn-{name}.png"))
+                    .unwrap()
+            };
+            if step != 15 && step != 14 {
+                assert_eq!(k.error, None, "step {step}");
+            }
+            match step {
+                0 => {
+                    let i = ws.nav.current();
+                    assert!(i > SPACES);
+                    assert_eq!(ws.nav.len(), 1);
+                    ws.pages[i]
+                        .editor
+                        .update(cx, |s, cx| s.set_value(DRAFT, w, cx));
+                    ws.nav.open(NOTE);
+                    ws.focus_document(w, cx);
+                }
+                1 => {
+                    if ticks < 6 {
+                        return false;
+                    }
+                    capture("home", w);
+                    ws.go_note(Destination::AllNotes, w, cx);
+                }
+                2 => {
+                    if ticks < 5 {
+                        return false;
+                    }
+                    capture("base", w);
+                    ws.new_note("Design review".into(), "Projects".into(), w, cx);
+                }
+                3 => {
+                    original = k.id.clone().unwrap();
+                    ws.set_note_markdown(SAMPLE.into(), w, cx);
+                }
+                4 => {
+                    if k.saving || k.dirty || body(&k.page) != SAMPLE || ticks < 9 {
+                        return false;
+                    }
+                    capture("page", w);
+                    k.editor.update(cx, |s, cx| s.set_selected_range(2..8, cx));
+                    ws.note_tool(editor::toolbar::Tool::Wrap("**"), w, cx);
+                    assert!(
+                        ws.knowledge
+                            .editor
+                            .read(cx)
+                            .value()
+                            .starts_with("# **Design** review")
+                    );
+                }
+                5 => {
+                    ws.note_tool(editor::toolbar::Tool::Undo, w, cx);
+                }
+                6 => {
+                    assert_eq!(k.editor.read(cx).value().as_ref(), SAMPLE);
+                    ws.note_tool(editor::toolbar::Tool::View(editor::Mode::Preview), w, cx);
+                }
+                7 => {
+                    if ticks < 3 {
+                        return false;
+                    }
+                    capture("preview", w);
+                    ws.note_tool(editor::toolbar::Tool::View(editor::Mode::Edit), w, cx);
+                    ws.toggle_note_panel(w, cx);
+                }
+                8 => {
+                    if ticks < 4 {
+                        return false;
+                    }
+                    capture("inspector", w);
+                    ws.toggle_note_panel(w, cx);
+                    ws.show_graph(w, cx);
+                }
+                9 => {
+                    if ticks < 6 {
+                        return false;
+                    }
+                    capture("graph", w);
+                    ws.leave_graph(w, cx);
+                    ws.follow_wiki("Release checklist#Release checklist|Test".into(), w, cx);
+                }
+                10 => {
+                    if k.page["title"] != "Release checklist" {
+                        return false;
+                    }
+                    let editor = k.editor.read(cx);
+                    assert_eq!(
+                        &editor.value()[editor.selected_range()],
+                        "Release checklist"
+                    );
+                    ws.open_note(original.clone(), w, cx);
+                }
+                11 => {
+                    assert_eq!(k.id.as_ref(), Some(&original));
+                    ws.set_note_markdown(format!("{SAMPLE}\n\nEarly edit"), w, cx);
+                    ws.save_note(w, cx);
+                    ws.set_note_markdown(format!("{SAMPLE}\n\nLater edit"), w, cx);
+                }
+                12 => {
+                    if k.dirty || k.saving || !body(&k.page).ends_with("Later edit") {
+                        return false;
+                    }
+                    ws.drop_note_files(vec!["README.md".into()], w, cx);
+                }
+                13 => {
+                    if k.dirty || k.saving || !body(&k.page).contains("README") {
+                        return false;
+                    }
+                    capture("attachment", w);
+                    let patch =
+                        write_body(&k.page, &format!("{}\n\nRemote addition", body(&k.page)))
+                            .unwrap();
+                    ws.desktop.offline = true;
+                    ws.set_note_markdown("Local edit during disconnection".into(), w, cx);
+                    ws.request(
+                        Method::PUT,
+                        format!("/api/v1/wiki/pages/{original}"),
+                        Some(patch),
+                        w,
+                        cx,
+                        |ws, r, w, cx| {
+                            r.unwrap();
+                            ws.desktop.offline = false;
+                            ws.save_note(w, cx);
+                        },
+                    );
+                }
+                14 => {
+                    if k.saving {
+                        return false;
+                    }
+                }
+                15 => {
+                    let Some(remote) = k.conflict.as_ref() else {
+                        return false;
+                    };
+                    if ticks < 3 {
+                        return false;
+                    }
+                    assert_eq!(
+                        k.editor.read(cx).value().as_ref(),
+                        "Local edit during disconnection"
+                    );
+                    assert!(body(remote).ends_with("Remote addition"));
+                    capture("conflict", w);
+                    let remote = remote.clone();
+                    let merged = format!("{}\n\nRecovered note", body(&remote));
+                    ws.knowledge.page = remote;
+                    ws.knowledge.conflict = None;
+                    ws.set_note_markdown(merged, w, cx);
+                    assert!(ws.flush_desktop(cx));
+                    println!("Draft written before autosave. Closing first process.");
+                    cx.quit();
+                    return true;
+                }
+                30 => {
+                    if k.saving || k.dirty || !body(&k.page).contains("Recovered note") {
+                        return false;
+                    }
+                    assert_eq!(ws.nav.current(), NOTE);
+                    assert_eq!(ws.nav.len(), 2);
+                    assert!(ws.pages.iter().any(
+                        |d| d.session.is_some() && d.editor.read(cx).value().as_ref() == DRAFT
+                    ));
+                    assert!(
+                        k.page["body_md"]
+                            .as_str()
+                            .unwrap()
+                            .contains("Remote addition")
+                    );
+                    capture("recovered", w);
+                    if !k.panel {
+                        ws.toggle_note_panel(w, cx);
+                    }
+                }
+                31 => {
+                    if ticks < 6 {
+                        return false;
+                    }
+                    ws.check_versions(w, cx);
+                }
+                32 => {
+                    if ticks < 5 || !ws.checked_comparison() {
+                        return false;
+                    }
+                    capture("history", w);
+                    ws.toggle_note_panel(w, cx);
+                    ws.quick_switch(w, cx);
+                }
+                33 => {
+                    if ticks < 3 {
+                        return false;
+                    }
+                    capture("switcher", w);
+                    println!(
+                        "Restored account, tabs, Unicode draft, Markdown and conflict resolution."
+                    );
+                    cx.quit();
+                    return true;
+                }
+                _ => unreachable!(),
+            }
+            println!("Knowledge check {step} passed.");
+            step += 1;
+            since = tick;
+            false
+        };
+        cx.spawn_in(w, async move |this, cx| {
+            for tick in 1..=310 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(180))
+                    .await;
+                if this
+                    .update_in(cx, |ws, w, cx| advance(ws, w, cx, tick))
+                    .unwrap()
+                {
+                    return;
+                }
+            }
+            panic!("Knowledge check timed out");
+        })
+        .detach()
+    }
+}

@@ -22,12 +22,16 @@ enum Command {
     Inspector,
     Search,
     Compact,
+    SaveNote,
+    SwitchNote,
     Quit,
 }
 
 pub fn install_menu(cx: &mut App) {
     use Command::*;
     for (key, action) in [
+        ("secondary-s", SaveNote),
+        ("secondary-o", SwitchNote),
         ("secondary-t", New),
         ("secondary-w", Close),
         ("secondary-shift-t", Duplicate),
@@ -141,6 +145,22 @@ impl Workspace {
     fn command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
         match command {
+            SaveNote | SwitchNote if self.nav.current() != NOTE || self.client.is_none() => {
+                cx.propagate();
+                return;
+            }
+            SaveNote => return self.save_note(w, cx),
+            Search if self.nav.current() == NOTE && self.client.is_some() => {
+                return self.command(SwitchNote, w, cx);
+            }
+            SwitchNote => {
+                self.sidebar_open = true;
+                self.area = sidebar::Area::Knowledge;
+                return self.quick_switch(w, cx);
+            }
+            Inspector if self.nav.current() == NOTE && self.client.is_some() => {
+                return self.toggle_note_panel(w, cx);
+            }
             Quit => return cx.quit(),
             Sidebar => {
                 self.sidebar_open = !self.sidebar_open;
@@ -289,7 +309,29 @@ impl Workspace {
                         )
                     }),
             )
-            .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+            .child({
+                let folder = if page == NOTE && self.client.is_some() {
+                    self.note_folder()
+                } else {
+                    String::new()
+                };
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().line_height(px(14.)).child(title.clone()))
+                    .when(!folder.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.))
+                                .line_height(px(11.))
+                                .text_color(rgb(MUTED))
+                                .child(folder),
+                        )
+                    })
+            })
             .child(
                 div()
                     .id(("tab-close", index))
@@ -408,6 +450,9 @@ impl Workspace {
             )
             .child(button("New Tab", IconName::Plus, New))
             .child(drag())
+            .when(self.nav.current() == NOTE && self.client.is_some(), |v| {
+                v.child(self.note_actions(cx))
+            })
             .child(button("Find a page", IconName::Search, Search))
             .child(divider())
             .child(button("Toggle Inspector", IconName::PanelRight, Inspector))

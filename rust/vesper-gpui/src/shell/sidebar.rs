@@ -122,7 +122,7 @@ impl Workspace {
                 .text_color(rgb(MUTED))
                 .child(title)
         };
-        div()
+        let sidebar = div()
             .flex()
             .flex_col()
             .w(px(toolbar::SIDEBAR))
@@ -138,7 +138,11 @@ impl Workspace {
                     .justify_between()
                     .items_center()
                     .children(buttons),
-            )
+            );
+        if self.area == Area::Knowledge && self.client.is_some() && !self.searching {
+            return sidebar.child(self.knowledge_explorer(cx));
+        }
+        sidebar
             .child(
                 div()
                     .debug_selector(|| "sidebar-heading".into())

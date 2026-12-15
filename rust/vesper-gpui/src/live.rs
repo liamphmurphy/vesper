@@ -149,6 +149,16 @@ impl Client {
         let _ = self.0.try_send(Work::Preview(path, tx));
         rx
     }
+    pub fn asset_upload(&self, file: PathBuf) -> Receiver<Result<Value>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::AssetUpload(file, tx));
+        rx
+    }
+    pub fn asset_bytes(&self, id: String) -> Receiver<Result<Vec<u8>>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::AssetBytes(id, tx));
+        rx
+    }
     pub fn source(&self, id: String, file: PathBuf) -> Receiver<Result<String>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::Source(id, file, tx));

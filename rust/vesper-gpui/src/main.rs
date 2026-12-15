@@ -25,6 +25,8 @@ fn main() {
                 | "--spaces"
                 | "--auth-check"
                 | "--web-check"
+                | "--knowledge"
+                | "--relaunch"
         )
     }) {
         eprintln!("Rebuild with --features snapshots to run UI checks.");
@@ -75,6 +77,13 @@ fn main() {
                 Some("1280") => (1280., 720.),
                 Some("860") => (860., 720.),
                 Some("760") => (760., 720.),
+                None if matches!(
+                    std::env::args().nth(3).as_deref(),
+                    Some("--knowledge" | "--relaunch")
+                ) =>
+                {
+                    (if width == 760. { width } else { 1280. }, 720.)
+                }
                 None => (width, height),
                 _ => panic!("Use 1280, 860 or 760 for VESPER_GPUI_REFERENCE"),
             };
@@ -109,6 +118,16 @@ fn main() {
                         #[cfg(feature = "snapshots")]
                         if reference.is_some() {
                             workspace.reference(width == 760., window, cx);
+                        }
+                        #[cfg(feature = "snapshots")]
+                        if let Some((port, token)) = demo.as_ref()
+                            && matches!(
+                                std::env::args().nth(3).as_deref(),
+                                Some("--knowledge" | "--relaunch")
+                            )
+                        {
+                            workspace.knowledge_check(*port, token.clone(), window, cx);
+                            return workspace;
                         }
                         if let Some((port, token)) = demo {
                             workspace.connect(port, token, window, cx);

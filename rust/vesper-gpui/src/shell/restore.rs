@@ -34,6 +34,7 @@ struct Snapshot {
     compact: bool,
     inspector: bool,
     space: Option<String>,
+    knowledge: knowledge::Recovery,
 }
 #[derive(Serialize, Deserialize)]
 struct Draft {
@@ -174,6 +175,7 @@ impl Workspace {
             compact: self.compact,
             inspector: self.inspector,
             space: self.space_view.id.clone(),
+            knowledge: self.note_recovery(cx),
         }
     }
 
@@ -293,6 +295,7 @@ impl Workspace {
         self.sidebar_open = saved.sidebar;
         self.compact = saved.compact;
         self.inspector = saved.inspector;
+        self.restore_note(saved.knowledge, w, cx);
         let Some(nav) = Navigation::restore(saved.tabs, &ids) else {
             return false;
         };
@@ -411,12 +414,15 @@ impl Workspace {
                         match change {
                             crate::live::Change::Online(online) => {
                                 ws.desktop.offline = !online;
-                                if online && ws.nav.current() == SPACES {
-                                    ws.restore_space(ws.space_view.id.clone(), w, cx);
+                                if online {
+                                    if ws.nav.current() == SPACES {
+                                        ws.restore_space(ws.space_view.id.clone(), w, cx);
+                                    }
+                                    ws.sync_knowledge(w, cx);
                                 }
                             }
                             crate::live::Change::Expired => ws.desktop.expired = true,
-                            crate::live::Change::Knowledge => {}
+                            crate::live::Change::Knowledge => ws.sync_knowledge(w, cx),
                         }
                         cx.notify();
                         true
@@ -441,6 +447,8 @@ impl Workspace {
                     .update(cx, |s, cx| s.set_value(draft, w, cx));
             }
         }
+        self.knowledge.saving = false;
+        self.sync_knowledge(w, cx);
         self.focus_document(w, cx);
     }
 }
