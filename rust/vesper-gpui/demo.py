@@ -155,6 +155,7 @@ if __name__ == "__main__":
     mode.add_argument("--multi", action="store_true", help="check concurrent chat isolation")
     mode.add_argument("--workflows", action="store_true", help="chat mutations and Spaces lifecycle")
     mode.add_argument("--interrupt", action="store_true", help="exercise queue, steer and stop")
+    mode.add_argument("--destinations",action="store_true",help="exercise connected personal, document and developer tools")
     mode.add_argument("--engineering", action="store_true", help="check engineering and settings against an isolated server")
     mode.add_argument("--pages", action="store_true", help="Home send, Mission sources and Library uploads")
     mode.add_argument("--spaces", action="store_true", help="check task linking, chat moves and cleanup")

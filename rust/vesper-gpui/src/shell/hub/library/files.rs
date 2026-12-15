@@ -172,7 +172,7 @@ impl Workspace {
     }
 }
 #[cfg(target_os = "macos")]
-fn open_reader(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
+pub(in crate::shell::hub) fn open_reader(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -197,6 +197,6 @@ fn open_reader(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
     result.map_err(|_| "Could not open the reader.")
 }
 #[cfg(not(target_os = "macos"))]
-fn open_reader(_: Vec<u8>, _: String) -> Result<(), &'static str> {
+pub(in crate::shell::hub) fn open_reader(_: Vec<u8>, _: String) -> Result<(), &'static str> {
     Err("Save a copy to preview on this platform.")
 }

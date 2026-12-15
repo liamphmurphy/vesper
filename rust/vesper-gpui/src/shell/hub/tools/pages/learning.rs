@@ -1,0 +1,431 @@
+use super::*;
+impl Workspace {
+    pub(super) fn learn_page(&self, cx: &Cx) -> Div {
+        let id = self.selected(Learn);
+        if id.is_empty() {
+            let top = row().flex_wrap().child(heading("Learn")).child(
+                link("new-course", "+ New module", cx, |s, w, cx| {
+                    s.form(
+                        "New module",
+                        "Build outline",
+                        vec![item("Topic", ""), area("Learning goal", ""), item("Level · new, some, experienced", "some"), item("Study minutes", "60")],
+                        w,
+                        cx,
+                        |s, f, w, cx| {
+                            let data = json!({"topic":required(&f["Topic"])?,"goal":f["Learning goal"],"level":f["Level · new, some, experienced"],"minutes_budget":number(&f["Study minutes"],15,1200)?});
+                            s.hub_write(Method::POST, "learn/courses".into(), Some(data), w, cx);
+                            Ok(())
+                        },
+                    )
+                })
+                .primary(),
+            );
+            return stack()
+                .gap_3()
+                .child(top)
+                .child(muted("Turn a topic into a sourced, properly ordered module, then work through it with a tutor."))
+                .child(self.page_tabs(Learn, &["Modules", "Active Retention"], cx))
+                .child(if self.section(Learn) == 0 { self.index_cards(Learn, cx) } else { self.retention(cx) });
+        }
+        let course = self.hub.data("Course");
+        let summary = &course["summary"];
+        if summary["id"] != id {
+            return stack().child(muted("Loading module…"));
+        }
+        let path = format!("learn/courses/{id}");
+        let state = field(summary, "state");
+        let mut actions = row().flex_wrap();
+        if valid(field(course, "chat_id")) {
+            actions = actions.child(chat(string(course, "chat_id"), cx))
+        }
+        if matches!(state, "scoping" | "researching" | "authoring" | "verifying") {
+            actions = actions.child(change(
+                "stop",
+                "Stop…",
+                cx,
+                "Stop building this module?".into(),
+                Method::POST,
+                format!("{path}/stop"),
+                None,
+            ))
+        }
+        if summary["studyable"] == true {
+            actions = actions.child(change(
+                "study-seed",
+                "Make review cards…",
+                cx,
+                "Add review cards from this course?".into(),
+                Method::POST,
+                format!("retention/cards/from-course/{id}"),
+                None,
+            ));
+            if n(summary, "part") < n(summary, "parts") {
+                actions = actions.child(change(
+                    "part",
+                    "Next part…",
+                    cx,
+                    "Start building the next part?".into(),
+                    Method::POST,
+                    format!("{path}/next-part"),
+                    None,
+                ))
+            }
+        }
+        let mut d = stack()
+            .gap_3()
+            .child(row().child(heading(title(summary))).child(status(state)))
+            .child(muted(string(course, "goal")))
+            .child(actions.child(clear("delete", path.clone(), summary, cx)));
+        if !field(summary, "error").is_empty() {
+            d = d.child(muted(string(summary, "error")).text_color(rgb(RED)))
+        }
+        if state == "outline_ready" {
+            let outline = &course["outline"];
+            let mut panel = card()
+                .child(label("Review outline"))
+                .child(lines_view(string(outline, "summary")));
+            for unit in array(outline, "units") {
+                panel = panel.child(label(title(unit)));
+                for lesson in array(unit, "lessons") {
+                    panel = panel.child(muted(format!(
+                        "{}   ·   {} min",
+                        title(lesson),
+                        n(lesson, "minutes")
+                    )))
+                }
+            }
+            let units = outline["units"].clone();
+            let save = format!("{path}/outline");
+            let approve = format!("{path}/approve");
+            panel = panel.child(
+                row()
+                    .flex_wrap()
+                    .child(link("edit-outline", "Edit outline…", cx, move |s, w, cx| {
+                        let save = save.clone();
+                        let known = units
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|u| array(u, "lessons"))
+                            .filter(|v| v["known"] == true)
+                            .map(|l| field(l, "key"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        s.form(
+                            "Edit outline",
+                            "Save",
+                            vec![area("Units and lessons", serde_json::to_string_pretty(&units).unwrap()), item("Known lesson keys", known)],
+                            w,
+                            cx,
+                            move |s, f, w, cx| {
+                                let data = json!({"units":read_json(&f["Units and lessons"])?,"known":parts(&f["Known lesson keys"])});
+                                s.hub_write(Method::PUT, save.clone(), Some(data), w, cx);
+                                Ok(())
+                            },
+                        )
+                    }))
+                    .child(
+                        link("approve", "Approve & build…", cx, move |s, w, cx| {
+                            let path = approve.clone();
+                            s.form("Approve module", "Start building", vec![item("Source limit", "20"), item("Time limit in minutes", "30")], w, cx, move |s, f, w, cx| {
+                                let data = json!({"max_sources":number(&f["Source limit"],5,200)?,"max_minutes":number(&f["Time limit in minutes"],5,120)?});
+                                s.hub_write(Method::POST, path.clone(), Some(data), w, cx);
+                                Ok(())
+                            })
+                        })
+                        .primary(),
+                    ),
+            );
+            d = d.child(panel)
+        }
+        let lessons = array(course, "lessons");
+        let mut nav = row().flex_wrap();
+        let index = self.section(Learn).min(lessons.len().saturating_sub(1));
+        for (i, l) in lessons.iter().enumerate() {
+            nav = nav.child(
+                tab(("lesson", i), title(l), i == index).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        s.hub.tools.pages.section.insert(Learn, i);
+                        s.hub.tools.pages.feedback = None;
+                        cx.notify()
+                    },
+                )),
+            )
+        }
+        d = d.child(nav);
+        if let Some(l) = lessons.get(index) {
+            let key = string(l, "key");
+            let tutor = format!("{path}/tutor");
+            d = d.child(row().child(heading(title(l))).child(link(
+                "ask-tutor",
+                "Ask tutor…",
+                cx,
+                move |s, w, cx| {
+                    let (tutor, key) = (tutor.clone(), key.clone());
+                    s.form(
+                        "Ask the course tutor",
+                        "Send to tutor",
+                        vec![area("Question", "")],
+                        w,
+                        cx,
+                        move |s, f, w, cx| {
+                            let data = json!({"lesson":key,"body":required(&f["Question"])?});
+                            s.hub_write(Method::POST, tutor.clone(), Some(data), w, cx);
+                            Ok(())
+                        },
+                    )
+                },
+            )));
+            for (i, b) in array(l, "body").iter().enumerate() {
+                let text = string(b, "text");
+                d = match field(b, "kind") {
+                    "heading" => d.child(label(text).text_size(px(18.))),
+                    "code" => d.child(card().child(lines_view(text).font_family("Menlo"))),
+                    _ => d.child(rich::body(900000 + i, &text, false)),
+                }
+            }
+            for (i, c) in array(l, "checks").iter().enumerate() {
+                let check = string(c, "id");
+                if !valid(&check) {
+                    continue;
+                }
+                let submit = format!("{path}/checks/{check}/attempts");
+                let mut q = card().child(label(string(c, "prompt")));
+                for option in lines(c, "options") {
+                    q = q.child(muted(option))
+                }
+                if c["solved"] == true {
+                    q = q
+                        .child(chip("Solved", GREEN))
+                        .child(lines_view(string(&c["reveal"], "explanation")))
+                } else {
+                    q = q.child(link(("answer", i), "Answer…", cx, move |s, w, cx| {
+                        let submit = submit.clone();
+                        s.form(
+                            "Check your understanding",
+                            "Submit answer",
+                            vec![area("Answer · one option per line", ""), item("Confidence · 0–3", "2")],
+                            w,
+                            cx,
+                            move |s, f, w, cx| {
+                                let data = json!({"response":required(&f["Answer · one option per line"])?.lines().collect::<Vec<_>>(),"confidence":number(&f["Confidence · 0–3"],0,3)?});
+                                s.hub_write(Method::POST, submit.clone(), Some(data), w, cx);
+                                Ok(())
+                            },
+                        )
+                    }))
+                }
+                let attempt = field(c, "ungraded_attempt_id");
+                if valid(attempt) {
+                    q = q.child(change(
+                        ("grade", i),
+                        "Grade…",
+                        cx,
+                        "Ask the tutor to grade this answer?".into(),
+                        Method::POST,
+                        format!("{path}/attempts/{attempt}/grade"),
+                        None,
+                    ))
+                }
+                d = d.child(q)
+            }
+            let answer = self.feedback(Learn);
+            if answer["correct"].is_boolean() {
+                d = d
+                    .child(label(if answer["correct"] == true {
+                        "Correct"
+                    } else {
+                        "Try again"
+                    }))
+                    .child(lines_view(string(&answer["reveal"], "explanation")))
+            }
+        }
+        for s in array(course, "sources") {
+            d = d.child(muted(format!("{} · {}", title(s), field(s, "url"))))
+        }
+        d
+    }
+    fn retention(&self, cx: &Cx) -> Div {
+        let queue = self.hub.data("Study queue");
+        let stats = &queue["stats"];
+        let mut d = stack().gap_3().child(
+            row()
+                .child(label(format!("{} due   ·   {} reviewed today   ·   {} day streak", n(stats, "due_now"), n(stats, "reviewed_today"), n(stats, "streak_days"))).flex_1())
+                .child(link("card", "+ New card", cx, |s, w, cx| {
+                    s.form("New review card", "Save", vec![item("Deck", "General"), area("Question", ""), area("Answer", "")], w, cx, |s, f, w, cx| {
+                        let data = json!({"front":required(&f["Question"])?,"back":required(&f["Answer"])?,"deck":f["Deck"]});
+                        s.hub_write(Method::POST, "retention/cards".into(), Some(data), w, cx);
+                        Ok(())
+                    })
+                })),
+        );
+        if let Some(c) = array(queue, "due").first() {
+            let mut panel = card()
+                .child(muted(string(c, "deck")))
+                .child(heading(string(c, "front")));
+            if self.hub.tools.pages.reveal {
+                let mut actions = row().flex_wrap();
+                for (i, t) in ["Again", "Hard", "Good", "Easy"].into_iter().enumerate() {
+                    let path = format!("retention/cards/{}/review", field(c, "id"));
+                    actions = actions.child(link(t, t, cx, move |s, w, cx| {
+                        s.hub.tools.pages.reveal = false;
+                        s.hub_write(
+                            Method::POST,
+                            path.clone(),
+                            Some(json!({"rating":i+1})),
+                            w,
+                            cx,
+                        )
+                    }))
+                }
+                panel = panel.child(lines_view(string(c, "back"))).child(actions)
+            } else {
+                panel = panel.child(link("reveal", "Show answer", cx, |s, _, _| {
+                    s.hub.tools.pages.reveal = true
+                }))
+            }
+            d = d.child(panel)
+        } else {
+            d = d.child(muted("Review queue is clear."))
+        }
+        d
+    }
+    pub(super) fn evals_page(&self, cx: &Cx) -> Div {
+        let id = self.selected(Evals);
+        let mut d = stack().gap_3();
+        if id.is_empty() {
+            d = d
+                .child(
+                    row().child(heading("Eval Studio")).child(
+                        link("new", "+ New suite", cx, |s, w, cx| {
+                            s.eval_form(Value::Null, w, cx)
+                        })
+                        .primary(),
+                    ),
+                )
+                .child(self.index_cards(Evals, cx))
+                .child(label("Starter suites"));
+            for (i, v) in self.hub.rows("Suites", "presets").iter().enumerate() {
+                let body = json!({"name":title(v),"preset":v["id"]});
+                d = d.child(
+                    card()
+                        .child(row().child(label(title(v)).flex_1()).child(link(
+                            ("install", i),
+                            "Install",
+                            cx,
+                            move |s, w, cx| {
+                                s.hub_write(
+                                    Method::POST,
+                                    "evals/suites".into(),
+                                    Some(body.clone()),
+                                    w,
+                                    cx,
+                                )
+                            },
+                        )))
+                        .child(muted(string(v, "description"))),
+                )
+            }
+            return d;
+        }
+        let v = self.hub.data("Suite");
+        if v["id"] != id {
+            return d.child(muted("Loading suite…"));
+        }
+        let path = format!("evals/suites/{id}");
+        let run = format!("{path}/runs");
+        let old = v.clone();
+        d = d.child(heading(title(v))).child(lines_view(string(v, "description"))).child(
+            row()
+                .flex_wrap()
+                .child(link("edit", "Edit cases…", cx, move |s, w, cx| s.eval_form(old.clone(), w, cx)))
+                .child(
+                    link("run", "Run suite…", cx, move |s, w, cx| {
+                        let run = run.clone();
+                        s.form(
+                            "Run evaluation",
+                            "Start run",
+                            vec![item("Label", "Baseline"), item("Harness", "codex"), item("Model", ""), item("Effort", "")],
+                            w,
+                            cx,
+                            move |s, f, w, cx| {
+                                let data = json!({"label":f["Label"],"harness":f["Harness"],"model":f["Model"],"effort":f["Effort"]});
+                                s.hub_write(Method::POST, run.clone(), Some(data), w, cx);
+                                Ok(())
+                            },
+                        )
+                    })
+                    .disabled(array(v, "cases").is_empty())
+                    .primary(),
+                )
+                .child(clear("del", path, v, cx)),
+        );
+        for case in array(v, "cases") {
+            d = d.child(
+                card()
+                    .child(label(title(case)))
+                    .child(muted(string(case, "prompt"))),
+            )
+        }
+        d = d.child(label("Runs"));
+        for (i, r) in self.hub.rows("Evaluations", "runs").iter().enumerate() {
+            let rid = string(r, "id");
+            d = d.child(
+                row()
+                    .child(link(("run", i), string(r, "label"), cx, move |s, w, cx| {
+                        s.hub.tools.pages.sub.insert(Evals, rid.clone());
+                        s.choose_tool(Route::Page(Evals), w, cx)
+                    }))
+                    .child(status(field(r, "status")))
+                    .child(muted(string(r, "model"))),
+            )
+        }
+        let detail = self.hub.data("Evaluation");
+        if detail["run"]["id"] == self.sub(Evals) {
+            for result in array(detail, "case_results") {
+                d = d.child(
+                    card()
+                        .child(label(string(result, "case_name")))
+                        .child(status(if result["passed"] == true {
+                            "passed"
+                        } else {
+                            "failed"
+                        }))
+                        .child(lines_view(string(result, "output_text")))
+                        .child(muted(string(result, "error_text"))),
+                )
+            }
+        }
+        d
+    }
+    pub(in crate::shell::hub::tools) fn eval_form(
+        &mut self,
+        v: Value,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let id = string(&v, "id");
+        let cases = if v.is_null() {
+            "[]".into()
+        } else {
+            serde_json::to_string_pretty(&v["cases"]).unwrap()
+        };
+        self.form(
+            "Evaluation suite",
+            "Save",
+            vec![item("Name", field(&v, "name")), area("Description", field(&v, "description")), area("Cases · JSON", cases)],
+            w,
+            cx,
+            move |s, f, w, cx| {
+                let cases = read_json(&f["Cases · JSON"])?;
+                if !cases.is_array() {
+                    return Err("Use a list of cases.".into());
+                }
+                let data = json!({"name":required(&f["Name"])?,"description":f["Description"],"cases":cases});
+                let (m, path) = if id.is_empty() { (Method::POST, "evals/suites".into()) } else { (Method::PATCH, format!("evals/suites/{id}")) };
+                s.hub_write(m, path, Some(data), w, cx);
+                Ok(())
+            },
+        )
+    }
+}

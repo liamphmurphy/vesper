@@ -100,4 +100,155 @@ impl Workspace {
         })
         .detach()
     }
+    pub(in crate::shell) fn destination_check(&self, w: &Window, cx: &mut Cx) {
+        cx.spawn_in(w, async move |this, cx| {
+            let mut step = 0;
+            for _ in 0..520 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(120))
+                    .await;
+                if this
+                    .update_in(cx, |s, w, cx| {
+                        let h = &s.hub;
+                        if h.busy || !h.pending.is_empty() {
+                            return false;
+                        }
+                        assert!(
+                            h.failed.is_empty(),
+                            "Read failures at step {step}: {:?}",
+                            h.failed
+                        );
+                        assert!(
+                            h.notice.as_deref().is_none_or(|v| v == "Saved"),
+                            "Request failed at step {step}: {:?}",
+                            h.notice
+                        );
+                        let count = Destination::ALL.len();
+                        if step < count {
+                            s.open_page(Destination::ALL[step], "", w, cx);
+                        } else {
+                            match step - count {
+                                0 => s.hub_open("/scheduled", w, cx),
+                                1 => s.task_form(Value::Null, w, cx),
+                                2 => s.fill_form(
+                                    &[
+                                        ("Name", "Weekly summary"),
+                                        ("Instructions", "Read the latest notes"),
+                                    ],
+                                    w,
+                                    cx,
+                                ),
+                                3 => {
+                                    assert_eq!(
+                                        h.rows("Schedules", "tasks").first().unwrap()["enabled"],
+                                        false
+                                    );
+                                    s.hub_open("/calendar", w, cx)
+                                }
+                                4 => s.event_form(Value::Null, true, w, cx),
+                                5 => s.fill_form(&[("Title", "Review deliverables")], w, cx),
+                                6 => {
+                                    assert_eq!(
+                                        h.rows("Reminders", "reminders")[0]["title"],
+                                        "Review deliverables"
+                                    );
+                                    s.hub_open("/recorder", w, cx)
+                                }
+                                7 => s.meeting_form("Meeting notes", "", w, cx),
+                                8 => s.fill_form(&[("Notes", "Test meeting notes")], w, cx),
+                                9 => {
+                                    assert_eq!(
+                                        h.data("Recording")["notes_md"],
+                                        "Test meeting notes"
+                                    );
+                                    s.hub_open("/http", w, cx)
+                                }
+                                10 => s.collection_form(w, cx),
+                                11 => s.fill_form(&[("Name", "Design studio")], w, cx),
+                                12 => s.request_form(Value::Null, w, cx),
+                                13 => s.fill_form(
+                                    &[("Name", "Review request"), ("URL", "https://example.org")],
+                                    w,
+                                    cx,
+                                ),
+                                14 => {
+                                    assert_eq!(
+                                        h.rows("Collection", "requests")[0]["method"],
+                                        "GET"
+                                    );
+                                    s.hub_open("/evals", w, cx)
+                                }
+                                15 => s.eval_form(Value::Null, w, cx),
+                                16 => s.fill_form(&[("Name", "Example suite")], w, cx),
+                                17 => {
+                                    assert_eq!(h.data("Suite")["name"], "Example suite");
+                                    s.hub_open("/slides", w, cx)
+                                }
+                                18 => s.hub_write(
+                                    Method::POST,
+                                    "slides".into(),
+                                    Some(json!({"title":"Desktop deck"})),
+                                    w,
+                                    cx,
+                                ),
+                                19 => {
+                                    assert_eq!(h.data("Canvas")["title"], "Desktop deck");
+                                    assert_eq!(h.data("Document version")["seq"], 1);
+                                    s.add_doc_page(Destination::Slides, w, cx)
+                                }
+                                20 => {
+                                    assert_eq!(h.data("Document version")["seq"], 2);
+                                    s.layer_form(Destination::Slides, 1, Some(0), w, cx)
+                                }
+                                21 => s.fill_form(&[("Text", "Review day")], w, cx),
+                                22 => {
+                                    assert!(
+                                        h.data("Document version")["body"]
+                                            .as_str()
+                                            .unwrap()
+                                            .contains("Review day")
+                                    );
+                                    s.hub_open("/designs", w, cx)
+                                }
+                                23 => s.hub_write(
+                                    Method::POST,
+                                    "designs".into(),
+                                    Some(json!({"title":"Desktop design"})),
+                                    w,
+                                    cx,
+                                ),
+                                24 => {
+                                    assert_eq!(h.data("Design")["title"], "Desktop design");
+                                    s.layer_form(Destination::Designs, 0, None, w, cx)
+                                }
+                                25 => s.fill_form(&[("Text", "Design day")], w, cx),
+                                26 => {
+                                    assert_eq!(h.data("Document version")["seq"], 2);
+                                    assert!(
+                                        h.data("Document version")["body"]
+                                            .as_str()
+                                            .unwrap()
+                                            .contains("Design day")
+                                    );
+                                    println!("Connected destination checks passed");
+                                    cx.quit();
+                                    return true;
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        println!("Completed destination check {step}");
+                        step += 1;
+                        cx.notify();
+                        false
+                    })
+                    .unwrap()
+                {
+                    return;
+                }
+            }
+            panic!("destination checks stalled at step {step}")
+        })
+        .detach()
+    }
 }

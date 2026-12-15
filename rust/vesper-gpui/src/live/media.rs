@@ -28,9 +28,21 @@ pub(super) async fn preview(app: &VesperAppRuntime, path: &str) -> Result<Previe
     const MAX: usize = 25 * 1024 * 1024;
     let client = app.http();
     let auth = api_auth_header(client.auth().ok_or("Not signed in")?.clone());
-    let mut response = client
-        .raw_client()
-        .get(format!("{}{path}", client.base_url().trim_end_matches('/')))
+    let url = format!("{}{path}", client.base_url().trim_end_matches('/'));
+    let request = if path
+        .strip_prefix("/api/v1/desktops/")
+        .and_then(|p| p.strip_suffix("/screenshot"))
+        .is_some_and(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        }) {
+        client.raw_client().post(url)
+    } else {
+        client.raw_client().get(url)
+    };
+    let mut response = request
         .header(auth.name, auth.value)
         .send()
         .await

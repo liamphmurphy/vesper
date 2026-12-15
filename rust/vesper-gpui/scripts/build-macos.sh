@@ -62,7 +62,12 @@ codesign --force --sign - --timestamp=none "$confirm"
 # description. Keep the original prototype plist and older SDK builds intact.
 if [[ $(xcrun --sdk macosx --show-sdk-version | cut -d. -f1) -ge 26 ]]; then
     plutil -insert NSMicrophoneUsageDescription -string \
-        "Dictate a chat draft on this Mac after you choose Start Dictation." "$bundle/Contents/Info.plist"
+        "Record a meeting or dictate a chat draft when you start recording." "$bundle/Contents/Info.plist"
+    recorder="$bundle/Contents/MacOS/VesperRecorder"
+    xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx26.0" \
+        src/shell/hub/tools/pages/Recorder.swift -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist \
+        -Xlinker "$bundle/Contents/Info.plist" -o "$recorder"
+    codesign --force --sign - --timestamp=none "$recorder"
     helper="$bundle/Contents/MacOS/VesperDictation"
     xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx26.0" \
         src/shell/voice/Dictation.swift ../../macos/Sources/Vesper/Native/Chat/LiveSpeechRecognizer.swift \

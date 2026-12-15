@@ -150,6 +150,11 @@ impl Client {
         let _ = self.0.try_send(Work::Preview(path, tx));
         rx
     }
+    pub fn recording_audio(&self, id: String, data: Option<Vec<u8>>) -> Receiver<Result<Vec<u8>>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::Recording(id, data, tx));
+        rx
+    }
     pub fn library_upload(&self, file: PathBuf) -> Receiver<Result<Value>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::LibraryUpload(file, tx));

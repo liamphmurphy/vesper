@@ -5,6 +5,7 @@ use std::rc::Rc;
 #[cfg(feature = "snapshots")]
 mod checks;
 mod flows;
+pub(in crate::shell) mod pages;
 mod reviews;
 mod settings;
 mod war;
@@ -13,7 +14,7 @@ impl Route {
     pub(super) fn tool(self) -> bool {
         matches!(
             self,
-            Self::Workflows | Self::Reviews | Self::War | Self::Settings
+            Self::Page(_) | Self::Workflows | Self::Reviews | Self::War | Self::Settings
         )
     }
 }
@@ -21,6 +22,7 @@ pub(super) struct Tools {
     pub(super) serial: u64,
     poll: u64,
     form: Option<Form>,
+    pages: pages::State,
     flow: flows::Flow,
     pr: reviews::Review,
     room: war::Room,
@@ -32,6 +34,7 @@ impl Tools {
             serial: 0,
             poll: 0,
             form: None,
+            pages: Default::default(),
             flow: Default::default(),
             pr: reviews::Review::new(w, cx),
             room: war::Room::new(w, cx),
@@ -253,6 +256,7 @@ impl Workspace {
     pub(super) fn tool_keys(&self, r: Route) -> Keys {
         let t = &self.hub.tools;
         match r {
+            Route::Page(p) => self.page_keys(p),
             Route::Workflows => t.flow.keys(),
             Route::War => t.room.keys(),
             Route::Reviews => t.pr.keys(),
@@ -266,6 +270,7 @@ impl Workspace {
         }
     }
     fn choose_tool(&mut self, r: Route, w: &mut Window, cx: &mut Cx) {
+        self.hub.pending.remove("Document version");
         self.hub.tools.enter(r);
         self.hub.confirmation = None;
         self.hub.notice = None;
@@ -278,15 +283,22 @@ impl Workspace {
     }
     pub(super) fn tool_loaded(&mut self, key: &'static str, w: &mut Window, cx: &mut Cx) {
         self.settings_loaded(key);
+        if matches!(key, "Design" | "Canvas" | "Document version") {
+            self.document_loaded(key, w, cx)
+        }
         if key == "PR detail" {
             self.prepare_diff()
         }
         let active = match key {
+            "Course" => matches!(
+                field(&self.hub.data(key)["summary"], "state"),
+                "authoring" | "scoping" | "researching" | "verifying"
+            ),
             "Run" => flows::active(self.hub.data(key)),
             "Session" => war::active(&self.hub.data(key)["session"]),
             _ => false,
         };
-        if !matches!(key, "Run" | "Session") {
+        if !matches!(key, "Run" | "Session" | "Course") {
             return;
         }
         self.hub.tools.poll += 1;
@@ -320,6 +332,7 @@ impl Workspace {
             Some(Route::Workflows) => self.flow_written(path, res),
             Some(Route::Reviews) => self.pr_written(path, res),
             Some(Route::War) => self.war_written(path, res, w, cx),
+            Some(Route::Page(p)) => self.page_written(p, path, res, w, cx),
             Some(Route::Settings) => self.setting_written(path, res, w, cx),
             _ => return,
         }
@@ -328,6 +341,16 @@ impl Workspace {
     pub(super) fn tool_link(&mut self, path: &str, w: &mut Window, cx: &mut Cx) {
         let t = &mut self.hub.tools;
         let segments = path.trim_matches('/').split('/').collect::<Vec<_>>();
+        if let Some(p) = segments.first().and_then(|s| Destination::parse(s)) {
+            let id = segments.get(1).copied().unwrap_or("");
+            if !id.is_empty() && !valid(id) {
+                self.hub.notice = Some("Invalid destination".into());
+                cx.notify();
+                return;
+            }
+            self.open_page(p, id, w, cx);
+            return;
+        }
         let r = match segments.as_slice() {
             ["workflows", "runs", id] | ["workflow-runs", id] if valid(id) => {
                 t.flow = flows::Flow::default();
@@ -371,6 +394,9 @@ impl Workspace {
                 .icon(Icon::new(Glyph::House))
                 .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::Home, w, cx))),
         );
+        if let Route::Page(p) = r {
+            return d.child(self.page_side(p, cx));
+        }
         if r == Route::Settings {
             return d.child(self.settings_side(cx));
         }
@@ -411,6 +437,7 @@ impl Workspace {
                 .icon(Icon::new(Glyph::RefreshCw)),
             );
         stack().flex_1().child(title).child(match r {
+            Route::Page(p) => self.page_screen(p, width, cx),
             Route::Workflows => self.flow_screen(width, cx),
             Route::Reviews => self.pr_screen(cx),
             Route::War => self.war_screen(width, cx),
@@ -425,6 +452,10 @@ impl Workspace {
         self.hub.tools.pr.scroll.0.borrow().base_handle.clone()
     }
     pub(super) fn tool_fixture(&mut self, r: Route, count: usize, _: &mut Cx) {
+        if let Route::Page(p) = r {
+            self.page_fixture(p);
+            return;
+        }
         let t = &mut self.hub.tools;
         let data = &mut self.hub.data;
         if std::env::var_os("VESPER_GPUI_EMPTY").is_some() {

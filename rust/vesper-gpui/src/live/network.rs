@@ -90,6 +90,7 @@ pub fn login(base: String) -> Receiver<Login> {
 
 pub(super) enum Work {
     Watch(Sender<Change>),
+    Recording(String, Option<Vec<u8>>, Sender<Result<Vec<u8>>>),
     LibraryUpload(PathBuf, Sender<Result<Value>>),
     LibraryBytes(String, Sender<Result<Vec<u8>>>),
     AssetUpload(PathBuf, Sender<Result<Value>>),
@@ -135,6 +136,13 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                 let app = app.clone();
                 tokio::spawn(async move {
                     match work {
+                        Work::Recording(id, data, tx) => {
+                            let result =
+                                timeout(Duration::from_secs(120), recording_audio(&app, id, data))
+                                    .await
+                                    .unwrap_or(Err("Audio transfer timed out"));
+                            let _ = tx.send(result).await;
+                        }
                         Work::LibraryUpload(path, tx) => {
                             let result = timeout(
                                 Duration::from_secs(90),
@@ -431,6 +439,52 @@ async fn asset_upload(app: &VesperAppRuntime, path: PathBuf) -> Result<Value> {
         return Err("Attachment rejected");
     }
     res.json().await.map_err(|_| "Invalid upload response")
+}
+async fn recording_audio(
+    app: &VesperAppRuntime,
+    id: String,
+    data: Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("Invalid recording");
+    }
+    let http = app.http();
+    let auth = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
+    let url = format!(
+        "{}/api/v1/recordings/{id}/audio",
+        http.base_url().trim_end_matches('/')
+    );
+    let upload = data.is_some();
+    let request = match data {
+        Some(bytes) => http
+            .raw_client()
+            .put(url)
+            .header("Content-Type", "audio/mp4")
+            .body(bytes),
+        None => http.raw_client().get(url),
+    };
+    let mut response = request
+        .header(auth.name, auth.value)
+        .send()
+        .await
+        .map_err(|_| "Audio transfer failed")?;
+    if !response.status().is_success() {
+        return Err("Could not transfer recording audio");
+    }
+    let mut buffer = vec![];
+    if !upload {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "Audio transfer interrupted")?
+        {
+            if buffer.len() + chunk.len() > 128 * 1024 * 1024 {
+                return Err("Audio exceeds 128 MB");
+            }
+            buffer.extend_from_slice(&chunk)
+        }
+    }
+    Ok(buffer)
 }
 async fn asset_bytes(app: &VesperAppRuntime, id: String, library: bool) -> Result<Vec<u8>> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {

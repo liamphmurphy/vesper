@@ -15,6 +15,9 @@ impl Workspace {
             Ok("home") => Route::Home,
             Ok("mission") => Route::Mission,
             Ok("library") => Route::Library,
+            Ok(page) if Destination::parse(page).is_some() => {
+                Route::Page(Destination::parse(page).unwrap())
+            }
             _ => return false,
         };
         self.show_route(route, w, cx);

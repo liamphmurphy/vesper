@@ -76,6 +76,7 @@ impl Workspace {
                         cx.notify()
                     })),
             )
+            .child(self.destination_links(None, cx))
             .child(muted("Apps").mt_5().mb_1());
         let apps = self.hub.rows("Apps", "apps");
         if apps.is_empty() {

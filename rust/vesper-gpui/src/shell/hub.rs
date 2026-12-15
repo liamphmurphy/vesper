@@ -12,7 +12,7 @@ mod home;
 mod library;
 mod mission;
 mod tools;
-use tools::Tools;
+use tools::{Tools, pages::Destination};
 
 type Cx<'a> = Context<'a, Workspace>;
 const BLUE: u32 = 0x4197ff;
@@ -26,6 +26,7 @@ pub(super) enum Route {
     Reviews,
     War,
     Settings,
+    Page(Destination),
 }
 impl Route {
     fn name(self) -> &'static str {
@@ -37,6 +38,7 @@ impl Route {
             Self::Reviews => "PR Workbench",
             Self::War => "War Room",
             Self::Settings => "Settings",
+            Self::Page(p) => p.name(),
         }
     }
     pub(super) fn icon(self) -> Glyph {
@@ -48,6 +50,7 @@ impl Route {
             Self::Reviews => Glyph::GitPullRequest,
             Self::War => Glyph::Users,
             Self::Settings => Glyph::Settings,
+            Self::Page(p) => p.icon(),
         }
     }
 }
@@ -238,6 +241,7 @@ impl Workspace {
         } else {
             sidebar::Area::Home
         };
+        self.hub.pending.remove("Document version");
         self.hub.tools.enter(r);
         self.hub.confirmation = None;
         self.hub.notice = None;
@@ -443,11 +447,7 @@ impl Workspace {
         let area = parts.next().unwrap_or("");
         let id = parts.next().filter(|s| valid(s));
         match (area, id) {
-            ("calendar", _) => {
-                self.show_route(Route::Home, w, cx);
-                self.hub.home.calendar = true;
-                cx.notify()
-            }
+            _ if Destination::parse(area).is_some() => self.tool_link(path, w, cx),
             ("mail", _) => {
                 self.show_route(Route::Mission, w, cx);
                 self.choose_lane(3, None, w, cx)

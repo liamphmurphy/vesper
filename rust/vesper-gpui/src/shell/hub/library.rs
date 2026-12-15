@@ -10,6 +10,7 @@ use vesper_client_knowledge::panels::{
 };
 mod detail;
 mod files;
+pub(super) use files::open_reader;
 mod fridge;
 pub(super) const KINDS: [(&str, &str); 9] = [
     ("image", "Images"),

@@ -19,7 +19,7 @@ struct GPUIKnowledgeReferenceTests {
     }
 
     @Test("Capture native destinations in an isolated Mac window",
-          arguments: [false, true], ["knowledge", "home", "mission", "library", "workflows", "prs", "war-room", "settings"])
+          arguments: [false, true], ["knowledge", "home", "mission", "library", "workflows", "prs", "war-room", "settings", "scheduled", "reports", "recorder", "learn", "evals", "http", "desktops", "spaces", "chat"])
     func wholeWindow(compact: Bool, page: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
