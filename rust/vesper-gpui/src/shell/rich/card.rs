@@ -294,7 +294,9 @@ impl RenderOnce for View {
                     .child(special::strong("Workflow input"))
                     .child(special::mono(v.workflow_id.clone()))
                     .child(v.input.clone())
-                    .child(muted("Run this workflow in the SwiftUI app.".into())),
+                    .when_some(reply, |d, r| {
+                        d.child(r.workflow_button(v.workflow_id.clone(), v.input.clone()))
+                    }),
             ),
             Research(v) => base.child(special::strong(v.title.clone())).children(
                 v.questions.iter().enumerate().map(|(i, q)| {

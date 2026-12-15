@@ -21,6 +21,21 @@ pub(super) struct Reply {
 }
 
 impl Reply {
+    pub(super) fn workflow_button(&self, workflow: String, input: String) -> Button {
+        let target = self.clone();
+        Button::new(("workflow-review", self.row))
+            .small()
+            .label("Review and run…")
+            .on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                let _ = target.owner.update(cx, |ws, cx| {
+                    if let Some(chat) = target.current(ws).and_then(|d| d.existing.clone()) {
+                        ws.review_workflow(&chat, &workflow, &input, w, cx)
+                    }
+                });
+            })
+    }
+
     fn new(owner: WeakEntity<Workspace>, page: usize, d: &Document, row: usize) -> Option<Self> {
         let m = d.page.messages.get(row)?;
         let message = match d.items.get(row) {

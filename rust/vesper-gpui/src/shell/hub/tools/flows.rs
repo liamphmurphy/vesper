@@ -417,25 +417,7 @@ impl Workspace {
                 let name = string(ch, "title");
                 let flow = key.clone();
                 chats = chats.child(link(("launch", i), name.clone(), cx, move |s, w, cx| {
-                    let path = format!("chats/{id}/workflows");
-                    let fid = flow.clone();
-                    s.form(
-                        format!("Run in {name}"),
-                        "Start run",
-                        vec![area("Input", "")],
-                        w,
-                        cx,
-                        move |s, v, w, cx| {
-                            s.hub_write(
-                                Method::POST,
-                                path.clone(),
-                                Some(json!({"workflow_id":fid,"input":v["Input"]})),
-                                w,
-                                cx,
-                            );
-                            Ok(())
-                        },
-                    )
+                    s.workflow_form(&id, &name, &flow, "", w, cx)
                 }))
             }
             if self.hub.rows("Chats", "chats").is_empty() {
@@ -909,6 +891,57 @@ impl Workspace {
             d = d.child(c)
         }
         d
+    }
+}
+
+impl Workspace {
+    pub(in crate::shell) fn review_workflow(
+        &mut self,
+        chat: &str,
+        id: &str,
+        input: &str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if !valid(chat) || !valid(id) || self.client.is_none() {
+            return;
+        }
+        let name = self.pages[self.nav.current()].page.title.clone();
+        self.tool_link(&format!("/workflows/{id}"), w, cx);
+        self.workflow_form(chat, &name, id, input, w, cx)
+    }
+
+    fn workflow_form(
+        &mut self,
+        chat: &str,
+        name: &str,
+        id: &str,
+        input: &str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if !valid(chat) || !valid(id) {
+            return;
+        }
+        let path = format!("chats/{chat}/workflows");
+        let flow = id.to_owned();
+        self.form(
+            format!("Run {id} in {name}"),
+            "Start run",
+            vec![area("Input", input)],
+            w,
+            cx,
+            move |s, v, w, cx| {
+                s.hub_write(
+                    Method::POST,
+                    path.clone(),
+                    Some(json!({"workflow_id":flow,"input":v["Input"]})),
+                    w,
+                    cx,
+                );
+                Ok(())
+            },
+        )
     }
 }
 
