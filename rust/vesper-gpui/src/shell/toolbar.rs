@@ -280,6 +280,7 @@ impl Workspace {
                 self.area = sidebar::Area::Knowledge;
                 return self.quick_switch(w, cx);
             }
+            Inspector if self.in_app() => return self.toggle_app_inspector(cx),
             Inspector if self.nav.current() == NOTE && self.client.is_some() => {
                 return self.toggle_note_panel(w, cx);
             }
@@ -686,9 +687,10 @@ impl Workspace {
                     .on_click(cx.listener(|s, _, w, cx| s.command(Search, w, cx))),
             )
             .child(divider())
-            .when(self.pages[self.nav.current()].route.is_none(), |v| {
-                v.child(button("Toggle Inspector", IconName::PanelRight, Inspector))
-            })
+            .when(
+                self.pages[self.nav.current()].route.is_none() || self.in_app(),
+                |v| v.child(button("Toggle Inspector", IconName::PanelRight, Inspector)),
+            )
     }
 
     pub(super) fn sidebar_item(

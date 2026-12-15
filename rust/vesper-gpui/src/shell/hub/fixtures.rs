@@ -12,6 +12,10 @@ impl Workspace {
             Ok("prs") => Route::Reviews,
             Ok("war-room") => Route::War,
             Ok("settings") => Route::Settings,
+            Ok("custom-app") => {
+                self.app_fixture(w, cx);
+                return true;
+            }
             Ok("home") => Route::Home,
             Ok("mission") => Route::Mission,
             Ok("library") => Route::Library,

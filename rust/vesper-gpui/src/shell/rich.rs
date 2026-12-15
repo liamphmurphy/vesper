@@ -86,8 +86,12 @@ impl MarkdownPlugin for ShellAlias {
         )
     }
 }
+pub(super) fn source_code(id: impl Into<ElementId>, source: &str, language: &str) -> TextView {
+    markdown_view(id, controls::fenced(source, Some(language)), BASIC.clone())
+}
+
 pub(super) fn shell_command(id: impl Into<ElementId>, command: &str) -> TextView {
-    markdown_view(id, controls::fenced(command, Some("bash")), BASIC.clone())
+    source_code(id, command, "bash")
 }
 
 struct ImageLabel;

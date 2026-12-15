@@ -6,6 +6,7 @@ use gpui_kit_assets::IconName as Glyph;
 use serde_json::json;
 use std::collections::HashMap;
 use vesper_transport::Method;
+mod apps;
 #[cfg(target_os = "macos")]
 mod custom;
 #[cfg(feature = "snapshots")]
@@ -237,7 +238,7 @@ impl Workspace {
     pub(super) fn show_route(&mut self, r: Route, w: &mut Window, cx: &mut Cx) {
         self.searching = false;
         if r == Route::Home {
-            self.hub.home.app = None;
+            self.reset_app();
             self.hub.home.calendar = false;
         }
         let i = self.route_index(r, w, cx);
@@ -331,12 +332,20 @@ impl Workspace {
                 ws.hub.failed.retain(|k| *k != key);
                 match result {
                     Ok(data) => {
-                        ws.hub.data.insert(key, data);
-                        ws.tool_loaded(key, w, cx);
+                        if key == "App" {
+                            ws.app_loaded(data, w, cx);
+                        } else {
+                            ws.hub.data.insert(key, data);
+                            ws.tool_loaded(key, w, cx);
+                        }
                     }
                     Err(_) => {
                         ws.hub.failed.push(key);
                         ws.hub.data.remove(key);
+                        #[cfg(target_os = "macos")]
+                        if key == "App" {
+                            ws.close_custom_app();
+                        }
                     }
                 }
                 if key == "Inbox" {
@@ -576,7 +585,9 @@ impl Workspace {
         } else {
             Route::Home
         };
-        let title = if r == Route::Home {
+        let title = if self.in_app() {
+            self.app_name()
+        } else if r == Route::Home {
             format!(
                 "Home · {}",
                 vesper_client_shell::workspace::home::sh_ws_home_lens_label(
@@ -595,7 +606,11 @@ impl Workspace {
         };
         base.child(
             stack()
-                .id("hub-navigation")
+                .id(if self.in_app() {
+                    "app-navigation"
+                } else {
+                    "hub-navigation"
+                })
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -641,7 +656,8 @@ impl Workspace {
             .failed
             .iter()
             .filter(|k| match r {
-                Route::Home => matches!(**k, "Apps" | "Personas" | "Home" | "App"),
+                Route::Home if self.in_app() => **k == "App",
+                Route::Home => matches!(**k, "Apps" | "Personas" | "Home"),
                 Route::Mission => matches!(
                     **k,
                     "Inbox"

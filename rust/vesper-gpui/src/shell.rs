@@ -450,6 +450,8 @@ impl Render for Workspace {
                     )
                 });
         }
+        let still = self.hub.appearance.still || cx.reduce_motion();
+        self.animate_app_inspector(still, window);
         let index = self.nav.current();
         let tab = &self.pages[index];
         let route = tab.route;
@@ -473,7 +475,6 @@ impl Render for Workspace {
         } else {
             self.sidebar_open
         };
-        let still = self.hub.appearance.still || cx.reduce_motion();
         let side = self.side_slide.frame(show_side, still, window);
         let right = self
             .inspector_slide
