@@ -7,6 +7,7 @@ let package = Package(
     platforms: [.macOS(.v26), .iOS(.v26)],
     products: [
         .library(name: "VesperCore", targets: ["VesperCore"]),
+        .executable(name: "VesperHost", targets: ["VesperHost"]),
         .executable(name: "Vesper", targets: ["Vesper"]),
         .executable(name: "vesper-matte", targets: ["VesperMatte"]),
         .executable(name: "vesper-pdf", targets: ["VesperPDF"]),
@@ -55,6 +56,8 @@ let package = Package(
             resources: [.copy("mathFonts.bundle")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .executableTarget(name: "VesperHost", dependencies: ["VesperCore"]),
+        .testTarget(name: "VesperHostTests", dependencies: ["VesperHost", "VesperCore"]),
         // The app: AppKit windows, SwiftUI views, WKWebView.
         .executableTarget(
             name: "Vesper",
