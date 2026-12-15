@@ -2391,6 +2391,17 @@ pub struct MessagingBridgeTriageCode {
     pub created_at: DateTime<Utc>,
 }
 
+/// A `owner_passkeys` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct OwnerPasskey {
+    pub credential_id: Vec<u8>,
+    pub user_id: Uuid,
+    pub rp_id: String,
+    pub passkey: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+}
+
 /// A `page_asset_refs` row.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct PageAssetRef {
@@ -3972,6 +3983,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("messaging_bridge_configs", &[("workspace_id", "uuid", false), ("enabled", "bool", false), ("transport", "text", false), ("allowlisted_senders", "_text", false), ("default_space_id", "uuid", true), ("quiet_hours_enabled", "bool", false), ("quiet_hours_start", "text", false), ("quiet_hours_end", "text", false), ("coalesce_window_sec", "int4", false), ("high_risk_confirm", "bool", false), ("updated_at", "timestamptz", false), ("capability_profile", "text", false)]),
     ("messaging_bridge_messages", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("direction", "text", false), ("transport", "text", false), ("sender", "text", false), ("body", "text", false), ("external_id", "text", false), ("status", "text", false), ("created_at", "timestamptz", false)]),
     ("messaging_bridge_triage_codes", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("code", "text", false), ("item_kind", "text", false), ("item_id", "text", false), ("title", "text", false), ("high_risk", "bool", false), ("pending_confirm", "bool", false), ("snoozed_until", "timestamptz", true), ("resolved_at", "timestamptz", true), ("created_at", "timestamptz", false)]),
+    ("owner_passkeys", &[("credential_id", "bytea", false), ("user_id", "uuid", false), ("rp_id", "text", false), ("passkey", "jsonb", false), ("created_at", "timestamptz", false), ("last_used_at", "timestamptz", true)]),
     ("page_asset_refs", &[("version_id", "uuid", false), ("asset_id", "uuid", false)]),
     ("page_comments", &[("id", "uuid", false), ("artifact_id", "uuid", false), ("parent_id", "uuid", true), ("seq", "int4", false), ("author_type", "text", false), ("author_id", "uuid", false), ("body", "text", false), ("anchor", "jsonb", false), ("target_lost", "bool", false), ("status", "text", false), ("suggestion", "text", true), ("sent_in_message_id", "uuid", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("page_tags", &[("artifact_id", "uuid", false), ("tag", "text", false)]),
