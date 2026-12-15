@@ -166,9 +166,18 @@ struct AppliedSuggestionOutcome {
     suggestion_version_id: Uuid,
 }
 
+/// Where the Mac client must write the local copy of a conflicted file. The
+/// server owns the recorded path but never touches the folder.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct ConflictBackupOutcome {
+    rel_path: String,
+    conflict_path: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct FolderSyncBatchResponse {
     sync_id: Uuid,
+    conflict_backups: Vec<ConflictBackupOutcome>,
     applied_pages: Vec<AppliedPageOutcome>,
     deleted_pages: Vec<String>,
     suggestions: Vec<AppliedSuggestionOutcome>,
@@ -277,6 +286,9 @@ async fn apply_folder_sync_batch(
     let sync_id = parse_uuid(&id, "id")?;
     let req: FolderSyncBatchRequest = decode_json(body, MAX_BATCH_BODY_BYTES).await?;
     let binding = load_owned_binding(&state.pool, user.workspace_id, user.id, sync_id).await?;
+    if !binding.enabled {
+        return Err(AppError::conflict("Folder sync is disabled").into());
+    }
     let prefix = clean_knowledge_prefix(&binding.knowledge_prefix);
     let ws = binding.workspace_id;
     let uid = binding.user_id;
@@ -292,6 +304,7 @@ async fn apply_folder_sync_batch(
     let mut applied_pages: Vec<AppliedPageOutcome> = Vec::new();
     let mut deleted_pages: Vec<String> = Vec::new();
     let mut suggestions: Vec<AppliedSuggestionOutcome> = Vec::new();
+    let mut conflict_backups: Vec<ConflictBackupOutcome> = Vec::new();
 
     // 1. Apply upserts (new or modified local files / clean 3-way merges).
     if can_accept_disk_mutations {
@@ -562,7 +575,7 @@ async fn apply_folder_sync_batch(
                 // and record an open conflict marker so the user can review.
                 if let Some(pid) = op.page_id {
                     let vhash = op.vesper_sha256.as_deref().unwrap_or("");
-                    let _ = record_sync_conflict_row(
+                    match record_sync_conflict_row(
                         &state.pool,
                         &binding,
                         &rel_path,
@@ -570,7 +583,17 @@ async fn apply_folder_sync_batch(
                         "",
                         vhash,
                     )
-                    .await;
+                    .await
+                    {
+                        // No local content survives a deletion, so there is nothing to back up.
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!(sync_id = %binding.id, %rel_path, error = %e, "failed to record folder sync conflict");
+                            report
+                                .errors
+                                .push(format!("conflict record {rel_path}: {e}"));
+                        }
+                    }
                 }
                 report.conflicts += 1;
                 continue;
@@ -616,7 +639,7 @@ async fn apply_folder_sync_batch(
                         &vhash,
                     )
                     .await?;
-                    let _ = record_sync_conflict_row(
+                    match record_sync_conflict_row(
                         &state.pool,
                         &binding,
                         &rel_path,
@@ -624,7 +647,19 @@ async fn apply_folder_sync_batch(
                         &disk_hash,
                         &vhash,
                     )
-                    .await;
+                    .await
+                    {
+                        Ok(conflict_path) => conflict_backups.push(ConflictBackupOutcome {
+                            rel_path: rel_path.clone(),
+                            conflict_path,
+                        }),
+                        Err(e) => {
+                            tracing::warn!(sync_id = %binding.id, %rel_path, error = %e, "failed to record folder sync conflict");
+                            report
+                                .errors
+                                .push(format!("conflict record {rel_path}: {e}"));
+                        }
+                    }
                     suggestions.push(AppliedSuggestionOutcome {
                         rel_path,
                         page_id: pid,
@@ -734,6 +769,7 @@ async fn apply_folder_sync_batch(
             applied_pages,
             deleted_pages,
             suggestions,
+            conflict_backups,
             report,
         },
     ))
@@ -1093,13 +1129,8 @@ async fn record_sync_conflict_row(
     page_id: Option<Uuid>,
     disk_hash: &str,
     vesper_hash: &str,
-) -> Result<(), sqlx::Error> {
-    let ext = markdown_ext(rel_path);
-    let stem = &rel_path[..rel_path.len() - ext.len()];
-    let conflict_path = format!(
-        "{stem}.vesper-conflict-{}{ext}",
-        Utc::now().format("%Y%m%d-%H%M%S")
-    );
+) -> Result<String, sqlx::Error> {
+    let conflict_path = conflict_backup_path(rel_path, Utc::now());
     sqlx::query(
         "INSERT INTO knowledge_folder_sync_conflicts (
            sync_id, workspace_id, user_id, rel_path, conflict_path, page_id, disk_hash, vesper_hash, status
@@ -1109,13 +1140,21 @@ async fn record_sync_conflict_row(
     .bind(binding.workspace_id)
     .bind(binding.user_id)
     .bind(rel_path)
-    .bind(conflict_path)
+    .bind(&conflict_path)
     .bind(page_id)
     .bind(disk_hash)
     .bind(vesper_hash)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(conflict_path)
+}
+
+/// Sibling path (relative to the synced folder) where the Mac client writes
+/// the local copy of a conflicted file. The scanner skips these names.
+fn conflict_backup_path(rel_path: &str, at: DateTime<Utc>) -> String {
+    let ext = markdown_ext(rel_path);
+    let stem = &rel_path[..rel_path.len() - ext.len()];
+    format!("{stem}.vesper-conflict-{}{ext}", at.format("%Y%m%d-%H%M%S"))
 }
 
 /// Parses optional YAML frontmatter + Markdown body identically to `FolderSyncService::import_disk_markdown`.
@@ -1312,6 +1351,16 @@ fn db_err(e: sqlx::Error) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflict_backup_path_is_a_skipped_sibling() {
+        let at = DateTime::parse_from_rfc3339("2026-01-02T03:04:05Z")
+            .expect("ts")
+            .with_timezone(&Utc);
+        let path = conflict_backup_path("Notes/Plan.md", at);
+        assert_eq!(path, "Notes/Plan.vesper-conflict-20260102-030405.md");
+        assert!(validate_rel_markdown_path(&path).is_ok());
+    }
 
     #[test]
     fn render_and_path_mapping_parity() {
