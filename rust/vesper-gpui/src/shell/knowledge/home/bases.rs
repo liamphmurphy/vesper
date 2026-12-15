@@ -184,6 +184,17 @@ impl Workspace {
         }
     }
 
+    pub(in crate::shell::knowledge) fn open_saved_base(
+        &mut self,
+        id: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let h = &mut self.knowledge.home;
+        h.navigate(Pane::Table, w, cx);
+        h.bases.source = Some(Source::Saved(id));
+        self.home_run_base(w, cx);
+    }
     fn home_query(&mut self, w: &mut Window, cx: &mut Cx) {
         let h = &mut self.knowledge.home;
         let folder = normalize_folder_path(h.bases.folder.read(cx).value().trim());
@@ -384,10 +395,7 @@ impl Workspace {
                     )
                     .child(Glyph::ChevronRight)
                     .on_click(cx.listener(move |ws, _, w, cx| {
-                        let h = &mut ws.knowledge.home;
-                        h.navigate(Pane::Table, w, cx);
-                        h.bases.source = Some(Source::Saved(id.clone()));
-                        ws.home_run_base(w, cx);
+                        ws.open_saved_base(id.clone(), w, cx);
                     })),
             );
         }

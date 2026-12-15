@@ -139,13 +139,16 @@ impl Workspace {
                     }
                     capture("inspector", w);
                     ws.toggle_note_panel(w, cx);
-                    ws.show_graph(w, cx);
+                    ws.hub_open("/knowledge/graph", w, cx);
+                    assert!(ws.knowledge.graph_open);
                 }
                 9 => {
                     if ticks < 6 {
                         return false;
                     }
                     capture("graph", w);
+                    ws.hub_open("/knowledge/connect", w, cx);
+                    assert!(ws.knowledge.graph_open);
                     ws.leave_graph(w, cx);
                     ws.follow_wiki("Release checklist#Release checklist|Test".into(), w, cx);
                 }

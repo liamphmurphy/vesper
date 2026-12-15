@@ -64,6 +64,9 @@ impl Workspace {
             s.set_placeholder("Message Judy… (/ for commands, @ for personas)", w, cx)
         });
         d.canvases = vec![json!({}), json!({})];
+        if std::env::var_os("VESPER_GPUI_PALETTE").is_some() {
+            self.show_palette(toolbar::palette::Mode::All, w, cx);
+        }
         if std::env::var_os("VESPER_GPUI_SPLIT").is_some() {
             self.nav.select(1);
             self.show_route(Route::Page(hub::Destination::Reports), w, cx);

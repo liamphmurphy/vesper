@@ -28,7 +28,39 @@ final class LibraryReader: NSObject, NSWindowDelegate {
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.title = name
-        if data.starts(with: Data("%PDF-".utf8)), let document = PDFDocument(data: data) {
+        if CommandLine.arguments.dropFirst(2).first == "--print-preview" {
+            let scroll = NSTextView.scrollableTextView()
+            guard let text = scroll.documentView as? NSTextView else { return }
+            text.isEditable = false
+            text.isSelectable = true
+            text.textContainerInset = NSSize(width: 32, height: 28)
+            text.backgroundColor = .white
+            let document = NSMutableAttributedString(
+                string: name + "\n\n",
+                attributes: [.font: NSFont.boldSystemFont(ofSize: 24), .foregroundColor: NSColor.black])
+            let body = String(decoding: data, as: UTF8.self)
+            for line in body.components(separatedBy: "\n") {
+                let level = line.prefix(while: { $0 == "#" }).count
+                let isHeading = (1...6).contains(level) && line.dropFirst(level).first == " "
+                let content = isHeading ? String(line.dropFirst(level + 1)) : line
+                let font = isHeading ? NSFont.boldSystemFont(ofSize: CGFloat(21 - level)) : NSFont.systemFont(ofSize: 14)
+                let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+                let parsed = try? AttributedString(markdown: content, options: options)
+                let rendered = NSMutableAttributedString(attributedString: NSAttributedString(parsed ?? AttributedString(content)))
+                rendered.addAttributes([.font: font, .foregroundColor: NSColor.black],
+                                       range: NSRange(location: 0, length: rendered.length))
+                document.append(rendered)
+                document.append(NSAttributedString(string: "\n"))
+            }
+            text.textStorage?.setAttributedString(document)
+            let button = NSButton(title: "Print…", target: text, action: #selector(NSView.printView(_:)))
+            let stack = NSStackView(views: [button, scroll])
+            stack.orientation = .vertical
+            stack.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 12, right: 12)
+            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
+            window.contentView = stack
+            window.setContentSize(NSSize(width: 780, height: 680))
+        } else if data.starts(with: Data("%PDF-".utf8)), let document = PDFDocument(data: data) {
             pdf.document = document
             pdf.autoScales = true
             let bar = NSStackView(views: [

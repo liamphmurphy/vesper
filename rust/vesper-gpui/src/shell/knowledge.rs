@@ -61,6 +61,7 @@ enum Destination {
     Home,
     Bases,
     AllNotes,
+    SavedBase(String),
     Copy(String, String),
 }
 impl Knowledge {
@@ -235,7 +236,10 @@ impl Workspace {
         self.area = sidebar::Area::Knowledge;
         self.knowledge.error = None;
         match dest {
-            Destination::Home | Destination::Bases | Destination::AllNotes => {
+            Destination::Home
+            | Destination::Bases
+            | Destination::AllNotes
+            | Destination::SavedBase(_) => {
                 let k = &mut self.knowledge;
                 k.id = None;
                 k.page = Value::Null;
@@ -247,7 +251,9 @@ impl Workspace {
                 k.pending = None;
                 self.pages[NOTE].page.title = "Knowledge".into();
                 self.refresh_home(w, cx);
-                if !matches!(dest, Destination::Home) {
+                if let Destination::SavedBase(id) = dest {
+                    self.open_saved_base(id, w, cx)
+                } else if !matches!(dest, Destination::Home) {
                     self.open_bases(matches!(dest, Destination::AllNotes), w, cx)
                 }
             }
@@ -589,20 +595,29 @@ impl Workspace {
             },
         )
     }
-    pub(super) fn knowledge_link(&mut self, area: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if area == "graph" {
-            self.navigate(NOTE, w, cx);
-            self.show_graph(w, cx)
-        } else {
-            self.go_note(
-                if area == "bases" {
-                    Destination::Bases
-                } else {
-                    Destination::Home
-                },
-                w,
-                cx,
-            )
+    pub(super) fn knowledge_link(
+        &mut self,
+        area: &str,
+        id: Option<&str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (area, id) {
+            ("graph" | "connect", _) => {
+                self.navigate(NOTE, w, cx);
+                self.show_graph(w, cx);
+                if area == "connect" {
+                    self.show_connections(None, w, cx)
+                }
+            }
+            ("bases", Some(id)) => self.go_note(Destination::SavedBase(id.to_owned()), w, cx),
+            ("bases", None) => self.go_note(Destination::Bases, w, cx),
+            ("attachments", Some(id)) => {
+                self.navigate(NOTE, w, cx);
+                self.knowledge.graph_open = false;
+                self.explorer_preview(id.to_owned(), w, cx)
+            }
+            _ => self.go_note(Destination::Home, w, cx),
         }
     }
     fn show_graph(&mut self, w: &mut Window, cx: &mut Context<Self>) {

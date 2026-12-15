@@ -614,7 +614,12 @@ impl Workspace {
         )
     }
 
-    pub(super) fn explorer_preview(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell::knowledge) fn explorer_preview(
+        &mut self,
+        id: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !valid(&id) {
             return;
         }

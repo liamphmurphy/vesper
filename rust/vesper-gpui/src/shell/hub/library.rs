@@ -11,6 +11,8 @@ use vesper_client_knowledge::panels::{
 mod detail;
 mod files;
 pub(super) use files::open_reader;
+#[cfg(target_os = "macos")]
+pub(super) use files::reader_process;
 mod fridge;
 pub(super) const KINDS: [(&str, &str); 9] = [
     ("image", "Images"),

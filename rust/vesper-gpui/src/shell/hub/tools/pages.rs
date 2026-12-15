@@ -21,6 +21,7 @@ macro_rules! destinations {
                 $($slug=>$variant,)+
                 "costs"=>Reports,"scheduled-tasks"=>Scheduled,"recordings"=>Recorder,"courses"=>Learn,
                 "desktop"=>Desktops,"docs"=>Canvases,"decks"=>Slides,"artifact"=>Artifacts,_=>return None})}
+            pub(in crate::shell) fn slug(self)->&'static str{match self {$($variant=>$slug),+}}
             fn index(self)->(&'static str,&'static str,&'static str){match self {$($variant=>($key,$path,$list)),+}}
         }
     }
@@ -45,6 +46,7 @@ pub(super) struct State {
     sub: HashMap<Destination, String>,
     section: HashMap<Destination, usize>,
     period: usize,
+    by_model: bool,
     feedback: Option<(Destination, Value)>,
     reveal: bool,
     document: Option<documents::DocumentView>,
@@ -154,6 +156,30 @@ impl Workspace {
             .filter(|(k, _)| *k == p)
             .map(|(_, v)| v)
             .unwrap_or(&Value::Null)
+    }
+    pub(in crate::shell) fn scoped_pages(&self) -> Vec<(String, String)> {
+        if let Some(Route::Page(p)) = self.route() {
+            return self
+                .entries(p)
+                .iter()
+                .filter(|v| valid(field(v, "id")))
+                .map(|v| (title(v), format!("/{}/{}", p.slug(), field(v, "id"))))
+                .collect();
+        }
+        if self.route() == Some(Route::Settings) {
+            return super::settings::PANES
+                .iter()
+                .map(|(slug, name, _)| (name.to_string(), format!("/settings/{slug}")))
+                .collect();
+        }
+        if self.nav.current() == SPACES {
+            return self
+                .spaces
+                .iter()
+                .map(|s| (s.name.clone(), format!("/spaces/{}", s.id)))
+                .collect();
+        }
+        vec![]
     }
     fn entries(&self, p: Destination) -> &[Value] {
         let (key, _, list) = p.index();
@@ -487,7 +513,13 @@ impl Workspace {
         let row = json!({"id":"fixture","title":"Release planning","name":"Release planning","topic":"Release planning","instructions":"Summarize changes and open questions.","frequency":"daily","at_time":"09:00","timezone":"UTC","enabled":true,"kind":"prompt","state":"ready","description":"Review the latest work and decide what comes next."});
         let v = match p {
             Reports => {
-                json!({"total":{"runs":28,"tokens":215000,"cost_micros":14582000},"models":[{"label":"Local model","cost_micros":4950000},{"label":"Assistant","cost_micros":9632000}]})
+                let days=(0..7).map(|i|{
+                 let a=[750000,1400000,500000,950000,2300000,1600000,680000][i];
+                 let b=[330000,450000,1230000,700000,920000,1800000,970000][i];
+                 let series=json!([{"key":"Judy","cost_micros":a},{"key":"Iris","cost_micros":b}]);
+                 json!({"date":format!("2026-12-{:02}",i+9),"runs":4,"cost_micros":a+b,"agents":series,"models":[{"key":"Assistant","cost_micros":a+b}]})
+                }).collect::<Vec<_>>();
+                json!({"days":days,"total":{"runs":28,"tokens":215000,"cost_micros":14580000},"agents":[{"key":"Judy","label":"Judy","runs":15,"cost_micros":8180000},{"key":"Iris","label":"Iris","runs":13,"cost_micros":6400000}],"models":[{"label":"Assistant","runs":28,"cost_micros":14580000}]})
             }
             Calendar => {
                 json!({"events":[{"id":"one","title":"Design review","start_at":"2026-12-16T17:30:00Z","end_at":"2026-12-16T18:30:00Z","location":"Studio"},{"id":"two","title":"Weekly planning","start_at":"2026-12-16T19:00:00Z","end_at":"2026-12-16T20:00:00Z"}]})

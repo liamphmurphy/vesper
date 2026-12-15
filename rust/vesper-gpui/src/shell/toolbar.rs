@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod palette;
 use gpui_component::{
     Icon,
     menu::{ContextMenuExt, PopupMenuItem},
@@ -20,7 +21,12 @@ enum Command {
     Number(i64),
     Sidebar,
     Inspector,
+    Print,
     Search,
+    Find,
+    FindNext(bool),
+    AllTabs,
+    SearchMessages,
     Compact,
     Settings,
     Workflows,
@@ -83,7 +89,13 @@ pub fn install_menu(cx: &mut App) {
             Sidebar,
         ),
         ("secondary-\\", Inspector),
+        ("secondary-p", Print),
         ("secondary-k", Search),
+        ("secondary-shift-k", Find),
+        ("secondary-f", Find),
+        ("secondary-g", FindNext(true)),
+        ("secondary-shift-g", FindNext(false)),
+        ("secondary-alt-f", SearchMessages),
         ("secondary-d", Split(false)),
         ("secondary-shift-d", Split(true)),
         ("secondary-ctrl-h", Focus(false, false)),
@@ -120,6 +132,7 @@ pub fn install_menu(cx: &mut App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("New Window", NewWindow),
+            MenuItem::action("Print…", Print),
             MenuItem::action("New Tab", New),
             MenuItem::action("New Tab from Current Page", Duplicate),
             MenuItem::action("Reopen Closed Tab", Reopen),
@@ -142,7 +155,12 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("Workflows", Workflows),
             MenuItem::action("PR Workbench", Reviews),
             MenuItem::action("War Room", War),
-            MenuItem::action("Find a Page…", Search),
+            MenuItem::action("Command Palette…", Search),
+            MenuItem::action("Find in Current View…", Find),
+            MenuItem::action("Find Next", FindNext(true)),
+            MenuItem::action("Find Previous", FindNext(false)),
+            MenuItem::action("Search Messages…", SearchMessages),
+            MenuItem::action("Show All Tabs", AllTabs),
             MenuItem::action("Toggle Sidebar", Sidebar),
             MenuItem::action("Toggle Inspector", Inspector),
             MenuItem::action("Toggle Compact Tabs", Compact),
@@ -218,8 +236,9 @@ impl Workspace {
                 cx.propagate();
                 return;
             }
+            Print => return self.print_current(w, cx),
             SaveNote => return self.save_note(w, cx),
-            Search if self.nav.current() == NOTE && self.client.is_some() => {
+            Search | Find if self.nav.current() == NOTE && self.client.is_some() => {
                 return self.command(SwitchNote, w, cx);
             }
             SwitchNote => {
@@ -284,7 +303,11 @@ impl Workspace {
             }
             Inspector => self.inspector = !self.inspector,
             Compact => self.compact = !self.compact,
-            Search => {
+            Search => return self.show_palette(palette::Mode::All, w, cx),
+            AllTabs => return self.show_palette(palette::Mode::Tabs, w, cx),
+            Find => return self.show_palette(palette::Mode::Current, w, cx),
+            FindNext(next) => return self.step_hit(next, cx),
+            SearchMessages => {
                 self.searching = !self.searching;
                 if self.searching {
                     for route in routes() {

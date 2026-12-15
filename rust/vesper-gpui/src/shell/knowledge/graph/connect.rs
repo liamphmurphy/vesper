@@ -92,7 +92,7 @@ impl Graph {
 }
 
 impl Workspace {
-    pub(super) fn show_connections(
+    pub(in crate::shell::knowledge) fn show_connections(
         &mut self,
         selected: Option<String>,
         w: &mut Window,

@@ -181,6 +181,7 @@ pub struct Workspace {
     focus: FocusHandle,
     inspector: bool,
     model_picker: Option<usize>,
+    palette: Option<toolbar::palette::Palette>,
     searching: bool,
     search: Entity<InputState>,
     matches: search::Search,
@@ -256,6 +257,7 @@ impl Workspace {
             matches: Default::default(),
             inspector: false,
             model_picker: None,
+            palette: None,
             searching: false,
         }
     }
@@ -269,6 +271,7 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         self.close_custom_app();
         self.model_picker = None;
+        self.palette = None;
         self.detach_console();
         self.sync_split();
         self.strip.scroll_to_item(self.nav.active());
@@ -283,6 +286,15 @@ impl Workspace {
             } else {
                 sidebar::Area::Chats
             };
+        }
+        if !self.searching {
+            let label = if self.area == sidebar::Area::Spaces {
+                "Search spaces"
+            } else {
+                "Find a page"
+            };
+            self.search
+                .update(cx, |s, cx| s.set_placeholder(label, window, cx));
         }
         self.pages[index].unread = false;
         self.mark_read(index, window, cx);
@@ -528,6 +540,9 @@ impl Render for Workspace {
                         |v| v.child(self.inspector_pane(cx)),
                     ),
             )
+            .when_some(self.palette.as_ref(), |d, p| {
+                d.child(self.palette_view(p, cx))
+            })
     }
 }
 
@@ -788,6 +803,13 @@ mod tests {
         assert_eq!(current(cx), (0, NOTE));
         cx.simulate_keystrokes(handle.into(), "secondary-k escape");
         assert!(!cx.read(|cx| view.read(cx).searching));
+        cx.simulate_keystrokes(handle.into(), "secondary-k r e p o r t s enter");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).route()),
+            Some(super::Route::Page(super::hub::Destination::Reports))
+        );
+        cx.simulate_keystrokes(handle.into(), "secondary-k escape");
+        assert!(cx.read(|cx| view.read(cx).palette.is_none()));
     }
 
     #[gpui::test]

@@ -62,6 +62,97 @@ impl Workspace {
         .detach()
     }
 }
+
+impl Workspace {
+    pub(in crate::shell) fn print_current(&mut self, w: &mut Window, cx: &mut Cx) {
+        let i = self.nav.current();
+        let d = &self.pages[i];
+        let mut title = d.page.title.clone();
+        let body = match self.route() {
+            Some(Route::Page(Destination::Artifacts)) => {
+                let data = self.hub.data("Artifact");
+                title = string(data, "title");
+                string(data, "body_md")
+            }
+            None if i == NOTE && self.client.is_some() => {
+                self.knowledge.editor.read(cx).value().to_string()
+            }
+            None if i == NOTE => d.editor.read(cx).value().to_string(),
+            None if i != SPACES => d
+                .page
+                .messages
+                .iter()
+                .map(|m| format!("## {}\n\n{}", m.author, m.body))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            _ => String::new(),
+        };
+        self.print_source(title, body, w, cx)
+    }
+
+    pub(super) fn print_remote(&self, kind: &str, id: &str, w: &mut Window, cx: &mut Cx) {
+        let from = self.nav.current();
+        let base = if kind == "knowledge" {
+            "knowledge/pages"
+        } else {
+            "artifacts"
+        };
+        self.request(
+            Method::GET,
+            format!("/api/v1/{base}/{id}"),
+            None,
+            w,
+            cx,
+            move |s, v, w, cx| {
+                if s.nav.current() != from {
+                    return;
+                }
+                if let Ok(data) = v {
+                    s.print_source(string(&data, "title"), string(&data, "body_md"), w, cx)
+                } else {
+                    s.desktop.warning = Some("Could not load the document for printing.");
+                    cx.notify()
+                }
+            },
+        )
+    }
+    fn print_source(&mut self, title: String, body: String, w: &mut Window, cx: &mut Cx) {
+        if body.trim().is_empty() {
+            self.desktop.warning =
+                Some("Open a chat, Knowledge page or artifact with text to print.");
+            cx.notify();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use vesper_client_knowledge::panels::print_doc::{
+                strip_duplicate_leading_heading, strip_obsidian_block_ids, strip_wiki_brackets,
+            };
+            let clean = strip_wiki_brackets(&strip_obsidian_block_ids(
+                &strip_duplicate_leading_heading(&body, &title),
+            ));
+            cx.spawn_in(w, async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { library::reader_process(clean.into_bytes(), title, true) })
+                    .await;
+                if let Err(e) = res {
+                    let _ = this.update_in(cx, |s, _, cx| {
+                        s.desktop.warning = Some(e);
+                        cx.notify()
+                    });
+                }
+            })
+            .detach()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (title, w);
+            self.desktop.warning = Some("Print preview is currently available on macOS.");
+            cx.notify()
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

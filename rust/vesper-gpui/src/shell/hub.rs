@@ -472,13 +472,18 @@ impl Workspace {
                 cx.notify()
             }
             ("spaces", Some("new")) => self.create_space(w, cx),
+            ("print", Some(kind @ ("knowledge" | "artifacts"))) => {
+                if let Some(id) = parts.next().filter(|id| valid(id)) {
+                    self.print_remote(kind, id, w, cx)
+                }
+            }
             ("pdf", _) => {
                 self.show_route(Route::Library, w, cx);
                 self.library_choose("document", false, w, cx);
                 self.standalone_pdf(href, w, cx)
             }
             ("knowledge" | "wiki", Some(k @ ("graph" | "connect" | "bases" | "attachments"))) => {
-                self.knowledge_link(k, w, cx)
+                self.knowledge_link(k, parts.next().filter(|id| valid(id)), w, cx)
             }
             ("mail", _) => {
                 self.show_route(Route::Mission, w, cx);

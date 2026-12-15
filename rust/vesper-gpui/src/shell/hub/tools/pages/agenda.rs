@@ -1,4 +1,5 @@
 use super::*;
+use vesper_client_shell::workspace::reports::*;
 
 fn money(v: &Value) -> String {
     format!("${:.2}", n(v, "cost_micros") as f64 / 1e6)
@@ -57,9 +58,8 @@ fn local(v: &Value, k: &str) -> String {
 impl Workspace {
     pub(super) fn report_keys(&self) -> Keys {
         let days = [7, 30, 90][self.hub.tools.pages.period.min(2)];
-        let today = jiff::Zoned::now().date();
-        let start = today - jiff::Span::new().days(days - 1);
-        let bounds = format!("from={start}&to={today}");
+        let dates = sh_ws_reports_preset_range(days, jiff::Timestamp::now().as_second() as f64);
+        let bounds = format!("from={}&to={}", dates.from, dates.to);
         vec![
             ("Costs", format!("costs?{bounds}")),
             ("Highlights", format!("highlights?{bounds}")),
@@ -112,26 +112,36 @@ impl Workspace {
         }
         let total = &data["total"];
         let mut stats = row().flex_wrap();
-        for (k, val) in [
-            ("Cost", money(total)),
-            ("Runs", n(total, "runs").to_string()),
-            ("Tokens", n(total, "tokens").to_string()),
-            ("Unpriced", n(data, "unpriced_runs").to_string()),
+        let missing = n(data, "unpriced_runs");
+        for (k, val, subtitle) in [
+            (
+                "Total spend",
+                sh_ws_reports_spend_label(n(total, "cost_micros"), missing),
+                format!("{} runs", n(total, "runs")),
+            ),
+            (
+                "Tokens",
+                sh_ws_reports_compact_count(n(total, "tokens")),
+                if missing > 0 {
+                    format!("{missing} unpriced")
+                } else {
+                    "All priced".into()
+                },
+            ),
         ] {
             stats = stats.child(
                 card()
                     .flex_1()
-                    .min_w(px(104.))
                     .child(muted(k))
-                    .child(label(val).text_size(px(20.))),
-            )
+                    .child(label(val).text_size(px(20.)))
+                    .child(muted(subtitle)),
+            );
         }
-        d = d.child(stats);
+        d = d.child(stats).child(self.daily_spend(data, cx));
         for (key, name) in [
-            ("days", "Daily spend"),
-            ("agents", "Personas"),
-            ("models", "Models"),
-            ("purposes", "Purpose"),
+            ("agents", "By persona"),
+            ("models", "By model"),
+            ("purposes", "By purpose"),
         ] {
             let values = array(data, key);
             if values.is_empty() {
@@ -495,5 +505,95 @@ fn title_or(v: &Value, k: &str, default: &str) -> String {
         default.into()
     } else {
         string(v, k)
+    }
+}
+
+impl Workspace {
+    fn daily_spend(&self, data: &Value, cx: &Cx) -> Div {
+        let by_model = self.hub.tools.pages.by_model;
+        let group = if by_model { "models" } else { "agents" };
+        let title = if by_model {
+            "Daily spend by model"
+        } else {
+            "Daily spend by persona"
+        };
+        let mut top = row().flex_wrap().child(label(title).flex_1());
+        for (id, model) in [("Persona", false), ("Model", true)] {
+            top = top.child(tab(id, id, by_model == model).on_click(cx.listener(
+                move |s, _, _, cx| {
+                    s.hub.tools.pages.by_model = model;
+                    cx.notify()
+                },
+            )))
+        }
+        let mut block = card().gap_2().child(top);
+        let Ok(days) = serde_json::from_value(data["days"].clone()) else {
+            return block.child(muted("Daily costs unavailable."));
+        };
+        let stacked = sh_ws_reports_stack_series(days, group.into(), 5);
+        let max = stacked
+            .bars
+            .iter()
+            .map(|b| b.total_micros.0)
+            .max()
+            .unwrap_or(0);
+        if max == 0 {
+            return block.child(muted("No spend recorded in this range."));
+        }
+        let max = sh_ws_reports_axis_max(max).max(max);
+        let colors = [BLUE, 0xa18afa, 0x42c1ad, 0xfcb062, 0xf07799, 0x91969c];
+        let mut bars = div()
+            .w_full()
+            .h(px(176.))
+            .flex()
+            .items_end()
+            .gap(px(2.))
+            .border_b_1()
+            .border_color(rgb(BORDER));
+        for (i, b) in stacked.bars.iter().enumerate() {
+            let mut column = stack().flex_1().h_full().justify_end().min_w_0();
+            for (j, seg) in b.segments.iter().enumerate() {
+                if seg.cost_micros.0 > 0 {
+                    column = column.child(
+                        div()
+                            .w_full()
+                            .h(px(174. * seg.cost_micros.0 as f32 / max as f32))
+                            .bg(rgb(colors[j % colors.len()])),
+                    )
+                }
+            }
+            let tip = format!(
+                "{}   ·   {} runs   ·   {}",
+                b.date,
+                b.runs.0,
+                sh_ws_reports_usd(b.total_micros.0)
+            );
+            bars = bars.child(column.id(("cost-day", i)).tooltip(move |w, cx| {
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+            }));
+        }
+        let names = array(data, "agents")
+            .iter()
+            .map(|v| (string(v, "key"), string(v, "label")))
+            .collect::<HashMap<_, _>>();
+        let mut legend = row().flex_wrap();
+        for (i, key) in stacked.keys.iter().enumerate() {
+            legend = legend.child(chip(
+                sh_ws_reports_series_label(key.clone(), group.into(), names.clone()),
+                colors[i % colors.len()],
+            ))
+        }
+        block = block.child(muted(sh_ws_reports_usd(max))).child(bars);
+        if let (Some(first), Some(last)) = (stacked.bars.first(), stacked.bars.last()) {
+            block = block.child(
+                row()
+                    .justify_between()
+                    .child(muted(sh_ws_reports_format_utc_short_day(
+                        first.date.clone(),
+                    )))
+                    .child(muted(sh_ws_reports_format_utc_short_day(last.date.clone()))),
+            )
+        }
+        block.child(legend)
     }
 }

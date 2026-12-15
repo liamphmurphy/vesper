@@ -173,6 +173,14 @@ impl Workspace {
 }
 #[cfg(target_os = "macos")]
 pub(in crate::shell::hub) fn open_reader(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
+    reader_process(bytes, name, false)
+}
+#[cfg(target_os = "macos")]
+pub(in crate::shell::hub) fn reader_process(
+    bytes: Vec<u8>,
+    name: String,
+    print: bool,
+) -> Result<(), &'static str> {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -182,6 +190,7 @@ pub(in crate::shell::hub) fn open_reader(bytes: Vec<u8>, name: String) -> Result
         .with_file_name("VesperReader");
     let mut child = Command::new(path)
         .arg(name)
+        .args(print.then_some("--print-preview"))
         .env_clear()
         .stdin(Stdio::piped())
         .spawn()

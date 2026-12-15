@@ -403,7 +403,7 @@ impl Workspace {
                 .child(label(string(app, "name")).text_size(px(26.)))
                 .child(muted(string(app, "description")));
             #[cfg(target_os = "macos")]
-            if field(app, "slug") == slug {
+            if field(app, "slug") == slug && self.palette.is_none() {
                 content = content.child(self.custom_view(app, cx));
             }
             content = content
