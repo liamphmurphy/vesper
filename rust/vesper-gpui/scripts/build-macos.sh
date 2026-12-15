@@ -13,9 +13,18 @@ fi
 unset CDPATH
 cd -P "$(dirname "$0")/.."
 target="$PWD/target"
+# Profile the same optimized code people actually run. Capture builds use
+# a separate path so an automated check cannot replace the daily app.
+profile=release
 dev="$target/dev"
+if [[ $# -ne 0 ]]; then
+    profile=debug
+    dev="$target/snapshots"
+else
+    set -- --release
+fi
 app="$dev/Vesper GPUI.app"
-for dir in "$target" "$dev" "$target/debug" "$app"; do
+for dir in "$target" "$dev" "$target/$profile" "$app"; do
     if [[ -L "$dir" ]]; then
         echo "Refusing symlink: $dir" >&2
         exit 1
@@ -42,7 +51,7 @@ trap 'rm -rf "$stage"' EXIT
 bundle="$stage/Vesper GPUI.app"
 mkdir -p "$bundle/Contents/MacOS"
 cp "$plist" "$bundle/Contents/Info.plist"
-cp "$target/debug/vesper-gpui" "$bundle/Contents/MacOS/Vesper GPUI"
+cp "$target/$profile/vesper-gpui" "$bundle/Contents/MacOS/Vesper GPUI"
 confirm="$bundle/Contents/MacOS/VesperConfirm"
 xcrun swiftc -parse-as-library src/shell/permissions/Confirm.swift -o "$confirm"
 codesign --force --sign - --timestamp=none "$confirm"

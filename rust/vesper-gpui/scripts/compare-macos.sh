@@ -19,7 +19,7 @@ for mode in compact standard; do
     for width in 1280 860 760; do
         cp "$baseline/chat-$mode-$width.png" "$output/swift-$mode-$width.png"
         VESPER_GPUI_REFERENCE="$width" VESPER_GPUI_SNAPSHOT="$output/gpui-$mode-$width.png" \
-            "target/dev/Vesper GPUI.app/Contents/MacOS/Vesper GPUI"
+            "target/snapshots/Vesper GPUI.app/Contents/MacOS/Vesper GPUI"
     done
 done
 echo "Compare matching pairs in $output"

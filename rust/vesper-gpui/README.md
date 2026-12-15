@@ -183,14 +183,33 @@ native window behavior remain unverified.
 ## Side-by-side Mac development
 
 Run `./scripts/build-macos.sh` from this directory. Open
-`target/dev/Vesper GPUI.app` for daily use. The script signs the
-local build ad hoc and verifies it. Pass `--features snapshots` to enable the
-test-only capture and demo checks. Rebuild without that flag for daily use.
+`target/dev/Vesper GPUI.app` for daily use. The script builds the optimized
+release executable, signs the local app ad hoc and verifies it. Pass
+`--features snapshots` to build a separate test app under `target/snapshots`
+with the capture and demo checks enabled.
 
 The development bundle uses `dev.vesper.gpui.local`. It stays inside the
 ignored target tree and registers no URL handlers, updater or login items.
 The app leaves the shipping service and installed client’s profile alone. The demo script
 uses its own temporary server and database.
+
+## Measure chat scrolling
+
+Run the following from this directory with a foreground Mac desktop session.
+Keep the window visible and the machine idle for consistent comparisons.
+
+```sh
+cargo +stable build --release --locked --features snapshots
+target/release/vesper-gpui --scroll-bench 200
+target/release/vesper-gpui --scroll-bench 1000
+```
+
+The fixture alternates user messages and Markdown replies with lists and code.
+It drives pixel scroll events in both directions and measures 120 successive
+window frame callback intervals after warmup. A separate 24-step measurement
+times event dispatch and drawing without presentation. Compare against the
+display interval (8.33 ms on a 120 Hz display). Callback timing alone cannot
+confirm the number of frames the display physically presented.
 
 ## Compare the Mac conversation layout
 
