@@ -4,23 +4,31 @@ use super::*;
 pub(super) struct Run {
     pub cursor: u64,
     pub active: Option<u64>,
+    pub started: HashMap<u64, i64>,
+    pub notes: HashMap<u64, Vec<Note>>,
+    pending: HashMap<u64, String>,
     pub elapsed: HashMap<u64, f64>,
     pub turns: HashMap<u64, Vec<Step>>,
     pub failed: bool,
     pub loading: bool,
 }
 
+pub(super) struct Note {
+    pub first_step: usize,
+    pub text: String,
+}
+
 pub(super) struct Step {
+    pub started: Option<i64>,
+    pub ended: Option<i64>,
     id: String,
     tool: String,
+    caption: String,
     target: String,
+    command: Option<String>,
     summary: String,
     pub scene: (&'static str, &'static str, State),
     pub done: Option<bool>,
-}
-
-pub(super) fn count(n: usize) -> String {
-    format!("{n} tool call{}", if n == 1 { "" } else { "s" })
 }
 
 pub(super) fn summary(calls: &[Step]) -> String {
@@ -79,7 +87,20 @@ impl Step {
             .unwrap_or(&tool)
             .to_string();
         let input = &p["input"];
+        let command = is_shell(&tool.to_ascii_lowercase())
+            .then(|| {
+                ["command", "cmd"]
+                    .into_iter()
+                    .find_map(|key| input[key].as_str().filter(|s| !s.trim().is_empty()))
+            })
+            .flatten()
+            .filter(|s| s.len() <= 16384)
+            .map(str::to_owned);
         Self {
+            started: None,
+            ended: None,
+            caption: short(input, &["description", "title"]),
+            command,
             id: call_id(p).to_owned(),
             scene: classify(&tool, input),
             tool,
@@ -103,6 +124,29 @@ impl Step {
             done: None,
         }
     }
+    pub fn heading(&self) -> &str {
+        if self.caption.is_empty() {
+            self.scene.1
+        } else {
+            &self.caption
+        }
+    }
+    pub fn label(&self) -> String {
+        if !self.caption.is_empty() && self.command.is_some() {
+            return self.caption.clone();
+        }
+        let mut label = self.tool.replace('_', " ");
+        if let Some(first) = label.get_mut(..1) {
+            first.make_ascii_uppercase()
+        }
+        label
+    }
+    pub fn live_detail(&self) -> String {
+        self.command
+            .as_deref()
+            .and_then(|s| s.lines().next())
+            .map_or_else(|| self.description(), |s| s.chars().take(160).collect())
+    }
     pub fn description(&self) -> String {
         if self.target.is_empty() {
             self.tool.clone()
@@ -117,11 +161,24 @@ impl Step {
             None => ("•", MUTED),
         };
         let mut text = div().flex_1().min_w_0().flex().flex_col().child(
-            div()
-                .truncate()
-                .text_color(rgb(TEXT))
-                .child(self.description()),
+            div().truncate().text_color(rgb(TEXT)).child(
+                if self
+                    .command
+                    .as_ref()
+                    .is_some_and(|cmd| cmd.trim_start().starts_with(&self.target))
+                {
+                    self.tool.clone()
+                } else {
+                    self.description()
+                },
+            ),
         );
+        if let Some(command) = &self.command {
+            text = text.child(rich::shell_command(
+                SharedString::from(format!("shell-step-{}", self.id)),
+                command,
+            ));
+        }
         if !self.summary.is_empty() && self.summary != self.target {
             text = text.child(div().truncate().child(self.summary.clone()));
         }
@@ -156,6 +213,9 @@ impl Run {
         self.failed = false;
         for turn in data["turns"].as_array().into_iter().flatten() {
             let time = |k: &str| turn[k].as_str()?.parse::<jiff::Timestamp>().ok();
+            if let (Some(seq), Some(start)) = (turn["seq"].as_u64(), time("started_at")) {
+                self.started.insert(seq, start.as_second());
+            }
             if let (Some(seq), Some(start), Some(end)) = (
                 turn["seq"].as_u64(),
                 time("started_at"),
@@ -201,11 +261,33 @@ impl Run {
                     windows[..end].last().map(|t| t.1)
                 });
             let Some(turn) = turn else { continue };
+            let at = e["at"]
+                .as_str()
+                .and_then(|v| v.parse::<jiff::Timestamp>().ok())
+                .map(|t| t.as_second());
             match e["type"].as_str() {
+                // Only a visible assistant message followed by another tool
+                // becomes a work note. The final reply stays in the transcript.
+                Some("message")
+                    if p["role"] == "assistant" && (p["kind"].is_null() || p["kind"] == "") =>
+                {
+                    if let Some(text) = p["text"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        self.pending.insert(turn, text.to_owned());
+                    }
+                }
                 Some("tool_call") => {
-                    let step = Step::new(p);
+                    let mut step = Step::new(p);
+                    step.started = at;
                     if !step.tool.is_empty() {
-                        self.turns.entry(turn).or_default().push(step);
+                        let calls = self.turns.entry(turn).or_default();
+                        if let Some(text) = self.pending.remove(&turn) {
+                            self.notes.entry(turn).or_default().push(Note {
+                                first_step: calls.len(),
+                                text,
+                            });
+                        }
+                        calls.push(step);
                     }
                 }
                 Some("tool_result") => {
@@ -215,6 +297,7 @@ impl Run {
                         .get_mut(&turn)
                         .and_then(|v| v.iter_mut().rev().find(|s| s.id == id && s.done.is_none()))
                     {
+                        call.ended = at;
                         call.done = Some(p["is_error"] != true);
                         let summary = short(p, &["summary", "error", "output"]);
                         if !summary.is_empty() {
@@ -228,12 +311,26 @@ impl Run {
     }
 }
 
+fn is_shell(tool: &str) -> bool {
+    matches!(
+        tool,
+        "bash"
+            | "sh"
+            | "zsh"
+            | "shell"
+            | "exec_command"
+            | "run_command"
+            | "terminal"
+            | "shell_command"
+    )
+}
+
 fn classify(tool: &str, input: &Value) -> (&'static str, &'static str, State) {
     use State::*;
     let lower = tool.to_ascii_lowercase();
     let has = |s: &str| lower.contains(s);
     match lower.as_str() {
-        "bash" | "shell" | "exec_command" | "run_command" | "terminal" | "shell_command" => {
+        name if is_shell(name) => {
             let cmd = short(input, &["command", "cmd"]);
             let words = cmd.split_whitespace().collect::<Vec<_>>();
             if words
@@ -297,8 +394,23 @@ fn classify(tool: &str, input: &Value) -> (&'static str, &'static str, State) {
 
 #[cfg(test)]
 mod tests {
-    use super::Run;
+    use super::{Run, Step};
     use serde_json::json;
+
+    #[test]
+    fn shell_copy_keeps_multiline_commands_intact() {
+        let command = "git status\necho `date`";
+        let step = Step::new(
+            &serde_json::json!({"tool":"Bash","input":{"command":command,"description":"Status"}}),
+        );
+        assert_eq!(step.command.as_deref(), Some(command));
+        assert_eq!(step.target, "Status");
+        assert!(
+            Step::new(&serde_json::json!({"tool":"read_file","input":{"cmd":"test"}}))
+                .command
+                .is_none()
+        );
+    }
 
     #[test]
     fn parallel_calls_are_paired_within_their_turn_and_replays_ignored() {

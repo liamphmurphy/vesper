@@ -1,0 +1,92 @@
+use super::*;
+
+impl Workspace {
+    pub(in crate::shell) fn update_personas(
+        &mut self,
+        data: &Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rows) = data["personas"]
+            .as_array()
+            .or_else(|| data["items"].as_array())
+            .or_else(|| data.as_array())
+        else {
+            return;
+        };
+        self.default_persona = data["default_persona_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .or_else(|| rows.iter().find(|p| p["is_default"] == true)?["id"].as_str())
+            .map(str::to_owned);
+        self.personas = rows
+            .iter()
+            .filter_map(|p| serde_json::from_value(p.clone()).ok())
+            .collect();
+        self.portraits = rows
+            .iter()
+            .filter_map(|p| {
+                let name = p["name"].as_str()?;
+                let svg = p["character_svg"].as_str().filter(|s| s.len() <= 32768);
+                Some((
+                    name.to_owned(),
+                    serde_json::json!({"id":p["id"], "name":name, "color":p["color"], "character_svg":svg}),
+                ))
+            })
+            .collect();
+        for i in 0..self.pages.len() {
+            if self.pages[i].session.is_some() || self.pages[i].existing.is_some() {
+                let before = self.pages[i].speaker(self.account.demo);
+                self.refresh_speaker(i, w, cx);
+                let d = &mut self.pages[i];
+                if !d.items.is_empty() && before != d.speaker(self.account.demo) {
+                    d.rebuild();
+                }
+            }
+        }
+    }
+
+    pub(in crate::shell) fn default_name(&self) -> &str {
+        self.personas
+            .iter()
+            .find(|p| Some(&p.id) == self.default_persona.as_ref())
+            .map(|p| p.name.as_str())
+            .unwrap_or("Assistant")
+    }
+
+    pub(in crate::shell) fn refresh_speaker(
+        &mut self,
+        i: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let d = &mut self.pages[i];
+        let space = self.space_view.get("space");
+        let space_default = d
+            .space_id
+            .as_deref()
+            .filter(|id| Some(*id) == space["id"].as_str())
+            .and_then(|_| {
+                space["persona_id"]
+                    .as_str()
+                    .or_else(|| space["persona"]["id"].as_str())
+            });
+        let name = |id: &str| {
+            self.personas
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name.clone())
+        };
+        d.fallback_persona = space_default
+            .and_then(name)
+            .or_else(|| self.default_persona.as_deref().and_then(name));
+        if let Some(explicit) = d.options.persona.as_deref().and_then(name) {
+            d.persona = Some(explicit);
+        }
+        let label = format!(
+            "Message {}… (/ for commands, @ for personas)",
+            d.speaker(self.account.demo)
+        );
+        d.editor.update(cx, |s, cx| s.set_placeholder(label, w, cx));
+    }
+}

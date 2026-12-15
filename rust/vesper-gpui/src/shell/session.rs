@@ -11,13 +11,18 @@ impl Document {
             self.last_activity = Some(time);
         }
         self.scroll.invalidate();
+        self.activity.group_notes(&self.meta);
         self.page.messages = self
             .items
             .iter()
             .map(|m| Message {
                 author: match m.role.as_str() {
                     "user" => "You".into(),
-                    "assistant" => m.persona_name.clone().unwrap_or_else(|| "Assistant".into()),
+                    "assistant" => m
+                        .persona_name
+                        .clone()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| self.speaker(false)),
                     _ => "Vesper".into(),
                 },
                 body: m.body_md.clone(),
@@ -173,17 +178,14 @@ impl Workspace {
         };
         let epoch = self.account.epoch;
         let (commands, updates) = client.conversation(self.pages[page].existing.clone());
+        self.refresh_speaker(page, window, cx);
         let tab = &mut self.pages[page];
         if self.account.demo && tab.existing.is_none() {
             tab.options.harness = Some("claude-code".into());
         }
         let placeholder = format!(
             "Message {}… (/ for commands, @ for personas)",
-            tab.persona.as_deref().unwrap_or(if self.account.demo {
-                "Nova"
-            } else {
-                "Assistant"
-            })
+            tab.speaker(self.account.demo)
         );
         tab.editor = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -243,12 +245,7 @@ impl Workspace {
         if let Update::Opened(chat) = update {
             let first = tab.existing.is_none();
             tab.adopt(chat);
-            let label = format!(
-                "Message {}… (/ for commands, @ for personas)",
-                tab.speaker(self.account.demo)
-            );
-            tab.editor
-                .update(cx, |s, cx| s.set_placeholder(label, window, cx));
+            self.refresh_speaker(page, window, cx);
             if first {
                 #[cfg(target_os = "macos")]
                 self.bind_spoken_chat(page, cx);
@@ -373,7 +370,7 @@ impl Workspace {
         let inline = self.nav.current() == SPACES;
         let tab = &mut self.pages[index];
         let text = tab.editor.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        if tab.pasting > 0 || text.trim().is_empty() {
             return;
         }
         if let Some(session) = &mut tab.session {

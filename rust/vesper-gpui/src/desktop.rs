@@ -231,6 +231,9 @@ impl Store {
         let name: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
         self.root.join(format!("{name}.workspace"))
     }
+    pub fn remove(&self, scope: &str) {
+        let _ = std::fs::remove_file(self.path(scope));
+    }
     pub fn write(&self, scope: &str, mut bytes: Vec<u8>) -> Result<()> {
         if bytes.len() > MAX_BYTES {
             return Err(WRITE_ERROR);

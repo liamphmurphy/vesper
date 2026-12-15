@@ -1,4 +1,4 @@
-//! Preview only the two content routes the server returns for chat captures.
+//! Bounded, authenticated previews of Vesper content.
 //! Never attach credentials to a URL taken directly from Markdown or a capture.
 use super::*;
 use std::io::Cursor;
@@ -39,8 +39,21 @@ pub fn attachment_path(file: &Value) -> Option<String> {
     }
 }
 
-pub(super) async fn preview(app: &VesperAppRuntime, path: &str) -> Result<Preview> {
-    const MAX: usize = 25 * 1024 * 1024;
+pub const MAX_HTML: usize = 1024 * 1024;
+
+#[cfg(target_os = "macos")]
+pub fn assistant_html(file: &Value, role: &str) -> Option<String> {
+    let mime = file["content_type"].as_str()?.split(';').next()?.trim();
+    let name = file["filename"].as_str()?.to_ascii_lowercase();
+    (role == "assistant"
+        && (mime.eq_ignore_ascii_case("text/html")
+            || (matches!(mime, "application/octet-stream" | "text/plain")
+                && (name.ends_with(".html") || name.ends_with(".htm")))))
+    .then(|| attachment_path(file))?
+}
+
+pub(super) async fn preview(app: &VesperAppRuntime, path: &str, html: bool) -> Result<Preview> {
+    let max = if html { MAX_HTML } else { 25 * 1024 * 1024 };
     let client = app.http();
     let auth = api_auth_header(client.auth().ok_or("Not signed in")?.clone());
     let url = format!("{}{path}", client.base_url().trim_end_matches('/'));
@@ -73,14 +86,28 @@ pub(super) async fn preview(app: &VesperAppRuntime, path: &str) -> Result<Previe
         .to_string();
     let mut bytes = vec![];
     while let Some(chunk) = response.chunk().await.map_err(|_| "Interrupted preview")? {
-        if bytes.len() + chunk.len() > MAX {
+        if bytes.len() + chunk.len() > max {
             return Err("Too large to preview");
         }
         bytes.extend_from_slice(&chunk);
     }
-    tokio::task::spawn_blocking(move || decode(&content, bytes))
-        .await
-        .map_err(|_| "Preview failed")?
+    if html {
+        return String::from_utf8(bytes)
+            .map(Preview::Text)
+            .map_err(|_| "Invalid HTML encoding");
+    }
+    let artifact = path.starts_with("/api/v1/artifacts/") && path.ends_with("/content");
+    tokio::task::spawn_blocking(move || {
+        if artifact
+            && (content.starts_with("image/svg+xml")
+                || std::str::from_utf8(&bytes).is_ok_and(|s| s.trim_start().starts_with("<svg")))
+        {
+            return mockup(&bytes);
+        }
+        decode(&content, bytes)
+    })
+    .await
+    .map_err(|_| "Preview failed")?
 }
 
 fn decode(content: &str, data: Vec<u8>) -> Result<Preview> {
@@ -115,9 +142,88 @@ fn decode(content: &str, data: Vec<u8>) -> Result<Preview> {
         .map_err(|_| "Could not create preview")?;
     Ok(Preview::Png(out.into_inner()))
 }
+// Only rasterize versioned artwork. Disable usvg's default filesystem lookup
+// and nested SVG resolution, including in data URLs.
+fn mockup(bytes: &[u8]) -> Result<Preview> {
+    use std::sync::{Arc, OnceLock};
+    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        db.set_sans_serif_family(if cfg!(target_os = "macos") {
+            "Helvetica Neue"
+        } else {
+            "DejaVu Sans"
+        });
+        Arc::new(db)
+    });
+    let pixels = std::sync::Mutex::new(24_000_000u32);
+    let opts = usvg::Options {
+        fontdb: fonts.clone(),
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            resolve_data: Box::new(|mime, data, _| {
+                let reader = image::ImageReader::new(Cursor::new(data.as_slice()))
+                    .with_guessed_format()
+                    .ok()?;
+                let format = reader.format()?;
+                let (w, h) = reader.into_dimensions().ok()?;
+                let mut remaining = pixels.lock().ok()?;
+                *remaining = remaining.checked_sub(w.checked_mul(h)?)?;
+                match (mime, format) {
+                    ("image/png", image::ImageFormat::Png) => Some(usvg::ImageKind::PNG(data)),
+                    ("image/jpeg", image::ImageFormat::Jpeg) => Some(usvg::ImageKind::JPEG(data)),
+                    ("image/gif", image::ImageFormat::Gif) => Some(usvg::ImageKind::GIF(data)),
+                    ("image/webp", image::ImageFormat::WebP) => Some(usvg::ImageKind::WEBP(data)),
+                    _ => None,
+                }
+            }),
+        },
+        ..Default::default()
+    };
+    let source = std::str::from_utf8(bytes).map_err(|_| "Invalid SVG")?;
+    let tree = usvg::Tree::from_str(source, &opts).map_err(|_| "Invalid SVG")?;
+    let size = tree.size();
+    let scale = (1600. / size.width()).min(1800. / size.height()).min(2.);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(
+        (size.width() * scale).ceil() as u32,
+        (size.height() * scale).ceil() as u32,
+    )
+    .ok_or("Invalid size")?;
+    resvg::render(
+        &tree,
+        usvg::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    Ok(Preview::Png(
+        pixmap.encode_png().map_err(|_| "Cannot render SVG")?,
+    ))
+}
+
+#[test]
+fn rasterizes_versioned_mockups_with_bounded_dimensions() {
+    let Preview::Png(bytes) = mockup(br#"<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="100"><rect width="4000" height="100" fill="red"/></svg>"#).unwrap() else { panic!() };
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(image.dimensions(), (1600, 40));
+    assert_eq!(image.get_pixel(50, 10).0, [255, 0, 0]);
+    assert!(mockup(b"<html/>").is_err());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn html_is_confined_to_assistant_attachments() {
+        let mut file = json!({"id":"x","filename":"example.html","url":"/api/v1/library/x/content","content_type":"text/html; charset=utf-8"});
+        assert_eq!(
+            assistant_html(&file, "assistant").as_deref(),
+            Some("/api/v1/library/x/content")
+        );
+        assert!(assistant_html(&file, "user").is_none());
+        file["url"] = json!("file:///tmp/example.html");
+        assert!(assistant_html(&file, "assistant").is_none());
+    }
     #[test]
     fn only_matching_content_routes_are_allowed() {
         for url in [

@@ -273,6 +273,9 @@ impl Workspace {
                         match step {
                             0 => {
                                 view.pages[0].options.files.push("README.md".into());
+                                let mut png = std::io::Cursor::new(Vec::new());
+                                image::DynamicImage::new_rgb8(8,8).write_to(&mut png, image::ImageFormat::Png).unwrap();
+                                view.pages[0].options.files.push(crate::live::Attachment::pasted(png.into_inner()).unwrap());
                                 view.pages[0]
                                     .editor
                                     .update(cx, |s, cx| s.set_value("First draft", w, cx));
@@ -284,7 +287,7 @@ impl Workspace {
                                         .as_array()
                                         .unwrap()
                                         .len(),
-                                    1
+                                    2
                                 );
                                 view.toggle_bookmark(0, 0, w, cx);
                             }
@@ -578,6 +581,36 @@ impl Workspace {
             .as_array_mut()
             .unwrap()
             .push(json!({"id":"carbon","label":"Gemini 4 Carbon"}));
+        if matches!(mode, "work-log" | "work-done") {
+            let d = &mut self.pages[0];
+            d.page.title = "Release review".into();
+            d.page.messages[0].body =
+                "Can you review the release checklist and verify the install tests?".into();
+            d.page.messages[1].body="Both fixes landed, and the install tests passed on macOS. The release is ready to review.".into();
+            d.activity = Default::default();
+            let live = mode == "work-log";
+            d.activity.sample_log(live);
+            d.scroll.scroll_to_bottom();
+            if live {
+                d.page.messages.truncate(1);
+                d.meta.truncate(1);
+                d.items.truncate(1);
+                d.session.as_mut().unwrap().busy = true;
+            }
+        }
+        if mode == "new-chat" {
+            self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
+            self.pages[0].existing = Some("recent".into());
+            self.repos.push(vesper_app_core::RepositorySummary {
+                id: "repo".into(),
+                name: "Vesper".into(),
+                url: "vesper".into(),
+            });
+            self.open_chat(w, cx);
+            let i = self.nav.current();
+            self.pages[i].session = Some(Session::fixture());
+            self.update_personas(&json!({"personas":[{"name":"Iris","id":"iris","is_default":true,"color":"#9b72cc"}]}),w,cx);
+        }
         if mode == "model" {
             self.model_picker = Some(0);
         }

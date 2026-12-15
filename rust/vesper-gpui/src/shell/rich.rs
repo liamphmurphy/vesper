@@ -13,6 +13,7 @@ mod card;
 mod checks;
 mod controls;
 mod displays;
+mod embeds;
 mod plans;
 mod replies;
 #[cfg(any(test, feature = "snapshots"))]
@@ -29,6 +30,7 @@ static BASIC: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     MarkdownExtensions::default()
         .raw_html(false)
         .plugin(ImageLabel)
+        .plugin(ShellAlias)
 });
 static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     BASIC
@@ -45,6 +47,13 @@ static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
             if language.eq_ignore_ascii_case("followups") {
                 return Some(MarkdownNode::new("silent", ()));
             }
+            if let Some(content) = embeds::parse(language, &code.value) {
+                return Some(
+                    MarkdownNode::new("embed", Arc::new(content))
+                        .text(code.value.clone())
+                        .markdown(context.node_source(node)?.to_owned()),
+                );
+            }
             let card = card::parse(language, code.meta.as_deref(), &code.value)?;
             Some(
                 MarkdownNode::new("vesper", Arc::new(card))
@@ -54,6 +63,44 @@ static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
         })
         .block_renderer("silent", |_, _, _| div())
 });
+
+// Let the Markdown parser distinguish real code blocks from literal nested
+// fences. Preserve the original Markdown when selecting or copying the reply.
+struct ShellAlias;
+impl MarkdownPlugin for ShellAlias {
+    fn name(&self) -> &str {
+        "shell-alias"
+    }
+    fn is_block(&self) -> bool {
+        true
+    }
+    fn parse(&self, node: &Node, context: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Code(code) = node else { return None };
+        let lang = code.lang.as_deref()?.to_ascii_lowercase();
+        matches!(
+            lang.as_str(),
+            "shell" | "shellscript" | "console" | "zsh" | "terminal"
+        )
+        .then(|| {
+            MarkdownNode::new(self.name(), ())
+                .text(code.value.clone())
+                .markdown(context.node_source(node).unwrap_or(&code.value).to_owned())
+        })
+    }
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        shell_command(
+            ("shell-alias", node.source_range().map_or(0, |r| r.start)),
+            node.as_text(),
+        )
+    }
+}
+pub(super) fn source_code(id: impl Into<ElementId>, source: &str, language: &str) -> TextView {
+    markdown_view(id, controls::fenced(source, Some(language)), BASIC.clone())
+}
+
+pub(super) fn shell_command(id: impl Into<ElementId>, command: &str) -> TextView {
+    source_code(id, command, "bash")
+}
 
 struct ImageLabel;
 impl MarkdownPlugin for ImageLabel {
@@ -226,6 +273,7 @@ impl RenderOnce for Body {
         let checklist = reply
             .as_ref()
             .and_then(|r| r.checklist(&mut text, window, cx));
+        let target = reply.clone();
         let extensions = CHAT
             .clone()
             .block_renderer("checks", |node, _, _| {
@@ -235,6 +283,17 @@ impl RenderOnce for Body {
                         node.data::<Arc<checks::Checks>>()
                             .map(|v| checks::render(v, node.as_markdown().to_string())),
                     )
+            })
+            .block_renderer("embed", move |node, _, _| {
+                let mut hash = DefaultHasher::new();
+                (&target, node.source_range(), node.as_markdown()).hash(&mut hash);
+                let block = div().id(("chat-embed", hash.finish() as usize)).min_w_0();
+                match (&target, node.data::<Arc<embeds::Content>>()) {
+                    (Some(reply), Some(content)) => {
+                        block.child(embeds::View(content.clone(), reply.clone()))
+                    }
+                    _ => block.child(source_code("source", node.as_text(), "text")),
+                }
             })
             .block_renderer("vesper", move |node, _, _| {
                 let offset = node.source_range().map_or(0, |r| r.start);

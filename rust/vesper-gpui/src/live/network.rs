@@ -1,14 +1,14 @@
 //! Every authenticated request stays on the existing session's Tokio runtime.
 use super::*;
 use std::path::PathBuf;
-use vesper_app_core::{PersonaSummary, RepositorySummary, SpaceSummary};
+use vesper_app_core::{RepositorySummary, SpaceSummary};
 use vesper_client_api::client::api_auth_header;
 use vesper_transport::{Profile, TransportError};
 
 pub struct Directory {
     pub user: String,
     pub spaces: Vec<SpaceSummary>,
-    pub personas: Vec<PersonaSummary>,
+    pub personas: Value,
     pub repos: Vec<RepositorySummary>,
     pub name: String,
     pub chats: Vec<Value>,
@@ -99,7 +99,7 @@ pub(super) enum Work {
     Artwork(bool, String, Vec<String>, Sender<Result<Artwork>>),
     AssetBytes(String, Sender<Result<Vec<u8>>>),
     Open(Conversation),
-    Preview(String, Sender<Result<media::Preview>>),
+    Preview(String, bool, Sender<Result<media::Preview>>),
     Source(String, PathBuf, Sender<Result<String>>),
     Request(Method, String, Option<Value>, Sender<Result<Value>>),
 }
@@ -201,18 +201,20 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                                 let _ = events.send(Update::Failed(message)).await;
                             }
                         }
-                        Work::Preview(path, reply) => {
+                        Work::Preview(path, html, reply) => {
                             let result =
-                                timeout(Duration::from_secs(20), media::preview(&app, &path))
+                                timeout(Duration::from_secs(20), media::preview(&app, &path, html))
                                     .await
                                     .unwrap_or(Err("Preview timed out"));
                             let _ = reply.send(result).await;
                         }
                         Work::Source(id, file, reply) => {
-                            let result =
-                                timeout(Duration::from_secs(60), upload(&app, file, Some(id)))
-                                    .await
-                                    .unwrap_or(Err("Upload timed out. Refresh to check."));
+                            let result = timeout(
+                                Duration::from_secs(60),
+                                upload(&app, Attachment::File(file), Some(id)),
+                            )
+                            .await
+                            .unwrap_or(Err("Upload timed out. Refresh to check."));
                             let _ = reply.send(result).await;
                         }
                         Work::Request(method, path, body, reply) => {
@@ -290,7 +292,7 @@ async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
     let path = format!("/api/v1/chats?space={scope}&persona_id=all");
     let (chats, personas, repos, models) = tokio::join!(
         request(app, Method::GET, &path, None),
-        app.api().list_personas(),
+        request(app, Method::GET, "/api/v1/personas", None),
         app.api().list_repositories(),
         timeout(
             Duration::from_secs(6),
@@ -362,7 +364,7 @@ pub(super) async fn request(
 // and recheck size after opening to bound memory if a file changes.
 pub(super) async fn upload(
     app: &VesperAppRuntime,
-    path: PathBuf,
+    path: Attachment,
     space: Option<String>,
 ) -> Result<String> {
     let (limit, endpoint) = match space {
@@ -377,7 +379,16 @@ pub(super) async fn upload(
         }
         _ => return Err("Invalid space"),
     };
-    let info = multipart(app, path, limit, &endpoint).await?;
+    let info = match path {
+        Attachment::File(path) => multipart(app, path, limit, &endpoint).await?,
+        Attachment::Paste {
+            paste,
+            image: Some(image),
+        } if endpoint == "chat-attachments" => {
+            multipart_bytes(app, paste, image.bytes().to_vec(), &endpoint).await?
+        }
+        _ => return Err("Paste this image again before sending"),
+    };
     info["id"]
         .as_str()
         .map(String::from)
@@ -391,6 +402,14 @@ async fn multipart(
     endpoint: &str,
 ) -> Result<Value> {
     let (name, bytes) = file_bytes(path, limit).await?;
+    multipart_bytes(app, name, bytes, endpoint).await
+}
+async fn multipart_bytes(
+    app: &VesperAppRuntime,
+    name: String,
+    bytes: Vec<u8>,
+    endpoint: &str,
+) -> Result<Value> {
     let http = app.http();
     let header = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
     let part = reqwest::multipart::Part::bytes(bytes).file_name(name);

@@ -1,4 +1,6 @@
 //! One authenticated transport per workspace, isolated queues per chat.
+mod attachment;
+pub use attachment::Attachment;
 pub mod console;
 pub mod media;
 mod network;
@@ -23,7 +25,7 @@ pub struct Choices {
     pub harness: Option<String>,
     pub effort: Option<String>,
     pub repo: Option<String>,
-    pub files: Vec<PathBuf>,
+    pub files: Vec<Attachment>,
     pub research: bool,
     pub context_refs: Vec<Value>,
     pub voice: bool,
@@ -126,6 +128,7 @@ pub enum Change {
     Hub,
     Knowledge,
 }
+#[derive(Clone)]
 pub struct Client(Sender<Work>);
 #[derive(Clone)]
 pub struct Raster {
@@ -135,6 +138,38 @@ pub struct Raster {
     pub height: u32,
 }
 pub type Artwork = std::collections::HashMap<String, Raster>;
+#[cfg(all(test, feature = "snapshots"))]
+pub(crate) fn review_fixture(
+    cx: &mut gpui::App,
+    data: Value,
+) -> (Client, Receiver<(String, Value)>) {
+    let (tx, rx) = async_channel::unbounded();
+    let (post, requests) = async_channel::unbounded();
+    cx.spawn(async move |_| {
+        while let Ok(work) = rx.recv().await {
+            match work {
+                Work::Request(Method::GET, _, _, reply) => {
+                    reply.try_send(Ok(data.clone())).unwrap()
+                }
+                Work::Request(Method::POST, path, Some(body), reply) => {
+                    post.try_send((path, body)).unwrap();
+                    reply.try_send(Ok(Value::Null)).unwrap();
+                }
+                Work::Preview(_, false, reply) => {
+                    let png = resvg::tiny_skia::Pixmap::new(20, 20)
+                        .unwrap()
+                        .encode_png()
+                        .unwrap();
+                    reply.try_send(Ok(media::Preview::Png(png))).unwrap();
+                }
+                _ => panic!("Unexpected review request"),
+            }
+        }
+    })
+    .detach();
+    (Client(tx), requests)
+}
+
 impl Client {
     pub fn start(profile: Profile, demo: bool) -> (Self, Receiver<Result<network::Directory>>) {
         network::client(profile, demo)
@@ -156,7 +191,13 @@ impl Client {
     }
     pub fn preview(&self, path: String) -> Receiver<Result<media::Preview>> {
         let (tx, rx) = async_channel::bounded(1);
-        let _ = self.0.try_send(Work::Preview(path, tx));
+        let _ = self.0.try_send(Work::Preview(path, false, tx));
+        rx
+    }
+    #[cfg(target_os = "macos")]
+    pub fn html_preview(&self, path: String) -> Receiver<Result<media::Preview>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::Preview(path, true, tx));
         rx
     }
     pub fn recording_audio(&self, id: String, data: Option<Vec<u8>>) -> Receiver<Result<Vec<u8>>> {

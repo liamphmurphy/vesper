@@ -1,4 +1,4 @@
-//! Closed, bundled example only. Never load chat HTML or forward credentials.
+//! Bundled example and isolated, offline assistant app fences.
 use super::*;
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_foundation::{NSRect, NSString};
@@ -14,8 +14,17 @@ pub(super) struct Embed {
 
 impl Embed {
     fn new(window: &mut Window, cx: &mut App) -> Option<Self> {
+        Self::build(
+            window,
+            cx,
+            em_app_document(include_str!("app.html").to_owned()),
+            false,
+        )
+    }
+
+    fn build(window: &mut Window, cx: &mut App, doc: String, offline: bool) -> Option<Self> {
         let main = MainThreadMarker::new()?;
-        let html = NSString::from_str(&em_app_document(include_str!("app.html").to_owned()));
+        let html = NSString::from_str(&doc);
         // SAFETY: All WebKit objects are created on the main thread. This is a
         // fresh, unattached NSView. NativeView retains it and owns its layout.
         unsafe {
@@ -30,7 +39,35 @@ impl Embed {
                 &config,
             );
             let view = NativeView::new(NonNull::from(&*web).cast(), window, cx).ok()?;
-            web.loadHTMLString_baseURL(&html, None)?;
+            if offline {
+                // Never load any assistant bytes before installing the network block.
+                use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
+                let store = WKContentRuleListStore::defaultStore(main)?;
+                let target = web.clone();
+                let ready = block2::RcBlock::new(
+                    move |rules: *mut WKContentRuleList, _: *mut objc2_foundation::NSError| {
+                        // WebKit supplies a borrowed list on the main thread.
+                        if let Some(list) = rules.as_ref() {
+                            target
+                                .configuration()
+                                .userContentController()
+                                .addContentRuleList(list);
+                            target.loadHTMLString_baseURL(&html, None);
+                        } else {
+                            target.loadHTMLString_baseURL(
+                                &NSString::from_str("Cannot isolate preview. Reload to try again."),
+                                None,
+                            );
+                        }
+                    },
+                );
+                store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+                    Some(&NSString::from_str("vesper-chat-offline-v1")),
+                    Some(&NSString::from_str(r#"[{"action":{"type":"block"},"trigger":{"url-filter":".*"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^about:"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^data:"}},{"action":{"type":"ignore-previous-rules"},"trigger":{"url-filter":"^blob:"}}]"#)),
+                    Some(&ready));
+            } else {
+                web.loadHTMLString_baseURL(&html, None)?;
+            }
             Some(Self {
                 view,
                 #[cfg(feature = "snapshots")]
@@ -158,9 +195,22 @@ impl Workspace {
                                 view.navigate(0, w, cx);
                                 view.pages[0].scroll.scroll_to_bottom();
                             }
-                            _ => {
+                            4 => {
                                 assert!(!app.web.isHiddenOrHasHiddenAncestor() && height >= 270.);
                                 println!("Tab switch hid and restored the native view");
+                                let probe=r#"<script>
+                                    try {parent.document.title="leak"} catch {
+                                      if (!window.webkit?.messageHandlers)
+                                        fetch("data:text/plain,probe").catch(()=>parent.postMessage("blocked","*"))
+                                    }
+                                </script>"#;
+                                let doc=isolated(probe).replace("<iframe",r#"<script>onmessage=e=>document.title=e.data</script><iframe"#);
+                                view.embed=Embed::build(w,cx,doc,true);
+                            }
+                            _=>{
+                                // SAFETY: retained web view, accessed on the main thread.
+                                if !unsafe{app.web.title()}.is_some_and(|v|v.to_string()=="blocked"){return false}
+                                println!("Assistant app script worked in an opaque frame without network or bridge");
                                 view.check_custom_app(w, cx);
                                 return true;
                             }
@@ -177,5 +227,125 @@ impl Workspace {
             panic!("WebKit check timed out at step {step}");
         })
         .detach();
+    }
+}
+
+fn isolated(source: &str) -> String {
+    use vesper_client_scenes::embeds::em_app_escape_attribute;
+    let src = em_app_escape_attribute(em_app_document(source.to_owned()));
+    format!(
+        r#"<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; frame-src about:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<style>body{{margin:0}}iframe{{display:block;width:100%;height:100vh;border:0}}</style>
+<iframe title="Interactive preview" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="{src}"></iframe>"#
+    )
+}
+
+pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -> Div {
+    let state = w.use_state(cx, |w, cx| {
+        let html = isolated(source);
+        InlinePreview {
+            app: Embed::build(w, cx, html.clone(), true),
+            large: false,
+            html,
+        }
+    });
+    let preview = state.read(cx);
+    let mut header = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().flex_1().child("Interactive preview · Offline"));
+    let zoom = state.clone();
+    if preview.app.is_some() {
+        header = header.child(
+            Button::new("expand")
+                .small()
+                .label(if preview.large { "Fit" } else { "Enlarge" })
+                .on_click(move |_, w, cx| {
+                    zoom.update(cx, |s, _| s.large = !s.large);
+                    w.refresh()
+                }),
+        );
+    }
+    let toggle = state.clone();
+    header = header.child(
+        Button::new("toggle")
+            .small()
+            .label(if preview.app.is_some() {
+                "Close"
+            } else {
+                "Open preview"
+            })
+            .on_click(move |_, w, cx| {
+                toggle.update(cx, |s, cx| {
+                    if s.app.take().is_none() {
+                        s.app = Embed::build(w, cx, s.html.clone(), true)
+                    }
+                });
+                w.refresh()
+            }),
+    );
+    let mut panel = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .text_sm()
+        .text_color(rgb(MUTED))
+        .child(header);
+    if let Some(app) = &preview.app {
+        panel = panel.child(
+            div()
+                .w_full()
+                .h(px(if preview.large { 710. } else { 420. }))
+                .when(!hidden, |d| d.child(app.view.clone())),
+        );
+    }
+    panel
+}
+
+struct InlinePreview {
+    html: String,
+    app: Option<Embed>,
+    large: bool,
+}
+
+impl Workspace {
+    pub(super) fn hide_preview(&self) -> bool {
+        self.palette.is_some() || self.overlay_sidebar || self.model_picker.is_some()
+    }
+}
+
+/// Assistant file output uses the same isolated renderer as an app fence.
+/// No Markdown URL, local file or authentication token enters WebKit.
+#[derive(IntoElement)]
+pub(super) struct Attachment {
+    pub path: String,
+    pub client: crate::live::Client,
+    pub hidden: bool,
+}
+impl RenderOnce for Attachment {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let result = w.use_state(cx, |w, cx| {
+            let rx = self.client.html_preview(self.path);
+            cx.spawn_in(w, async move |this, cx| {
+                let result = match rx.recv().await {
+                    Ok(Ok(crate::live::media::Preview::Text(html))) => Ok(std::rc::Rc::new(html)),
+                    Ok(Err(error)) => Err(error),
+                    _ => Err("HTML preview unavailable"),
+                };
+                let _ = this.update_in(cx, |v, w, _| {
+                    *v = Some(result);
+                    w.refresh()
+                });
+            })
+            .detach();
+            None
+        });
+        match result.read(cx).clone() {
+            None => div().child("Loading interactive preview…"),
+            Some(Err(e)) => div().child(e),
+            Some(Ok(html)) => inline(&html, self.hidden, w, cx),
+        }
     }
 }

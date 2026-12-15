@@ -1,5 +1,23 @@
 // Shared by the screenshot harness and parser regression tests.
 pub(in crate::shell) fn fixture(name: &str) -> String {
+    if name == "bash" {
+        return r#"```bash
+# Check the workspace before building
+export PROFILE="release"
+cd "$HOME/Code/vesper" && git status --short
+cargo test --locked --features snapshots | tee /tmp/results.log
+```
+
+```sh
+make mac-app
+git push origin main
+```
+
+```shell
+echo "$HOME" && ls -al
+```"#
+            .into();
+    }
     let marker = format!("```{name}\n");
     let protocol = include_str!("../../../../../protocol/rich_blocks_skill.md");
     if let Some((_, rest)) = protocol.split_once(&marker) {

@@ -67,6 +67,8 @@ struct Document {
     existing: Option<String>,
     space_id: Option<String>,
     persona: Option<String>,
+    fallback_persona: Option<String>,
+    pasting: usize,
     current_harness: Option<String>,
     current_model: Option<String>,
     current_repo: Option<String>,
@@ -123,6 +125,8 @@ impl Document {
             existing: None,
             space_id: None,
             persona: None,
+            fallback_persona: None,
+            pasting: 0,
             current_harness: None,
             current_model: None,
             current_repo: None,
@@ -173,6 +177,9 @@ pub struct Workspace {
     space_view: spaces::Spaces,
     spaces: Vec<vesper_app_core::SpaceSummary>,
     personas: Vec<vesper_app_core::PersonaSummary>,
+    default_persona: Option<String>,
+    portraits: std::collections::HashMap<String, Value>,
+    personal_chat: Option<usize>,
     repos: Vec<vesper_app_core::RepositorySummary>,
     models: Value,
     paging: bool,
@@ -260,6 +267,9 @@ impl Workspace {
             space_view: spaces::Spaces::new(window, cx),
             spaces: vec![],
             personas: vec![],
+            default_persona: None,
+            portraits: Default::default(),
+            personal_chat: None,
             repos: vec![],
             models: Value::Null,
             paging: false,
@@ -335,7 +345,12 @@ impl Workspace {
             self.enter_route(route, window, cx);
             return;
         }
-        if matches!(self.area, sidebar::Area::Home | sidebar::Area::Library) {
+        if index != NOTE && !self.account.demo && self.pages[index].space_id.is_some() {
+            self.area = sidebar::Area::Spaces;
+        } else if matches!(self.area, sidebar::Area::Home | sidebar::Area::Library)
+            || (self.area == sidebar::Area::Knowledge && index != NOTE)
+            || (self.area == sidebar::Area::Spaces && index != SPACES && !self.account.demo)
+        {
             self.area = if index == SPACES {
                 sidebar::Area::Spaces
             } else {
@@ -360,18 +375,14 @@ impl Workspace {
             self.enter_knowledge(window, cx);
             return;
         }
-        if self.area == sidebar::Area::Knowledge && index != NOTE {
-            self.area = if index == SPACES {
-                sidebar::Area::Spaces
-            } else {
-                sidebar::Area::Chats
-            };
-        }
         if index == SPACES {
             self.ensure_space_draft(window, cx);
             window.focus(&self.focus, cx);
             cx.notify();
             return;
+        }
+        if self.personal_destination(index) {
+            self.personal_chat = Some(index);
         }
         if self.inspector && index != NOTE {
             self.refresh_inspector(index, window, cx);
@@ -388,6 +399,13 @@ impl Workspace {
     fn chat(&self, index: usize, small: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = &self.pages[index];
         let session = tab.session.as_ref();
+        if tab.existing.is_none()
+            && !tab.deleted
+            && tab.page.messages.is_empty()
+            && session.is_none_or(|s| !s.busy && s.partial.is_none() && s.proposal.is_none())
+        {
+            return self.chat_start(index, small, cx);
+        }
         let transcript = self.history(index, cx);
         div()
             .flex()
@@ -432,6 +450,8 @@ impl Render for Workspace {
                     )
                 });
         }
+        let still = self.hub.appearance.still || cx.reduce_motion();
+        self.animate_app_inspector(still, window);
         let index = self.nav.current();
         let tab = &self.pages[index];
         let route = tab.route;
@@ -455,7 +475,6 @@ impl Render for Workspace {
         } else {
             self.sidebar_open
         };
-        let still = self.hub.appearance.still || cx.reduce_motion();
         let side = self.side_slide.frame(show_side, still, window);
         let right = self
             .inspector_slide

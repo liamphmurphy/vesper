@@ -228,7 +228,7 @@ impl Workspace {
                 view.watch_connection(w, cx);
                 view.account.name = data.name;
                 view.spaces = data.spaces;
-                view.personas = data.personas;
+                view.update_personas(&data.personas, w, cx);
                 view.repos = data.repos;
                 view.models = data.models;
                 view.offset = if data.chats.len() == 50 { 50 } else { 0 };
@@ -283,8 +283,10 @@ impl Workspace {
         let time = ["last_message_at", "updated_at", "created_at"]
             .iter()
             .find_map(|k| row[*k].as_str()?.parse::<jiff::Timestamp>().ok());
+        let temporary = row["temporary"] == true;
         if let Some(chat) = parse_chat_summary(row) {
             let i = self.register_chat(chat, w, cx);
+            self.pages[i].options.temporary |= temporary;
             self.pages[i].last_activity = time;
             self.pages[i].archived = archived;
         }
@@ -305,6 +307,7 @@ impl Workspace {
         let mut doc = Document::new(Page::chat(&chat.title), false, w, cx);
         doc.adopt(chat);
         self.pages.push(doc);
+        self.refresh_speaker(self.pages.len() - 1, w, cx);
         self.pages.len() - 1
     }
     pub(super) fn open_server_chat(
@@ -316,20 +319,6 @@ impl Workspace {
         let i = self.register_chat(chat, w, cx);
         self.navigate(i, w, cx);
     }
-    pub(super) fn new_in_space(
-        &mut self,
-        space_id: Option<String>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_chat(w, cx);
-        let page = self.nav.current();
-        self.pages[page].space_id = space_id;
-        self.archive_view = false;
-        self.area = sidebar::Area::Chats;
-        cx.notify();
-    }
-
     pub(super) fn more_chats(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.load_chat_page(self.offset, false, w, cx);
     }

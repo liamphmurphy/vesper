@@ -289,7 +289,7 @@ impl Workspace {
         body = body.child(controls);
         let persona = v.get("history_persona").as_str().unwrap_or_default();
         if !overview {
-            body = body.child(v.history_people(cx))
+            body = body.child(v.history_people(self.default_name(), cx))
         }
         let mut count = 0;
         for (i, p) in self.pages.iter().enumerate().filter(|(i, p)| {

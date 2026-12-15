@@ -202,7 +202,16 @@ impl Workspace {
                 && self.hub.data("App")["slug"] == rt.slug
         })
     }
-    fn launch_app(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn sync_app(&mut self, w: &mut Window, cx: &mut Cx) {
+        // Home refreshes on workspace events. Do not discard an active form,
+        // scroll position or pending bridge call for an unchanged bundle.
+        if self.app_view().is_some() {
+            return;
+        }
+        self.close_custom_app();
+        if self.hub.data("App")["manifest"]["headless"] == true {
+            return;
+        }
         let Some((rt, rx)) = Runtime::start(self.hub.data("App"), w, cx) else {
             self.hub.notice = Some("Could not launch this app version.".into());
             return;
@@ -300,44 +309,37 @@ impl Workspace {
             },
         );
     }
-    pub(super) fn custom_view(&self, v: &Value, cx: &Cx) -> Div {
-        let mut d = stack().gap_2();
+    pub(super) fn app_navigation(&self, mut nav: Div, cx: &Cx) -> Div {
         let Some(rt) = self
             .hub
             .custom
             .as_ref()
             .and_then(|r| self.current_app(&r.token))
         else {
-            return d.child(
-                button("launch", format!("Open {}", field(v, "name")))
-                    .primary()
-                    .on_click(cx.listener(|s, _, w, cx| s.launch_app(w, cx))),
-            );
+            return nav;
         };
-        let mut bar = row().flex_wrap();
         for (i, (id, name)) in rt.nav.iter().enumerate() {
             let key = id.clone();
-            bar = bar.child(
-                button(("nav", i), name.clone())
-                    .when(rt.active.as_ref() == Some(id), |b| b.text_color(rgb(BLUE)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
+            nav = nav.child(
+                side_item(("app-nav", i), name.clone(), rt.active.as_ref() == Some(id)).on_click(
+                    cx.listener(move |s, _, _, cx| {
                         if let Some(rt) = &mut s.hub.custom {
                             rt.active = Some(key.clone());
                             rt.signal(json!({"type":"vesper:nav-select","id":key}));
                             cx.notify()
                         }
-                    })),
-            )
+                    }),
+                ),
+            );
         }
-        d = d.child(
-            bar.child(
-                button("close-runtime", "Close app").on_click(cx.listener(|s, _, _, cx| {
-                    s.close_custom_app();
-                    cx.notify()
-                })),
-            ),
-        );
-        d.child(div().w_full().h(px(540.)).child(rt.view.clone()))
+        nav.when(!rt.nav.is_empty(), |nav| {
+            nav.child(div().my_2().h(px(1.)).bg(rgb(style::LINE)))
+        })
+    }
+
+    pub(super) fn app_view(&self) -> Option<NativeView> {
+        let rt = self.hub.custom.as_ref()?;
+        Some(self.current_app(&rt.token)?.view.clone())
     }
 }
 
@@ -345,28 +347,67 @@ impl Workspace {
 impl Workspace {
     pub(in crate::shell) fn check_custom_app(&mut self, w: &mut Window, cx: &mut Cx) {
         self.show_route(Route::Home, w, cx);
-        self.hub.home.app = Some("test-editor".into());
-        self.hub.data.insert("App",json!({"slug":"test-editor","name":"Editor","current_seq":7,"current":{"bundle_js":r#"
- window.parent.postMessage({channel:"vesper:custom-app",type:"set-nav",payload:{items:[{id:"edit",label:"Edit"}],activeId:"edit"}},"*");
- "#}}));
-        self.launch_app(w, cx);
+        self.hub_open("/apps/test-editor", w, cx);
+        self.hub.pending.remove("App");
+        let detail = json!({
+            "slug":"test-editor","name":"Editor","current_seq":7,
+            "current":{"bundle_js":r#"
+                window.parent.postMessage({channel:"vesper:custom-app",type:"set-nav",payload:{items:[{id:"edit",label:"Edit"}],activeId:"edit"}},"*");
+            "#}
+        });
+        self.app_loaded(detail.clone(), w, cx);
         cx.spawn_in(w, async move |this, cx| {
+            let mut step = 0;
+            let mut token = String::new();
+            let mut width = 0.;
             for _ in 0..50 {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(120))
                     .await;
-                if this.update_in(cx,|s,_,cx|{
- let rt=s.hub.custom.as_ref().expect("custom runtime");
- if rt.active.as_deref()!=Some("edit"){return false}
- assert_eq!(rt.nav.len(),1);
- // SAFETY: Main-thread test of the running view.
- assert!(!unsafe{rt.web.configuration().websiteDataStore().isPersistent()});
- let token=rt.token.clone();
- s.close_custom_app();
- assert!(s.current_app(&token).is_none());
- println!("Custom App sandbox delivered a navigation event, and close invalidated the bridge");
- cx.quit();true
- }).unwrap(){return}
+                let done = this.update_in(cx,|s,w,cx| {
+                    let rt=s.hub.custom.as_ref().expect("automatic launch");
+                    if rt.active.as_deref()!=Some("edit"){return false}
+                    let bounds = rt.web.visibleRect().size;
+                    match step {
+                        0 => {
+                            if bounds.height < 1. {return false}
+                            assert_eq!(rt.nav.len(),1);
+                            // SAFETY: Main-thread test of the running view.
+                            assert!(!unsafe {rt.web.configuration().websiteDataStore().isPersistent()});
+                            width = bounds.width;
+                            println!("Home opened the Custom App at {width} × {}",bounds.height);
+                            assert!(bounds.height>540. && width >= f64::from(s.pane_width)-47.);
+                            token = rt.token.clone();
+                            s.app_loaded(detail.clone(), w, cx);
+                            assert!(s.current_app(&token).is_some());
+                            s.toggle_app_inspector(cx);
+                        }
+                        1 => {
+                            if bounds.width > width-250. {return false}
+                            assert_eq!(rt.token,token);
+                            s.toggle_app_inspector(cx);
+                        }
+                        2 => {
+                            if bounds.width < width-1. {return false}
+                            assert_eq!(rt.token,token);
+                            let mut next=detail.clone();
+                            next["current_seq"]=json!(8);
+                            s.app_loaded(next,w,cx);
+                            assert!(s.current_app(&token).is_none());
+                        }
+                        _ => {
+                            let latest=rt.token.clone();
+                            s.show_route(Route::Home,w,cx);
+                            assert!(s.current_app(&latest).is_none() && s.hub.custom.is_none());
+                            println!("Inspector resize preserved the app. Version change and Home invalidated the bridge.");
+                            cx.quit();
+                            return true;
+                        }
+                    }
+                    step += 1;
+                    false
+                }).unwrap();
+                if done {return}
             }
             panic!("Custom App sandbox did not deliver its navigation event");
         })

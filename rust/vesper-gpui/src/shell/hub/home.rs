@@ -6,6 +6,7 @@ pub(super) struct Home {
     pub(super) lens: &'static str,
     pub(super) scroll: ScrollHandle,
     pub(super) app: Option<String>,
+    pub(super) inspector: apps::Inspector,
     pub(super) calendar: bool,
 }
 impl Home {
@@ -14,13 +15,21 @@ impl Home {
             lens: "all",
             scroll: ScrollHandle::new(),
             app: None,
+            inspector: Default::default(),
             calendar: false,
         }
     }
 }
 impl Workspace {
     pub(super) fn home_side(&self, cx: &mut Cx) -> Div {
-        let mut nav = stack()
+        let nav = stack();
+        #[cfg(target_os = "macos")]
+        let nav = if self.in_app() {
+            self.app_navigation(nav, cx)
+        } else {
+            nav
+        };
+        let mut nav = nav
             .child(
                 side_item(
                     "go-home",
@@ -28,10 +37,7 @@ impl Workspace {
                     self.hub.home.app.is_none() && !self.hub.home.calendar,
                 )
                 .icon(Icon::new(Glyph::House))
-                .on_click(cx.listener(|ws, _, w, cx| {
-                    ws.hub.home.app = None;
-                    ws.show_route(Route::Home, w, cx)
-                })),
+                .on_click(cx.listener(|ws, _, w, cx| ws.show_route(Route::Home, w, cx))),
             )
             .child(
                 side_item("go-mission", "Mission Control", false)
@@ -89,6 +95,7 @@ impl Workspace {
                 string(app, "name"),
                 self.hub.home.app.as_ref() == Some(&slug),
             )
+            .debug_selector(move || format!("home-app-{i}"))
             .tooltip(string(app, "description"))
             .on_click(cx.listener(move |ws, _, w, cx| ws.home_app(&slug, w, cx)))
         }));
@@ -107,11 +114,13 @@ impl Workspace {
         if self.route() != Some(Route::Home) {
             self.show_route(Route::Home, w, cx)
         }
+        if self.hub.home.app.as_deref() == Some(slug) {
+            return;
+        }
+        self.reset_app();
+        self.overlay_sidebar = false;
         self.hub.home.calendar = false;
-        #[cfg(target_os = "macos")]
-        self.close_custom_app();
         self.hub.home.app = Some(slug.into());
-        self.hub.data.remove("App");
         self.fetch_hub("App", format!("custom-apps/{slug}"), w, cx);
         cx.notify()
     }
@@ -121,15 +130,17 @@ impl Workspace {
         }
         let home = &self.pages[self.nav.current()];
         let text = home.editor.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        if home.pasting > 0 || text.trim().is_empty() {
             return;
         }
         let editor = home.editor.clone();
-        let choice = home.options.clone();
+        let mut choice = home.options.clone();
+        self.pages[self.nav.current()].options.files.clear();
         self.new_in_space(None, w, cx);
         let chat = &mut self.pages[self.nav.current()];
         chat.options.persona = choice.persona;
         chat.options.repo = choice.repo;
+        chat.options.files = std::mem::take(&mut choice.files);
         chat.persona = self
             .personas
             .iter()
@@ -150,13 +161,23 @@ impl Workspace {
     fn home_prompt(&self, cx: &mut Cx) -> Div {
         let index = self.nav.current();
         let doc = &self.pages[index];
-        let mut prompt = stack().gap_2();
+        let mut prompt = stack()
+            .gap_2()
+            .when(!doc.options.files.is_empty() || doc.pasting > 0, |v| {
+                v.child(self.attachments(index, cx))
+            })
+            .when_some(doc.notice.clone(), |v, n| v.child(n));
         if !self.personas.is_empty() {
             let portraits = self.hub.rows("Personas", "personas");
             prompt = prompt.child(row().id("home-personas").overflow_x_scroll().children(
                 self.personas.iter().enumerate().map(|(i, p)| {
                     let id = p.id.clone();
-                    let picked = doc.options.persona.as_ref() == Some(&id);
+                    let picked = doc
+                        .options
+                        .persona
+                        .as_ref()
+                        .or(self.default_persona.as_ref())
+                        == Some(&id);
                     let data = portraits
                         .iter()
                         .find(|v| v["id"] == id)
@@ -226,6 +247,7 @@ impl Workspace {
                         ))
                         .child(
                             Textarea::new(&doc.editor)
+                                .on_paste(self.paste_handler(index, cx))
                                 .appearance(false)
                                 .bordered(false)
                                 .aria_label("Ask Vesper")
@@ -295,7 +317,7 @@ impl Workspace {
                     .on_click(cx.listener(move |s, _, w, cx| s.hub_open(&href, w, cx)))
             })
     }
-    fn home_feed(&self, slug: Option<&str>, cx: &mut Cx) -> Div {
+    pub(super) fn home_feed(&self, slug: Option<&str>, cx: &mut Cx) -> Div {
         let mut feed = card().child(
             label(if slug.is_some() {
                 "From this app"
@@ -378,6 +400,9 @@ impl Workspace {
         feed
     }
     pub(super) fn home_screen(&self, width: f32, cx: &mut Cx) -> Div {
+        if let Some(slug) = self.hub.home.app.as_deref() {
+            return self.app_screen(slug, width, cx);
+        }
         let summary = self.hub.data("Home");
         let counts = &summary["counts"];
         let home = &self.hub.home;
@@ -389,36 +414,7 @@ impl Workspace {
             .max_w(px(1090.))
             .px(px(if width > 800. { 42. } else { 20. }))
             .py_5();
-        if let Some(slug) = home.app.as_deref() {
-            let app = self.hub.data("App");
-            content = content
-                .child(
-                    button("back-home", "‹ Home").on_click(cx.listener(|ws, _, _, cx| {
-                        #[cfg(target_os = "macos")]
-                        ws.close_custom_app();
-                        ws.hub.home.app = None;
-                        cx.notify()
-                    })),
-                )
-                .child(label(string(app, "name")).text_size(px(26.)))
-                .child(muted(string(app, "description")));
-            #[cfg(target_os = "macos")]
-            if field(app, "slug") == slug && self.palette.is_none() {
-                content = content.child(self.custom_view(app, cx));
-            }
-            content = content
-                .child(self.home_feed(Some(slug), cx))
-                .child(label("Tools"))
-                .children(array(app, "mcp_tools").iter().map(|v| {
-                    card()
-                        .child(label(string(v, "name")))
-                        .child(muted(string(v, "description")))
-                }));
-            #[cfg(not(target_os = "macos"))]
-            {
-                content = content.child(muted("Custom App runtime requires macOS."));
-            }
-        } else {
+        {
             let kicker = field(g, "date_kicker");
             let headline = field(g, "headline");
             let mut top = row().child(

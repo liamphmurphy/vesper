@@ -1,6 +1,9 @@
 use super::*;
 mod context;
 mod models;
+mod paste;
+mod people;
+mod start;
 pub(super) use context::ContextPicker;
 use gpui_component::input::{Escape, IndentInline, MoveDown, MoveUp};
 use gpui_component::{
@@ -20,27 +23,35 @@ enum Choice {
 }
 impl Document {
     pub(super) fn speaker(&self, demo: bool) -> String {
-        self.persona.clone().unwrap_or_else(|| {
-            if self.session.is_none() {
-                "Judy"
-            } else if demo {
-                "Nova"
-            } else {
-                "Assistant"
-            }
-            .into()
-        })
+        self.persona
+            .clone()
+            .or_else(|| self.fallback_persona.clone())
+            .unwrap_or_else(|| {
+                if self.session.is_none() && self.existing.is_none() {
+                    "Judy"
+                } else if demo {
+                    "Nova"
+                } else {
+                    "Assistant"
+                }
+                .into()
+            })
     }
     pub(super) fn add_files(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
-            if self.options.files.contains(&path) {
+            if self
+                .options
+                .files
+                .iter()
+                .any(|file| matches!(file, crate::live::Attachment::File(p) if p==&path))
+            {
                 continue;
             }
-            if self.options.files.len() >= 5 {
+            if self.options.files.len() + self.pasting >= 5 {
                 self.notice = Some("Attach up to five files per message".into());
                 break;
             }
-            self.options.files.push(path);
+            self.options.files.push(crate::live::Attachment::File(path));
         }
     }
 }
@@ -181,7 +192,12 @@ impl Workspace {
         let mut people = vec![];
         if doc.existing.is_none() && chat.is_some() {
             people.push((
-                "Default persona".into(),
+                format!(
+                    "Default · {}",
+                    doc.fallback_persona
+                        .as_deref()
+                        .unwrap_or(self.default_name())
+                ),
                 Choice::Persona(None, String::new()),
             ));
             people.extend(self.personas.iter().map(|p| {
@@ -232,7 +248,8 @@ impl Workspace {
                 p["name"] == speaker
                     && (p["character_svg"].is_string() || doc.extra["persona"].is_null())
             })
-            .unwrap_or(&doc.extra["persona"]);
+            .or_else(|| (doc.extra["persona"]["name"] == speaker).then_some(&doc.extra["persona"]))
+            .unwrap_or_else(|| self.portraits.get(&speaker).unwrap_or(&Value::Null));
         let text = |label: String| {
             div()
                 .text_color(rgb(MUTED))
@@ -330,7 +347,7 @@ impl Workspace {
                         } else {
                             "Add local message"
                         })
-                        .disabled(locked || draft.trim().is_empty())
+                        .disabled(locked || doc.pasting > 0 || draft.trim().is_empty())
                         .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
                 )
             })
@@ -383,45 +400,8 @@ impl Workspace {
                     editor.update(cx, |s, cx| s.focus(w, cx));
                     cx.notify();
                 }))
-                .when(!doc.options.files.is_empty(), |v| {
-                    v.child(div().flex().flex_wrap().gap_1().children(
-                        doc.options.files.iter().enumerate().map(|(n, path)| {
-                            let name = path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .chars()
-                                .take(32)
-                                .collect::<String>();
-                            Button::new(("remove", n))
-                                .small()
-                                .h(px(34.))
-                                .accessibility_label(format!("Remove {name}"))
-                                .when(
-                                    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                                        matches!(
-                                            e.to_ascii_lowercase().as_str(),
-                                            "png" | "jpg" | "jpeg" | "webp"
-                                        )
-                                    }),
-                                    |b| {
-                                        b.child(
-                                            img(path.clone())
-                                                .size(px(26.))
-                                                .object_fit(ObjectFit::Cover)
-                                                .rounded_md(),
-                                        )
-                                    },
-                                )
-                                .child(div().text_xs().child(name))
-                                .child(Icon::new(IconName::Close).size(px(12.)))
-                                .disabled(locked)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pages[i].options.files.remove(n);
-                                    cx.notify();
-                                }))
-                        }),
-                    ))
+                .when(!doc.options.files.is_empty() || doc.pasting > 0, |v| {
+                    v.child(self.attachments(i, cx))
                 })
                 .when(doc.options.research, |v| v.child("Research"))
                 .when(doc.options.temporary, |v| v.child("Temporary chat"))
@@ -465,6 +445,7 @@ impl Workspace {
                         ))
                         .child(
                             Textarea::new(&doc.editor)
+                                .on_paste(self.paste_handler(i, cx))
                                 .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
                                 .appearance(false)
                                 .h(px(54.)),

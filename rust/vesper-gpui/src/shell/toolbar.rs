@@ -280,6 +280,7 @@ impl Workspace {
                 self.area = sidebar::Area::Knowledge;
                 return self.quick_switch(w, cx);
             }
+            Inspector if self.in_app() => return self.toggle_app_inspector(cx),
             Inspector if self.nav.current() == NOTE && self.client.is_some() => {
                 return self.toggle_note_panel(w, cx);
             }
@@ -370,12 +371,7 @@ impl Workspace {
                     return;
                 }
             }
-            New => {
-                let page = Self::new_chat(&mut self.pages, w, cx);
-                self.pages[page].space_id = self.default_space();
-                self.attach_chat(page, w, cx);
-                self.nav.open(page);
-            }
+            New => return self.new_in_space(self.default_space(), w, cx),
             Duplicate => self.nav.open(self.nav.current()),
             Reopen => self.nav.reopen(),
             Close => self.close(self.nav.active(), w, cx),
@@ -388,6 +384,24 @@ impl Workspace {
 
     pub(super) fn open_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.command(Command::New, w, cx);
+    }
+
+    pub(super) fn new_in_space(
+        &mut self,
+        space_id: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.area = sidebar::Area::Chats;
+        self.archive_view = false;
+        self.searching = false;
+        self.search.update(cx, |s, cx| s.set_value("", w, cx));
+        let page = Self::new_chat(&mut self.pages, w, cx);
+        // Set the scope before resolving the persona or remembering the personal draft.
+        self.pages[page].space_id = space_id;
+        self.attach_chat(page, w, cx);
+        self.nav.open(page);
+        self.focus_document(w, cx);
     }
 
     fn new_chat(pages: &mut Vec<Document>, w: &mut Window, cx: &mut Context<Self>) -> usize {
@@ -673,9 +687,10 @@ impl Workspace {
                     .on_click(cx.listener(|s, _, w, cx| s.command(Search, w, cx))),
             )
             .child(divider())
-            .when(self.pages[self.nav.current()].route.is_none(), |v| {
-                v.child(button("Toggle Inspector", IconName::PanelRight, Inspector))
-            })
+            .when(
+                self.pages[self.nav.current()].route.is_none() || self.in_app(),
+                |v| v.child(button("Toggle Inspector", IconName::PanelRight, Inspector)),
+            )
     }
 
     pub(super) fn sidebar_item(

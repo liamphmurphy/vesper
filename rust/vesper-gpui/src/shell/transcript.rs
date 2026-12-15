@@ -83,6 +83,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let d = &self.pages[i];
+        if d.activity.is_note(n) {
+            return div();
+        }
         let meta = d.meta.get(n).unwrap_or(&Value::Null);
         let live = d.items.get(n).is_some() && d.existing.is_some();
         let editable = live
@@ -170,8 +173,29 @@ impl Workspace {
                 false,
                 meta,
                 self.hub.appearance,
+                self.turn_steps(i, n, cx),
             ));
         for file in meta["attachments"].as_array().into_iter().flatten() {
+            #[cfg(target_os = "macos")]
+            if let Some(client) = &self.client
+                && let Some(path) = crate::live::media::assistant_html(
+                    file,
+                    meta["role"].as_str().unwrap_or_default(),
+                )
+            {
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("html-{i}-{n}-{path}")))
+                        .w_full()
+                        .max_w(px(758.))
+                        .child(embed::Attachment {
+                            path,
+                            client: client.clone(),
+                            hidden: self.hide_preview(),
+                        }),
+                );
+                continue;
+            }
             row = row.child(self.attachment(file, false, cx));
         }
         for (k, pr) in d
@@ -268,8 +292,7 @@ impl Workspace {
                     ),
             );
         }
-        row.child(self.turn_steps(i, n, cx))
-            .child(self.research_controls(i, n, cx))
+        row.child(self.research_controls(i, n, cx))
             .child(
                 actions
                     .child(self.media_actions(i, n, cx))

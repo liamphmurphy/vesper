@@ -13,7 +13,7 @@ use vesper_transport::Method;
 // and editor, even when the same fence appears in several open chats.
 #[derive(Clone, Hash)]
 pub(super) struct Reply {
-    owner: WeakEntity<Workspace>,
+    pub(super) owner: WeakEntity<Workspace>,
     page: usize,
     editor: EntityId,
     row: usize,
@@ -71,7 +71,7 @@ impl Reply {
         Self::new(owner.downgrade(), page, d, row)
     }
 
-    fn current<'a>(&self, workspace: &'a Workspace) -> Option<&'a Document> {
+    pub(super) fn current<'a>(&self, workspace: &'a Workspace) -> Option<&'a Document> {
         let d = workspace.pages.get(self.page)?;
         if workspace.nav.current() != self.page
             || d.editor.entity_id() != self.editor

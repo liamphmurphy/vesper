@@ -3,6 +3,9 @@ use super::*;
 impl Workspace {
     pub(in crate::shell) fn document_title(&self, index: usize) -> String {
         let page = self.nav.page(index);
+        if self.pages[page].route == Some(Route::Home) && self.in_app() {
+            return self.app_name();
+        }
         if page == NOTE && self.client.is_some() {
             let slot = self.nav.note_slot(index);
             let note = if slot == self.note_slot {

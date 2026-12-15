@@ -85,16 +85,7 @@ pub(super) fn run(base: Div, v: &eng::RbRun, state: &Entity<State>, s: &State) -
                     .children(r.outcome_label().map(|label| pill(label, color)))
                     .children(r.duration_text().map(muted)),
             )
-            .child(
-                row()
-                    .flex_nowrap()
-                    .bg(rgb(0x141416))
-                    .rounded_md()
-                    .px_2()
-                    .child(mono("$").text_color(rgb(GREEN)))
-                    .child(mono(r.command.clone()).flex_1())
-                    .child(copy(("command", i), "Copy command", r.command.clone())),
-            );
+            .child(shell_command(("run-command", i), &r.command));
         if let Some(c) = r.summary {
             let parts = [
                 (c.passed, "passed", GREEN),
@@ -389,7 +380,11 @@ pub(super) fn cron(base: Div, v: &eng::RbCron) -> Div {
                 )
                 .children(e.description())
                 .children(e.error.clone().map(|t| muted(t).text_color(rgb(RED))))
-                .children(e.command.clone().map(mono))
+                .children(
+                    e.command
+                        .as_deref()
+                        .map(|command| shell_command(("cron-command", i), command)),
+                )
         }))
 }
 pub(super) fn flame(base: Div, v: &eng::RbFlame, state: &Entity<State>, s: &State) -> Div {

@@ -134,6 +134,10 @@ impl Workspace {
         };
         if let Some(n) = d.items.iter().position(|m| &m.id == id) {
             d.jump = None;
+            if d.activity.is_note(n) {
+                d.activity.reveal_note(n);
+                d.scroll.invalidate();
+            }
             d.scroll.scroll_to_top_of_item(n + usize::from(d.more));
         } else if !d.more {
             d.jump = None;
