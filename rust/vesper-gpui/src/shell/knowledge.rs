@@ -589,6 +589,22 @@ impl Workspace {
             },
         )
     }
+    pub(super) fn knowledge_link(&mut self, area: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if area == "graph" {
+            self.navigate(NOTE, w, cx);
+            self.show_graph(w, cx)
+        } else {
+            self.go_note(
+                if area == "bases" {
+                    Destination::Bases
+                } else {
+                    Destination::Home
+                },
+                w,
+                cx,
+            )
+        }
+    }
     fn show_graph(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.knowledge.graph_open = true;
         self.refresh_graph(w, cx);

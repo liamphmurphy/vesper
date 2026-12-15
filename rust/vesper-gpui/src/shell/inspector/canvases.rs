@@ -205,6 +205,18 @@ impl Review {
                         cx,
                     )),
                 );
+            if valid(id) {
+                let route = match kind {
+                    "deck" => "apps/slides",
+                    "design" => "apps/designs",
+                    _ => "canvases",
+                };
+                let path = format!("/{route}/{id}");
+                item = item.child(
+                    button(("open-canvas", i), "Open editor")
+                        .on_click(cx.listener(move |s, _, w, cx| s.hub_open(&path, w, cx))),
+                );
+            }
             if let Some(s) = selected {
                 if let Some(p) = &s.loaded {
                     let mut nav = row().child(title(format!("Version {}", p.viewing)));

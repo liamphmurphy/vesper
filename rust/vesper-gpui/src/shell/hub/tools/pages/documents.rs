@@ -126,7 +126,7 @@ impl Workspace {
             json,
             index,
             image: None,
-            presenting: old.is_some_and(|d| d.presenting),
+            presenting: old.map_or(self.hub.tools.pages.present, |d| d.presenting),
         };
         d.show(p, index);
         self.hub.tools.pages.document = Some(d);

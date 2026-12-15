@@ -14,7 +14,8 @@ mod home;
 mod library;
 mod mission;
 mod tools;
-use tools::{Tools, pages::Destination};
+use tools::Tools;
+pub(super) use tools::pages::Destination;
 
 type Cx<'a> = Context<'a, Workspace>;
 const BLUE: u32 = 0x4197ff;
@@ -31,7 +32,7 @@ pub(super) enum Route {
     Page(Destination),
 }
 impl Route {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Home => "Home",
             Self::Mission => "Mission Control",
@@ -212,7 +213,7 @@ fn input(hint: &'static str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> 
 }
 
 impl Workspace {
-    fn route(&self) -> Option<Route> {
+    pub(super) fn route(&self) -> Option<Route> {
         self.pages[self.nav.current()].route
     }
     pub(super) fn route_index(&mut self, r: Route, w: &mut Window, cx: &mut Cx) -> usize {
@@ -269,7 +270,7 @@ impl Workspace {
             self.refresh_hub(w, cx)
         }
     }
-    fn refresh_hub(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn refresh_hub(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.client.is_none() {
             return;
         }
@@ -450,13 +451,33 @@ impl Workspace {
         );
         cx.notify();
     }
-    fn hub_open(&mut self, href: &str, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn hub_open(&mut self, href: &str, w: &mut Window, cx: &mut Cx) {
         let path = href.split(['?', '#']).next().unwrap_or("");
         let mut parts = path.trim_start_matches('/').split('/');
         let area = parts.next().unwrap_or("");
         let id = parts.next().filter(|s| valid(s));
         match (area, id) {
             _ if Destination::parse(area).is_some() => self.tool_link(path, w, cx),
+            ("" | "home", _) | ("apps", None | Some("slides" | "designs"))
+                if parts.clone().next().is_none() =>
+            {
+                self.show_route(Route::Home, w, cx)
+            }
+            ("apps" | "present", Some("slides" | "designs")) => self.tool_link(path, w, cx),
+            ("chat" | "chats", None) => self.open_chat(w, cx),
+            ("setup", _) => {
+                self.account.showing = true;
+                self.account.url.update(cx, |s, cx| s.focus(w, cx));
+                cx.notify()
+            }
+            ("spaces", Some("new")) => self.create_space(w, cx),
+            ("pdf", _) => {
+                self.show_route(Route::Library, w, cx);
+                self.library_choose("document", false, w, cx)
+            }
+            ("knowledge" | "wiki", Some(k @ ("graph" | "connect" | "bases" | "attachments"))) => {
+                self.knowledge_link(k, w, cx)
+            }
             ("mail", _) => {
                 self.show_route(Route::Mission, w, cx);
                 self.choose_lane(3, None, w, cx)

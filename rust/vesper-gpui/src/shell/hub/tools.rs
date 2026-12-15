@@ -341,6 +341,26 @@ impl Workspace {
     pub(super) fn tool_link(&mut self, path: &str, w: &mut Window, cx: &mut Cx) {
         let t = &mut self.hub.tools;
         let segments = path.trim_matches('/').split('/').collect::<Vec<_>>();
+        if let [
+            mode @ ("apps" | "present"),
+            kind @ ("designs" | "slides"),
+            id,
+        ] = segments.as_slice()
+            && valid(id)
+        {
+            self.open_page(
+                if *kind == "slides" {
+                    Destination::Slides
+                } else {
+                    Destination::Designs
+                },
+                id,
+                w,
+                cx,
+            );
+            self.hub.tools.pages.present = *mode == "present";
+            return;
+        }
         if let Some(p) = segments.first().and_then(|s| Destination::parse(s)) {
             let id = segments.get(1).copied().unwrap_or("");
             if !id.is_empty() && !valid(id) {
@@ -451,7 +471,7 @@ impl Workspace {
     pub(super) fn diff_scroll(&self) -> ScrollHandle {
         self.hub.tools.pr.scroll.0.borrow().base_handle.clone()
     }
-    pub(super) fn tool_fixture(&mut self, r: Route, count: usize, _: &mut Cx) {
+    pub(in crate::shell) fn tool_fixture(&mut self, r: Route, count: usize, _: &mut Cx) {
         if let Route::Page(p) = r {
             self.page_fixture(p);
             return;

@@ -184,6 +184,7 @@ fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     saved
 }
 
+#[derive(Clone)]
 pub struct Store {
     root: PathBuf,
     key: aead::LessSafeKey,

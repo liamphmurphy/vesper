@@ -10,6 +10,8 @@ use std::{collections::HashMap, time::Duration};
 
 #[derive(Default)]
 pub(super) struct Desktop {
+    slot: u32,
+    windows: std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<u32>>>,
     pub(super) store: Option<Store>,
     pub(super) login: Option<Login>,
     scope: Option<String>,
@@ -28,6 +30,8 @@ pub(super) struct Desktop {
 struct Snapshot {
     version: u32,
     tabs: SavedTabs,
+    #[serde(default)]
+    split: Option<(usize, bool, bool, bool)>,
     pages: Vec<Draft>,
     area: sidebar::Area,
     sidebar: bool,
@@ -180,6 +184,9 @@ impl Workspace {
         Snapshot {
             version: 1,
             tabs: self.nav.snapshot(),
+            split: self
+                .split
+                .map(|p| (p.other, p.vertical, p.reversed, p.zoom)),
             pages,
             area: self.area,
             sidebar: self.sidebar_open,
@@ -197,7 +204,7 @@ impl Workspace {
         if self.desktop.frame != self.desktop.last_frame
             && let Some(frame) = self.desktop.frame
         {
-            if !cfg!(feature = "snapshots") {
+            if self.desktop.slot == 0 && !cfg!(feature = "snapshots") {
                 frame.save();
             }
             self.desktop.last_frame = Some(frame);
@@ -237,6 +244,7 @@ impl Workspace {
         };
         self.desktop.scope = None;
         self.desktop.hash = None;
+        let scope = window_scope(scope, self.desktop.slot);
         let data = match store.read(&scope) {
             Ok(data) => data,
             Err(e) => {
@@ -316,7 +324,17 @@ impl Workspace {
         let Some(nav) = Navigation::restore(saved.tabs, &ids) else {
             return false;
         };
+        self.split = saved.split.and_then(|(i, vertical, reversed, zoom)| {
+            Some(panes::Split {
+                active: nav.current(),
+                other: *ids.get(&i)?,
+                vertical,
+                reversed,
+                zoom,
+            })
+        });
         self.nav = nav;
+        self.sync_split();
         if self.client.is_some() && (self.nav.current() == SPACES || saved.space.is_some()) {
             self.restore_space(saved.space, w, cx);
         }
@@ -588,4 +606,72 @@ fn restored_routes_do_not_reuse_chat_slots_or_submit_home_drafts(cx: &mut TestAp
         })
     })
     .unwrap();
+}
+
+// Preserve the original workspace key for the first window. Additional
+// windows restore separately and can never replace its encrypted drafts.
+fn window_scope(scope: String, slot: u32) -> String {
+    if slot == 0 {
+        scope
+    } else {
+        format!("{scope}\0window-{slot}")
+    }
+}
+impl Workspace {
+    pub(super) fn new_window(&self, cx: &mut Context<Self>) {
+        let windows = self.desktop.windows.clone();
+        let slot = (1..).find(|n| !windows.borrow().contains(n)).unwrap();
+        windows.borrow_mut().insert(slot);
+        let store = self.desktop.store.clone();
+        let login = self.desktop.login.clone();
+        let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+        let shared = windows.clone();
+        let result = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(700.), px(480.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Vesper GPUI".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(19.))),
+                }),
+                ..Default::default()
+            },
+            move |w, cx| {
+                let view = cx.new(|cx| {
+                    let mut ws = Workspace::new(w, cx);
+                    ws.desktop.windows = shared;
+                    ws.desktop.slot = slot;
+                    cx.on_release(|s, _| {
+                        s.desktop.windows.borrow_mut().remove(&s.desktop.slot);
+                    })
+                    .detach();
+                    if let Some(store) = store {
+                        ws.resume_desktop(Ok((store, login)), w, cx);
+                    }
+                    ws
+                });
+                cx.new(|cx| gpui_component::Root::new(view, w, cx))
+            },
+        );
+        cx.spawn(async move |_, _| {
+            if result.await.is_err() {
+                windows.borrow_mut().remove(&slot);
+            }
+        })
+        .detach();
+    }
+}
+#[cfg(test)]
+#[test]
+fn window_drafts_do_not_share_a_storage_key() {
+    assert_eq!(window_scope("profile".into(), 0), "profile");
+    assert_ne!(
+        window_scope("profile".into(), 0),
+        window_scope("profile".into(), 1)
+    );
+    assert_ne!(
+        window_scope("profile".into(), 1),
+        window_scope("profile".into(), 2)
+    );
 }

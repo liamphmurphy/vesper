@@ -29,9 +29,34 @@ enum Command {
     Mission,
     SaveNote,
     SwitchNote,
+    Destination(Route),
+    Split(bool),
+    Focus(bool, bool),
+    Swap,
+    Zoom,
+    Unsplit,
+    Reload,
+    NewWindow,
+    CloseWindow,
+    ZoomWindow,
+    Minimize,
+    Fullscreen,
     Quit,
 }
 
+fn routes() -> impl Iterator<Item = Route> {
+    [
+        Route::Home,
+        Route::Mission,
+        Route::Library,
+        Route::Workflows,
+        Route::Reviews,
+        Route::War,
+        Route::Settings,
+    ]
+    .into_iter()
+    .chain(hub::Destination::ALL.iter().copied().map(Route::Page))
+}
 pub fn install_menu(cx: &mut App) {
     use Command::*;
     for (key, action) in [
@@ -59,6 +84,20 @@ pub fn install_menu(cx: &mut App) {
         ),
         ("secondary-\\", Inspector),
         ("secondary-k", Search),
+        ("secondary-d", Split(false)),
+        ("secondary-shift-d", Split(true)),
+        ("secondary-ctrl-h", Focus(false, false)),
+        ("secondary-ctrl-l", Focus(false, true)),
+        ("secondary-ctrl-k", Focus(true, false)),
+        ("secondary-ctrl-j", Focus(true, true)),
+        ("secondary-ctrl-shift-s", Swap),
+        ("secondary-ctrl-z", Zoom),
+        ("secondary-alt-w", Unsplit),
+        ("secondary-r", Reload),
+        ("secondary-n", NewWindow),
+        ("secondary-shift-w", CloseWindow),
+        ("secondary-m", Minimize),
+        ("secondary-ctrl-f", Fullscreen),
         ("secondary-q", Quit),
     ] {
         cx.bind_keys([KeyBinding::load(key, Box::new(action), None, false, None, cx).unwrap()]);
@@ -80,12 +119,25 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("Quit Vesper GPUI", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("New Window", NewWindow),
             MenuItem::action("New Tab", New),
             MenuItem::action("New Tab from Current Page", Duplicate),
             MenuItem::action("Reopen Closed Tab", Reopen),
             MenuItem::action("Close Tab", Close),
+            MenuItem::action("Close Window", CloseWindow),
         ]),
+        Menu::new("Go").items(routes().map(|r| MenuItem::action(r.name(), Destination(r)))),
         Menu::new("View").items([
+            MenuItem::action("Split Pane Right", Split(false)),
+            MenuItem::action("Split Pane Down", Split(true)),
+            MenuItem::action("Focus Pane Left", Focus(false, false)),
+            MenuItem::action("Focus Pane Right", Focus(false, true)),
+            MenuItem::action("Focus Pane Up", Focus(true, false)),
+            MenuItem::action("Focus Pane Down", Focus(true, true)),
+            MenuItem::action("Swap Split Panes", Swap),
+            MenuItem::action("Zoom Split Pane", Zoom),
+            MenuItem::action("Close Split Pane", Unsplit),
+            MenuItem::action("Reload", Reload),
             MenuItem::action("Mission Control", Mission),
             MenuItem::action("Workflows", Workflows),
             MenuItem::action("PR Workbench", Reviews),
@@ -100,6 +152,9 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("Forward", Forward),
         ]),
         Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", ZoomWindow),
+            MenuItem::action("Toggle Full Screen", Fullscreen),
             MenuItem::action("Show Next Tab", Next),
             MenuItem::action("Show Previous Tab", Previous),
         ]),
@@ -180,6 +235,48 @@ impl Workspace {
             Reviews => return self.show_route(Route::Reviews, w, cx),
             War => return self.show_route(Route::War, w, cx),
             Mission => return self.show_route(Route::Mission, w, cx),
+            Destination(r) => return self.show_route(r, w, cx),
+            Split(vertical) => return self.split_pane(vertical, w, cx),
+            Focus(vertical, second) => {
+                if self
+                    .split
+                    .is_some_and(|p| p.vertical == vertical && p.reversed != second)
+                {
+                    self.switch_pane(w, cx)
+                }
+                return;
+            }
+            Swap | Zoom | Unsplit => {
+                if let Some(split) = &mut self.split {
+                    match command {
+                        Swap => split.reversed ^= true,
+                        Zoom => split.zoom ^= true,
+                        _ => self.split = None,
+                    }
+                    cx.notify()
+                }
+                return;
+            }
+            NewWindow => return self.new_window(cx),
+            CloseWindow => {
+                if self.flush_desktop(cx) {
+                    w.remove_window()
+                }
+                return;
+            }
+            ZoomWindow => return w.zoom_window(),
+            Minimize => return w.minimize_window(),
+            Fullscreen => return w.toggle_fullscreen(),
+            Reload => {
+                if self.route().is_some() {
+                    self.refresh_hub(w, cx)
+                } else if self.nav.current() == NOTE && self.client.is_some() {
+                    self.reload_note(w, cx)
+                } else if let Some(session) = &mut self.pages[self.nav.current()].session {
+                    session.submit(crate::live::Intent::Refresh);
+                }
+                return;
+            }
             Quit => return cx.quit(),
             Sidebar => {
                 self.sidebar_open = !self.sidebar_open;
@@ -190,6 +287,9 @@ impl Workspace {
             Search => {
                 self.searching = !self.searching;
                 if self.searching {
+                    for route in routes() {
+                        self.route_index(route, w, cx);
+                    }
                     self.sidebar_open = true;
                     self.search.update(cx, |s, cx| {
                         s.set_placeholder("Find a page", w, cx);

@@ -64,6 +64,14 @@ impl Workspace {
             s.set_placeholder("Message Judy… (/ for commands, @ for personas)", w, cx)
         });
         d.canvases = vec![json!({}), json!({})];
+        if std::env::var_os("VESPER_GPUI_SPLIT").is_some() {
+            self.nav.select(1);
+            self.show_route(Route::Page(hub::Destination::Reports), w, cx);
+            self.tool_fixture(Route::Page(hub::Destination::Reports), 0, cx);
+            self.nav.select(0);
+            self.focus_document(w, cx);
+            self.split_pane(false, w, cx);
+        }
     }
 
     pub(super) fn smoke(&self, approve: bool, window: &Window, cx: &mut Context<Self>) {

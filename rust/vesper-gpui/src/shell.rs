@@ -20,6 +20,7 @@ mod transcript;
 mod voice;
 const SPACES: usize = 2;
 use serde_json::Value;
+mod panes;
 mod toolbar;
 use crate::navigation::Navigation;
 pub use toolbar::install_menu;
@@ -171,6 +172,7 @@ pub struct Workspace {
     archive_offset: usize,
     offset: usize,
     nav: Navigation,
+    split: Option<panes::Split>,
     pages: Vec<Document>,
     strip: ScrollHandle,
     area: sidebar::Area,
@@ -244,6 +246,7 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             embed: None,
             nav: Navigation::new(),
+            split: None,
             strip: ScrollHandle::new(),
             area: sidebar::Area::Spaces,
             sidebar_open: true,
@@ -266,6 +269,7 @@ impl Workspace {
         #[cfg(target_os = "macos")]
         self.close_custom_app();
         self.model_picker = None;
+        self.sync_split();
         self.strip.scroll_to_item(self.nav.active());
         let index = self.nav.current();
         if let Some(route) = self.pages[index].route {
@@ -338,7 +342,11 @@ impl Render for Workspace {
         let tab = &self.pages[index];
         let route = tab.route;
         let knowledge = index == NOTE && self.client.is_some();
-        let narrow = window.viewport_size().width < px(820.) || self.inspector;
+        let split = self
+            .split
+            .filter(|v| !v.zoom && (v.vertical || window.viewport_size().width >= px(900.)));
+        let side_by_side = split.is_some_and(|v| !v.vertical);
+        let narrow = window.viewport_size().width < px(820.) || self.inspector || side_by_side;
         let main = div()
             .flex()
             .flex_col()
@@ -432,6 +440,43 @@ impl Render for Workspace {
             .when(index != NOTE && index != SPACES && route.is_none(), |v| {
                 v.child(self.chat(index, narrow, cx))
             });
+        let active = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .when_some(route, |v, r| v.child(self.hub_screen(r, window, cx)))
+            .when(index == SPACES, |v| v.child(self.spaces_screen(narrow, cx)))
+            .when(knowledge, |v| {
+                v.child(self.knowledge_screen(window.viewport_size().width, cx))
+            })
+            .when(
+                route.is_none()
+                    && index != SPACES
+                    && !knowledge
+                    && !(route.is_none()
+                        && self.inspector
+                        && index != NOTE
+                        && window.viewport_size().width < px(800.)),
+                |v| v.child(main),
+            );
+        let workspace = if let Some(split) = split {
+            let secondary = self.secondary_pane(split, window, cx);
+            let root = div()
+                .flex()
+                .min_w_0()
+                .min_h_0()
+                .flex_1()
+                .when(split.vertical, |e| e.flex_col());
+            if split.reversed {
+                root.child(secondary).child(active)
+            } else {
+                root.child(active).child(secondary)
+            }
+        } else {
+            active
+        };
         self.commands(div().track_focus(&self.focus), cx)
             .when(route == Some(Route::Library), |v| {
                 v.on_key_down(cx.listener(Self::library_key))
@@ -455,6 +500,7 @@ impl Render for Workspace {
                     .min_h_0()
                     .when(
                         self.sidebar_open
+                            && !(side_by_side && window.viewport_size().width < px(1160.))
                             && !(knowledge
                                 && self.knowledge.panel
                                 && self.knowledge.id.is_some()
@@ -466,21 +512,7 @@ impl Render for Workspace {
                                 && window.viewport_size().width < px(1030.)),
                         |v| v.child(self.sidebar(cx)),
                     )
-                    .when_some(route, |v, r| v.child(self.hub_screen(r, window, cx)))
-                    .when(index == SPACES, |v| v.child(self.spaces_screen(narrow, cx)))
-                    .when(knowledge, |v| {
-                        v.child(self.knowledge_screen(window.viewport_size().width, cx))
-                    })
-                    .when(
-                        route.is_none()
-                            && index != SPACES
-                            && !knowledge
-                            && !(route.is_none()
-                                && self.inspector
-                                && index != NOTE
-                                && window.viewport_size().width < px(800.)),
-                        |v| v.child(main),
-                    )
+                    .child(workspace)
                     .when(
                         route.is_none() && self.inspector && !matches!(index, NOTE | SPACES),
                         |v| v.child(self.inspector_pane(cx)),
@@ -676,6 +708,51 @@ mod tests {
         assert_eq!(state(cx), (4, 3, 3));
     }
 
+    #[gpui::test]
+    fn split_keeps_separate_tab_histories_and_drafts(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.update(super::install_menu);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1340.), px(820.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        handle
+            .update(cx, |_, w, cx| {
+                view.update(cx, |s, cx| s.focus_document(w, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(handle.into(), "a b c");
+        cx.read(|cx| {
+            assert_eq!(
+                view.read(cx).pages[0].editor.read(cx).value().as_ref(),
+                "abc"
+            )
+        });
+        cx.simulate_keystrokes(handle.into(), "secondary-d secondary-ctrl-l");
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.nav.current(), NOTE);
+            assert!(ws.split.unwrap().reversed);
+        });
+        cx.simulate_keystrokes(handle.into(), "secondary-ctrl-h secondary-ctrl-z");
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert!(ws.split.unwrap().zoom);
+            assert_eq!(ws.nav.current(), 0);
+            assert!(!ws.nav.can_step(true));
+        });
+        cx.simulate_keystrokes(handle.into(), "secondary-alt-w");
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert!(ws.split.is_none());
+            assert_eq!(ws.nav.len(), 2);
+            assert_eq!(ws.pages[0].editor.read(cx).value().as_ref(), "abc");
+        });
+    }
     #[gpui::test]
     fn page_search_navigates_within_the_selected_tab(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);

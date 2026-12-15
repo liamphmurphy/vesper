@@ -47,6 +47,7 @@ pub(super) struct State {
     feedback: Option<(Destination, Value)>,
     reveal: bool,
     document: Option<documents::DocumentView>,
+    pub(super) present: bool,
     capture: bool,
     confirm_discard: bool,
     pending_audio: Option<recorder::Recording>,
@@ -173,6 +174,7 @@ impl Workspace {
     fn set_page_id(&mut self, p: Destination, id: &str) {
         if matches!(p, Slides | Designs | Canvases) {
             self.hub.pending.remove("Document version");
+            self.hub.tools.pages.present = false;
             self.hub.tools.pages.document = None;
         }
         let state = &mut self.hub.tools.pages;
