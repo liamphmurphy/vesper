@@ -1,6 +1,10 @@
 //! Blind War Room & Calibrated Decision Ledger portable logic (`WarRoomLogic.swift`, `WarRoomAPI.swift`).
 
 use serde::{Deserialize, Serialize};
+use vesper_client_api::generated::domain_schemas::{
+    DomainInt, WarRoomCalibrationStats, WarRoomDecisionAlternative, WarRoomPersonaPrescienceStat,
+    WarRoomSession, WarRoomSynthesis,
+};
 
 fn sh_nav_parse_rfc3339(input: String) -> Option<f64> {
     vesper_client_foundation::parse_rfc3339(&input)
@@ -940,6 +944,8 @@ pub enum PeWrPhase {
 }
 
 impl PeWrPhase {
+    const ALL: [Self; 3] = [Self::Blind, Self::RedTeam, Self::Synthesis];
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Blind => "blind",
@@ -947,6 +953,19 @@ impl PeWrPhase {
             Self::Synthesis => "synthesis",
         }
     }
+}
+
+#[uniffi::export]
+impl PeWrPhase {
+    /// The phase as the War Room API and the stepper's nav IDs spell it.
+    pub fn wire_name(&self) -> String {
+        self.as_str().to_string()
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_phase_from_wire(raw: String) -> Option<PeWrPhase> {
+    PeWrPhase::ALL.into_iter().find(|p| p.as_str() == raw)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -958,6 +977,8 @@ pub enum PeWrDecisionFilter {
 }
 
 impl PeWrDecisionFilter {
+    const ALL: [Self; 4] = [Self::All, Self::Due, Self::Open, Self::Reviewed];
+
     fn as_str(self) -> &'static str {
         match self {
             Self::All => "all",
@@ -968,11 +989,51 @@ impl PeWrDecisionFilter {
     }
 }
 
+#[uniffi::export]
+impl PeWrDecisionFilter {
+    /// The filter as the ledger's nav item IDs and `?status=` query spell it.
+    pub fn wire_name(&self) -> String {
+        self.as_str().to_string()
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_decision_filter_from_wire(raw: String) -> Option<PeWrDecisionFilter> {
+    PeWrDecisionFilter::ALL
+        .into_iter()
+        .find(|f| f.as_str() == raw)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PeWrOutcome {
     Succeeded,
     Mixed,
     Failed,
+}
+
+impl PeWrOutcome {
+    const ALL: [Self; 3] = [Self::Succeeded, Self::Mixed, Self::Failed];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Mixed => "mixed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[uniffi::export]
+impl PeWrOutcome {
+    /// The outcome as `POST /war-room/decisions/{id}/outcome` and stored entries spell it.
+    pub fn wire_name(&self) -> String {
+        self.as_str().to_string()
+    }
+}
+
+#[uniffi::export]
+pub fn pe_wr_outcome_from_wire(raw: String) -> Option<PeWrOutcome> {
+    PeWrOutcome::ALL.into_iter().find(|o| o.as_str() == raw)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -1060,15 +1121,6 @@ pub struct PeWrBrierGradeInfo {
     pub pill_tone: String,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct PeWrCalibrationStatsInput {
-    pub reviewed_count: i64,
-    pub avg_confidence_pct: f64,
-    pub avg_outcome_rate: f64,
-    pub brier_score: Option<f64>,
-    pub calibration_grade: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PeWrCalibrationDisplayInfo {
     pub brier_text: String,
@@ -1080,61 +1132,17 @@ pub struct PeWrCalibrationDisplayInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct PeWrPrescienceSortItem {
-    pub index: u32,
-    pub prescience_rate: f64,
-    pub prescient_count: i64,
-    pub persona_name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeWrSessionSearchItem {
-    pub index: u32,
-    pub title: String,
-    pub prompt: String,
-    pub status: String,
-    pub persona_names: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeWrTradeoffInput {
-    pub option: String,
-    pub downside: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeWrDissentInput {
-    pub persona_name: String,
-    pub objection: String,
-    pub key_risk: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeWrSynthesisDraftInput {
-    pub recommended_bet: String,
-    pub recommended_confidence_pct: i64,
-    pub tradeoff_matrix: Vec<PeWrTradeoffInput>,
-    pub dissent_register: Vec<PeWrDissentInput>,
-    pub suggested_kill_criteria: Vec<String>,
-    pub summary_markdown: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PeWrAlternative {
-    pub option: String,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PeWrCommitDraft {
     pub title: String,
     pub decision_summary: String,
     pub chosen_option: String,
-    pub confidence_pct_raw: i64,
+    pub confidence_pct: DomainInt,
     pub kill_criteria: String,
     pub dissent_summary: String,
-    pub review_interval_days_raw: i64,
-    pub alternatives_raw: Vec<PeWrAlternative>,
+    #[uniffi(default = 90)]
+    pub review_interval_days: DomainInt,
+    #[uniffi(default)]
+    pub alternatives: Vec<WarRoomDecisionAlternative>,
 }
 
 impl From<PeWrChatHarnessGroup> for ChatHarnessGroup {
@@ -1313,9 +1321,9 @@ pub fn pe_wr_brier_grade_info(score: Option<f64>, reviewed_count: i64) -> PeWrBr
 }
 
 #[uniffi::export]
-pub fn pe_wr_calibration_display(stats: PeWrCalibrationStatsInput) -> PeWrCalibrationDisplayInfo {
+pub fn pe_wr_calibration_display(stats: WarRoomCalibrationStats) -> PeWrCalibrationDisplayInfo {
     let input = CalibrationStatsInput {
-        reviewed_count: stats.reviewed_count,
+        reviewed_count: stats.reviewed_count.0,
         avg_confidence_pct: if stats.avg_confidence_pct.is_finite() {
             stats.avg_confidence_pct
         } else {
@@ -1348,45 +1356,52 @@ pub fn pe_wr_confidence_adjustment_text(
     confidence_adjustment_text(blind_confidence, red_team_confidence)
 }
 
+/// Orders the leaderboard by prescience rate, then hit count, then name.
 #[uniffi::export]
-pub fn pe_wr_sort_prescience_indices(items: Vec<PeWrPrescienceSortItem>) -> Vec<u32> {
-    let mapped: Vec<PrescienceSortItem> = items
-        .into_iter()
-        .map(|it| PrescienceSortItem {
-            index: it.index as usize,
+pub fn pe_wr_sort_prescience(
+    stats: Vec<WarRoomPersonaPrescienceStat>,
+) -> Vec<WarRoomPersonaPrescienceStat> {
+    let items: Vec<PrescienceSortItem> = stats
+        .iter()
+        .enumerate()
+        .map(|(index, it)| PrescienceSortItem {
+            index,
             prescience_rate: if it.prescience_rate.is_finite() {
                 it.prescience_rate
             } else {
                 0.0
             },
-            prescient_count: it.prescient_count,
-            persona_name: it.persona_name,
+            prescient_count: it.prescient_count.0,
+            persona_name: it.persona_name.clone(),
         })
         .collect();
-    sort_prescience_indices(mapped)
-        .into_iter()
-        .filter_map(|i| u32::try_from(i).ok())
-        .collect()
+    pick_indices(stats, sort_prescience_indices(items))
 }
 
+/// Sessions whose title, prompt, status or persona names contain `query`.
 #[uniffi::export]
-pub fn pe_wr_filter_session_indices(
-    sessions: Vec<PeWrSessionSearchItem>,
-    query: String,
-) -> Vec<u32> {
-    let mapped: Vec<SessionSearchItem> = sessions
-        .into_iter()
-        .map(|s| SessionSearchItem {
-            index: s.index as usize,
-            title: s.title,
-            prompt: s.prompt,
-            status: s.status,
-            persona_names: s.persona_names,
+pub fn pe_wr_filter_sessions(sessions: Vec<WarRoomSession>, query: String) -> Vec<WarRoomSession> {
+    let items: Vec<SessionSearchItem> = sessions
+        .iter()
+        .enumerate()
+        .map(|(index, s)| SessionSearchItem {
+            index,
+            title: s.title.clone(),
+            prompt: s.prompt.clone(),
+            status: s.status.clone(),
+            persona_names: s.personas.iter().map(|p| p.name.clone()).collect(),
         })
         .collect();
-    filter_session_indices(&mapped, &query)
+    let keep = filter_session_indices(&items, &query);
+    pick_indices(sessions, keep)
+}
+
+/// Moves the records at `indices` out of `records`, in `indices` order.
+fn pick_indices<T>(records: Vec<T>, indices: Vec<usize>) -> Vec<T> {
+    let mut slots: Vec<Option<T>> = records.into_iter().map(Some).collect();
+    indices
         .into_iter()
-        .filter_map(|i| u32::try_from(i).ok())
+        .filter_map(|i| slots.get_mut(i).and_then(Option::take))
         .collect()
 }
 
@@ -1421,11 +1436,11 @@ pub fn pe_wr_knowledge_route(
 pub fn pe_wr_default_commit_draft(
     title: String,
     prompt: String,
-    synthesis: Option<PeWrSynthesisDraftInput>,
+    synthesis: Option<WarRoomSynthesis>,
 ) -> PeWrCommitDraft {
     let syn = synthesis.map(|s| SynthesisDraftInput {
         recommended_bet: s.recommended_bet,
-        recommended_confidence_pct: s.recommended_confidence_pct,
+        recommended_confidence_pct: s.recommended_confidence_pct.0,
         tradeoff_matrix: s
             .tradeoff_matrix
             .into_iter()
@@ -1451,14 +1466,14 @@ pub fn pe_wr_default_commit_draft(
         title: out.title,
         decision_summary: out.decision_summary,
         chosen_option: out.chosen_option,
-        confidence_pct_raw: out.confidence_pct,
+        confidence_pct: DomainInt(out.confidence_pct),
         kill_criteria: out.kill_criteria,
         dissent_summary: out.dissent_summary,
-        review_interval_days_raw: out.review_interval_days,
-        alternatives_raw: out
+        review_interval_days: DomainInt(out.review_interval_days),
+        alternatives: out
             .alternatives
             .into_iter()
-            .map(|a| PeWrAlternative {
+            .map(|a| WarRoomDecisionAlternative {
                 option: a.option,
                 reason: a.reason,
             })
@@ -1804,5 +1819,90 @@ mod tests {
         assert_eq!(draft.alternatives.len(), 1);
         assert_eq!(draft.alternatives[0].option, "Adopt NATS");
         assert!(draft.dissent_summary.contains("Skeptic:"));
+    }
+
+    #[test]
+    fn wire_names_round_trip_every_case() {
+        for phase in PeWrPhase::ALL {
+            assert_eq!(pe_wr_phase_from_wire(phase.wire_name()), Some(phase));
+        }
+        for filter in PeWrDecisionFilter::ALL {
+            assert_eq!(
+                pe_wr_decision_filter_from_wire(filter.wire_name()),
+                Some(filter)
+            );
+        }
+        for outcome in PeWrOutcome::ALL {
+            assert_eq!(pe_wr_outcome_from_wire(outcome.wire_name()), Some(outcome));
+        }
+        assert_eq!(PeWrPhase::RedTeam.wire_name(), "red_team");
+        assert_eq!(pe_wr_phase_from_wire("redTeam".to_string()), None);
+        assert_eq!(pe_wr_decision_filter_from_wire("".to_string()), None);
+        assert_eq!(pe_wr_outcome_from_wire("SUCCEEDED".to_string()), None);
+    }
+
+    #[test]
+    fn domain_record_exports_sort_filter_and_draft() {
+        let stat = |name: &str, rate: f64, count: i64| WarRoomPersonaPrescienceStat {
+            persona_name: name.to_string(),
+            prescience_rate: rate,
+            prescient_count: DomainInt(count),
+            ..Default::default()
+        };
+        let sorted = pe_wr_sort_prescience(vec![
+            stat("bea", 0.5, 1),
+            stat("Al", 0.5, 1),
+            stat("Cy", 0.9, 2),
+            stat("Di", 0.5, 3),
+        ]);
+        let names: Vec<_> = sorted.iter().map(|s| s.persona_name.as_str()).collect();
+        assert_eq!(names, ["Cy", "Di", "Al", "bea"]);
+
+        let session = |title: &str, persona: &str| WarRoomSession {
+            title: title.to_string(),
+            personas: vec![
+                vesper_client_api::generated::domain_schemas::WarRoomPersonaProfile {
+                    name: persona.to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let sessions = vec![session("Queue", "Skeptic"), session("Pricing", "Optimist")];
+        let hits = pe_wr_filter_sessions(sessions.clone(), " skeptic ".to_string());
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Queue");
+        assert_eq!(pe_wr_filter_sessions(sessions, String::new()).len(), 2);
+
+        let draft = pe_wr_default_commit_draft(
+            "Queue".to_string(),
+            "Postgres vs NATS".to_string(),
+            Some(WarRoomSynthesis {
+                recommended_bet: "Postgres".to_string(),
+                recommended_confidence_pct: DomainInt(120),
+                tradeoff_matrix: vec![
+                    vesper_client_api::generated::domain_schemas::WarRoomTradeoffRow {
+                        option: "NATS".to_string(),
+                        downside: "Extra infra".to_string(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+        );
+        assert_eq!(draft.confidence_pct, DomainInt(99));
+        assert_eq!(draft.review_interval_days, DomainInt(90));
+        assert_eq!(draft.alternatives[0].option, "NATS");
+        assert_eq!(draft.alternatives[0].reason, "Extra infra");
+
+        let display = pe_wr_calibration_display(WarRoomCalibrationStats {
+            reviewed_count: DomainInt(2),
+            avg_confidence_pct: 80.0,
+            avg_outcome_rate: 60.0,
+            brier_score: Some(0.08),
+            ..Default::default()
+        });
+        assert_eq!(display.sidebar_trailing.as_deref(), Some("0.08"));
+        assert!(display.headline.starts_with("Across 2 reviewed decisions"));
     }
 }

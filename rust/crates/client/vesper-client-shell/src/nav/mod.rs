@@ -14,6 +14,7 @@ pub mod http_client_nav;
 pub mod inspector;
 pub mod learn_nav;
 pub mod native_routes;
+pub mod nav_node;
 pub mod quick_look;
 pub mod rail;
 pub mod recorder_nav;

@@ -387,7 +387,7 @@ struct ChatSubagentLanesView: View {
                 }
             }
 
-            Text(lane.displayName)
+            Text(lane.displayName())
                 .font(.system(size: theme.pointSize(.small), weight: lane.state == .running ? .medium : .regular))
                 .foregroundStyle(lane.state == .failed ? failedColor : (lane.state == .running ? p.text : p.secondaryText))
                 .lineLimit(1)
@@ -422,7 +422,7 @@ struct ChatSubagentLanesView: View {
 
             Spacer(minLength: 6)
 
-            if lane.state == .done && lane.hasDiffStats {
+            if lane.state == .done && lane.hasDiffStats() {
                 HStack(spacing: 3) {
                     Text("+\(lane.linesAdded)")
                         .foregroundStyle(doneColor)
@@ -437,7 +437,7 @@ struct ChatSubagentLanesView: View {
                 .help("\(lane.filesChanged) \(lane.filesChanged == 1 ? "file" : "files") changed")
             }
 
-            if lane.hasMergeConflict {
+            if lane.hasMergeConflict() {
                 let conflictLabel = lane.conflictFiles.isEmpty
                     ? "conflict"
                     : "conflict (\(lane.conflictFiles.count))"
@@ -624,8 +624,8 @@ struct ChatFinishedTurnCardView: View {
     var body: some View {
         let p = theme.palette
         let fold = outcome == .failed && !showAllEarlier
-            ? ChatTurnActivity.foldStepsFromFailure(turn.steps)
-            : (earlier: 0, shown: turn.steps)
+            ? taFoldStepsFromFailure(steps: turn.steps)
+            : TaFoldedFailureSteps(earlier: 0, shown: turn.steps)
         // Folding the earlier steps away folds what was said before the first one shown, too.
         let cutoff = fold.earlier > 0 ? fold.shown.first?.startedAt : nil
         let thoughts = (showsThinking ? turn.thinkingBlocks : []).filter { cutoff == nil || $0.at >= cutoff! }
@@ -636,9 +636,9 @@ struct ChatFinishedTurnCardView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ChatWorkLogView(
                     entries: entries,
-                    phase: .finished(outcome: outcome, durationMs: turn.durationMs),
+                    phase: .finished(outcome: outcome, durationMs: turn.durationMs.map(Int.init)),
                     defaultExpanded: outcome == .failed,
-                    earlierSteps: fold.earlier,
+                    earlierSteps: Int(fold.earlier),
                     onShowEarlier: { showAllEarlier = true },
                     script: { turn.script(for: $0) },
                     subagents: turn.subagents,
@@ -948,7 +948,7 @@ struct ChatLiveActivityCardView: View {
         let activity = ChatTurnActivity.fold(events: mergedEvents, since: since, now: now)
         let diffSummary = ChatLiveTurn.diffSummary(events: mergedEvents, includeHunks: diffExpanded)
         let speakerName = speaker?.name ?? fallbackSpeakerName
-        let folded = ChatTurnActivity.foldSteps(activity.steps)
+        let folded = taFoldSteps(steps: activity.steps)
         let displaySteps = showAllSteps ? activity.steps : folded.shown
         // Observed by `ChatTranscriptProposalsSlot`; these endpoints list pending approvals.
         let awaiting = ChatCardDisplay.hasPendingChatApprovals(
@@ -963,9 +963,9 @@ struct ChatLiveActivityCardView: View {
         let isDraftingProse = streamTurn?.isDraftingProse == true
         let hasVisibleText = (streamTurn?.hasAnyText == true)
             || (activity.openingLine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.kind == .thinking
+        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.sceneKind == .thinking
             ? .writingReply
-            : activity.status.kind
+            : activity.status.sceneKind
         let characterState = CharacterState.forActivity(effectiveSceneKind, awaiting: awaiting)
         let sandboxPrep: SandboxPrepState? = mergedEvents.isEmpty && !isStopping && !isSettling ? context.sandboxPrep : nil
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
@@ -988,9 +988,9 @@ struct ChatLiveActivityCardView: View {
             return resolvedPhaseBadge(activity: activity, awaiting: awaiting, isDraftingProse: isDraftingProse)
         }()
         let alertNotices = activity.runnerNotices.filter { $0.tone == .warning || $0.tone == .danger }
-        let isQuietOrStuck = activity.liveness?.isQuiet == true || activity.quiet
+        let isQuietOrStuck = activity.liveness?.isQuiet() == true || activity.quiet
         let showLivePRGatePipeline = activity.prGateLive != nil && !hasLivePushRequest && activity.prGateStaging == nil
-        let canCompactToRibbon = ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+        let canCompactToRibbon = ccChatLiveCaptionShouldCompactDiorama(input: CcChatCompactDioramaInput(
             hasVisibleText: hasVisibleText,
             isDraftingProse: isDraftingProse,
             timingPhase: activity.timingPhase,
@@ -1000,11 +1000,11 @@ struct ChatLiveActivityCardView: View {
             hasSandboxPrep: sandboxPrep != nil,
             hasSubagents: !activity.subagents.isEmpty,
             hasActiveScript: activity.activeScript != nil,
-            hasPRGateLive: showLivePRGatePipeline,
+            hasPrGateLive: showLivePRGatePipeline,
             hasAlertNotices: !alertNotices.isEmpty,
             isQuietOrStuck: isQuietOrStuck,
             stepsExpandedByUser: false
-        )
+        ))
         let useCompactRibbon = canCompactToRibbon
         let secondaryTimingLine: String? = {
             var parts: [String] = []
@@ -1055,8 +1055,8 @@ struct ChatLiveActivityCardView: View {
         )
         let isThinkingNow = showLiveThinking && activity.timingPhase == .thinking && !isStopping && !isSettling
         let logPhase: ChatWorkLogPhase = isStopping
-            ? .finished(outcome: .stopped, durationMs: activity.elapsedMs)
-            : (isReplying ? .finished(outcome: .done, durationMs: activity.elapsedMs) : .working(elapsedMs: activity.elapsedMs))
+            ? .finished(outcome: .stopped, durationMs: activity.elapsedMs.map(Int.init))
+            : (isReplying ? .finished(outcome: .done, durationMs: activity.elapsedMs.map(Int.init)) : .working(elapsedMs: activity.elapsedMs.map(Int.init)))
 
         let resolvedAvatarSize = avatarSize ?? theme.chatAvatarSize
 
@@ -1120,7 +1120,7 @@ struct ChatLiveActivityCardView: View {
                             live: !isReplying && !isStopping,
                             isThinking: isThinkingNow,
                             thinkingDetail: activeThinkingDetail,
-                            earlierSteps: showAllSteps ? 0 : folded.earlier,
+                            earlierSteps: showAllSteps ? 0 : Int(folded.earlier),
                             onShowEarlier: { showAllSteps = true },
                             maxBodyHeight: 240
                         )
@@ -1373,8 +1373,8 @@ struct ChatLiveActivityCardView: View {
 
         // Positive runner notices ("Postgres ready") stay off the card; only warnings and
         // failures surface, as banners (`ChatRunnerNoticeBannersView`).
-        let draftPRNum = (activity.prGateLive ?? activity.prGateStaging)?.draftPRNumber
-        let draftPRUrl = (activity.prGateLive ?? activity.prGateStaging)?.draftPRURL
+        let draftPRNum = (activity.prGateLive ?? activity.prGateStaging)?.draftPrNumber.map(Int.init)
+        let draftPRUrl = (activity.prGateLive ?? activity.prGateStaging)?.draftPrUrl
         let hasEnvChips = draftPRNum != nil && (draftPRUrl?.isEmpty == false)
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -1386,7 +1386,7 @@ struct ChatLiveActivityCardView: View {
             }
 
             if !isStopping, let target = activity.activeTarget, !target.isEmpty {
-                ChatTargetTickerView(kind: activity.status.kind, target: target, tint: stageTint)
+                ChatTargetTickerView(kind: activity.status.sceneKind, target: target, tint: stageTint)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: target)
             }
 
@@ -1406,11 +1406,11 @@ struct ChatLiveActivityCardView: View {
 
             // Two-tier heartbeat escalation for non-PR-gate long-running commands
             // (active PR gate cards render their own richer inline heartbeat & controls).
-            if !isStopping, activity.prGateLive?.isRunning != true {
-                if let liveness = activity.liveness, liveness.isQuiet {
+            if !isStopping, activity.prGateLive?.isRunning() != true {
+                if let liveness = activity.liveness, liveness.isQuiet() {
                     HStack(spacing: 8) {
                         ChatLivenessHeartbeatBadgeView(liveness: liveness, animate: false)
-                        if liveness.isStuck {
+                        if liveness.isStuck() {
                             Button("Inspect logs") {
                                 context.showLogs()
                             }
@@ -1476,13 +1476,13 @@ struct ChatLiveActivityCardView: View {
     ) -> Color {
         if isStopping { return p.tertiaryText }
         if isSettling { return theme.swiftUIColor("state-done", fallback: p.accent) }
-        if activity.liveness?.isStuck == true {
+        if activity.liveness?.isStuck() == true {
             return theme.swiftUIColor("pill-blocked-fg", fallback: .red)
         }
-        if awaiting || activity.quiet || activity.liveness?.isQuiet == true {
+        if awaiting || activity.quiet || activity.liveness?.isQuiet() == true {
             return theme.swiftUIColor("state-human", fallback: theme.swiftUIColor("state-progress", fallback: .orange))
         }
-        switch activity.status.kind {
+        switch activity.status.sceneKind {
         case .tests, .build:
             return theme.swiftUIColor("state-done", fallback: p.accent)
         default:

@@ -9,10 +9,6 @@ public typealias GraphRect = NgRect
 
 extension NgPoint {
     public static let zero = NgPoint(x: 0, y: 0)
-
-    public func distance(to other: GraphPoint) -> Double {
-        hypot(x - other.x, y - other.y)
-    }
 }
 
 extension NgSize {
@@ -78,14 +74,6 @@ extension NgViewport {
     public mutating func setZoom(_ newScale: Double, around screenAnchor: GraphPoint) {
         let target = ngViewportClampScale(value: newScale)
         zoom(factor: target / scale, around: screenAnchor)
-    }
-
-    /// Advances inertial pan momentum; returns true while velocity remains non-trivial.
-    @discardableResult
-    public mutating func stepMomentum(dt: Double, damping: Double = 0.90) -> Bool {
-        let res = ngViewportStepMomentum(vp: self, dt: dt, damping: damping)
-        self = res.viewport
-        return res.active
     }
 
     /// Centers and scales `contentBounds` inside `viewportSize` with `padding`.
@@ -170,16 +158,6 @@ extension NgDocument {
         selectedEdgeId = nil
     }
 
-    public mutating func selectEdge(_ id: String?) {
-        selectedNodeId = nil
-        selectedEdgeId = id
-    }
-
-    public mutating func clearSelection() {
-        selectedNodeId = nil
-        selectedEdgeId = nil
-    }
-
     public mutating func moveNode(id: String, to origin: GraphPoint) {
         guard let idx = nodes.firstIndex(where: { $0.id == id }) else { return }
         nodes[idx].frame.origin = origin
@@ -210,14 +188,6 @@ extension NgDocument {
         return edge
     }
 
-    @discardableResult
-    public mutating func disconnect(edgeId: String) -> Bool {
-        let before = edges.count
-        edges.removeAll { $0.id == edgeId }
-        if selectedEdgeId == edgeId { selectedEdgeId = nil }
-        return edges.count != before
-    }
-
     public mutating func addNode(_ node: NodeGraphNodeModel) {
         nodes.append(node)
         selectNode(node.id)
@@ -230,10 +200,6 @@ extension NgDocument {
         edges.removeAll { $0.from == id || $0.to == id }
         if selectedNodeId == id { selectedNodeId = nil }
         return true
-    }
-
-    public func hasPath(from start: String, to goal: String) -> Bool {
-        ngDocumentHasPath(doc: self, start: start, goal: goal)
     }
 
     /// Applies ELK layout output coordinates and edge sections back onto this document.

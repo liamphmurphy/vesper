@@ -88,7 +88,7 @@ public enum CompanionChatLiveLogic {
         )
     }
 
-    /// Where the running turn's streamed text goes (`ChatLiveCaptionLogic.voice`), or an empty
+    /// Where the running turn's streamed text goes (`ccChatLiveCaptionVoice`), or an empty
     /// voice when the stream belongs to another run.
     @MainActor
     public static func voice(stream: ChatStreamingTurn?, runId: String?, confirmedOpening: String?) -> ChatLiveVoice {

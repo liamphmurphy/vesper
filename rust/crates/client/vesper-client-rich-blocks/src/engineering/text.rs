@@ -87,9 +87,53 @@ pub fn swift_double(s: &str) -> Option<f64> {
     s.parse().ok()
 }
 
+/// "a", "a and b", "a, b and c".
+pub fn list(items: &[String], conjunction: &str) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} {conjunction} {last}", rest.join(", ")),
+    }
+}
+
+/// "1 file", "3 files".
+pub fn count(n: usize, singular: &str) -> String {
+    format!("{n} {singular}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A fenced code block whose fence is longer than any backtick run inside, so pasted output
+/// that has fences of its own can't close it early.
+pub fn fenced(body: &str, info: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for ch in body.chars() {
+        if ch == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(3.max(longest + 1));
+    format!("{fence}{info}\n{body}\n{fence}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_counts_and_fences_read_as_prose() {
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(list(&words(&[]), "and"), "");
+        assert_eq!(list(&words(&["a"]), "and"), "a");
+        assert_eq!(list(&words(&["a", "b"]), "or"), "a or b");
+        assert_eq!(list(&words(&["a", "b", "c"]), "and"), "a, b and c");
+        assert_eq!(count(1, "file"), "1 file");
+        assert_eq!(count(3, "file"), "3 files");
+        assert_eq!(fenced("x", "sh"), "```sh\nx\n```");
+        assert_eq!(fenced("a ```` b", ""), "`````\na ```` b\n`````");
+    }
 
     #[test]
     fn lines_fold_crlf_and_keep_the_empty_tail() {

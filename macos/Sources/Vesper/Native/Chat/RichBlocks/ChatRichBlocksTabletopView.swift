@@ -78,7 +78,7 @@ struct ChatStatblockCardView: View {
 
     var body: some View {
         let ink = TabStatblockInk(isDark: ChatVizPalette(theme: theme).isDark)
-        ChatVizCard(icon: ChatRichBlockKind.statblock.symbol, title: spec.title ?? spec.name, subtitle: spec.subtitle) {
+        ChatVizCard(icon: ChatRichBlockKind.statblock.symbol, title: spec.title ?? spec.name, subtitle: spec.subtitle()) {
             actions
         } content: {
             VStack(alignment: .leading, spacing: 0) {
@@ -105,7 +105,7 @@ struct ChatStatblockCardView: View {
     private var actions: some View {
         HStack(spacing: 10) {
             TabHeaderButton(symbol: "doc.on.doc", help: "Copy as markdown") {
-                context.copyToClipboard(spec.markdownFallback)
+                context.copyToClipboard("### \(spec.name)\n\n" + spec.markdownBody())
                 context.showToast(ToastItemModel(id: "statblock.copy", title: "Copied \(spec.name)", tone: .success))
             }
             if env.allowSaveToKnowledge {
@@ -173,9 +173,9 @@ struct ChatStatblockCardView: View {
                 .foregroundStyle(ink.accent)
                 .textSelection(.enabled)
             let descriptor = switch spec.kind {
-            case .creature: spec.creature?.descriptor
-            case .spell: spec.spell?.descriptor
-            case .item: spec.item?.descriptor
+            case .creature: spec.creature?.descriptor()
+            case .spell: spec.spell?.descriptor()
+            case .item: spec.item?.descriptor()
             }
             if let descriptor {
                 Text(descriptor)
@@ -209,7 +209,7 @@ struct ChatStatblockCardView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 16) {
                 if let ac = c.ac { line("AC", ac, ink) }
-                if let ini = c.initiativeModifier {
+                if let ini = c.initiativeModifier().map(Int.init) {
                     HStack(spacing: 5) {
                         Text("Initiative")
                             .font(.system(size: theme.pointSize(.body), weight: .bold, design: .serif))
@@ -245,17 +245,17 @@ struct ChatStatblockCardView: View {
             TabRedRule(ink: ink)
             abilityTable(c, ink)
         }
-        let details = c.detailLines
-        if !details.isEmpty || c.challengeLine != nil {
+        let details = c.detailLines()
+        if !details.isEmpty || c.challengeLine() != nil {
             TabRedRule(ink: ink)
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(Array(details.enumerated()), id: \.offset) { _, detail in
                     rollable("**\(detail.label)** \(detail.text)", label: detail.label, ink: ink, bareBonuses: detail.label == "Skills")
                 }
-                if let cr = c.challengeLine { line("CR", cr, ink) }
+                if let cr = c.challengeLine() { line("CR", cr, ink) }
             }
         }
-        ForEach(Array(c.sections.enumerated()), id: \.offset) { _, section in
+        ForEach(Array(c.sections().enumerated()), id: \.offset) { _, section in
             VStack(alignment: .leading, spacing: 5) {
                 Text(section.title)
                     .font(.system(size: theme.pointSize(.heading) + 1, weight: .semibold, design: .serif).smallCaps())
@@ -280,16 +280,16 @@ struct ChatStatblockCardView: View {
             GridRow {
                 Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                 ForEach(TabAbility.allCases, id: \.self) { ability in
-                    Text(ability.label)
+                    Text(ability.label())
                         .font(.system(size: theme.pointSize(.small), weight: .bold, design: .serif))
                         .foregroundStyle(ink.accent)
-                        .help(ability.name)
+                        .help(ability.name())
                 }
             }
             GridRow {
                 Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                 ForEach(TabAbility.allCases, id: \.self) { ability in
-                    Text(c.abilities[ability].map(String.init) ?? "—")
+                    Text(c.score(ability: ability).map(String.init) ?? "—")
                         .font(.system(size: theme.pointSize(.body), design: .serif).monospacedDigit())
                         .foregroundStyle(ink.text)
                 }
@@ -297,8 +297,8 @@ struct ChatStatblockCardView: View {
             GridRow {
                 Text("MOD").font(.system(size: small, weight: .semibold)).foregroundStyle(ink.muted)
                 ForEach(TabAbility.allCases, id: \.self) { ability in
-                    if let mod = c.modifier(ability) {
-                        chip(TabRules.signed(mod), .d20(mod), label: "\(ability.name) check", ink: ink)
+                    if let mod = c.modifier(ability: ability).map(Int.init) {
+                        chip(TabRules.signed(mod), .d20(mod), label: "\(ability.name()) check", ink: ink)
                     } else {
                         Text("—").foregroundStyle(ink.muted)
                     }
@@ -307,8 +307,8 @@ struct ChatStatblockCardView: View {
             GridRow {
                 Text("SAVE").font(.system(size: small, weight: .semibold)).foregroundStyle(ink.muted)
                 ForEach(TabAbility.allCases, id: \.self) { ability in
-                    if let save = c.save(ability) {
-                        chip(TabRules.signed(save), .d20(save), label: "\(ability.name) save", ink: ink)
+                    if let save = c.save(ability: ability).map(Int.init) {
+                        chip(TabRules.signed(save), .d20(save), label: "\(ability.name()) save", ink: ink)
                     } else {
                         Text("—").foregroundStyle(ink.muted)
                     }
@@ -330,9 +330,9 @@ struct ChatStatblockCardView: View {
             }
         }
         TabRedRule(ink: ink)
-        if !s.detailLines.isEmpty {
+        if !s.detailLines().isEmpty {
             VStack(alignment: .leading, spacing: 3) {
-                ForEach(Array(s.detailLines.enumerated()), id: \.offset) { _, detail in
+                ForEach(Array(s.detailLines().enumerated()), id: \.offset) { _, detail in
                     line("\(detail.label):", detail.text, ink)
                 }
             }
@@ -771,7 +771,7 @@ private struct TabCombatantRow: View {
         }
         .background(isCurrent ? p.accent.opacity(0.09) : .clear)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(c.name), \(c.side.label)\(isCurrent ? ", current turn" : "")")
+        .accessibilityLabel("\(c.name), \(c.side.label())\(isCurrent ? ", current turn" : "")")
     }
 
     private var topLine: some View {
@@ -807,7 +807,7 @@ private struct TabCombatantRow: View {
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(p.text)
                     .lineLimit(1)
-                Text(c.side.label)
+                Text(c.side.label())
                     .font(.system(size: theme.pointSize(.micro), weight: .medium))
                     .foregroundStyle(sideTextColor)
             }
@@ -965,7 +965,7 @@ private struct TabAddCombatantForm: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($nameFocused)
             Picker("Side", selection: $side) {
-                ForEach(ChatInitiativeSpec.Side.allCases, id: \.self) { Text($0.label).tag($0) }
+                ForEach(ChatInitiativeSpec.Side.allCases, id: \.self) { Text($0.label()).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()

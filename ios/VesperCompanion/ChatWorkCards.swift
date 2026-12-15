@@ -93,18 +93,18 @@ struct ChatWorkflowRunCardView: View {
         }
         .padding(12)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        .task(id: card.workflowID) { await follow() }
+        .task(id: card.workflowId) { await follow() }
     }
 
     /// Loads the workflow's name and its run, then keeps polling while the run is still going.
     private func follow() async {
         guard let client else { return }
         if workflowName == nil, let list = try? await client.send(API.listWorkflows()) {
-            workflowName = list.workflows.first { $0.id.lowercased() == card.workflowID }?.name
+            workflowName = list.workflows.first { $0.id.lowercased() == card.workflowId }?.name
         }
         while !Task.isCancelled {
             if let runs = try? await client.send(API.listChatWorkflowRuns(id: chatId)) {
-                run = CompanionChatCardsLogic.matchingWorkflowRun(runs.runs, workflowID: card.workflowID, messageId: messageId)
+                run = CompanionChatCardsLogic.matchingWorkflowRun(runs.runs, workflowID: card.workflowId, messageId: messageId)
             }
             guard let state = run?.state, state == .running || state == .waiting else { return }
             try? await Task.sleep(for: .seconds(4))
@@ -119,7 +119,7 @@ struct ChatWorkflowRunCardView: View {
             do {
                 run = try await client.send(API.startChatWorkflow(
                     id: chatId,
-                    body: API.WorkflowRunStart(input: card.input, messageId: messageId, workflowId: card.workflowID)
+                    body: API.WorkflowRunStart(input: card.input, messageId: messageId, workflowId: card.workflowId)
                 ))
                 starting = false
                 await follow()
@@ -157,10 +157,10 @@ struct ChatResearchPlanCardView: View {
             }
             HStack(spacing: 6) {
                 if let length = plan.length {
-                    ChatMediaBadge(label: length.rawValue.replacingOccurrences(of: "_", with: " ").capitalized, tone: .neutral)
+                    ChatMediaBadge(label: ccChatResearchPlanLengthRaw(length: length).replacingOccurrences(of: "_", with: " ").capitalized, tone: .neutral)
                 }
                 if let tone = plan.tone {
-                    ChatMediaBadge(label: tone.rawValue.capitalized, tone: .neutral)
+                    ChatMediaBadge(label: ccChatResearchPlanToneRaw(tone: tone).capitalized, tone: .neutral)
                 }
             }
 
@@ -210,8 +210,8 @@ struct ChatResearchPlanCardView: View {
                     maxSources: 30,
                     messageId: messageId,
                     questions: plan.questions.map { API.ResearchStart.QuestionsItem(label: $0.label, question: $0.question) },
-                    reportLength: plan.length.flatMap { API.ResearchReportLength(rawValue: $0.rawValue) },
-                    reportTone: plan.tone.flatMap { API.ResearchReportTone(rawValue: $0.rawValue) },
+                    reportLength: plan.length.flatMap { API.ResearchReportLength(rawValue: ccChatResearchPlanLengthRaw(length: $0)) },
+                    reportTone: plan.tone.flatMap { API.ResearchReportTone(rawValue: ccChatResearchPlanToneRaw(tone: $0)) },
                     title: plan.title
                 )
                 _ = try await client.send(API.startChatResearch(id: chatId, body: body))

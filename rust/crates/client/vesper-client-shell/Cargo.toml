@@ -11,4 +11,5 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uniffi = "0.33"
+vesper-client-api = { path = "../vesper-client-api" }
 vesper-client-foundation = { path = "../vesper-client-foundation" }

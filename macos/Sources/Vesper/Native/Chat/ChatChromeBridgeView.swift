@@ -67,7 +67,7 @@ struct ChatChromeBridge: View {
 
     private var watchKey: String {
         let spaceId = session?.space?.id ?? ""
-        return "\(chatId ?? "")|\(spaceId)|\(model.viewMode.rawValue)|\(model.selectedSpaceId)|\(model.selectedPersonaId)|\(model.searchQuery)"
+        return "\(chatId ?? "")|\(spaceId)|\(model.viewMode)|\(model.selectedSpaceId)|\(model.selectedPersonaId)|\(model.searchQuery)"
     }
 
     var body: some View {
@@ -142,14 +142,11 @@ struct ChatChromeBridge: View {
         input.activeScheduledTaskCount = scheduledTasks.filter(\.enabled).count
         input.activeGoalChatIds = activeGoalChatIds
         input.viewedChatId = chatId
-        input.spaces = spaces.map(ChatNav.SpaceRow.init)
         input.selectedSpaceId = model.selectedSpaceId
-        input.personas = personas.map { ChatNav.FilterOption(value: $0.id, label: $0.name) }
         input.selectedPersonaId = model.selectedPersonaId
         input.view = model.viewMode
         input.query = model.searchQuery
         input.error = chatsError
-        input.origin = context.baseURL()
 
         if !model.selectedPersonaId.isEmpty,
            let matched = personas.first(where: { $0.id == model.selectedPersonaId }) {
@@ -162,9 +159,9 @@ struct ChatChromeBridge: View {
                 input.searchState = .short
             } else if let searchEntry {
                 if let err = searchEntry.error {
-                    input.searchState = .error(err.userMessage)
+                    input.searchState = .error(message: err.userMessage)
                 } else if let data = searchEntry.data {
-                    input.searchState = .ready(data.hits.map(ChatNav.SearchHit.init))
+                    input.searchState = .ready(hits: data.hits.map(ChatNav.SearchHit.init))
                 } else {
                     input.searchState = .pending
                 }

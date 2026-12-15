@@ -158,7 +158,7 @@ struct KnowledgeScreen: View {
             context.store.load(controller.headingsRequest)
             context.store.load(KnowledgeShellController.slideStartersRequest)
         }
-        .task(id: "\(controller.viewMode.rawValue)|\(treeEntry.updatedAt?.timeIntervalSince1970 ?? 0)") {
+        .task(id: "\(controller.viewMode)|\(treeEntry.updatedAt?.timeIntervalSince1970 ?? 0)") {
             await controller.loadFullTreeIfNeeded(in: context)
         }
         .onChange(of: controller.viewMode) { oldMode, newMode in

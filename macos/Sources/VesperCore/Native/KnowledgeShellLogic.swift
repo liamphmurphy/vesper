@@ -5,55 +5,7 @@ import VesperClient
 
 public typealias KnowledgeViewMode = KnViewMode
 
-extension KnViewMode: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .yours: "yours"
-        case .agent: "agent"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "yours": self = .yours
-        case "agent": self = .agent
-        default: return nil
-        }
-    }
-}
-
-public enum KnowledgeDestination: Sendable, Equatable, Hashable {
-    case home
-    case start(KnowledgePageKind)
-    case search(initialQuery: String?)
-    case connect
-    case graph
-    case base(id: String)
-    case folderBase(folder: String)
-    case page(id: String)
-    case attachment(id: String)
-    case legacyWiki(path: String)
-
-    public var activePageId: String? {
-        if case .page(let id) = self { return id }
-        return nil
-    }
-
-    public var activeAttachmentId: String? {
-        if case .attachment(let id) = self { return id }
-        return nil
-    }
-
-    public var activeBaseId: String? {
-        if case .base(let id) = self { return id }
-        return nil
-    }
-
-    public var activeFolderBase: String? {
-        if case .folderBase(let folder) = self { return folder }
-        return nil
-    }
-}
+public typealias KnowledgeDestination = KnDestination
 
 public struct KnowledgeTreeFolder: Sendable, Equatable, Hashable, Identifiable {
     public var id: String { path.isEmpty ? "__root__" : "f:\(path)" }
@@ -117,28 +69,7 @@ extension KnExplorerDecor {
 
 public typealias KnowledgeDragItem = KnDragItem
 
-extension KnDragItemKind: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .page: "page"
-        case .folder: "folder"
-        case .attachment: "attachment"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "page": self = .page
-        case "folder": self = .folder
-        case "attachment": self = .attachment
-        default: return nil
-        }
-    }
-}
-
 extension KnDragItem {
-    public typealias ItemKind = KnDragItemKind
-
     public static func page(_ row: KnowledgePageRow) -> KnowledgeDragItem {
         KnowledgeDragItem(kind: .page, id: row.id, path: row.path, title: row.title)
     }
@@ -166,11 +97,6 @@ extension KnDragItem {
     public func encodeDragPayload() -> String {
         knShellDragEncode(item: self)
     }
-}
-
-public enum KnowledgeMovePlan: Sendable, Equatable {
-    case movePage(id: String, newPath: String, title: String?)
-    case moveFolder(from: String, to: String, updatedExpanded: Set<String>)
 }
 
 /// Multi-select state for explorer rows (`"f:<path>"` or `"p:<id>"`): click, ⌘-click toggle, ⇧-click range.
@@ -218,76 +144,11 @@ public struct KnowledgeSelection: Equatable, Sendable {
 
 // MARK: - Search Filter & Query Builder
 
-public struct KnowledgeSearchFilter: Sendable, Equatable, Hashable {
-    public var text: String
-    public var tag: String
-    public var folder: String
-    public var propertyKey: String
-    public var propertyValue: String
-    public var audience: KnowledgeAudience?
-    public var kind: KnowledgePageKind?
-    public var orphansOnly: Bool
-    public var unresolvedOnly: Bool
-    public var includeAgent: Bool
-    public var limit: Int
-    public var offset: Int
+public typealias KnowledgeSearchFilter = KnSearchFilter
 
-    public init(
-        text: String = "",
-        tag: String = "",
-        folder: String = "",
-        propertyKey: String = "",
-        propertyValue: String = "",
-        audience: KnowledgeAudience? = nil,
-        kind: KnowledgePageKind? = nil,
-        orphansOnly: Bool = false,
-        unresolvedOnly: Bool = false,
-        includeAgent: Bool = false,
-        limit: Int = 100,
-        offset: Int = 0
-    ) {
-        self.text = text
-        self.tag = tag
-        self.folder = folder
-        self.propertyKey = propertyKey
-        self.propertyValue = propertyValue
-        self.audience = audience
-        self.kind = kind
-        self.orphansOnly = orphansOnly
-        self.unresolvedOnly = unresolvedOnly
-        self.includeAgent = includeAgent
-        self.limit = limit
-        self.offset = offset
-    }
-
-    private var ffiFilter: KnSearchFilter {
-        KnSearchFilter(
-            text: text,
-            tag: tag,
-            folder: folder,
-            propertyKey: propertyKey,
-            propertyValue: propertyValue,
-            audience: audience?.rawValue,
-            kind: kind?.rawValue,
-            orphansOnly: orphansOnly,
-            unresolvedOnly: unresolvedOnly,
-            includeAgent: includeAgent,
-            limit: Int64(limit),
-            offset: Int64(offset)
-        )
-    }
-
-    public var hasActiveFilters: Bool {
-        knShellSearchHasActiveFilters(filter: ffiFilter)
-    }
-
-    /// The `POST /api/v1/knowledge/query` endpoint is required when filtering by `properties` key=value.
-    public var requiresPostQuery: Bool {
-        knShellSearchRequiresPostQuery(filter: ffiFilter)
-    }
-
+extension KnSearchFilter {
     public func buildQuery() -> KnowledgePageQuery {
-        let q = knShellSearchBuildQuery(filter: ffiFilter)
+        let q = knShellSearchBuildQuery(filter: self)
         return KnowledgePageQuery(
             text: q.text,
             folder: q.folder,
@@ -305,7 +166,7 @@ public struct KnowledgeSearchFilter: Sendable, Equatable, Hashable {
 
     public func buildRequest() -> APIRequest<KnowledgePageTable> {
         let query = buildQuery()
-        if requiresPostQuery {
+        if requiresPostQuery() {
             return KnowledgeAPI.queryPages(query)
         }
         return KnowledgeAPI.listPages(
@@ -324,7 +185,7 @@ public struct KnowledgeSearchFilter: Sendable, Equatable, Hashable {
 
     /// When a user types a property key without a value, narrow returned rows client-side to pages defining that key.
     public func matchesClientSidePropertyKey(_ row: KnowledgePageRow) -> Bool {
-        knShellSearchMatchesClientSidePropertyKey(filter: ffiFilter, row: KnShellAdapters.fromPageRow(row))
+        knShellSearchMatchesClientSidePropertyKey(filter: self, row: KnShellAdapters.fromPageRow(row))
     }
 }
 
@@ -386,61 +247,13 @@ extension KnUnresolvedTarget: Identifiable {
 public typealias KnowledgePageContentTarget = KnPageContentTarget
 
 public typealias KnowledgeImportFilter = KnImportFilter
-extension KnImportFilter: RawRepresentable {
-    public var rawValue: String {
-        switch self {
-        case .all: "all"
-        case .renamed: "renamed"
-        case .conflicts: "conflicts"
-        case .unresolved: "unresolved"
-        case .files: "files"
-        case .skipped: "skipped"
-        }
-    }
-
-    public init?(rawValue: String) {
-        switch rawValue {
-        case "all": self = .all
-        case "renamed": self = .renamed
-        case "conflicts": self = .conflicts
-        case "unresolved": self = .unresolved
-        case "files": self = .files
-        case "skipped": self = .skipped
-        default: return nil
-        }
-    }
-
+extension KnImportFilter {
     public var label: String { knShellImportFilterLabel(filter: self) }
 }
 
 public typealias KnowledgeImportStep = KnImportStep
-extension KnImportStep: RawRepresentable {
-    public var rawValue: Int {
-        switch self {
-        case .upload: 0
-        case .review: 1
-        case .importing: 2
-        }
-    }
-
-    public init?(rawValue: Int) {
-        switch rawValue {
-        case 0: self = .upload
-        case 1: self = .review
-        case 2: self = .importing
-        default: return nil
-        }
-    }
-}
 
 public typealias KnowledgeImportEntryClassification = KnImportEntryClassification
-
-extension KnImportEntryClassification {
-    public init(filter: KnowledgeImportFilter, note: String, symbol: String, tone: Tone) {
-        self.init(filter: filter, note: note, symbol: symbol, tone: tone.rawValue)
-    }
-}
-
 
 // MARK: - Typed FFI Adapters (KnowledgeAPI <-> Kn*)
 
@@ -511,40 +324,6 @@ private enum KnShellAdapters {
         )
     }
 
-    static func fromAttachment(_ a: KnowledgeAttachment) -> KnAttachment {
-        KnAttachment(
-            id: a.id,
-            filename: a.filename,
-            title: a.title,
-            path: a.path,
-            refVal: a.ref,
-            url: a.url,
-            contentType: a.contentType,
-            sizeBytes: a.sizeBytes,
-            createdAt: a.createdAt,
-            usageCount: Int64(a.usageCount),
-            usedIn: a.usedIn.map { KnAttachmentUsage(id: $0.id, title: $0.title, path: $0.path) },
-            isOwner: a.isOwner
-        )
-    }
-
-    static func toAttachment(_ a: KnAttachment) -> KnowledgeAttachment {
-        KnowledgeAttachment(
-            id: a.id,
-            filename: a.filename,
-            title: a.title,
-            path: a.path,
-            ref: a.refVal,
-            url: a.url,
-            contentType: a.contentType,
-            sizeBytes: a.sizeBytes,
-            createdAt: a.createdAt,
-            usageCount: Int(a.usageCount),
-            usedIn: a.usedIn.map { KnowledgeAttachmentUsage(id: $0.id, title: $0.title, path: $0.path) },
-            isOwner: a.isOwner
-        )
-    }
-
     static func fromTree(_ root: KnowledgeTreeFolder) -> [KnTreeFolderNode] {
         var out: [KnTreeFolderNode] = []
         func walk(_ folder: KnowledgeTreeFolder, parent: UInt32?) {
@@ -554,7 +333,7 @@ private enum KnShellAdapters {
                 path: folder.path,
                 parentIndex: parent,
                 pages: folder.pages.map(fromPageRow),
-                attachments: folder.attachments.map(fromAttachment),
+                attachments: folder.attachments,
                 count: Int64(folder.count),
                 wordCount: Int64(folder.wordCount)
             ))
@@ -582,7 +361,7 @@ private enum KnShellAdapters {
                 path: n.path,
                 folders: childrenMap[idx].map(build),
                 pages: n.pages.map(toPageRow),
-                attachments: n.attachments.map(toAttachment),
+                attachments: n.attachments,
                 count: Int(n.count),
                 wordCount: Int(n.wordCount)
             )
@@ -628,49 +407,6 @@ private enum KnShellAdapters {
             template: w.template
         )
     }
-
-    static func fromNetwork(_ n: KnowledgeNetwork) -> KnNetwork {
-        KnNetwork(
-            nodes: n.nodes.map { KnNetworkNode(id: $0.id, title: $0.title, path: $0.path, audience: $0.audience.rawValue) },
-            links: n.links.map { KnNetworkLink(source: $0.source, target: $0.target, unresolved: $0.unresolved) }
-        )
-    }
-
-    static func fromVaultEntry(_ e: KnowledgeVaultEntry) -> KnVaultEntry {
-        KnVaultEntry(
-            source: e.source,
-            path: e.path,
-            kind: e.kind,
-            title: e.title,
-            renamed: e.renamed,
-            conflict: e.conflict,
-            duplicate: e.duplicate,
-            originalTitle: e.originalTitle,
-            existingId: e.existingId,
-            tags: e.tags,
-            daily: e.daily,
-            error: e.error,
-            unsupported: e.unsupported
-        )
-    }
-
-    static func toVaultEntry(_ e: KnVaultEntry) -> KnowledgeVaultEntry {
-        KnowledgeVaultEntry(
-            source: e.source,
-            path: e.path,
-            kind: e.kind,
-            title: e.title,
-            renamed: e.renamed,
-            conflict: e.conflict,
-            duplicate: e.duplicate,
-            originalTitle: e.originalTitle,
-            existingId: e.existingId,
-            tags: e.tags,
-            daily: e.daily,
-            error: e.error,
-            unsupported: e.unsupported
-        )
-    }
 }
 
 // MARK: - Knowledge Shell Domain Logic (Foundation-only for iOS-over-Tailscale portability)
@@ -683,23 +419,7 @@ public enum KnowledgeShellLogic: Sendable {
     // MARK: Routing
 
     public static func destination(for match: NativeRouteMatch) -> KnowledgeDestination {
-        switch knShellDestination(
-            screen: match.screen.rawValue,
-            path: match.path,
-            params: match.params,
-            query: match.query
-        ) {
-        case .home: .home
-        case .start(let kind): .start(KnowledgePageKind(rawValue: kind) ?? .document)
-        case .search(let initialQuery): .search(initialQuery: initialQuery)
-        case .connect: .connect
-        case .graph: .graph
-        case .base(let id): .base(id: id)
-        case .folderBase(let folder): .folderBase(folder: folder)
-        case .page(let id): .page(id: id)
-        case .attachment(let id): .attachment(id: id)
-        case .legacyWiki(let path): .legacyWiki(path: path)
-        }
+        knShellDestination(screen: match.screen.rawValue, path: match.path, params: match.params, query: match.query)
     }
 
     // MARK: Tree Building & Flattening
@@ -727,7 +447,7 @@ public enum KnowledgeShellLogic: Sendable {
     ) -> KnowledgeTreeFolder {
         KnShellAdapters.toTree(knShellBuildTree(
             rows: rows.map(KnShellAdapters.fromPageRow),
-            attachments: attachments.map(KnShellAdapters.fromAttachment),
+            attachments: attachments,
             prioritizeInbox: prioritizeInbox,
             includeEmptyAttachmentsFolder: includeEmptyAttachmentsFolder
         ))
@@ -750,7 +470,7 @@ public enum KnowledgeShellLogic: Sendable {
             let kind: KnowledgeExplorerRowKind = switch row.kind {
             case .folder(let folderNodes): .folder(KnShellAdapters.toTree(folderNodes))
             case .page(let page): .page(KnShellAdapters.toPageRow(page))
-            case .attachment(let attachment): .attachment(KnShellAdapters.toAttachment(attachment))
+            case .attachment(let attachment): .attachment(attachment)
             case .showMore(let folderPath, let hiddenCount):
                 .showMore(folderPath: folderPath, hiddenCount: Int(hiddenCount))
             }
@@ -765,8 +485,7 @@ public enum KnowledgeShellLogic: Sendable {
     }
 
     public static func filterAttachments(_ attachments: [KnowledgeAttachment], matching text: String) -> [KnowledgeAttachment] {
-        knShellFilterAttachments(attachments: attachments.map(KnShellAdapters.fromAttachment), text: text)
-            .map(KnShellAdapters.toAttachment)
+        knShellFilterAttachments(attachments: attachments, text: text)
     }
 
     public static func filterRows(_ rows: [KnowledgePageRow], matching text: String) -> [KnowledgePageRow] {
@@ -787,21 +506,6 @@ public enum KnowledgeShellLogic: Sendable {
 
     public static func folderPaths(in root: KnowledgeTreeFolder) -> [String] {
         knShellFolderPaths(rootNodes: KnShellAdapters.fromTree(root))
-    }
-
-    public static func planDrop(
-        item: KnowledgeDragItem,
-        ontoFolder destinationFolder: String,
-        expanded: Set<String>
-    ) -> KnowledgeMovePlan? {
-        switch knShellPlanDrop(item: item, destinationFolder: destinationFolder, expanded: Array(expanded)) {
-        case .movePage(let id, let newPath, let title):
-            .movePage(id: id, newPath: newPath, title: title)
-        case .moveFolder(let from, let to, let updatedExpanded):
-            .moveFolder(from: from, to: to, updatedExpanded: Set(updatedExpanded))
-        case nil:
-            nil
-        }
     }
 
     public static func planPageRename(page: KnowledgePageRow, newName: String) -> (title: String, path: String)? {
@@ -965,7 +669,7 @@ public enum KnowledgeShellLogic: Sendable {
     }
 
     public static func pageSymbol(kind: KnowledgePageKind, hasQuery: Bool = false) -> String {
-        knShellPageSymbol(kind: kind.rawValue, hasQuery: hasQuery)
+        knShellPageSymbol(kind: kind, hasQuery: hasQuery)
     }
 
     public static func homeSummary(
@@ -980,7 +684,7 @@ public enum KnowledgeShellLogic: Sendable {
             recentPages: recentPages.map(KnShellAdapters.fromPageRow),
             inboxPages: inboxPages.map(KnShellAdapters.fromPageRow),
             proposalPages: proposalPages.map(KnShellAdapters.fromPageRow),
-            network: network.map(KnShellAdapters.fromNetwork)
+            network: network
         )
         var kindCounts: [KnowledgePageKind: Int] = [.document: 0, .sheet: 0, .deck: 0, .design: 0]
         for (k, v) in resp.kindCounts {
@@ -1028,7 +732,7 @@ public enum KnowledgeShellLogic: Sendable {
     }
 
     public static func unresolvedTargets(in network: KnowledgeNetwork) -> [KnowledgeUnresolvedTarget] {
-        knShellUnresolvedTargets(network: KnShellAdapters.fromNetwork(network))
+        knShellUnresolvedTargets(network: network)
     }
 
     // MARK: Start & Capture Helpers
@@ -1068,46 +772,5 @@ public enum KnowledgeShellLogic: Sendable {
 
     public static func isImportPolling(_ job: KnowledgeImportJob?) -> Bool {
         knShellIsImportPolling(state: job?.state)
-    }
-
-    public static func classifyImportEntry(_ entry: KnowledgeVaultEntry) -> KnowledgeImportEntryClassification {
-        knShellClassifyImportEntry(entry: KnShellAdapters.fromVaultEntry(entry))
-    }
-
-    public static func importFilterCounts(plan: KnowledgeVaultPlan?) -> [KnowledgeImportFilter: Int] {
-        let raw = knShellImportFilterCounts(
-            entries: plan?.entries.map(KnShellAdapters.fromVaultEntry) ?? [],
-            unresolvedCount: Int64(plan?.unresolved.count ?? 0),
-            hasPlan: plan != nil
-        )
-        var out: [KnowledgeImportFilter: Int] = [:]
-        for f in KnowledgeImportFilter.allCases {
-            out[f] = Int(raw[f.rawValue] ?? 0)
-        }
-        return out
-    }
-
-    public static func filteredImportEntries(
-        plan: KnowledgeVaultPlan?,
-        filter: KnowledgeImportFilter
-    ) -> [KnowledgeVaultEntry] {
-        knShellFilteredImportEntries(
-            entries: plan?.entries.map(KnShellAdapters.fromVaultEntry) ?? [],
-            hasPlan: plan != nil,
-            filter: filter
-        ).map(KnShellAdapters.toVaultEntry)
-    }
-
-    public static func importReportSummary(job: KnowledgeImportJob) -> KnowledgeImportReportSummary {
-        let resp = knShellImportReportSummary(
-            report: job.report?.map { KnImportResult(source: $0.source, status: $0.status, reason: $0.reason) }
-        )
-        return KnowledgeImportReportSummary(
-            createdOrUpdated: Int(resp.createdOrUpdated),
-            unchanged: Int(resp.unchanged),
-            conflicts: Int(resp.conflicts),
-            skippedOrFailed: Int(resp.skippedOrFailed),
-            failures: resp.failures.map { KnowledgeImportResult(source: $0.source, status: $0.status, reason: $0.reason) }
-        )
     }
 }

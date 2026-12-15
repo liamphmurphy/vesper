@@ -133,22 +133,22 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
             since: since,
             now: now
         )
-        let folded = ChatTurnActivity.foldSteps(activity.steps)
+        let folded = taFoldSteps(steps: activity.steps)
         let displaySteps = showAllSteps ? activity.steps : folded.shown
         let planProgress = taPlanProgress(steps: activity.steps, planned: activity.planned)
         let liveTimerMs = activity.phaseElapsedMs ?? activity.elapsedMs
         let effectiveHasVisibleText = hasVisibleText
             || (activity.openingLine?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.kind == .thinking
+        let effectiveSceneKind: ActivitySceneKind = (isDraftingProse || isSettling) && activity.timingPhase != .tool && activity.status.sceneKind == .thinking
             ? .writingReply
-            : activity.status.kind
+            : activity.status.sceneKind
         let characterState = CharacterState.forActivity(effectiveSceneKind, awaiting: awaitingApproval, stopping: isStopping)
         let stageTint = stageTint(activity: activity)
         let activeThinkingDetail: String? = {
             if case .thinking(let detail) = activity.activePhase { return detail }
             return nil
         }()
-        let canCompactToRibbon = ChatLiveCaptionLogic.shouldCompactBottomDiorama(
+        let canCompactToRibbon = ccChatLiveCaptionShouldCompactDiorama(input: CcChatCompactDioramaInput(
             hasVisibleText: effectiveHasVisibleText,
             isDraftingProse: isDraftingProse,
             timingPhase: activity.timingPhase,
@@ -158,11 +158,11 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
             hasSandboxPrep: false,
             hasSubagents: !activity.subagents.isEmpty,
             hasActiveScript: activity.activeScript != nil,
-            hasPRGateLive: activity.prGateLive != nil,
+            hasPrGateLive: activity.prGateLive != nil,
             hasAlertNotices: false,
             isQuietOrStuck: activity.quiet,
             stepsExpandedByUser: false
-        )
+        ))
         let useCompactRibbon = canCompactToRibbon && !ribbonStepsExpanded
 
         VStack(alignment: .leading, spacing: 8) {
@@ -371,7 +371,7 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
         sceneKind: ActivitySceneKind,
         stageTint: Color,
         planProgress: ChatPlanProgress?,
-        folded: (earlier: Int, shown: [ChatTurnStep], later: Int),
+        folded: TaFoldedSteps,
         displaySteps: [ChatTurnStep],
         canCollapseToRibbon: Bool
     ) -> some View {
@@ -406,7 +406,7 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Text(plan.progressLabel)
+                        Text(plan.progressLabel())
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -492,9 +492,9 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
 
             if !isStopping, let target = activity.activeTarget, !target.isEmpty {
                 HStack(spacing: 5) {
-                    Image(systemName: activity.status.kind.sfSymbol)
+                    Image(systemName: activity.status.sceneKind.sfSymbol)
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(activity.status.kind.tintColor)
+                        .foregroundStyle(activity.status.sceneKind.tintColor)
                     Text(target)
                         .font(.caption2.monospaced().weight(.medium))
                         .foregroundStyle(.secondary)
@@ -558,7 +558,7 @@ struct ChatLiveActivityCardView<StreamedContent: View>: View {
         if isStopping { return .secondary }
         if isSettling { return .green }
         if awaitingApproval || activity.quiet { return .orange }
-        switch activity.status.kind {
+        switch activity.status.sceneKind {
         case .tests, .build: return .green
         default: break
         }
@@ -666,11 +666,11 @@ struct ChatTurnStepsCardView: View {
             VStack(alignment: .leading, spacing: 6) {
                 if !turn.steps.isEmpty {
                     let failureFold = outcome == .failed && !showAllEarlier
-                        ? ChatTurnActivity.foldStepsFromFailure(turn.steps)
-                        : (earlier: 0, shown: turn.steps)
-                    let summary = ChatTurnActivity.finishedSummary(
+                        ? taFoldStepsFromFailure(steps: turn.steps)
+                        : TaFoldedFailureSteps(earlier: 0, shown: turn.steps)
+                    let summary = taFinishedSummary(
                         outcome: outcome,
-                        stepCount: turn.steps.count,
+                        stepCount: Int64(turn.steps.count),
                         durationMs: turn.durationMs,
                         thinkingDurationMs: turn.thinkingDurationMs
                     )
@@ -891,12 +891,12 @@ struct ChatLiveScriptView: View {
                 Image(systemName: ActivitySceneKind.script.sfSymbol)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(ActivitySceneKind.script.tintColor)
-                Text("Script · \(script.runningCallCount) running · \(script.doneCallCount) done")
+                Text("Script · \(script.runningCallCount()) running · \(script.doneCallCount()) done")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if let clock = script.clockLabel(now: now) {
+                if let clock = script.clockLabel(nowEpoch: now.timeIntervalSince1970) {
                     Text(clock)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
@@ -920,7 +920,7 @@ struct ChatLiveScriptView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 4)
-                    Text(call.done ? call.durationMs.map(ChatScriptRun.formatMs) ?? "" : "running")
+                    Text(call.done ? call.durationMs.map { taScriptFormatMs(ms: $0) } ?? "" : "running")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -946,8 +946,8 @@ struct ChatFinishedScriptView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if script.status.failed {
-                if let message = script.errorMessage {
+            if script.status.failed() {
+                if let message = script.errorMessage() {
                     Text(message)
                         .font(.caption2)
                         .foregroundStyle(.red)
@@ -981,7 +981,7 @@ struct ChatFinishedScriptView: View {
         script.calls.map { call in
             let tool = taBareTool(tool: call.tool)
             guard let ms = call.durationMs else { return tool }
-            return "\(tool) \(ChatScriptRun.formatMs(ms).replacingOccurrences(of: " ", with: ""))"
+            return "\(tool) \(taScriptFormatMs(ms: ms).replacingOccurrences(of: " ", with: ""))"
         }
         .joined(separator: " · ")
     }

@@ -96,7 +96,7 @@ final class SettingsHelpersTests: XCTestCase {
         XCTAssertEqual(setupRes, .failure(message: "use 8 to 256 characters", field: .password))
 
         let changeRes = await OwnerAuthAPI.changePassword(login: "liam", password: "longenough", using: client)
-        XCTAssertEqual(changeRes, .success(OwnerAuthStatus(claimed: true, passwordSet: true, signedIn: true, login: "liam")))
+        XCTAssertEqual(changeRes, .success(status: OwnerAuthStatus(claimed: true, passwordSet: true, signedIn: true, login: "liam")))
 
         let loginRes = await OwnerAuthAPI.login(login: "liam", password: "wrong", using: client)
         XCTAssertEqual(loginRes, .failure(message: "That username and password don't match.", field: nil))

@@ -133,18 +133,18 @@ struct ChatWorkflowRunCardView: View {
     private var matchingRun: API.WorkflowRun? {
         if let directRun { return directRun }
         guard let card, let messageId, !messageId.isEmpty else { return nil }
-        return runs.first(where: { $0.workflowId == card.workflowID && $0.messageId == messageId })
+        return runs.first(where: { $0.workflowId == card.workflowId && $0.messageId == messageId })
     }
 
     private var workflowIdForEdit: String? {
         if let wfId = matchingRun?.workflowId, !wfId.isEmpty { return wfId }
-        if let wfId = card?.workflowID, !wfId.isEmpty { return wfId }
+        if let wfId = card?.workflowId, !wfId.isEmpty { return wfId }
         return nil
     }
 
     private func resolvedWorkflowName(workflows: [API.Workflow]) -> String {
         if let run = matchingRun, !run.name.isEmpty { return run.name }
-        if let wfId = card?.workflowID,
+        if let wfId = card?.workflowId,
            let wf = workflows.first(where: { $0.id == wfId }), !wf.name.isEmpty {
             return wf.name
         }
@@ -214,7 +214,7 @@ struct ChatWorkflowRunCardView: View {
                 .disabled(isStarting)
 
                 Button("Edit workflow") {
-                    context.navigate("/workflows/\(card.workflowID)")
+                    context.navigate("/workflows/\(card.workflowId)")
                 }
                 .buttonStyle(.vesper())
             }
@@ -712,7 +712,7 @@ struct ChatWorkflowRunCardView: View {
                 let run = try await context.store.mutate(
                     API.startChatWorkflow(
                         id: chatId,
-                        body: API.WorkflowRunStart(input: card.input, messageId: messageId, workflowId: card.workflowID)
+                        body: API.WorkflowRunStart(input: card.input, messageId: messageId, workflowId: card.workflowId)
                     ),
                     invalidating: QueryInvalidation(resources: ["chats", "workflows", "workflow-runs"])
                 )

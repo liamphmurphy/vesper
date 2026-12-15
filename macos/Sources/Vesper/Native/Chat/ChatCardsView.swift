@@ -37,7 +37,7 @@ struct ChatChoicesCardView: View {
                 ForEach(Array(card.options.enumerated()), id: \.offset) { _, option in
                     let isChosen = chosenOption == option.label
                     Button {
-                        onSelect(ChatChoicesCard.choicePrompt(option.label))
+                        onSelect(ccChatChoicePrompt(label: option.label))
                     } label: {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
@@ -105,7 +105,7 @@ struct ChatRecommendCardsView: View {
 
     private func recommendCardRow(card: ChatRecommendCard, preview: API.LinkPreview?) -> some View {
         let p = theme.palette
-        let isVideo = card.youtubeVideoID != nil || preview?.kind == .video
+        let isVideo = card.youtubeVideoId != nil || preview?.kind == .video
         let title = (preview?.title.isEmpty == false ? preview?.title : nil) ?? hostLabel(card.url)
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -149,7 +149,7 @@ struct ChatRecommendCardsView: View {
                 .buttonStyle(.vesper())
 
                 Button {
-                    onSend(ChatRecommendCard.summarizePrompt(url: card.url, title: preview?.title, isVideo: isVideo))
+                    onSend(ccChatRecommendSummarizePrompt(url: card.url, title: preview?.title, isVideo: isVideo))
                 } label: {
                     Label("Summarize", systemImage: "text.alignleft")
                 }
@@ -190,10 +190,10 @@ struct ChatResearchPlanCardView: View {
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                 Spacer(minLength: 8)
                 if let length = plan.length {
-                    TonePill(label: length.rawValue.replacingOccurrences(of: "_", with: " ").capitalized, tone: "neutral")
+                    TonePill(label: ccChatResearchPlanLengthRaw(length: length).replacingOccurrences(of: "_", with: " ").capitalized, tone: "neutral")
                 }
                 if let tone = plan.tone {
-                    TonePill(label: tone.rawValue.capitalized, tone: "neutral")
+                    TonePill(label: ccChatResearchPlanToneRaw(tone: tone).capitalized, tone: "neutral")
                 }
             }
 
@@ -245,8 +245,8 @@ struct ChatResearchPlanCardView: View {
                     maxSources: 30,
                     messageId: messageId,
                     questions: items,
-                    reportLength: plan.length.flatMap { API.ResearchReportLength(rawValue: $0.rawValue) },
-                    reportTone: plan.tone.flatMap { API.ResearchReportTone(rawValue: $0.rawValue) },
+                    reportLength: plan.length.flatMap { API.ResearchReportLength(rawValue: ccChatResearchPlanLengthRaw(length: $0)) },
+                    reportTone: plan.tone.flatMap { API.ResearchReportTone(rawValue: ccChatResearchPlanToneRaw(tone: $0)) },
                     title: plan.title
                 )
                 _ = try await context.store.mutate(

@@ -95,28 +95,38 @@ public enum MissionControlLogic {
         }
     }
 
-    public static func lane(for item: QueueItem) -> QueueLane {
-        let kind: String
-        var inboxNeedsYou = false
+    private static func payloadKind(_ item: QueueItem) -> String {
+        switch item.payload {
+        case .inbox: "inbox"
+        case .pushRequest: "pushRequest"
+        case .knowledgeReview: "knowledgeReview"
+        case .mailTriage: "mailTriage"
+        case .followup: "followup"
+        }
+    }
+
+    private static func laneInput(_ item: QueueItem) -> ShWsMissionLaneInput {
+        var needsYou = false
         var pushState: String? = nil
         switch item.payload {
-        case .inbox(let inboxItem):
-            kind = "inbox"
-            inboxNeedsYou = inboxItem.needsYou
-        case .pushRequest(let req):
-            kind = "pushRequest"
-            pushState = req.state.rawValue
-        case .knowledgeReview:
-            kind = "knowledgeReview"
-        case .mailTriage:
-            kind = "mailTriage"
-        case .followup:
-            kind = "followup"
+        case .inbox(let inboxItem): needsYou = inboxItem.needsYou
+        case .pushRequest(let req): pushState = req.state.rawValue
+        case .knowledgeReview, .mailTriage, .followup: break
         }
+        return ShWsMissionLaneInput(
+            payloadKind: payloadKind(item),
+            inboxNeedsYou: needsYou,
+            pushState: pushState,
+            createdAt: item.createdAt
+        )
+    }
+
+    public static func lane(for item: QueueItem) -> QueueLane {
+        let input = laneInput(item)
         return QueueLane(rawValue: shWsMissionLaneForItem(
-            payloadKind: kind,
-            inboxNeedsYou: inboxNeedsYou,
-            pushState: pushState
+            payloadKind: input.payloadKind,
+            inboxNeedsYou: input.inboxNeedsYou,
+            pushState: input.pushState
         )) ?? .later
     }
 
@@ -127,22 +137,7 @@ public enum MissionControlLogic {
     public typealias LaneCounts = ShWsMissionLaneCounts
 
     public static func laneCounts(for items: [QueueItem]) -> LaneCounts {
-        var counts: [QueueLane: Int] = [:]
-        var oldest: (date: Date, iso: String)?
-        for item in items {
-            let itemLane = Self.lane(for: item)
-            counts[itemLane, default: 0] += 1
-            guard itemLane != .later, let date = APIDate.parse(item.createdAt) else { continue }
-            if let current = oldest, current.date <= date { continue }
-            oldest = (date, item.createdAt)
-        }
-        return LaneCounts(
-            unblock: counts[.unblock] ?? 0,
-            review: counts[.review] ?? 0,
-            mail: counts[.mail] ?? 0,
-            later: counts[.later] ?? 0,
-            oldestNeedsYouAt: oldest?.iso
-        )
+        shWsMissionLaneCounts(items: items.map(laneInput))
     }
 
     public struct LaneGroup: Sendable, Equatable, Identifiable {
@@ -180,13 +175,7 @@ public enum MissionControlLogic {
     }
 
     public static func primaryKey(for item: QueueItem) -> String? {
-        let kind: String = switch item.payload {
-        case .inbox: "inbox"
-        case .pushRequest: "pushRequest"
-        case .knowledgeReview: "knowledgeReview"
-        case .mailTriage: "mailTriage"
-        case .followup: "followup"
-        }
+        let kind = payloadKind(item)
         return shWsMissionPrimaryKey(
             canApprove: item.canApprove,
             canUndo: item.canUndo,
@@ -628,34 +617,26 @@ public enum MissionControlLogic {
     }
 
     public static func clearPlan(for items: [QueueItem], filter: QueueFilter) -> ClearPlan {
-        var inboxIds: [String] = []
-        var pushRequestIds: [String] = []
-        var knowledgeReviewIds: [String] = []
-        var mailTriageIds: [String] = []
-
-        for item in items {
+        let ids = shWsMissionClearIds(items: items.map { item in
+            var id = ""
+            var pushState: String? = nil
             switch item.payload {
-            case .inbox(let inboxItem):
-                inboxIds.append(inboxItem.id)
+            case .inbox(let inboxItem): id = inboxItem.id
             case .pushRequest(let req):
-                if req.state == .pending {
-                    pushRequestIds.append(req.id)
-                }
-            case .knowledgeReview(let rev):
-                knowledgeReviewIds.append(rev.id)
-            case .mailTriage(let entry):
-                mailTriageIds.append(entry.id)
-            case .followup:
-                break
+                id = req.id
+                pushState = req.state.rawValue
+            case .knowledgeReview(let rev): id = rev.id
+            case .mailTriage(let entry): id = entry.id
+            case .followup: break
             }
-        }
-
+            return ShWsMissionClearInput(payloadKind: payloadKind(item), id: id, pushState: pushState)
+        })
         return ClearPlan(
             scope: filter,
-            inboxIds: inboxIds,
-            pushRequestIds: pushRequestIds,
-            knowledgeReviewIds: knowledgeReviewIds,
-            mailTriageIds: mailTriageIds
+            inboxIds: ids.inboxIds,
+            pushRequestIds: ids.pushRequestIds,
+            knowledgeReviewIds: ids.knowledgeReviewIds,
+            mailTriageIds: ids.mailTriageIds
         )
     }
 
@@ -665,18 +646,14 @@ public enum MissionControlLogic {
         _ entries: [API.MailTriageLogEntry],
         subfilter: MailSubfilter
     ) -> [API.MailTriageLogEntry] {
-        switch subfilter {
-        case .all:
-            return entries
-        case .moved:
-            return entries.filter { $0.action == .move && $0.undoneAt?.value == nil }
-        case .kept:
-            return entries.filter { $0.action == .keep }
-        case .dryRun:
-            return entries.filter { $0.dryRun }
-        case .undone:
-            return entries.filter { $0.undoneAt?.value != nil }
+        let inputs = entries.map {
+            ShWsMissionMailFilterInput(
+                action: $0.action.rawValue,
+                dryRun: $0.dryRun,
+                undone: $0.undoneAt?.value != nil
+            )
         }
+        return shWsMissionFilterMail(entries: inputs, subfilter: subfilter.rawValue).map { entries[Int($0)] }
     }
 
     public static func keepSenderRule(for entry: API.MailTriageLogEntry) -> API.NewMailRule? {

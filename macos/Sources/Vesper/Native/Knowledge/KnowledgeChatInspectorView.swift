@@ -35,7 +35,7 @@ struct KnowledgeChatInspectorView: View {
     }
 
     private var screenLabel: String {
-        KnowledgeInspectorLogic.screenLabel(for: controller.activeDestination)
+        controller.activeDestination.screenLabel()
     }
 
     private var pageDockRequest: APIRequest<DockChatsAPI.ListResponse>? {

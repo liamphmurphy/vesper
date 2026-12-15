@@ -57,7 +57,7 @@ struct MarkdownTableGridView: View {
         }
         .onChange(of: table.isEditingRawMarkdown) { _, isRaw in
             if isRaw {
-                rawDraft = table.rawMarkdownForEditing()
+                rawDraft = table.serialize()
                 rawError = nil
             }
         }
@@ -109,7 +109,7 @@ struct MarkdownTableGridView: View {
                         rawError = "Enter a valid Markdown pipe table (header row + delimiter row)."
                     }
                 } else {
-                    rawDraft = table.rawMarkdownForEditing()
+                    rawDraft = table.serialize()
                     rawError = nil
                     onToggleRawMode(true)
                 }

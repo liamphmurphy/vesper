@@ -25,13 +25,13 @@ final class ChatRichBlockContractTests: XCTestCase {
         """
         let segments = ChatTranscriptLogic.parseSegments(body)
         XCTAssertEqual(segments.count, 1)
-        guard case .richBlock(.briefing(let spec), _, _) = segments[0] else {
+        guard case .richBlock(let block, _, _) = segments[0], case .briefing(let spec) = block else {
             return XCTFail("expected briefing rich block, got \(segments[0])")
         }
         XCTAssertEqual(spec.items.count, 1)
         XCTAssertEqual(spec.items[0].headline, "Lead story")
-        XCTAssertEqual(spec.items[0].sourceLabel, "example.com")
-        XCTAssertTrue(spec.markdownFallback.contains("Lead story"))
+        XCTAssertEqual(spec.items[0].sourceLabel(), "example.com")
+        XCTAssertTrue(block.markdownFallback.contains("Lead story"))
     }
 
     func testEveryKindStreamsAsAPlaceholderAndAnnouncesItself() {
@@ -47,7 +47,7 @@ final class ChatRichBlockContractTests: XCTestCase {
 
             let status = ChatTurnActivity.statusOf(tool: "reply_block", input: .object(["kind": .string(tag)]))
             XCTAssertEqual(status, kind.status, tag)
-            XCTAssertNotEqual(status.kind, .thinking, "\(tag) needs its own status")
+            XCTAssertNotEqual(status.sceneKind, .thinking, "\(tag) needs its own status")
         }
     }
 
@@ -69,21 +69,6 @@ final class ChatRichBlockContractTests: XCTestCase {
         let segments = ChatTranscriptLogic.parseSegments(body)
         XCTAssertEqual(segments.count, 1)
         guard case .markdown = segments[0] else { return XCTFail("expected markdown, got \(segments[0])") }
-    }
-
-    func testJSONHelpersReadLooseNumbersAndSkipBlanks() throws {
-        let obj = try ChatRichBlockJSON.object(#"{"a":"  ","b":" x ","n":"4.5","i":3.0,"s":["", "y", 2],"o":[{"k":1}, 2]}"#, kind: .gauge).get()
-        XCTAssertNil(ChatRichBlockJSON.string(obj, "a"))
-        XCTAssertEqual(ChatRichBlockJSON.string(obj, "a", "b"), "x")
-        XCTAssertEqual(ChatRichBlockJSON.number(obj, "n"), 4.5)
-        XCTAssertEqual(ChatRichBlockJSON.int(obj, "i"), 3)
-        XCTAssertEqual(ChatRichBlockJSON.strings(obj, "s"), ["y"])
-        XCTAssertEqual(ChatRichBlockJSON.objects(obj, "o").count, 1)
-
-        guard case .failure(let notObject) = ChatRichBlockJSON.object("[1]", kind: .gauge) else { return XCTFail() }
-        XCTAssertTrue(notObject.message.contains("JSON object"))
-        guard case .failure(let empty) = ChatRichBlockJSON.object("  ", kind: .gauge) else { return XCTFail() }
-        XCTAssertTrue(empty.message.contains("empty"))
     }
 
     func testKnowledgePathsFollowTheServersRules() {

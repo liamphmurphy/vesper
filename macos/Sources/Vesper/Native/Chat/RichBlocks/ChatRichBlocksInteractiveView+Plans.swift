@@ -25,7 +25,10 @@ struct ChatWeekCardView: View {
     private var addingSuggestion: String? { state.value("week.adding")?.stringValue }
 
     var body: some View {
-        let hours = spec.visibleHours
+        let shown = rbWeekVisibleHours(
+            dayBlocks: spec.dayBlocks, dayStartHour: Int64(spec.dayStartHour), dayEndHour: Int64(spec.dayEndHour)
+        )
+        let hours = (start: Int(shown.start), end: Int(shown.end))
         let hourCount = max(1, hours.end - hours.start)
         let today = spec.dayIndex(containing: Date())
         ChatVizCard(
@@ -83,7 +86,7 @@ struct ChatWeekCardView: View {
                 ZStack(alignment: .topLeading) {
                     ForEach(spec.allDayBars, id: \.self) { bar in
                         let dayCount = CGFloat(bar.lastDay - bar.firstDay + 1)
-                        blockView(spec.items[bar.itemIndex])
+                        blockView(spec.items[Int(bar.itemIndex)])
                             .frame(width: max(8, dayCount * dayWidth - 3), height: Self.allDayBarHeight)
                             .offset(x: CGFloat(bar.firstDay) * dayWidth + 2, y: CGFloat(bar.lane) * rowHeight)
                     }
@@ -101,7 +104,7 @@ struct ChatWeekCardView: View {
         return HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .trailing, spacing: 0) {
                 ForEach(hours.start..<(hours.start + hourCount), id: \.self) { hour in
-                    Text(ChatWeekSpec.hourLabel(hour))
+                    Text(rbWeekHourLabel(hour: Int64(hour)))
                         .font(.system(size: theme.pointSize(.micro)))
                         .foregroundStyle(p.tertiaryText)
                         .frame(width: Self.gutter - 6, height: Self.hourHeight, alignment: .topTrailing)
@@ -135,7 +138,7 @@ struct ChatWeekCardView: View {
                     let width = geo.size.width / CGFloat(max(1, block.columnCount))
                     let top = (block.startMinute / 60 - Double(startHour)) * Self.hourHeight
                     let height = max(16, (block.endMinute - block.startMinute) / 60 * Self.hourHeight)
-                    blockView(spec.items[block.itemIndex])
+                    blockView(spec.items[Int(block.itemIndex)])
                         .frame(width: max(8, width - 3), height: height - 2)
                         .offset(x: CGFloat(block.column) * width + 2, y: top + 1)
                 }
@@ -273,7 +276,7 @@ struct ChatWorkoutCardView: View {
 
     var body: some View {
         let done = state.strings("workout.done")
-        let doneCount = spec.allSetIDs.filter(done.contains).count
+        let doneCount = spec.allSetIds().filter(done.contains).count
         ChatVizCard(
             icon: ChatRichBlockKind.workout.symbol,
             title: spec.title ?? ChatRichBlockKind.workout.displayName
@@ -304,10 +307,10 @@ struct ChatWorkoutCardView: View {
 
     private func progress(done: Int) -> some View {
         let p = theme.palette
-        let total = max(1, spec.totalSets)
+        let total = max(1, Int(spec.totalSets()))
         let doneColor = theme.swiftUIColor("state-done", fallback: .green)
         return HStack(spacing: 10) {
-            Text("\(done) / \(spec.totalSets) sets")
+            Text("\(done) / \(spec.totalSets()) sets")
                 .font(.system(size: theme.pointSize(.small), weight: .semibold))
                 .foregroundStyle(p.text)
                 .monospacedDigit()
@@ -321,13 +324,13 @@ struct ChatWorkoutCardView: View {
             .animation(.easeOut(duration: 0.2), value: done)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(done) of \(spec.totalSets) sets done")
+        .accessibilityLabel("\(done) of \(spec.totalSets()) sets done")
     }
 
     @ViewBuilder
     private func exerciseView(_ index: Int, _ exercise: ChatWorkoutSpec.Exercise, done: Set<String>) -> some View {
         let p = theme.palette
-        let ids = exercise.sets.indices.map { ChatWorkoutSpec.setID(exercise: index, set: $0) }
+        let ids = exercise.sets.indices.map { rbWorkoutSetId(exercise: Int64(index), set: Int64($0)) }
         let complete = ids.allSatisfy(done.contains)
         let expanded = state.strings("workout.expanded").contains(String(index))
         VStack(alignment: .leading, spacing: 6) {
@@ -341,7 +344,7 @@ struct ChatWorkoutCardView: View {
                         Text(exercise.name)
                             .font(.system(size: theme.pointSize(.body), weight: .medium))
                             .foregroundStyle(p.secondaryText)
-                        Text(ChatWorkoutSpec.summary(of: exercise))
+                        Text(exercise.summary())
                             .font(.system(size: theme.pointSize(.small)))
                             .foregroundStyle(p.tertiaryText)
                             .lineLimit(1)
@@ -360,7 +363,7 @@ struct ChatWorkoutCardView: View {
                     Text(exercise.name)
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(p.text)
-                    Text(ChatWorkoutSpec.summary(of: exercise))
+                    Text(exercise.summary())
                         .font(.system(size: theme.pointSize(.small)))
                         .foregroundStyle(p.secondaryText)
                     Spacer(minLength: 4)
@@ -388,7 +391,7 @@ struct ChatWorkoutCardView: View {
                             tick(id, exercise: index, on: !on)
                         } label: {
                             ActChip(
-                                label: ChatWorkoutSpec.chipLabel(of: exercise, set: setIndex),
+                                label: exercise.chipLabel(setIndex: Int64(setIndex)),
                                 symbol: on ? "checkmark" : nil,
                                 isOn: on,
                                 tint: theme.swiftUIColor("state-done", fallback: .green)
@@ -405,7 +408,7 @@ struct ChatWorkoutCardView: View {
                 ActCountdown(
                     label: "Rest",
                     end: end,
-                    duration: TimeInterval(spec.rest(forExercise: index)),
+                    duration: TimeInterval(spec.restForExercise(index: Int64(index))),
                     onFinish: { state.setDate("workout.rest", String(index), nil) },
                     onSkip: { state.setDate("workout.rest", String(index), nil) }
                 )
@@ -415,7 +418,7 @@ struct ChatWorkoutCardView: View {
 
     private func tick(_ id: String, exercise: Int, on: Bool) {
         state.toggle("workout.done", id)
-        let rest = spec.rest(forExercise: exercise)
+        let rest = Int(spec.restForExercise(index: Int64(exercise)))
         if on && rest > 0 {
             state.setDate("workout.rest", String(exercise), Date().addingTimeInterval(TimeInterval(rest)))
         }
@@ -433,7 +436,7 @@ struct ChatRecipeCardView: View {
 
     private var state: ActState { ActState(env: env) }
     private var servings: Int? {
-        spec.servings.map { max(1, state.int("recipe.servings", default: $0)) }
+        spec.servings.map { max(1, state.int("recipe.servings", default: Int($0))) }
     }
 
     var body: some View {
@@ -442,7 +445,7 @@ struct ChatRecipeCardView: View {
             title: spec.title ?? ChatRichBlockKind.recipe.displayName
         ) {
             Button {
-                context.copyToClipboard(spec.shoppingList(servings: servings))
+                context.copyToClipboard(spec.shoppingList(servings: servings.map(Int64.init)))
                 context.showToast(ToastItemModel(id: "recipe.copy", title: "Copied shopping list", tone: .success))
             } label: {
                 Label("Copy shopping list", systemImage: "doc.on.clipboard")
@@ -464,7 +467,7 @@ struct ChatRecipeCardView: View {
                 if !spec.nutrition.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         ActSectionLabel(text: "Per serving")
-                        Text(spec.nutritionLine)
+                        Text(spec.nutritionLine())
                             .font(.system(size: theme.pointSize(.small)))
                             .foregroundStyle(theme.palette.secondaryText)
                     }
@@ -492,9 +495,9 @@ struct ChatRecipeCardView: View {
                     }
                 }
             }
-            if let prep = spec.prepMinutes { timeLabel("Prep", prep) }
-            if let cook = spec.cookMinutes { timeLabel("Cook", cook) }
-            if let total = spec.totalMinutes, spec.prepMinutes != nil, spec.cookMinutes != nil { timeLabel("Total", total) }
+            if let prep = spec.prepMinutes { timeLabel("Prep", Int(prep)) }
+            if let cook = spec.cookMinutes { timeLabel("Cook", Int(cook)) }
+            if let total = spec.totalMinutes(), spec.prepMinutes != nil, spec.cookMinutes != nil { timeLabel("Total", Int(total)) }
             Spacer(minLength: 0)
         }
     }
@@ -518,7 +521,7 @@ struct ChatRecipeCardView: View {
     private func timeLabel(_ name: String, _ minutes: Int) -> some View {
         HStack(spacing: 3) {
             Text(name).foregroundStyle(theme.palette.tertiaryText)
-            Text(ActClock.minutesLabel(minutes)).foregroundStyle(theme.palette.secondaryText)
+            Text(rbMinutesLabel(minutes: Int64(minutes))).foregroundStyle(theme.palette.secondaryText)
         }
         .font(.system(size: theme.pointSize(.small)))
     }
@@ -530,7 +533,7 @@ struct ChatRecipeCardView: View {
             ActSectionLabel(text: "Ingredients")
             ForEach(Array(spec.ingredients.enumerated()), id: \.offset) { index, ingredient in
                 let on = ticked.contains(String(index))
-                let line = spec.line(ingredient, servings: servings)
+                let line = spec.line(ingredient: ingredient, servings: servings.map(Int64.init))
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     ActTickBox(isOn: on, label: line) { state.toggle("recipe.ingredients", String(index)) }
                     Text(line)
@@ -564,20 +567,20 @@ struct ChatRecipeCardView: View {
                             .strikethrough(on, color: p.tertiaryText)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        if let seconds = step.timerSeconds, state.date("recipe.timers", key) == nil {
+                        if let seconds = step.timerSeconds(), state.date("recipe.timers", key) == nil {
                             Button {
                                 state.setDate("recipe.timers", key, Date().addingTimeInterval(seconds))
                             } label: {
-                                Label(ActClock.minutesLabel(Int((seconds / 60).rounded())), systemImage: "timer")
+                                Label(rbMinutesLabel(minutes: Int64((seconds / 60).rounded())), systemImage: "timer")
                                     .font(.system(size: theme.pointSize(.small)))
                                     .foregroundStyle(p.accent)
                             }
                             .buttonStyle(.plain)
                             .help("Start a timer for this step")
-                            .accessibilityLabel("Start a \(ActClock.minutesLabel(Int((seconds / 60).rounded()))) timer for step \(index + 1)")
+                            .accessibilityLabel("Start a \(rbMinutesLabel(minutes: Int64((seconds / 60).rounded()))) timer for step \(index + 1)")
                         }
                     }
-                    if let seconds = step.timerSeconds, let end = state.date("recipe.timers", key) {
+                    if let seconds = step.timerSeconds(), let end = state.date("recipe.timers", key) {
                         ActCountdown(
                             label: "Step \(index + 1)",
                             end: end,
@@ -636,7 +639,7 @@ struct ChatItineraryCardView: View {
                         .imageScale(.small)
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
                         .foregroundStyle(p.tertiaryText)
-                    Text(spec.heading(index))
+                    Text(spec.heading(index: Int64(index)))
                         .font(.system(size: theme.pointSize(.body), weight: .semibold))
                         .foregroundStyle(p.text)
                     Spacer(minLength: 4)
@@ -647,13 +650,13 @@ struct ChatItineraryCardView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(spec.heading(index))
+            .accessibilityLabel(spec.heading(index: Int64(index)))
             .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
             .help(isOpen ? "Collapse this day" : "Expand this day")
 
             if isOpen {
-                if !day.pinned.isEmpty {
-                    ActDayMap(items: day.pinned)
+                if !day.pinned().isEmpty {
+                    ActDayMap(items: day.pinned())
                         .frame(height: 160)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border))
@@ -682,7 +685,7 @@ struct ChatItineraryCardView: View {
                     .foregroundStyle(p.accent)
                     .frame(width: 24, height: 24)
                     .background(p.accent.opacity(0.12), in: Circle())
-                    .accessibilityLabel(item.kind.rawValue)
+                    .accessibilityLabel(item.kind.wireName())
                 if !isLast {
                     Rectangle().fill(p.rowBorder).frame(width: 2).frame(maxHeight: .infinity)
                 }
@@ -736,7 +739,7 @@ struct ActDayMap: View {
 
     var body: some View {
         let coords = items.compactMap { item in
-            item.coordinate.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+            item.coordinate().map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
         }
         Map(initialPosition: .automatic) {
             ForEach(Array(zip(items, coords).enumerated()), id: \.offset) { i, pair in

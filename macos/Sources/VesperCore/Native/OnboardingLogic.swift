@@ -103,16 +103,7 @@ public enum OnboardingLogic {
                 NavSection(
                     id: "onboarding-steps",
                     title: built.sectionTitle,
-                    items: built.items.map { item in
-                        NavItem(
-                            id: item.id,
-                            title: item.title,
-                            icon: item.icon,
-                            status: item.statusTone.flatMap(Tone.init(rawValue:)),
-                            trailing: item.trailing,
-                            disabled: item.disabled
-                        )
-                    }
+                    items: built.items.map(NavItem.init(node:))
                 ),
             ],
             selectedId: built.selectedId

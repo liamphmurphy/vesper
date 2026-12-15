@@ -9,7 +9,7 @@ struct ChatRichBlockFallbackView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(block.title, systemImage: block.kind.symbol)
+            Label(block.title(), systemImage: block.kind().symbol)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(2)
             ChatRichMarkdownView(markdown: block.markdownFallback.isEmpty ? "_Nothing to show._" : block.markdownFallback)

@@ -16,7 +16,7 @@ struct ChatScriptLiveSectionView: View {
 
     var body: some View {
         let p = theme.palette
-        let elapsedMs = script.elapsedMs(now: now)
+        let elapsedMs = script.elapsedMs(nowEpoch: now.timeIntervalSince1970)
 
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -25,7 +25,7 @@ struct ChatScriptLiveSectionView: View {
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 Spacer(minLength: 6)
-                if let clock = script.clockLabel(now: now) {
+                if let clock = script.clockLabel(nowEpoch: now.timeIntervalSince1970) {
                     Text(clock)
                         .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                         .monospacedDigit()
@@ -40,7 +40,7 @@ struct ChatScriptLiveSectionView: View {
                 Text("Script")
                     .font(.system(size: theme.pointSize(.micro), weight: .semibold))
                     .foregroundStyle(p.secondaryText)
-                Text("· \(script.summary)")
+                Text("· \(script.summary())")
                     .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                     .foregroundStyle(p.tertiaryText)
                 Spacer(minLength: 4)
@@ -100,13 +100,13 @@ struct ChatScriptLiveSectionView: View {
         return "Read-only tools · \(count) of \(max) calls"
     }
 
-    private func callRow(_ call: ChatScriptCall, scriptElapsedMs: Int?, palette p: NativePalette) -> some View {
+    private func callRow(_ call: ChatScriptCall, scriptElapsedMs: Int64?, palette p: NativePalette) -> some View {
         // Calls report only their start offset until they finish, so a running call's time is
         // measured against the script's own clock.
         let timing: String? = {
-            if call.done { return call.durationMs.map(ChatScriptRun.formatMs) }
+            if call.done { return call.durationMs.map { taScriptFormatMs(ms: $0) } }
             guard let scriptElapsedMs else { return "running" }
-            return "running · \(ChatScriptRun.formatClock(max(0, scriptElapsedMs - call.startedMs)))"
+            return "running · \(taScriptFormatClock(ms: max(0, scriptElapsedMs - call.startedMs)))"
         }()
 
         return HStack(spacing: 7) {
@@ -146,8 +146,8 @@ struct ChatScriptStepDetailView: View {
 
     var body: some View {
         let p = theme.palette
-        if script.status.failed {
-            if let message = script.errorMessage {
+        if script.status.failed() {
+            if let message = script.errorMessage() {
                 Text(message)
                     .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                     .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
@@ -217,14 +217,14 @@ struct ChatScriptStepDetailView: View {
 
     private var footer: String {
         var parts: [String] = []
-        if let bytes = script.resultBytes { parts.append("Returned \(ChatScriptRun.formatBytes(bytes))") }
+        if let bytes = script.resultBytes { parts.append("Returned \(taScriptFormatBytes(bytes: bytes))") }
         parts.append("\(script.logs.count) log \(script.logs.count == 1 ? "line" : "lines")")
         parts.append(script.truncated ? "truncated" : "not truncated")
         return parts.joined(separator: " · ")
     }
 
     private func callChip(_ call: ChatScriptCall, palette p: NativePalette) -> some View {
-        let untrusted = script.isUntrusted(call)
+        let untrusted = script.isUntrusted(tool: call.tool)
         let dotColor = call.ok
             ? theme.swiftUIColor("state-done", fallback: .green)
             : theme.swiftUIColor("pill-blocked-fg", fallback: .red)
@@ -239,7 +239,7 @@ struct ChatScriptStepDetailView: View {
             Text(call.tool)
                 .foregroundStyle(p.secondaryText)
             if let durationMs = call.durationMs {
-                Text(ChatScriptRun.formatMs(durationMs))
+                Text(taScriptFormatMs(ms: durationMs))
                     .monospacedDigit()
                     .foregroundStyle(p.tertiaryText)
             }

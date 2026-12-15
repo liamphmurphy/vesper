@@ -1,19 +1,25 @@
 //! Planning and design rich blocks: `estimate`, `decision`, `positions`, `palette`, `gauge` and
-//! `annotate`. These parse the fence body; the totals, formatting, contrast ratios and progress
-//! fractions the cards show stay with the Swift specs
-//! (`ChatRichBlocksPlanning.swift`, `ChatRichBlocksPlanning+Design.swift`).
+//! `annotate`. These parse the fence body; `cards` derives what the decision, positions and
+//! annotate cards show; `estimate_cards` and `design_cards` do the same for the estimate totals and
+//! figures, palette contrast and gauge progress.
 
 mod annotate;
+mod cards;
 mod decision;
+mod design_cards;
 mod estimate;
+mod estimate_cards;
 mod gauge;
 mod json;
 mod palette;
 mod positions;
 
 pub use annotate::*;
+pub use cards::RbPositionsTally;
 pub use decision::*;
+pub use design_cards::*;
 pub use estimate::*;
+pub use estimate_cards::*;
 pub use gauge::*;
 pub use palette::*;
 pub use positions::*;

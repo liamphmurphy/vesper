@@ -12,6 +12,7 @@ pub mod data;
 pub mod engineering;
 pub mod graphs;
 pub mod interactive;
+mod numbers;
 pub mod planning;
 pub mod streaming;
 pub mod tabletop;

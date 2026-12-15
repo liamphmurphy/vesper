@@ -3,13 +3,7 @@ import VesperClient
 
 // MARK: - Keyboard-First Transcript Navigation
 
-public typealias ChatKeyboardAction = CcChatKeyboardAction
-
 public enum ChatKeyboardNavLogic {
-    /// macOS virtual key codes for arrow keys.
-    public static let upArrowKeyCode: UInt16 = 126
-    public static let downArrowKeyCode: UInt16 = 125
-
     /// Computes the next or previous conversational turn message ID (`direction` < 0 = older, > 0 = newer).
     public static func stepTurnMessageId(
         messages: [API.ChatMessage],

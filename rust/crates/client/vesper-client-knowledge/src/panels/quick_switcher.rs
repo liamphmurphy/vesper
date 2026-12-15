@@ -1,6 +1,13 @@
 //! Fuzzy search & ranking engine for Knowledge Quick Switcher (⌘O)
 //! across docs, live current-doc headings, cross-doc headings, and attachments.
 
+use vesper_client_api::generated::domain_schemas::{
+    KnowledgeAttachment, KnowledgeHeadingRow, KnowledgeOutlineHeading, KnowledgePageKind,
+};
+
+use crate::core::api_helpers::attachment_usage_summary;
+use crate::core::shell::name_of;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum KlQuickSwitcherScope {
     All,
@@ -23,35 +30,7 @@ pub struct KlQsPageInput {
     pub folder_display: String,
     pub tags: Vec<String>,
     pub summary: String,
-    pub kind: String,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlQsCurrentHeadingInput {
-    pub index: i64,
-    pub level: i64,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlQsVaultHeadingInput {
-    pub id: String,
-    pub page_id: String,
-    pub page_title: String,
-    pub page_path: String,
-    pub page_name_fallback: String,
-    pub level: i64,
-    pub heading: String,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlQsAttachmentInput {
-    pub id: String,
-    pub filename: String,
-    pub path: String,
-    pub content_type: String,
-    pub usage_summary: String,
-    pub is_orphaned: bool,
+    pub kind: KnowledgePageKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -178,11 +157,11 @@ pub struct KlQsSearchInput {
     pub query: String,
     pub scope: KlQuickSwitcherScope,
     pub pages: Vec<KlQsPageInput>,
-    pub attachments: Vec<KlQsAttachmentInput>,
-    pub vault_headings: Vec<KlQsVaultHeadingInput>,
+    pub attachments: Vec<KnowledgeAttachment>,
+    pub vault_headings: Vec<KnowledgeHeadingRow>,
     pub current_page_id: Option<String>,
     pub current_page_title: Option<String>,
-    pub current_headings: Vec<KlQsCurrentHeadingInput>,
+    pub current_headings: Vec<KnowledgeOutlineHeading>,
     pub limit: u32,
 }
 
@@ -203,11 +182,11 @@ pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
             let mut subtitle_parts = vec![page.folder_display.clone()];
             subtitle_parts.extend(hash_tags.iter().take(3).cloned());
             let subtitle = subtitle_parts.join(" \u{00B7} ");
-            let badge = match page.kind.as_str() {
-                "sheet" => Some("Sheet".to_string()),
-                "deck" => Some("Deck".to_string()),
-                "design" => Some("Design".to_string()),
-                _ => {
+            let badge = match page.kind {
+                KnowledgePageKind::Sheet => Some("Sheet".to_string()),
+                KnowledgePageKind::Deck => Some("Deck".to_string()),
+                KnowledgePageKind::Design => Some("Design".to_string()),
+                KnowledgePageKind::Document => {
                     if input.current_page_id.as_deref() == Some(page.id.as_str()) {
                         Some("Open".to_string())
                     } else {
@@ -265,7 +244,7 @@ pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
                         320
                     })
                 } else {
-                    let extra = format!("h{}", heading.level);
+                    let extra = format!("h{}", heading.level.0);
                     best_score(&q, &heading.text, page_label, &extra).map(|s| s + 60)
                 };
                 if let Some(s) = score {
@@ -273,12 +252,12 @@ pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
                         KlQsResultItem {
                             id: format!(
                                 "cur-heading:{cur_page_id}:{}:{}",
-                                heading.index, heading.text
+                                heading.index.0, heading.text
                             ),
                             scope: KlQuickSwitcherScope::Headings,
                             title: heading.text.clone(),
                             subtitle: format!("{page_label} \u{00B7} Current doc"),
-                            badge: Some(format!("H{}", heading.level)),
+                            badge: Some(format!("H{}", heading.level.0)),
                             target_kind: KlQsTargetKind::CurrentHeading,
                             target_index: idx as u32,
                             page_label: Some(page_label.to_string()),
@@ -295,8 +274,9 @@ pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
             if input.current_page_id.as_deref() == Some(h.page_id.as_str()) {
                 continue;
             }
+            let page_name_fallback = name_of(&h.page_path);
             let page_name = if h.page_title.is_empty() {
-                h.page_name_fallback.as_str()
+                page_name_fallback.as_str()
             } else {
                 h.page_title.as_str()
             };
@@ -317,11 +297,11 @@ pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
             if let Some(s) = score {
                 scored.push((
                     KlQsResultItem {
-                        id: format!("heading:{}", h.id),
+                        id: format!("heading:{}:{}:{}", h.page_id, h.position.0, h.anchor),
                         scope: KlQuickSwitcherScope::Headings,
                         title: h.heading.clone(),
                         subtitle,
-                        badge: Some(format!("H{}", h.level)),
+                        badge: Some(format!("H{}", h.level.0)),
                         target_kind: KlQsTargetKind::VaultHeading,
                         target_index: idx as u32,
                         page_label: None,
@@ -339,7 +319,8 @@ pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
         || effective_scope == KlQuickSwitcherScope::Attachments
     {
         for (idx, att) in input.attachments.iter().enumerate() {
-            let subtitle = format!("{} \u{00B7} {}", att.path, att.usage_summary);
+            let usage_summary = attachment_usage_summary(att.usage_count.0);
+            let subtitle = format!("{} \u{00B7} {}", att.path, usage_summary);
             let score = if q.is_empty() {
                 Some(if effective_scope == KlQuickSwitcherScope::Attachments {
                     600
@@ -347,7 +328,7 @@ pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
                     360
                 })
             } else {
-                let extra = format!("{} {}", att.content_type, att.usage_summary);
+                let extra = format!("{} {}", att.content_type, usage_summary);
                 best_score(&q, &att.filename, &att.path, &extra)
             };
             if let Some(s) = score {
@@ -357,7 +338,7 @@ pub fn search(input: &KlQsSearchInput) -> Vec<KlQsResultItem> {
                         scope: KlQuickSwitcherScope::Attachments,
                         title: att.filename.clone(),
                         subtitle,
-                        badge: if att.is_orphaned {
+                        badge: if att.usage_count.0 == 0 {
                             Some("Unused".to_string())
                         } else {
                             None
@@ -402,7 +383,55 @@ pub fn kl_quick_switcher_search(input: KlQsSearchInput) -> Vec<KlQsResultItem> {
 
 #[cfg(test)]
 mod tests {
+    use vesper_client_api::generated::domain_schemas::DomainInt;
+
     use super::*;
+
+    #[test]
+    fn vault_headings_and_attachments_derive_ids_names_and_badges() {
+        let mut input = KlQsSearchInput {
+            query: String::new(),
+            scope: KlQuickSwitcherScope::Headings,
+            pages: Vec::new(),
+            attachments: vec![KnowledgeAttachment {
+                id: "a1".into(),
+                filename: "unused.png".into(),
+                path: "attachments/unused.png".into(),
+                ..Default::default()
+            }],
+            vault_headings: vec![KnowledgeHeadingRow {
+                page_id: "p2".into(),
+                page_path: "Work/Release Checklist".into(),
+                level: DomainInt(3),
+                anchor: "rollback".into(),
+                heading: "Rollback".into(),
+                position: DomainInt(4),
+                ..Default::default()
+            }],
+            current_page_id: None,
+            current_page_title: None,
+            current_headings: Vec::new(),
+            limit: 40,
+        };
+
+        let hits = search(&input);
+        let heading = hits
+            .iter()
+            .find(|h| h.target_kind == KlQsTargetKind::VaultHeading)
+            .expect("vault heading hit");
+        assert_eq!(heading.id, "heading:p2:4:rollback");
+        assert_eq!(heading.badge.as_deref(), Some("H3"));
+        assert!(heading.subtitle.contains("Release Checklist"));
+
+        input.scope = KlQuickSwitcherScope::Attachments;
+        let hits = search(&input);
+        let attachment = hits
+            .iter()
+            .find(|h| h.target_kind == KlQsTargetKind::Attachment)
+            .expect("attachment hit");
+        assert_eq!(attachment.badge.as_deref(), Some("Unused"));
+        assert!(attachment.subtitle.ends_with("Orphaned"));
+    }
 
     #[test]
     fn quick_switcher_prefix_shortcuts_and_fuzzy_ranking() {
@@ -431,42 +460,41 @@ mod tests {
                 folder_display: "DnD".into(),
                 tags: vec!["dnd".into()],
                 summary: "".into(),
-                kind: "document".into(),
+                kind: KnowledgePageKind::Document,
             }],
-            attachments: vec![KlQsAttachmentInput {
+            attachments: vec![KnowledgeAttachment {
                 id: "a1".into(),
                 filename: "tavern-map.png".into(),
                 path: "attachments/tavern-map.png".into(),
                 content_type: "image/png".into(),
-                usage_summary: "1 page".into(),
-                is_orphaned: false,
+                usage_count: DomainInt(1),
+                ..Default::default()
             }],
             vault_headings: vec![
-                KlQsVaultHeadingInput {
-                    id: "vh1".into(),
+                KnowledgeHeadingRow {
                     page_id: "p1".into(),
                     page_title: "Campaign Notes".into(),
                     page_path: "DnD/Campaign Notes".into(),
-                    page_name_fallback: "Campaign Notes".into(),
-                    level: 2,
+                    level: DomainInt(2),
                     heading: "Tavern Ambush".into(),
+                    ..Default::default()
                 },
-                KlQsVaultHeadingInput {
-                    id: "vh2".into(),
+                KnowledgeHeadingRow {
                     page_id: "p2".into(),
                     page_title: "Release Checklist".into(),
                     page_path: "Work/Release Checklist".into(),
-                    page_name_fallback: "Release Checklist".into(),
-                    level: 2,
+                    level: DomainInt(2),
                     heading: "Rollback Plan".into(),
+                    ..Default::default()
                 },
             ],
             current_page_id: Some("p1".into()),
             current_page_title: Some("Campaign Notes".into()),
-            current_headings: vec![KlQsCurrentHeadingInput {
-                index: 0,
-                level: 2,
+            current_headings: vec![KnowledgeOutlineHeading {
+                index: DomainInt(0),
+                level: DomainInt(2),
                 text: "Tavern Ambush".into(),
+                ..Default::default()
             }],
             limit: 40,
         };
