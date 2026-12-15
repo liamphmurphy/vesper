@@ -582,3 +582,82 @@ impl Workspace {
         true
     }
 }
+
+#[cfg(feature = "snapshots")]
+impl Workspace {
+    pub(in crate::shell) fn spaces_check(&self, w: &Window, cx: &mut Cx) {
+        cx.spawn_in(w,async move|this,cx|{
+            let mut step=0;
+            let mut created=None;
+            for _ in 0..350{
+                cx.background_executor().timer(std::time::Duration::from_millis(125)).await;
+                if this.update_in(cx,|ws,w,cx|{
+                    let i=ws.nav.current();
+                    let v=&ws.space_view;
+                    if v.saving || !v.loading.is_empty() || ws.pages[i].mutating {return false;}
+                    assert_eq!(v.error,None,"step {step}");
+                    assert!(v.failures.is_empty(),"step {step} {:?}",v.failures);
+                    assert_eq!(ws.pages[i].notice,None,"step {step}");
+                    match step{
+                        0=>ws.show_spaces(None,w,cx),
+                        1=>ws.submit_fixture(Space,Value::Null,"Task lifecycle",w,cx),
+                        2=>{
+                            assert_eq!(s(v.get("space"),"name"),"Task lifecycle");
+                            created=v.id.clone();
+                            ws.load_space_tab(created.clone(),Tasks,w,cx);
+                        }
+                        3=>ws.submit_fixture(Task,Value::Null,"Verify migration",w,cx),
+                        4=>{
+                            let task=v.rows("tasks")[0].clone();
+                            ws.submit_fixture(Task,task,"Review chat parity",w,cx);
+                        }
+                        5|6=>{
+                            let task=&v.rows("tasks")[0];
+                            assert_eq!(task["title"],"Review chat parity");
+                            assert_eq!(task["done"]==true,step==6);
+                            ws.write_space(Method::PATCH,format!("{}/tasks/{}",v.path(),s(task,"id")),Some(json!({"done":step==5})),w,cx);
+                        }
+                        7=>{
+                            let task=v.rows("tasks")[0].clone();
+                            assert_ne!(task["done"],true);
+                            ws.start_task_chat(&task,w,cx);
+                        }
+                        8=>{
+                            let d=&ws.pages[i];
+                            if d.session.as_ref().is_none_or(|s|!s.ready())||d.items.len()<2||d.extra["revision"].is_null(){return false;}
+                            assert_eq!(d.space_id,created);
+                            assert_eq!(d.items[0].body_md,"Review chat parity");
+                            assert_eq!(d.existing.as_deref(),v.rows("tasks")[0]["chat_id"].as_str());
+                            ws.change_chat(i,json!({"space_id":""}),w,cx);
+                        }
+                        9=>{
+                            let d=&ws.pages[i];
+                            assert!(d.space_id.is_none());
+                            assert_eq!(d.items[0].body_md,"Review chat parity");
+                            ws.pages[i].prompt=Some(crate::shell::actions::Prompt::Remove);
+                            ws.confirm(i,w,cx);
+                        }
+                        10=>{
+                            assert!(ws.pages[i].deleted);
+                            ws.show_spaces(created.clone(),w,cx);
+                        }
+                        11=>{
+                            assert_eq!(v.id,created);
+                            assert_eq!(s(v.get("space"),"name"),"Task lifecycle");
+                            ws.write_space(Method::DELETE,v.path(),None,w,cx);
+                        }
+                        12=>{
+                            assert_eq!(v.id,None);
+                            assert!(!ws.spaces.iter().any(|s|Some(&s.id)==created.as_ref()));
+                            println!("Task edit, completion, reopen, linked chat, move and deletion passed.");
+                            cx.quit();return true;
+                        }
+                        _=>unreachable!()
+                    }
+                    step+=1;false
+                }).unwrap(){return;}
+            }
+            panic!("Task workflow timeout at step {step}");
+        }).detach();
+    }
+}

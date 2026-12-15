@@ -155,14 +155,19 @@ if __name__ == "__main__":
     mode.add_argument("--multi", action="store_true", help="check concurrent chat isolation")
     mode.add_argument("--workflows", action="store_true", help="chat mutations and Spaces lifecycle")
     mode.add_argument("--interrupt", action="store_true", help="exercise queue, steer and stop")
+    mode.add_argument("--spaces", action="store_true", help="check task linking, chat moves and cleanup")
     args = parser.parse_args()
     extra = ["--" + key for key, enabled in vars(args).items() if enabled]
     with server() as demo:
         if args.workflows:
             demo.verify_login()
         sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), *extra],
-               input=demo.cookie, text=True, cwd=HERE, check=True, timeout=60 if extra else None)
+               input=demo.cookie, text=True, cwd=HERE, check=True, timeout=100 if extra else None)
 
+        if args.spaces:
+            assert [s["name"] for s in demo.api("chat-spaces")["spaces"]] == ["Desktop Lab"]
+            assert not demo.api("chats?space=all&persona_id=all")["chats"]
+            print("Server confirmed removal of the test chat and temporary space.")
         if args.multi:
             sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), "--resume"],
                    input=demo.cookie, text=True, cwd=HERE, check=True, timeout=30)

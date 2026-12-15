@@ -381,8 +381,20 @@ impl Workspace {
                                 assert!(view.pages[0].jump.is_none());
                                 assert_eq!(view.pages[0].items[0].body_md, "Revised draft");
                                 println!("Found a message by body and opened the original chat.");
-                                crate::capture(w, "target/chat-result.png".into(), 8);
-                                return true;
+                                w.render_to_image().unwrap().save("target/chat-result.png").unwrap();
+                                // Bypass the local mutation handler to simulate a second device.
+                                let d=&view.pages[0];
+                                d.editor.update(cx,|s,cx|s.set_value("Keep across refresh",w,cx));
+                                let path=format!("/api/v1/chats/{}",d.existing.as_ref().unwrap());
+                                let data=serde_json::json!({"revision":d.extra["revision"],"title":"Remote rename"});
+                                view.request(vesper_transport::Method::PATCH,path,Some(data),w,cx,|_,result,_,_|{result.expect("external edit");});
+                            }
+                            38=>{
+                                let d=&view.pages[0];
+                                if d.page.title!="Remote rename"{return false;}
+                                assert_eq!(d.editor.read(cx).value().as_ref(),"Keep across refresh");
+                                println!("Reconciled a second device’s edit over SSE and preserved the draft.");
+                                cx.quit();return true;
                             }
                             _ => unreachable!(),
                         }

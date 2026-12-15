@@ -14,23 +14,7 @@ fn optional(v: &Value, key: &str) -> Option<String> {
 }
 
 pub(super) fn chat_summary(v: &Value) -> Option<ChatSummary> {
-    let mut chat: ChatSummary = serde_json::from_value(v.clone()).ok()?;
-    if chat.id.is_empty() {
-        return None;
-    }
-    if chat.title.trim().is_empty() {
-        chat.title = "Untitled Chat".into()
-    }
-    chat.space_id = chat.space_id.or_else(|| optional(&v["space"], "id"));
-    chat.persona_id = chat.persona_id.or_else(|| optional(&v["persona"], "id"));
-    chat.persona_name = chat
-        .persona_name
-        .or_else(|| optional(&v["persona"], "name"));
-    chat.repository_url = chat.repository_url.or_else(|| optional(v, "repo_url"));
-    if v["state"] == "running" && chat.active_run_id.is_none() {
-        chat.active_run_id = optional(v, "current_run_id")
-    }
-    Some(chat)
+    vesper_app_core::api::parse_chat_summary(v.clone()).filter(|chat| !chat.id.is_empty())
 }
 
 fn ordered(rows: &[Value], ids: Vec<String>) -> Vec<&Value> {

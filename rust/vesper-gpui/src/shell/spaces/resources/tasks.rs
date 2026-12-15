@@ -115,7 +115,12 @@ impl Workspace {
         )
     }
 
-    fn start_task_chat(&mut self, task: &Value, w: &mut Window, cx: &mut Cx) {
+    pub(in crate::shell::spaces) fn start_task_chat(
+        &mut self,
+        task: &Value,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let v = &mut self.space_view;
         if v.saving || self.client.is_none() {
             return;

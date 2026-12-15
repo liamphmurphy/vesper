@@ -21,6 +21,7 @@ fn main() {
                 | "--resume"
                 | "--workflows"
                 | "--interrupt"
+                | "--spaces"
                 | "--auth-check"
                 | "--web-check"
         )
