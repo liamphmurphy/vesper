@@ -3,6 +3,7 @@ compile_error!("Vesper GPUI supports macOS and Linux only");
 
 mod live;
 mod model;
+mod navigation;
 mod shell;
 
 use gpui::{prelude::*, *};
@@ -28,9 +29,10 @@ fn main() {
             (port, token)
         });
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(gpui_kit_assets::AllAssets)
         .run(move |cx| {
             gpui_component::init(cx);
+            shell::install_menu(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             Theme::update(cx, |theme| {
                 theme.colors.primary = rgb(0x0a84ff).into();

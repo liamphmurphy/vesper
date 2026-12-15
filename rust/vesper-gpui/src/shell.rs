@@ -1,11 +1,14 @@
 mod character;
+mod toolbar;
+use crate::navigation::Navigation;
+pub use toolbar::install_menu;
 #[cfg(target_os = "macos")]
 mod embed;
 mod row;
 mod session;
 #[cfg(feature = "snapshots")]
 mod smoke;
-use crate::model::{self, History, NOTE, Page};
+use crate::model::{self, NOTE, Page};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable, IconName, Sizable,
@@ -19,17 +22,17 @@ use session::Session;
 const BG: u32 = 0x1e1e1e;
 const SIDE: u32 = 0x232323;
 const SURFACE: u32 = 0x262626;
-const BORDER: u32 = 0x3a3a3a;
-const TEXT: u32 = 0xe8e8e8;
-const MUTED: u32 = 0xaaaaaa;
+const BORDER: u32 = 0x424242;
+const TEXT: u32 = 0xf1f1f3;
+const MUTED: u32 = 0xb0b0b2;
 
-struct Tab {
+struct Document {
     page: Page,
     editor: Entity<TextareaState>,
     scroll: ScrollHandle,
 }
 
-impl Tab {
+impl Document {
     fn new(page: Page, note: bool, window: &mut Window, cx: &mut App) -> Self {
         let editor = cx.new(|cx| {
             let state = TextareaState::new(window, cx);
@@ -53,8 +56,12 @@ pub struct Workspace {
     #[cfg(target_os = "macos")]
     embed: Option<embed::Embed>,
     session: Option<Session>,
-    history: History,
-    tabs: Vec<Tab>,
+    nav: Navigation,
+    pages: Vec<Document>,
+    strip: ScrollHandle,
+    sidebar_open: bool,
+    compact: bool,
+    focus: FocusHandle,
     inspector: bool,
     searching: bool,
     search: Entity<InputState>,
@@ -71,19 +78,25 @@ fn tool(id: &'static str, icon: IconName) -> Button {
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a tab"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a page"));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        let tabs = model::samples()
+        let pages = model::samples()
             .into_iter()
             .enumerate()
-            .map(|(i, page)| Tab::new(page, i == NOTE, window, cx))
+            .map(|(i, page)| Document::new(page, i == NOTE, window, cx))
             .collect();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         Self {
-            tabs,
+            pages,
             session: None,
             #[cfg(target_os = "macos")]
             embed: None,
-            history: History::default(),
+            nav: Navigation::new(),
+            strip: ScrollHandle::new(),
+            sidebar_open: true,
+            compact: true,
+            focus,
             search,
             inspector: false,
             searching: false,
@@ -91,114 +104,17 @@ impl Workspace {
     }
 
     fn navigate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.history.visit(index);
-        self.tabs[index]
+        self.nav.visit(index);
+        self.focus_document(window, cx);
+    }
+
+    fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.strip.scroll_to_item(self.nav.active());
+        let index = self.nav.current();
+        self.pages[index]
             .editor
             .update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
-    }
-
-    fn tab(&self, index: usize, sidebar: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let active = self.history.current() == index;
-        let title = self.tabs[index].page.title.clone();
-        let name = if sidebar { "side" } else { "tab" };
-        div()
-            .id((name, index))
-            .role(if sidebar { Role::Button } else { Role::Tab })
-            .aria_label(title.clone())
-            .aria_selected(active)
-            .tab_index(0)
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
-                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
-                    this.navigate(index, w, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .flex()
-            .items_center()
-            .gap_2()
-            .h(px(29.))
-            .px_2()
-            .rounded(px(7.))
-            .when(!sidebar, |v| v.w(px(180.)).min_w(px(110.)))
-            .when(sidebar, |v| v.w_full())
-            .text_color(rgb(if active { TEXT } else { MUTED }))
-            .when(active, |v| v.bg(rgb(BORDER)))
-            .hover(|v| v.bg(rgb(0x414141)))
-            .cursor_pointer()
-            .child(if index == NOTE {
-                IconName::BookOpen
-            } else {
-                IconName::Bot
-            })
-            .child(div().flex_1().truncate().child(title))
-            .on_click(cx.listener(move |this, _, w, cx| this.navigate(index, w, cx)))
-    }
-
-    fn navbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .h(px(45.))
-            .flex_shrink_0()
-            .pl(px(if cfg!(target_os = "macos") { 82. } else { 10. }))
-            .pr_3()
-            .bg(rgb(SURFACE))
-            .border_b_1()
-            .border_color(rgb(0x303030))
-            .child(
-                tool("Back", IconName::ChevronLeft).on_click(cx.listener(|this, _, w, cx| {
-                    this.history.step(true);
-                    this.navigate(this.history.current(), w, cx);
-                })),
-            )
-            .child(
-                tool("Forward", IconName::ChevronRight).on_click(cx.listener(|this, _, w, cx| {
-                    this.history.step(false);
-                    this.navigate(this.history.current(), w, cx);
-                })),
-            )
-            .child(
-                div()
-                    .id("tabs")
-                    .role(Role::TabList)
-                    .aria_label("Open tabs")
-                    .tab_group()
-                    .flex()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .overflow_x_scroll()
-                    .children((0..self.tabs.len()).map(|i| self.tab(i, false, cx))),
-            )
-            .child(
-                tool("New chat", IconName::Plus).on_click(cx.listener(|this, _, w, cx| {
-                    this.tabs
-                        .push(Tab::new(Page::chat("New chat"), false, w, cx));
-                    this.navigate(this.tabs.len() - 1, w, cx);
-                })),
-            )
-            .child(
-                div()
-                    .h_full()
-                    .flex_1()
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
-            )
-            .child(
-                tool("Find a tab", IconName::Search).on_click(cx.listener(|this, _, w, cx| {
-                    this.searching = !this.searching;
-                    if this.searching {
-                        this.search.update(cx, |s, cx| s.focus(w, cx));
-                    }
-                    cx.notify();
-                })),
-            )
-            .child(
-                tool("Inspector", IconName::PanelRight).on_click(cx.listener(|this, _, _, cx| {
-                    this.inspector = !this.inspector;
-                    cx.notify();
-                })),
-            )
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -210,7 +126,7 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
-            .w(px(208.))
+            .w(px(toolbar::SIDEBAR))
             .flex_shrink_0()
             .bg(rgb(SIDE))
             .border_r_1()
@@ -225,7 +141,7 @@ impl Workspace {
                     .child("Vesper"),
             )
             .when(self.searching, |v| {
-                v.child(Input::new(&self.search).aria_label("Find a tab"))
+                v.child(Input::new(&self.search).aria_label("Find a page"))
             })
             .child(
                 div()
@@ -234,11 +150,11 @@ impl Workspace {
                     .flex_1()
                     .overflow_y_scroll()
                     .children(
-                        self.tabs
+                        self.pages
                             .iter()
                             .enumerate()
                             .filter(|(_, t)| t.page.title.to_lowercase().contains(&query))
-                            .map(|(i, _)| self.tab(i, true, cx)),
+                            .map(|(i, _)| self.sidebar_item(i, cx)),
                     ),
             )
             .child(
@@ -255,7 +171,7 @@ impl Workspace {
     }
 
     fn chat(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = &self.tabs[index];
+        let tab = &self.pages[index];
         let session = self.session.as_ref().filter(|_| index == 0);
         let transcript = div()
             .id(("transcript", index))
@@ -374,8 +290,8 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let index = self.history.current();
-        let tab = &self.tabs[index];
+        let index = self.nav.current();
+        let tab = &self.pages[index];
         let main = div()
             .flex()
             .flex_col()
@@ -410,7 +326,7 @@ impl Render for Workspace {
                 )
             })
             .when(index != NOTE, |v| v.child(self.chat(index, cx)));
-        div()
+        self.commands(div().track_focus(&self.focus), cx)
             .size_full()
             .flex()
             .flex_col()
@@ -423,7 +339,7 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.sidebar(cx))
+                    .when(self.sidebar_open, |v| v.child(self.sidebar(cx)))
                     .child(main)
                     .when(self.inspector, |v| {
                         v.child(
@@ -476,7 +392,7 @@ mod tests {
             ] {
                 assert!(tree.contains(label), "Missing {label}");
             }
-            let editor = view.read(cx).tabs[0].editor.clone();
+            let editor = view.read(cx).pages[0].editor.clone();
             editor.update(cx, |s, cx| {
                 s.focus(w, cx);
                 s.replace_and_mark_text_in_range(None, "にほん", Some(3..3), w, cx);
@@ -497,7 +413,7 @@ mod tests {
         visual.simulate_event(FileDropEvent::Pending { position });
         visual.simulate_event(FileDropEvent::Submit { position });
         visual.update(|_, cx| {
-            let text = view.read(cx).tabs[0].editor.read(cx).value();
+            let text = view.read(cx).pages[0].editor.read(cx).value();
             assert_eq!(text.as_ref(), "日本notes.md");
         });
     }
@@ -522,7 +438,7 @@ mod tests {
         };
         let text = |index: usize, cx: &TestAppContext| {
             cx.read(|cx| {
-                view.read(cx).tabs[index]
+                view.read(cx).pages[index]
                     .editor
                     .read(cx)
                     .value()
@@ -543,5 +459,40 @@ mod tests {
         visit(0, cx);
         cx.simulate_keystrokes(handle.into(), "s");
         assert_eq!(text(0, cx), "drafts");
+    }
+
+    #[gpui::test]
+    fn window_shortcuts_work_from_the_editor_and_keep_the_original_draft(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.update(super::install_menu);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let state = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let nav = &view.read(cx).nav;
+                (nav.len(), nav.active(), nav.current())
+            })
+        };
+        cx.simulate_keystrokes(handle.into(), "secondary-t");
+        assert_eq!(state(cx), (3, 2, 2));
+        cx.simulate_keystrokes(handle.into(), "a b secondary-1");
+        assert_eq!(state(cx), (3, 0, 0));
+        cx.simulate_keystrokes(handle.into(), "secondary-9 secondary-w");
+        assert_eq!(state(cx), (2, 1, 1));
+        cx.simulate_keystrokes(handle.into(), "secondary-alt-t c");
+        assert_eq!(state(cx), (3, 2, 2));
+        cx.read(|cx| {
+            assert_eq!(
+                view.read(cx).pages[2].editor.read(cx).value().as_ref(),
+                "abc"
+            )
+        });
+        cx.simulate_keystrokes(handle.into(), "secondary-shift-t");
+        assert_eq!(state(cx), (4, 3, 2));
     }
 }

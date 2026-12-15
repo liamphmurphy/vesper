@@ -48,8 +48,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (commands, updates) = live::start(port, token);
-        self.tabs[0].page = Page::chat("Live chat");
-        self.tabs[0].editor = cx.new(|cx| {
+        self.pages[0].page = Page::chat("Live chat");
+        self.pages[0].editor = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(2)
                 .placeholder("Message Nova…")
@@ -83,7 +83,7 @@ impl Workspace {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        let tab = &mut self.tabs[0];
+        let tab = &mut self.pages[0];
         let mut follow = tab.scroll.max_offset().y + tab.scroll.offset().y <= px(4.);
         match update {
             Update::Connection(connected) => session.online = connected,
@@ -126,8 +126,8 @@ impl Workspace {
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = self.history.current();
-        let tab = &mut self.tabs[index];
+        let index = self.nav.current();
+        let tab = &mut self.pages[index];
         let text = tab.editor.read(cx).value().to_string();
         if text.trim().is_empty() {
             return;
@@ -223,7 +223,7 @@ mod interaction_tests {
                     partial: None,
                 });
                 for _ in 0..22 {
-                    view.tabs[0].page.post("More history");
+                    view.pages[0].page.post("More history");
                 }
                 view
             });
@@ -233,7 +233,7 @@ mod interaction_tests {
         let view = workspace.unwrap();
         let mut visual = VisualTestContext::from_window(handle.into(), cx);
         visual.run_until_parked();
-        let scroll = cx.read(|cx| view.read(cx).tabs[0].scroll.clone());
+        let scroll = cx.read(|cx| view.read(cx).pages[0].scroll.clone());
         assert!(scroll.max_offset().y > px(300.));
         let body = visual.debug_bounds("body-0").unwrap();
         let start = body.origin + point(px(1.), px(9.));

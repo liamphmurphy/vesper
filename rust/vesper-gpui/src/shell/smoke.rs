@@ -21,7 +21,7 @@ impl Workspace {
                             w.render_to_image().unwrap().save(file).unwrap()
                         };
                         if !sent && session.ready() {
-                            view.tabs[0]
+                            view.pages[0]
                                 .editor
                                 .update(cx, |s, cx| s.set_value("persona: Atlas", w, cx));
                             view.send(w, cx);
@@ -49,7 +49,7 @@ impl Workspace {
                             view.decide(approve, cx);
                             decided = true;
                         } else if decided && session.ready() && session.proposal.is_none() {
-                            let messages = &view.tabs[0].page.messages;
+                            let messages = &view.pages[0].page.messages;
                             assert!(messages.iter().any(|m| m.author == "Vesper"
                                 && m.body.contains(if approve {
                                     "approved Atlas"

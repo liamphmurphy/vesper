@@ -1,0 +1,392 @@
+use super::*;
+use gpui_component::{
+    Icon,
+    menu::{ContextMenuExt, PopupMenuItem},
+};
+
+pub(super) const SIDEBAR: f32 = 185.;
+
+#[derive(Clone, Copy, PartialEq, Action)]
+#[action(namespace = vesper, no_json)]
+enum Command {
+    New,
+    Close,
+    Duplicate,
+    Reopen,
+    Back,
+    Forward,
+    Next,
+    Previous,
+    Number(i64),
+    Sidebar,
+    Inspector,
+    Search,
+    Compact,
+    Quit,
+}
+
+pub fn install_menu(cx: &mut App) {
+    use Command::*;
+    for (key, action) in [
+        ("secondary-t", New),
+        ("secondary-w", Close),
+        ("secondary-shift-t", Duplicate),
+        ("secondary-alt-t", Reopen),
+        ("secondary-[", Back),
+        ("secondary-]", Forward),
+        ("ctrl-tab", Next),
+        ("ctrl-shift-tab", Previous),
+        ("secondary-shift-]", Next),
+        ("secondary-shift-[", Previous),
+        (
+            if cfg!(target_os = "macos") {
+                "ctrl-cmd-s"
+            } else {
+                "ctrl-shift-s"
+            },
+            Sidebar,
+        ),
+        ("secondary-\\", Inspector),
+        ("secondary-k", Search),
+        ("secondary-q", Quit),
+    ] {
+        cx.bind_keys([KeyBinding::load(key, Box::new(action), None, false, None, cx).unwrap()]);
+    }
+    for number in 1..=9 {
+        cx.bind_keys([KeyBinding::load(
+            &format!("secondary-{number}"),
+            Box::new(Number(number)),
+            None,
+            false,
+            None,
+            cx,
+        )
+        .unwrap()]);
+    }
+    cx.set_menus([
+        Menu::new("Vesper GPUI").items([MenuItem::action("Quit Vesper GPUI", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("New Tab", New),
+            MenuItem::action("New Tab from Current Page", Duplicate),
+            MenuItem::action("Reopen Closed Tab", Reopen),
+            MenuItem::action("Close Tab", Close),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Find a Page…", Search),
+            MenuItem::action("Toggle Sidebar", Sidebar),
+            MenuItem::action("Toggle Inspector", Inspector),
+            MenuItem::action("Toggle Compact Tabs", Compact),
+        ]),
+        Menu::new("History").items([
+            MenuItem::action("Back", Back),
+            MenuItem::action("Forward", Forward),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Show Next Tab", Next),
+            MenuItem::action("Show Previous Tab", Previous),
+        ]),
+    ]);
+}
+
+#[derive(Clone, Copy)]
+enum TabAction {
+    Close,
+    Others,
+    Right,
+    Duplicate,
+    Reopen,
+}
+
+struct DragTab {
+    index: usize,
+    title: String,
+}
+impl Render for DragTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(rgb(SURFACE))
+            .text_color(rgb(TEXT))
+            .child(self.title.clone())
+    }
+}
+
+fn page_icon(page: usize) -> Icon {
+    Icon::new(if page == NOTE {
+        gpui_kit_assets::IconName::BookOpen
+    } else {
+        gpui_kit_assets::IconName::MessageCircle
+    })
+    .size(px(14.))
+}
+
+fn divider() -> Div {
+    div()
+        .h(px(22.))
+        .w(px(1.))
+        .mx_2()
+        .bg(rgb(BORDER))
+        .flex_shrink_0()
+}
+
+impl Workspace {
+    pub(super) fn commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
+        root.on_action(cx.listener(|this, command: &Command, w, cx| this.command(*command, w, cx)))
+    }
+
+    fn command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
+        use Command::*;
+        match command {
+            Quit => return cx.quit(),
+            Sidebar => {
+                self.sidebar_open = !self.sidebar_open;
+                self.searching = false;
+            }
+            Inspector => self.inspector = !self.inspector,
+            Compact => self.compact = !self.compact,
+            Search => {
+                self.searching = !self.searching;
+                if self.searching {
+                    self.sidebar_open = true;
+                    self.search.update(cx, |s, cx| s.focus(w, cx));
+                    cx.notify();
+                    return;
+                }
+            }
+            New => {
+                let page = Self::new_chat(&mut self.pages, w, cx);
+                self.nav.open(page);
+            }
+            Duplicate => self.nav.open(self.nav.current()),
+            Reopen => self.nav.reopen(),
+            Close => self.close(self.nav.active(), w, cx),
+            Next | Previous => self.nav.cycle(command == Next),
+            Number(number) => self.nav.numbered(number),
+            Back | Forward => self.nav.step(command == Back),
+        }
+        self.focus_document(w, cx);
+    }
+
+    fn new_chat(pages: &mut Vec<Document>, w: &mut Window, cx: &mut Context<Self>) -> usize {
+        let page = pages.len();
+        pages.push(Document::new(Page::chat("New chat"), false, w, cx));
+        page
+    }
+
+    fn close(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.nav
+            .close(index, || Self::new_chat(&mut self.pages, w, cx));
+    }
+
+    fn tab_action(
+        &mut self,
+        index: usize,
+        action: TabAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.nav.len() {
+            return;
+        }
+        match action {
+            TabAction::Close => self.close(index, w, cx),
+            TabAction::Others | TabAction::Right => {
+                for i in (0..self.nav.len()).rev() {
+                    if i > index || (i < index && matches!(action, TabAction::Others)) {
+                        self.close(i, w, cx);
+                    }
+                }
+            }
+            TabAction::Duplicate => self.nav.open(self.nav.page(index)),
+            TabAction::Reopen => self.nav.reopen(),
+        }
+        self.focus_document(w, cx);
+    }
+
+    fn tab(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let page = self.nav.page(index);
+        let active = self.nav.active() == index;
+        let title = self.pages[page].page.title.clone();
+        let workspace = cx.weak_entity();
+        let can_reopen = self.nav.can_reopen();
+        let count = self.nav.len();
+        div()
+            .id(("tab", index))
+            .group("tab")
+            .role(Role::Tab)
+            .aria_label(title.clone())
+            .aria_selected(active)
+            .tab_index(0)
+            .debug_selector(move || format!("tab-{index}"))
+            .flex()
+            .items_center()
+            .h(px(30.))
+            .pl(px(10.))
+            .pr_1()
+            .gap(px(6.))
+            .w(px(if self.compact { 180. } else { 220. }))
+            .min_w(px(110.))
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .text_color(rgb(if active { TEXT } else { MUTED }))
+            .when(active, |v| {
+                v.bg(rgb(0x363636)).font_weight(FontWeight::MEDIUM)
+            })
+            .hover(|v| v.bg(rgb(0x383838)))
+            .cursor_pointer()
+            .child(page_icon(page))
+            .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+            .child(
+                div()
+                    .id(("tab-close", index))
+                    .role(Role::Button)
+                    .aria_label(format!("Close {title}"))
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .rounded_md()
+                    .when(!active, |v| {
+                        v.opacity(0.)
+                            .group_hover("tab", |v| v.opacity(1.))
+                            .focus(|v| v.opacity(1.))
+                    })
+                    .hover(|v| v.bg(rgb(BORDER)))
+                    .child(Icon::new(IconName::Close).size(px(12.)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.tab_action(index, TabAction::Close, w, cx);
+                    })),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, w, cx| this.tab_action(index, TabAction::Close, w, cx)),
+            )
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.nav.select(index);
+                this.focus_document(w, cx);
+            }))
+            .on_drag(DragTab { index, title }, |drag, _, _, cx| {
+                cx.new(|_| DragTab {
+                    index: drag.index,
+                    title: drag.title.clone(),
+                })
+            })
+            .on_drop(cx.listener(move |this, drag: &DragTab, w, cx| {
+                this.nav.reorder(drag.index, index);
+                this.focus_document(w, cx);
+            }))
+            .context_menu(move |mut menu, _, _| {
+                use TabAction::*;
+                for (name, action, disabled) in [
+                    ("Close Tab", Close, false),
+                    ("Close Other Tabs", Others, count < 2),
+                    ("Close Tabs to the Right", Right, index + 1 == count),
+                    ("Duplicate Tab", Duplicate, false),
+                    ("Reopen Closed Tab", Reopen, !can_reopen),
+                ] {
+                    let workspace = workspace.clone();
+                    menu = menu.item(PopupMenuItem::new(name).disabled(disabled).on_click(
+                        move |_, w, cx| {
+                            let _ = workspace
+                                .update(cx, |this, cx| this.tab_action(index, action, w, cx));
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
+    pub(super) fn navbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use Command::*;
+        let button = |title, icon, command| {
+            tool(title, icon)
+                .on_click(cx.listener(move |this, _, w, cx| this.command(command, w, cx)))
+        };
+        let drag = || {
+            div()
+                .h_full()
+                .flex_1()
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+        };
+        div()
+            .flex()
+            .items_center()
+            .h(px(52.))
+            .flex_shrink_0()
+            .pr_2()
+            .bg(rgb(SURFACE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h_full()
+                    .w(px(if self.sidebar_open { SIDEBAR } else { 136. }))
+                    .flex_shrink_0()
+                    .pr_3()
+                    .mr_2()
+                    .border_r_1()
+                    .border_color(rgb(BORDER))
+                    .child(drag())
+                    .child(button("Toggle Sidebar", IconName::PanelLeft, Sidebar)),
+            )
+            .child(button("Back", IconName::ChevronLeft, Back).disabled(!self.nav.can_step(true)))
+            .child(
+                button("Forward", IconName::ChevronRight, Forward)
+                    .disabled(!self.nav.can_step(false)),
+            )
+            .child(divider())
+            .child(
+                div()
+                    .id("tabs")
+                    .role(Role::TabList)
+                    .aria_label("Open tabs")
+                    .tab_group()
+                    .flex()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .overflow_x_scroll()
+                    .track_scroll(&self.strip)
+                    .children((0..self.nav.len()).map(|i| self.tab(i, cx))),
+            )
+            .child(button("New Tab", IconName::Plus, New))
+            .child(drag())
+            .child(button("Find a page", IconName::Search, Search))
+            .child(divider())
+            .child(button("Toggle Inspector", IconName::PanelRight, Inspector))
+    }
+
+    pub(super) fn sidebar_item(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let title = self.pages[index].page.title.clone();
+        let active = self.nav.current() == index;
+        div()
+            .id(("side", index))
+            .role(Role::Button)
+            .aria_label(title.clone())
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .h(px(30.))
+            .px_2()
+            .rounded(px(6.))
+            .when(active, |v| v.bg(rgb(0x363636)))
+            .hover(|v| v.bg(rgb(BORDER)))
+            .cursor_pointer()
+            .child(page_icon(index))
+            .child(div().flex_1().truncate().child(title))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.searching = false;
+                this.navigate(index, w, cx);
+            }))
+    }
+}

@@ -60,56 +60,9 @@ pub fn samples() -> Vec<Page> {
     vec![chat, Page::chat("Knowledge")]
 }
 
-#[derive(Default)]
-pub struct History {
-    current: usize,
-    back: Vec<usize>,
-    forward: Vec<usize>,
-}
-
-impl History {
-    pub fn current(&self) -> usize {
-        self.current
-    }
-    pub fn visit(&mut self, index: usize) {
-        if index != self.current {
-            self.back.push(self.current);
-            self.forward.clear();
-            self.current = index;
-        }
-    }
-
-    pub fn step(&mut self, back: bool) {
-        let (from, to) = if back {
-            (&mut self.back, &mut self.forward)
-        } else {
-            (&mut self.forward, &mut self.back)
-        };
-        if let Some(index) = from.pop() {
-            to.push(self.current);
-            self.current = index;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn navigating_from_history_replaces_forward_path() {
-        let mut history = History::default();
-        history.visit(1);
-        history.visit(1);
-        history.step(true);
-        assert_eq!(history.current(), 0);
-        history.step(false);
-        assert_eq!(history.current(), 1);
-        history.step(true);
-        history.visit(2);
-        history.step(false);
-        assert_eq!(history.current(), 2);
-    }
 
     #[test]
     fn whitespace_does_not_create_a_message_or_rename_a_tab() {

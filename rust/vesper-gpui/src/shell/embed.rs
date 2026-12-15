@@ -44,7 +44,7 @@ impl Workspace {
     fn toggle_embed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.embed.take().is_none() {
             self.embed = Embed::new(w, cx);
-            self.tabs[0].scroll.scroll_to_bottom();
+            self.pages[0].scroll.scroll_to_bottom();
         }
         cx.notify();
     }
@@ -106,7 +106,7 @@ impl Embed {
 impl Workspace {
     pub(crate) fn web_check(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         use std::{cell::Cell, rc::Rc, time::Duration};
-        self.tabs[0].page.post(&"Scroll test\n\n".repeat(20));
+        self.pages[0].page.post(&"Scroll test\n\n".repeat(20));
         self.toggle_embed(w, cx);
         cx.spawn_in(w, async move |this, cx| {
             let done = Rc::new(Cell::new(false));
@@ -118,7 +118,7 @@ impl Workspace {
                 let finished = this
                     .update_in(cx, |view, w, cx| {
                         let app = view.embed.as_ref().unwrap();
-                        let scroll = &view.tabs[0].scroll;
+                        let scroll = &view.pages[0].scroll;
                         let height = app.web.visibleRect().size.height;
                         match step {
                             0 => {
@@ -140,7 +140,7 @@ impl Workspace {
                                     app.focused()
                                 );
                                 assert!(app.focused());
-                                view.tabs[0].editor.update(cx, |s, cx| s.focus(w, cx));
+                                view.pages[0].editor.update(cx, |s, cx| s.focus(w, cx));
                                 scroll.set_offset(point(px(0.), scroll.offset().y + px(160.)));
                             }
                             2 => {
@@ -155,7 +155,7 @@ impl Workspace {
                             3 => {
                                 assert!(app.web.isHiddenOrHasHiddenAncestor());
                                 view.navigate(0, w, cx);
-                                view.tabs[0].scroll.scroll_to_bottom();
+                                view.pages[0].scroll.scroll_to_bottom();
                             }
                             _ => {
                                 assert!(!app.web.isHiddenOrHasHiddenAncestor() && height >= 270.);
