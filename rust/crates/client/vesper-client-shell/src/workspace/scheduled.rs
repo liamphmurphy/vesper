@@ -3,6 +3,7 @@
 
 use crate::nav::api_date::sh_nav_parse_rfc3339;
 use std::collections::{BTreeSet, HashMap};
+use vesper_client_api::generated::schemas::{ScheduledRun, ScheduledRunState};
 
 const DAY_NAMES: &[&str] = &[
     "Sunday",
@@ -40,13 +41,6 @@ pub struct ShWsScheduledMessageInput {
     pub id: String,
     pub role: String,
     pub has_scheduled_run: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShWsScheduledRunInput {
-    pub started_at: String,
-    pub state: String,
-    pub cost_micros: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -371,11 +365,11 @@ pub fn sh_ws_scheduled_follow_up_counts(
 
 #[uniffi::export]
 pub fn sh_ws_scheduled_recent_run_stats(
-    runs: Vec<ShWsScheduledRunInput>,
+    runs: Vec<ScheduledRun>,
     now_epoch: f64,
 ) -> ShWsScheduledRunStats {
     let cutoff = now_epoch - 30.0 * 86_400.0;
-    let recent: Vec<&ShWsScheduledRunInput> = runs
+    let recent: Vec<&ScheduledRun> = runs
         .iter()
         .filter(|r| match sh_nav_parse_rfc3339(r.started_at.clone()) {
             Some(ts) => ts >= cutoff,
@@ -383,8 +377,11 @@ pub fn sh_ws_scheduled_recent_run_stats(
         })
         .collect();
     let total_runs = recent.len() as i64;
-    let passed_runs = recent.iter().filter(|r| r.state == "done").count() as i64;
-    let total_cost_micros: i64 = recent.iter().map(|r| r.cost_micros.max(0)).sum();
+    let passed_runs = recent
+        .iter()
+        .filter(|r| r.state == ScheduledRunState::Done)
+        .count() as i64;
+    let total_cost_micros: i64 = recent.iter().map(|r| r.cost_micros.0.max(0)).sum();
     let pass_rate_percent = if total_runs > 0 {
         ((passed_runs as f64) / (total_runs as f64) * 100.0).round() as i64
     } else {
@@ -695,5 +692,43 @@ mod tests {
         });
         assert!(!bad.is_valid);
         assert!(bad.errors.len() >= 4);
+    }
+
+    #[test]
+    fn recent_run_stats_read_api_runs_from_the_last_30_days() {
+        use vesper_client_api::generated::domain_schemas::DomainInt;
+        let run = |started_at: &str, state: ScheduledRunState, cost: i64| ScheduledRun {
+            started_at: started_at.into(),
+            state,
+            cost_micros: DomainInt(cost),
+            ..Default::default()
+        };
+        let now = sh_nav_parse_rfc3339("2026-12-15T00:00:00Z".into()).unwrap();
+        let stats = sh_ws_scheduled_recent_run_stats(
+            vec![
+                run("2026-12-14T08:00:00Z", ScheduledRunState::Done, 1_250_000),
+                run("2026-12-13T08:00:00Z", ScheduledRunState::Failed, -5),
+                run(
+                    "2026-12-12T08:00:00Z",
+                    ScheduledRunState::Unknown("queued".into()),
+                    0,
+                ),
+                // Older than 30 days: left out.
+                run("2026-10-01T08:00:00Z", ScheduledRunState::Done, 9_000_000),
+            ],
+            now,
+        );
+        assert_eq!(stats.total_runs, 3);
+        assert_eq!(stats.passed_runs, 1);
+        assert_eq!(stats.total_cost_micros, 1_250_000);
+        assert_eq!(stats.pass_rate_percent, 33);
+        assert_eq!(
+            stats.footer_label,
+            "30d: 3 runs \u{00B7} 33% passed \u{00B7} $1.25 total"
+        );
+        assert_eq!(
+            sh_ws_scheduled_recent_run_stats(vec![], now).footer_label,
+            "No runs in the last 30 days"
+        );
     }
 }

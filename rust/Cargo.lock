@@ -7669,6 +7669,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uniffi",
+ "vesper-client-api",
  "vesper-client-foundation",
 ]
 
