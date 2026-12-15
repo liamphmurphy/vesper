@@ -13,6 +13,7 @@ mod card;
 mod checks;
 mod controls;
 mod displays;
+mod embeds;
 mod plans;
 mod replies;
 #[cfg(any(test, feature = "snapshots"))]
@@ -45,6 +46,13 @@ static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
             let language = code.lang.as_deref()?;
             if language.eq_ignore_ascii_case("followups") {
                 return Some(MarkdownNode::new("silent", ()));
+            }
+            if let Some(content) = embeds::parse(language, &code.value) {
+                return Some(
+                    MarkdownNode::new("embed", Arc::new(content))
+                        .text(code.value.clone())
+                        .markdown(context.node_source(node)?.to_owned()),
+                );
             }
             let card = card::parse(language, code.meta.as_deref(), &code.value)?;
             Some(
@@ -265,6 +273,7 @@ impl RenderOnce for Body {
         let checklist = reply
             .as_ref()
             .and_then(|r| r.checklist(&mut text, window, cx));
+        let target = reply.clone();
         let extensions = CHAT
             .clone()
             .block_renderer("checks", |node, _, _| {
@@ -274,6 +283,17 @@ impl RenderOnce for Body {
                         node.data::<Arc<checks::Checks>>()
                             .map(|v| checks::render(v, node.as_markdown().to_string())),
                     )
+            })
+            .block_renderer("embed", move |node, _, _| {
+                let mut hash = DefaultHasher::new();
+                (&target, node.source_range(), node.as_markdown()).hash(&mut hash);
+                let block = div().id(("chat-embed", hash.finish() as usize)).min_w_0();
+                match (&target, node.data::<Arc<embeds::Content>>()) {
+                    (Some(reply), Some(content)) => {
+                        block.child(embeds::View(content.clone(), reply.clone()))
+                    }
+                    _ => block.child(source_code("source", node.as_text(), "text")),
+                }
             })
             .block_renderer("vesper", move |node, _, _| {
                 let offset = node.source_range().map_or(0, |r| r.start);

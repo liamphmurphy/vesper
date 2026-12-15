@@ -78,9 +78,18 @@ pub(super) async fn preview(app: &VesperAppRuntime, path: &str) -> Result<Previe
         }
         bytes.extend_from_slice(&chunk);
     }
-    tokio::task::spawn_blocking(move || decode(&content, bytes))
-        .await
-        .map_err(|_| "Preview failed")?
+    let artifact = path.starts_with("/api/v1/artifacts/") && path.ends_with("/content");
+    tokio::task::spawn_blocking(move || {
+        if artifact
+            && (content.starts_with("image/svg+xml")
+                || std::str::from_utf8(&bytes).is_ok_and(|s| s.trim_start().starts_with("<svg")))
+        {
+            return mockup(&bytes);
+        }
+        decode(&content, bytes)
+    })
+    .await
+    .map_err(|_| "Preview failed")?
 }
 
 fn decode(content: &str, data: Vec<u8>) -> Result<Preview> {
@@ -115,6 +124,73 @@ fn decode(content: &str, data: Vec<u8>) -> Result<Preview> {
         .map_err(|_| "Could not create preview")?;
     Ok(Preview::Png(out.into_inner()))
 }
+// Only rasterize versioned artwork. Disable usvg's default filesystem lookup
+// and nested SVG resolution, including in data URLs.
+fn mockup(bytes: &[u8]) -> Result<Preview> {
+    use std::sync::{Arc, OnceLock};
+    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        db.set_sans_serif_family(if cfg!(target_os = "macos") {
+            "Helvetica Neue"
+        } else {
+            "DejaVu Sans"
+        });
+        Arc::new(db)
+    });
+    let pixels = std::sync::Mutex::new(24_000_000u32);
+    let opts = usvg::Options {
+        fontdb: fonts.clone(),
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            resolve_data: Box::new(|mime, data, _| {
+                let reader = image::ImageReader::new(Cursor::new(data.as_slice()))
+                    .with_guessed_format()
+                    .ok()?;
+                let format = reader.format()?;
+                let (w, h) = reader.into_dimensions().ok()?;
+                let mut remaining = pixels.lock().ok()?;
+                *remaining = remaining.checked_sub(w.checked_mul(h)?)?;
+                match (mime, format) {
+                    ("image/png", image::ImageFormat::Png) => Some(usvg::ImageKind::PNG(data)),
+                    ("image/jpeg", image::ImageFormat::Jpeg) => Some(usvg::ImageKind::JPEG(data)),
+                    ("image/gif", image::ImageFormat::Gif) => Some(usvg::ImageKind::GIF(data)),
+                    ("image/webp", image::ImageFormat::WebP) => Some(usvg::ImageKind::WEBP(data)),
+                    _ => None,
+                }
+            }),
+        },
+        ..Default::default()
+    };
+    let source = std::str::from_utf8(bytes).map_err(|_| "Invalid SVG")?;
+    let tree = usvg::Tree::from_str(source, &opts).map_err(|_| "Invalid SVG")?;
+    let size = tree.size();
+    let scale = (1600. / size.width()).min(1800. / size.height()).min(2.);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(
+        (size.width() * scale).ceil() as u32,
+        (size.height() * scale).ceil() as u32,
+    )
+    .ok_or("Invalid size")?;
+    resvg::render(
+        &tree,
+        usvg::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    Ok(Preview::Png(
+        pixmap.encode_png().map_err(|_| "Cannot render SVG")?,
+    ))
+}
+
+#[test]
+fn rasterizes_versioned_mockups_with_bounded_dimensions() {
+    let Preview::Png(bytes) = mockup(br#"<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="100"><rect width="4000" height="100" fill="red"/></svg>"#).unwrap() else { panic!() };
+    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(image.dimensions(), (1600, 40));
+    assert_eq!(image.get_pixel(50, 10).0, [255, 0, 0]);
+    assert!(mockup(b"<html/>").is_err());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

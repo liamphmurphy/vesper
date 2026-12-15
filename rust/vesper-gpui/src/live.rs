@@ -128,6 +128,7 @@ pub enum Change {
     Hub,
     Knowledge,
 }
+#[derive(Clone)]
 pub struct Client(Sender<Work>);
 #[derive(Clone)]
 pub struct Raster {
