@@ -108,6 +108,8 @@ impl Workspace {
             self.show_route(Route::Home, w, cx)
         }
         self.hub.home.calendar = false;
+        #[cfg(target_os = "macos")]
+        self.close_custom_app();
         self.hub.home.app = Some(slug.into());
         self.hub.data.remove("App");
         self.fetch_hub("App", format!("custom-apps/{slug}"), w, cx);
@@ -392,22 +394,30 @@ impl Workspace {
             content = content
                 .child(
                     button("back-home", "‹ Home").on_click(cx.listener(|ws, _, _, cx| {
+                        #[cfg(target_os = "macos")]
+                        ws.close_custom_app();
                         ws.hub.home.app = None;
                         cx.notify()
                     })),
                 )
                 .child(label(string(app, "name")).text_size(px(26.)))
-                .child(muted(string(app, "description")))
+                .child(muted(string(app, "description")));
+            #[cfg(target_os = "macos")]
+            if field(app, "slug") == slug {
+                content = content.child(self.custom_view(app, cx));
+            }
+            content = content
                 .child(self.home_feed(Some(slug), cx))
                 .child(label("Tools"))
                 .children(array(app, "mcp_tools").iter().map(|v| {
                     card()
                         .child(label(string(v, "name")))
                         .child(muted(string(v, "description")))
-                }))
-                .child(muted(
-                    "Open the SwiftUI app to run the full custom interface.",
-                ));
+                }));
+            #[cfg(not(target_os = "macos"))]
+            {
+                content = content.child(muted("Custom App runtime requires macOS."));
+            }
         } else {
             let kicker = field(g, "date_kicker");
             let headline = field(g, "headline");

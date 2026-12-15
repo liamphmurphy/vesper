@@ -161,7 +161,7 @@ impl Workspace {
                             _ => {
                                 assert!(!app.web.isHiddenOrHasHiddenAncestor() && height >= 270.);
                                 println!("Tab switch hid and restored the native view");
-                                cx.quit();
+                                view.check_custom_app(w, cx);
                                 return true;
                             }
                         }

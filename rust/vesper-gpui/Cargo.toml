@@ -46,6 +46,6 @@ debug = 0
 security-framework = "3"
 objc2 = "0.6"
 objc2-foundation = "0.3"
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKNavigation", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKPreferences", "objc2-app-kit", "objc2-core-foundation", "block2"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKNavigation", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKPreferences", "objc2-app-kit", "objc2-core-foundation", "block2"] }
 block2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSView","NSResponder","NSWindow","NSImage"] }

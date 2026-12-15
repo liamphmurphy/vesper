@@ -263,6 +263,8 @@ impl Workspace {
     }
 
     fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        self.close_custom_app();
         self.model_picker = None;
         self.strip.scroll_to_item(self.nav.active());
         let index = self.nav.current();

@@ -6,6 +6,8 @@ use gpui_kit_assets::IconName as Glyph;
 use serde_json::json;
 use std::collections::HashMap;
 use vesper_transport::Method;
+#[cfg(target_os = "macos")]
+mod custom;
 #[cfg(feature = "snapshots")]
 mod fixtures;
 mod home;
@@ -68,6 +70,8 @@ pub(super) struct Hub {
     pub(super) appearance: Appearance,
     tools: Tools,
     home: home::Home,
+    #[cfg(target_os = "macos")]
+    custom: Option<custom::Runtime>,
     mission: mission::Mission,
     library: library::Library,
     data: HashMap<&'static str, Value>,
@@ -92,6 +96,8 @@ impl Hub {
             appearance: Appearance::default(),
             tools: Tools::new(w, cx),
             home: home::Home::new(),
+            #[cfg(target_os = "macos")]
+            custom: None,
             mission: mission::Mission::new(w, cx),
             library: library::Library::new(w, cx),
             data: HashMap::new(),
@@ -269,6 +275,9 @@ impl Workspace {
         }
         let paths: &[(&str, &str)] = match self.route() {
             Some(Route::Home) => {
+                if let Some(slug) = self.hub.home.app.clone() {
+                    self.fetch_hub("App", format!("custom-apps/{slug}"), w, cx);
+                }
                 self.fetch_hub(
                     "Home",
                     format!("home/summary?lens={}", self.hub.home.lens),
