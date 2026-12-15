@@ -152,7 +152,14 @@ pub(super) fn positions(base: Div, v: &RbPositions) -> Div {
         .children(v.verdict.clone().map(|t| section().child(strong(t))))
 }
 
-pub(super) fn annotate(base: Div, v: &RbAnnotate, state: &Entity<State>, s: &State) -> Div {
+pub(super) fn annotate(
+    base: Div,
+    v: &RbAnnotate,
+    state: &Entity<State>,
+    s: &State,
+    reply: Option<&Reply>,
+    cx: &App,
+) -> Div {
     // The coordinate overlay remains usable offline, without fetching untrusted image URLs.
     let mut plot = div()
         .relative()
@@ -160,6 +167,30 @@ pub(super) fn annotate(base: Div, v: &RbAnnotate, state: &Entity<State>, s: &Sta
         .rounded_md()
         .bg(rgb(0x15171c))
         .overflow_hidden();
+    let mut base = title(base, &v.title);
+    if let Some((picture, control)) = reply.and_then(|r| r.picture(&v.image, 0, cx)) {
+        if let Some(image) = picture {
+            if let Ok((width, height)) = image::ImageReader::with_format(
+                std::io::Cursor::new(image.bytes()),
+                image::ImageFormat::Png,
+            )
+            .into_dimensions()
+            {
+                plot = div()
+                    .relative()
+                    .w_full()
+                    .aspect_ratio(width as f32 / height as f32)
+                    .overflow_hidden()
+                    .child(img(image).absolute().inset_0().size_full());
+            }
+        } else {
+            base = base.child(control)
+        }
+    } else if safe_link(&v.image) {
+        base = base.child(external("image", "Open original image", &v.image))
+    } else {
+        base = base.child(muted("Image unavailable · showing marker positions".into()))
+    }
     for (i, m) in v.marks.iter().enumerate() {
         let active = i == s.index;
         let color = if active { GOLD } else { BLUE };
@@ -189,9 +220,7 @@ pub(super) fn annotate(base: Div, v: &RbAnnotate, state: &Entity<State>, s: &Sta
                 )),
         );
     }
-    title(base, &v.title)
-        .child(plot)
-        .child(external("image", "Open original image", &v.image))
+    base.child(plot)
         .children(v.marks.iter().enumerate().map(|(i, m)| {
             row()
                 .child(chip(
@@ -434,4 +463,89 @@ pub(super) fn week(base: Div, v: &RbWeek) -> Div {
         );
     }
     base
+}
+
+pub(super) fn pictures(
+    base: Div,
+    v: &comparisons::RbCompareImagesSpec,
+    reply: Option<&Reply>,
+    cx: &App,
+) -> Div {
+    title(base, &v.title)
+        .children(v.subtitle.clone().map(muted))
+        .child(
+            row().items_start().children(
+                [(&v.before, &v.before_label), (&v.after, &v.after_label)]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (src, label))| {
+                        let item = section().flex_1().child(strong(label.clone()));
+                        match reply.and_then(|r| r.picture(&src.raw, i, cx)) {
+                            Some((Some(image), _)) => item.child(
+                                img(image)
+                                    .w_full()
+                                    .h(px(222.))
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                            Some((None, control)) => item.child(control),
+                            _ => item.child(muted("Image unavailable".into())),
+                        }
+                    }),
+            ),
+        )
+}
+pub(super) fn products(base: Div, v: &cards::RbProductSpec) -> Div {
+    title(base, &v.title).children(v.items.iter().enumerate().map(|(i, item)| {
+        section()
+            .child(
+                row()
+                    .child(strong(item.name.clone()).flex_1())
+                    .children(item.price.clone().map(|t| pill(t, GREEN)))
+                    .children(item.rating.clone().map(|t| pill(t, GOLD)))
+                    .children(item.badge.clone().map(|t| pill(t, BLUE))),
+            )
+            .children(item.description.clone())
+            .children(item.specs.iter().cloned().map(muted))
+            .child(
+                row()
+                    .children(
+                        item.url
+                            .as_ref()
+                            .map(|u| external(("product", i), "View product", u)),
+                    )
+                    .children(
+                        item.image
+                            .as_ref()
+                            .map(|u| external(("image", i), "Open photo", u)),
+                    ),
+            )
+    }))
+}
+pub(super) fn gallery(base: Div, v: &cards::RbGallerySpec) -> Div {
+    title(base, &v.title).child(row().items_start().children(v.items.iter().enumerate().map(
+        |(i, item)| {
+            section()
+                .min_w(px(158.))
+                .flex_1()
+                .child(
+                    row()
+                        .child(pill((i + 1).to_string(), BLUE))
+                        .children(item.source.clone().map(muted)),
+                )
+                .children(item.caption.clone().map(strong))
+                .child(
+                    row()
+                        .children(
+                            item.image
+                                .as_ref()
+                                .map(|u| external(("image", i), "Open image", u)),
+                        )
+                        .children(
+                            item.url
+                                .as_ref()
+                                .map(|u| external(("source", i), "Source", u)),
+                        ),
+                )
+        },
+    )))
 }

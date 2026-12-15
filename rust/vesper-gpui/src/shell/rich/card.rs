@@ -44,7 +44,11 @@ enum Content {
     Diff(comparisons::RbDiffSpec),
     Table(displays::Table),
     Tree(displays::Tree),
-    Links(Option<String>, Vec<(String, Option<String>)>),
+    Gallery(cards::RbGallerySpec),
+    Products(cards::RbProductSpec),
+    Pictures(comparisons::RbCompareImagesSpec),
+    Research(cards::RbResearchPlanCard),
+    Workflow(cards::RbWorkflowRunCard),
 }
 
 pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<Card> {
@@ -103,66 +107,21 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
         "plot" => graphs::parse_rb_plot(raw()).map(visual::plot).map(Diagram),
         "week" => interactive::week::parse_rb_week(raw()).map(|v| Week(Box::new(v))),
         "research-plan" => cards::parse_rb_research_plan(raw())
-            .map(|v| {
-                Table(displays::Table::new(
-                    Some(v.title),
-                    None,
-                    &["Topic", "Question"],
-                    v.questions
-                        .into_iter()
-                        .map(|q| vec![q.label, q.question])
-                        .collect(),
-                ))
-            })
+            .map(Research)
             .ok_or_else(invalid),
         "recommend" => cards::parse_rb_recommend(raw())
             .map(Recommend)
             .ok_or_else(invalid),
+        "workflow-run" => cards::parse_rb_workflow_run(raw())
+            .map(Workflow)
+            .ok_or_else(invalid),
         "product" => cards::parse_rb_product(raw())
-            .map(|v| {
-                Links(
-                    v.title,
-                    v.items
-                        .into_iter()
-                        .map(|i| {
-                            (
-                                [Some(i.name), i.price, i.rating, i.badge, i.description]
-                                    .into_iter()
-                                    .flatten()
-                                    .collect::<Vec<_>>()
-                                    .join(" · "),
-                                i.url,
-                            )
-                        })
-                        .collect(),
-                )
-            })
+            .map(Products)
             .ok_or_else(invalid),
         "gallery" => cards::parse_rb_gallery(raw())
-            .map(|v| {
-                Links(
-                    v.title,
-                    v.items
-                        .into_iter()
-                        .map(|i| {
-                            (
-                                i.caption.or(i.source).unwrap_or_default(),
-                                i.url.or(i.image),
-                            )
-                        })
-                        .collect(),
-                )
-            })
+            .map(Gallery)
             .ok_or_else(invalid),
-        "compare-images" => comparisons::parse_rb_compare_images(raw()).map(|v| {
-            Links(
-                v.title,
-                vec![
-                    (v.before_label, Some(v.before.raw)),
-                    (v.after_label, Some(v.after.raw)),
-                ],
-            )
-        }),
+        "compare-images" => comparisons::parse_rb_compare_images(raw()).map(Pictures),
         "http" => data::parse_rb_http(raw()).map(|v| {
             let title = Some(format!(
                 "{} {} {}",
@@ -265,7 +224,7 @@ impl RenderOnce for View {
             Recipe(v) => plans::recipe(base, v, &state, &s),
             Week(v) => plans::week(base, v),
             Briefing(v) => plans::briefing(base, v),
-            Annotate(v) => plans::annotate(base, v, &state, &s),
+            Annotate(v) => plans::annotate(base, v, &state, &s, reply, cx),
             Positions(v) => plans::positions(base, v),
             Decision(v) => plans::decision(base, v),
             Estimate(v) => plans::estimate(base, v),
@@ -327,25 +286,30 @@ impl RenderOnce for View {
             Gauge(v) => displays::gauge(base, v),
             Palette(v) => displays::palette(base, v),
             Diff(v) => displays::diff(base, v),
-            Links(title, items) => {
-                base.children(title.clone())
-                    .children(items.iter().enumerate().map(|(i, (label, url))| {
-                        let row = div().child(label.clone());
-                        if let Some(url) = url {
-                            let link = url.clone();
-                            row.child(muted(url.clone()).id(("link", i)).when(
-                                safe_link(url),
-                                |x| {
-                                    x.cursor_pointer()
-                                        .text_color(rgb(0x85bfff))
-                                        .on_click(move |_, _, cx| cx.open_url(&link))
-                                },
-                            ))
-                        } else {
-                            row
-                        }
-                    }))
-            }
+            Products(v) => plans::products(base, v),
+            Gallery(v) => plans::gallery(base, v),
+            Pictures(v) => plans::pictures(base, v, reply, cx),
+            Workflow(v) => base.child(
+                special::section()
+                    .child(special::strong("Workflow input"))
+                    .child(special::mono(v.workflow_id.clone()))
+                    .child(v.input.clone())
+                    .child(muted("Run this workflow in the SwiftUI app.".into())),
+            ),
+            Research(v) => base.child(special::strong(v.title.clone())).children(
+                v.questions.iter().enumerate().map(|(i, q)| {
+                    special::row()
+                        .items_start()
+                        .child(special::pill((i + 1).to_string(), special::BLUE))
+                        .child(
+                            special::stack()
+                                .flex_1()
+                                .gap_1()
+                                .child(special::strong(q.label.clone()))
+                                .child(q.question.clone()),
+                        )
+                }),
+            ),
         }
     }
 }

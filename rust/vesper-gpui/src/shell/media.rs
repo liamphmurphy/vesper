@@ -33,7 +33,7 @@ impl Workspace {
         }
     }
 
-    fn load_preview(&mut self, path: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn load_preview(&mut self, path: String, w: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = &self.client else {
             return;
         };
@@ -51,10 +51,14 @@ impl Workspace {
             cache.pop_front();
         }
         cache.push_back((path.clone(), State::Loading));
+        let epoch = self.account.epoch;
         let rx = client.preview(path.clone());
         cx.spawn_in(w, async move |this, cx| {
             let result = rx.recv().await.unwrap_or(Err("Session ended"));
             let _ = this.update_in(cx, |this, _, cx| {
+                if this.account.epoch != epoch {
+                    return;
+                }
                 let Some((_, slot)) = this.media.0.iter_mut().find(|(key, _)| key == &path) else {
                     return;
                 };
@@ -126,6 +130,18 @@ impl Workspace {
             ),
             Some(State::Text(s)) => panel.child(div().text_color(rgb(TEXT)).child(s.clone())),
             None => panel,
+        }
+    }
+}
+
+impl Media {
+    pub(super) fn picture(&self, path: &str) -> Result<Option<Arc<Image>>, &'static str> {
+        match self.0.iter().find(|(key, _)| key == path).map(|(_, s)| s) {
+            Some(State::Image(image)) => Ok(Some(image.clone())),
+            Some(State::Loading) => Err("Loading image…"),
+            Some(State::Failed(message)) => Err(message),
+            Some(State::Text(_)) => Err("This item is not an image"),
+            None => Ok(None),
         }
     }
 }

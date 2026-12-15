@@ -68,6 +68,37 @@ impl Reply {
         Some(d)
     }
 
+    pub(super) fn picture(
+        &self,
+        raw: &str,
+        key: usize,
+        cx: &App,
+    ) -> Option<(Option<Arc<Image>>, AnyElement)> {
+        let owner = self.owner.upgrade()?;
+        let ws = owner.read(cx);
+        let doc = self.current(ws)?;
+        let path = picture_path(raw, &doc.meta)?;
+        let (caption, loading) = match ws.media.picture(&path) {
+            Ok(Some(image)) => return Some((Some(image), div().into_any_element())),
+            Ok(None) => ("Load image".into(), false),
+            Err("Loading image…") => ("Loading image…".into(), true),
+            Err(e) => (format!("{e} · Retry"), false),
+        };
+        let target = self.clone();
+        let button = Button::new(("load-image", key))
+            .small()
+            .label(caption)
+            .disabled(loading)
+            .on_click(move |_, w, cx| {
+                let _ = target.owner.update(cx, |ws, cx| {
+                    if target.current(ws).is_some() {
+                        ws.load_preview(path.clone(), w, cx)
+                    }
+                });
+            });
+        Some((None, button.into_any_element()))
+    }
+
     pub(super) fn next_user(&self, cx: &App) -> Option<String> {
         let owner = self.owner.upgrade()?;
         let d = self.current(owner.read(cx))?;
@@ -420,10 +451,61 @@ impl Workspace {
     }
 }
 
+// Only local image content routes are eligible for an authenticated preview.
+// Never turn a model-supplied arbitrary API path into an authenticated request.
+fn picture_path(raw: &str, meta: &[Value]) -> Option<String> {
+    let library = raw.strip_prefix("library:").or_else(|| {
+        raw.strip_prefix("/api/v1/library/")?
+            .strip_suffix("/content")
+    });
+    let attachment = raw.strip_prefix("attachment:").or_else(|| {
+        raw.strip_prefix("/api/v1/chat-attachments/")?
+            .strip_suffix("/content")
+    });
+    let id = library.or(attachment).unwrap_or(raw);
+    if id.is_empty() || id.len() > 80 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    if library.is_none()
+        && let Some(file) = meta
+            .iter()
+            .flat_map(|m| m["attachments"].as_array().into_iter().flatten())
+            .find(|f| f["id"] == id)
+    {
+        return crate::live::media::attachment_path(file);
+    }
+    if attachment.is_some() {
+        return None;
+    }
+    Some(format!("/api/v1/library/{id}/content"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn pictures_only_use_content_routes_and_chat_attachments() {
+        let meta = [json!({"attachments":[{"id":"image-1"}]})];
+        assert_eq!(
+            picture_path("image-1", &meta).as_deref(),
+            Some("/api/v1/chat-attachments/image-1/content")
+        );
+        assert_eq!(
+            picture_path("library:image-1", &meta).as_deref(),
+            Some("/api/v1/library/image-1/content")
+        );
+        for raw in [
+            "attachment:unknown",
+            "/api/v1/secrets",
+            "library:../secrets",
+            "https://example.org/file",
+            "/api/v1/library/x/content?key=y",
+        ] {
+            assert!(picture_path(raw, &meta).is_none());
+        }
+    }
     #[test]
     fn tasks_use_message_wide_byte_offsets_and_preserve_defaults() {
         let mut body = "π\r\n- [x] one\r\n  * [ ] two\r\n\n~~~~md\n- [x] example\n~~~\n- [ ] example\n~~~~\n\n12. [X] three\n- [ ] four".to_owned();
