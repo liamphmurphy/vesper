@@ -15,7 +15,7 @@ struct KnowledgeGraphView: View {
     @State private var magnifyStartScale: Double?
     @State private var hoveredNodeId: String?
     @State private var selectedNodeId: String?
-    @State private var snapshot = KnowledgeGraphSnapshot()
+    @State private var snapshot = klGraphEmptySnapshot()
     @State private var showFilters = true
 
     private var structuralFilterKey: String {
@@ -93,7 +93,7 @@ struct KnowledgeGraphView: View {
 
     private struct LabelCandidate {
         let node: KnowledgeGraphRenderNode
-        let screenPoint: (x: Double, y: Double)
+        let screenPoint: KlGraphPoint2D
         let screenRadius: Double
         let opacity: Double
         let isFocused: Bool
@@ -240,10 +240,10 @@ struct KnowledgeGraphView: View {
             .onCanvasScrollWheel { action in
                 switch action {
                 case .zoom(let factor, let ax, let ay):
-                    viewport = viewport.zoomed(
-                        by: factor,
-                        aroundX: ax,
-                        aroundY: ay,
+                    viewport = viewport.zoomedAround(
+                        factor: factor,
+                        anchorX: ax,
+                        anchorY: ay,
                         bounds: snapshot.bounds,
                         canvasWidth: Double(proxy.size.width),
                         canvasHeight: Double(proxy.size.height)
@@ -279,7 +279,7 @@ struct KnowledgeGraphView: View {
                         canvasHeight: Double(proxy.size.height),
                         scale: viewport.scale
                     ))
-                    hoveredNodeId = KnowledgeGraphLogic.hitTest(worldPoint: world, nodes: snapshot.nodes, minHitRadius: minHit)?.id
+                    hoveredNodeId = klGraphHitTest(worldX: world.x, worldY: world.y, nodes: snapshot.nodes, minHitRadius: minHit)?.id
                 case .ended:
                     hoveredNodeId = nil
                 }
@@ -303,7 +303,7 @@ struct KnowledgeGraphView: View {
                                 canvasHeight: canvasH,
                                 scale: viewport.scale
                             ))
-                            if let hit = KnowledgeGraphLogic.hitTest(worldPoint: startWorld, nodes: snapshot.nodes, minHitRadius: minHit) {
+                            if let hit = klGraphHitTest(worldX: startWorld.x, worldY: startWorld.y, nodes: snapshot.nodes, minHitRadius: minHit) {
                                 settleTask?.cancel()
                                 settleTask = nil
                                 draggedNodeId = hit.id
@@ -357,7 +357,7 @@ struct KnowledgeGraphView: View {
                     .onChanged { value in
                         let base = magnifyStartScale ?? viewport.scale
                         if magnifyStartScale == nil { magnifyStartScale = base }
-                        viewport.scale = KnowledgeGraphViewport.clampScale(base * Double(value))
+                        viewport.scale = klGraphClampScale(value: base * Double(value))
                     }
                     .onEnded { _ in
                         magnifyStartScale = nil
@@ -379,7 +379,7 @@ struct KnowledgeGraphView: View {
                             canvasHeight: Double(proxy.size.height),
                             scale: viewport.scale
                         ))
-                        if let hit = KnowledgeGraphLogic.hitTest(worldPoint: world, nodes: snapshot.nodes, minHitRadius: minHit) {
+                        if let hit = klGraphHitTest(worldX: world.x, worldY: world.y, nodes: snapshot.nodes, minHitRadius: minHit) {
                             selectedNodeId = hit.id
                             if !hit.isUnresolved {
                                 context.navigate(knShellPageHref(id: hit.id, title: hit.title))
@@ -396,7 +396,7 @@ struct KnowledgeGraphView: View {
         let p = theme.palette
         return HStack(spacing: 4) {
             Button {
-                viewport = viewport.zoomed(by: 0.8)
+                viewport = viewport.zoomed(factor: 0.8)
             } label: {
                 Image(systemName: "minus.magnifyingglass")
             }
@@ -415,7 +415,7 @@ struct KnowledgeGraphView: View {
             .help("Reset zoom & pan")
 
             Button {
-                viewport = viewport.zoomed(by: 1.25)
+                viewport = viewport.zoomed(factor: 1.25)
             } label: {
                 Image(systemName: "plus.magnifyingglass")
             }
@@ -576,7 +576,7 @@ struct KnowledgeGraphView: View {
         settleTask = nil
         draggedNodeId = nil
         guard let network else {
-            snapshot = KnowledgeGraphSnapshot()
+            snapshot = klGraphEmptySnapshot()
             return
         }
         snapshot = KnowledgeGraphLogic.buildSnapshot(

@@ -29,102 +29,6 @@ public typealias KnowledgeGraphFilter = KlGraphFilterInput
 
 public typealias KnowledgeGraphViewport = KlGraphViewport
 
-extension KlGraphViewport {
-    public static let minScale: Double = 0.3
-    public static let maxScale: Double = 6.0
-
-    public static func clampScale(_ value: Double) -> Double {
-        min(maxScale, max(minScale, value))
-    }
-
-    public func zoomed(by factor: Double) -> KnowledgeGraphViewport {
-        KnowledgeGraphViewport(panX: panX, panY: panY, scale: Self.clampScale(scale * factor))
-    }
-
-    /// Zooms by `factor` keeping the world point under screen `(anchorX, anchorY)` stationary.
-    public func zoomed(
-        by factor: Double,
-        aroundX anchorX: Double,
-        aroundY anchorY: Double,
-        bounds: KnowledgeGraphBounds,
-        canvasWidth: Double,
-        canvasHeight: Double
-    ) -> KnowledgeGraphViewport {
-        klGraphViewportZoomAround(
-            viewport: self,
-            factor: factor,
-            anchorX: anchorX,
-            anchorY: anchorY,
-            bounds: bounds,
-            canvasWidth: canvasWidth,
-            canvasHeight: canvasHeight
-        )
-    }
-
-    public func panned(
-        deltaX: Double,
-        deltaY: Double,
-        canvasWidth: Double,
-        canvasHeight: Double,
-        bounds: KnowledgeGraphBounds
-    ) -> KnowledgeGraphViewport {
-        klGraphViewportPan(
-            viewport: self,
-            deltaX: deltaX,
-            deltaY: deltaY,
-            canvasWidth: canvasWidth,
-            canvasHeight: canvasHeight,
-            bounds: bounds
-        )
-    }
-
-    public func reset() -> KnowledgeGraphViewport {
-        KnowledgeGraphViewport(panX: 0, panY: 0, scale: 1)
-    }
-
-    public func unitSize(for bounds: KnowledgeGraphBounds) -> Double {
-        let w = bounds.width / scale
-        let h = bounds.height / scale
-        return max(w, h * 1.6) / 1200.0
-    }
-
-    public func worldToScreen(
-        x: Double,
-        y: Double,
-        bounds: KnowledgeGraphBounds,
-        canvasWidth: Double,
-        canvasHeight: Double
-    ) -> (x: Double, y: Double) {
-        let pt = klGraphViewportWorldToScreen(
-            viewport: self,
-            x: x,
-            y: y,
-            bounds: bounds,
-            canvasWidth: canvasWidth,
-            canvasHeight: canvasHeight
-        )
-        return (pt.x, pt.y)
-    }
-
-    public func screenToWorld(
-        x: Double,
-        y: Double,
-        bounds: KnowledgeGraphBounds,
-        canvasWidth: Double,
-        canvasHeight: Double
-    ) -> (x: Double, y: Double) {
-        let pt = klGraphViewportScreenToWorld(
-            viewport: self,
-            x: x,
-            y: y,
-            bounds: bounds,
-            canvasWidth: canvasWidth,
-            canvasHeight: canvasHeight
-        )
-        return (pt.x, pt.y)
-    }
-}
-
 public typealias KnowledgeGraphRenderNode = KlGraphRenderNode
 
 extension KlGraphRenderNode: Identifiable {}
@@ -132,21 +36,6 @@ extension KlGraphRenderNode: Identifiable {}
 public typealias KnowledgeGraphRenderEdge = KlGraphRenderEdge
 
 public typealias KnowledgeGraphSnapshot = KlGraphSnapshot
-
-extension KlGraphSnapshot {
-    /// The empty graph shown before the network loads.
-    public init() {
-        self.init(
-            placed: [],
-            nodes: [],
-            edges: [],
-            groups: [],
-            bounds: KnowledgeGraphBounds(x: -100, y: -100, width: 200, height: 200),
-            unresolvedCount: 0,
-            totalLinkCount: 0
-        )
-    }
-}
 
 // MARK: - Deterministic Force Layout & Graph Filtering
 
@@ -228,32 +117,8 @@ public enum KnowledgeGraphLogic: Sendable {
         pinnedNodeId: String?,
         alpha: Double = 0.35
     ) -> Double {
-        let res = klGraphRelaxStep(
-            nodes: nodes.map { KlGraphRelaxNode(id: $0.id, x: $0.x, y: $0.y) },
-            edges: edges.map { KlGraphRelaxEdge(source: $0.source, target: $0.target) },
-            pinnedNodeId: pinnedNodeId,
-            alpha: alpha
-        )
-        let count = min(nodes.count, res.nodes.count)
-        for i in 0..<count {
-            nodes[i].x = res.nodes[i].x
-            nodes[i].y = res.nodes[i].y
-        }
+        let res = klGraphRelaxStep(nodes: nodes, edges: edges, pinnedNodeId: pinnedNodeId, alpha: alpha)
+        nodes = res.nodes
         return res.maxDisplacement
-    }
-
-    /// Returns the closest node whose hit circle contains `worldPoint`, preferring higher-degree nodes on ties.
-    public static func hitTest(
-        worldPoint: (x: Double, y: Double),
-        nodes: [KnowledgeGraphRenderNode],
-        minHitRadius: Double = 8.0
-    ) -> KnowledgeGraphRenderNode? {
-        guard let id = klGraphHitTest(
-            worldX: worldPoint.x,
-            worldY: worldPoint.y,
-            nodes: nodes.map { KlGraphHitTestNode(id: $0.id, x: $0.x, y: $0.y, radius: $0.radius, degree: $0.degree) },
-            minHitRadius: minHitRadius
-        ) else { return nil }
-        return nodes.first { $0.id == id }
     }
 }

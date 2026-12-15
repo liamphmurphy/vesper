@@ -118,6 +118,14 @@ impl KlGraphViewport {
         let view_h = bounds.height / MIN_SCALE.max(scale);
         (canvas_width / view_w).min(canvas_height / view_h)
     }
+}
+
+#[uniffi::export]
+impl KlGraphViewport {
+    /// The viewport the graph resets to: centred, unzoomed.
+    pub fn reset(&self) -> Self {
+        Self::default()
+    }
 
     pub fn unit_size(&self, bounds: KlGraphBounds) -> f64 {
         let w = bounds.width / self.scale;
@@ -132,14 +140,14 @@ impl KlGraphViewport {
         bounds: KlGraphBounds,
         canvas_width: f64,
         canvas_height: f64,
-    ) -> (f64, f64) {
+    ) -> KlGraphPoint2D {
         let ppu = Self::pixels_per_world_unit(bounds, canvas_width, canvas_height, self.scale);
         let center_world_x = bounds.x + bounds.width * 0.5 + self.pan_x;
         let center_world_y = bounds.y + bounds.height * 0.5 + self.pan_y;
-        (
-            canvas_width * 0.5 + (x - center_world_x) * ppu,
-            canvas_height * 0.5 + (y - center_world_y) * ppu,
-        )
+        KlGraphPoint2D {
+            x: canvas_width * 0.5 + (x - center_world_x) * ppu,
+            y: canvas_height * 0.5 + (y - center_world_y) * ppu,
+        }
     }
 
     pub fn screen_to_world(
@@ -149,17 +157,20 @@ impl KlGraphViewport {
         bounds: KlGraphBounds,
         canvas_width: f64,
         canvas_height: f64,
-    ) -> (f64, f64) {
+    ) -> KlGraphPoint2D {
         let ppu = Self::pixels_per_world_unit(bounds, canvas_width, canvas_height, self.scale);
         if ppu <= 0.0 {
-            return (bounds.x, bounds.y);
+            return KlGraphPoint2D {
+                x: bounds.x,
+                y: bounds.y,
+            };
         }
         let center_world_x = bounds.x + bounds.width * 0.5 + self.pan_x;
         let center_world_y = bounds.y + bounds.height * 0.5 + self.pan_y;
-        (
-            center_world_x + (x - canvas_width * 0.5) / ppu,
-            center_world_y + (y - canvas_height * 0.5) / ppu,
-        )
+        KlGraphPoint2D {
+            x: center_world_x + (x - canvas_width * 0.5) / ppu,
+            y: center_world_y + (y - canvas_height * 0.5) / ppu,
+        }
     }
 
     pub fn zoomed(&self, factor: f64) -> Self {
@@ -180,8 +191,7 @@ impl KlGraphViewport {
         canvas_height: f64,
     ) -> Self {
         let next_scale = Self::clamp_scale(self.scale * factor);
-        let (wx, wy) =
-            self.screen_to_world(anchor_x, anchor_y, bounds, canvas_width, canvas_height);
+        let world = self.screen_to_world(anchor_x, anchor_y, bounds, canvas_width, canvas_height);
         let next_ppu = Self::pixels_per_world_unit(bounds, canvas_width, canvas_height, next_scale);
         if next_ppu <= 0.0 {
             return Self {
@@ -190,8 +200,8 @@ impl KlGraphViewport {
                 scale: next_scale,
             };
         }
-        let next_center_world_x = wx - (anchor_x - canvas_width * 0.5) / next_ppu;
-        let next_center_world_y = wy - (anchor_y - canvas_height * 0.5) / next_ppu;
+        let next_center_world_x = world.x - (anchor_x - canvas_width * 0.5) / next_ppu;
+        let next_center_world_y = world.y - (anchor_y - canvas_height * 0.5) / next_ppu;
         Self {
             pan_x: next_center_world_x - (bounds.x + bounds.width * 0.5),
             pan_y: next_center_world_y - (bounds.y + bounds.height * 0.5),
@@ -778,27 +788,14 @@ pub fn build_snapshot(
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct KlGraphRelaxNode {
-    pub id: String,
-    pub x: f64,
-    pub y: f64,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlGraphRelaxEdge {
-    pub source: String,
-    pub target: String,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
 pub struct KlGraphRelaxResult {
-    pub nodes: Vec<KlGraphRelaxNode>,
+    pub nodes: Vec<KlGraphRenderNode>,
     pub max_displacement: f64,
 }
 
 pub fn relax_step(
-    nodes: &mut [KlGraphRelaxNode],
-    edges: &[KlGraphRelaxEdge],
+    nodes: &mut [KlGraphRenderNode],
+    edges: &[KlGraphRenderEdge],
     pinned_node_id: Option<&str>,
     alpha: f64,
 ) -> f64 {
@@ -897,22 +894,13 @@ pub fn relax_step(
     max_displacement
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct KlGraphHitTestNode {
-    pub id: String,
-    pub x: f64,
-    pub y: f64,
-    pub radius: f64,
-    pub degree: i64,
-}
-
 pub fn hit_test(
     world_x: f64,
     world_y: f64,
-    nodes: &[KlGraphHitTestNode],
+    nodes: &[KlGraphRenderNode],
     min_hit_radius: f64,
-) -> Option<String> {
-    let mut best: Option<&KlGraphHitTestNode> = None;
+) -> Option<KlGraphRenderNode> {
+    let mut best: Option<&KlGraphRenderNode> = None;
     let mut best_dist_sq = f64::INFINITY;
     for node in nodes {
         let hit_r = (node.radius * 1.4).max(min_hit_radius);
@@ -927,7 +915,7 @@ pub fn hit_test(
             best_dist_sq = d2;
         }
     }
-    best.map(|n| n.id.clone())
+    best.cloned()
 }
 
 // MARK: - UniFFI Exports
@@ -1029,8 +1017,8 @@ pub fn kl_graph_label_opacity(
 
 #[uniffi::export]
 pub fn kl_graph_relax_step(
-    mut nodes: Vec<KlGraphRelaxNode>,
-    edges: Vec<KlGraphRelaxEdge>,
+    mut nodes: Vec<KlGraphRenderNode>,
+    edges: Vec<KlGraphRenderEdge>,
     pinned_node_id: Option<String>,
     alpha: f64,
 ) -> KlGraphRelaxResult {
@@ -1045,68 +1033,34 @@ pub fn kl_graph_relax_step(
 pub fn kl_graph_hit_test(
     world_x: f64,
     world_y: f64,
-    nodes: Vec<KlGraphHitTestNode>,
+    nodes: Vec<KlGraphRenderNode>,
     min_hit_radius: f64,
-) -> Option<String> {
+) -> Option<KlGraphRenderNode> {
     hit_test(world_x, world_y, &nodes, min_hit_radius)
 }
 
 #[uniffi::export]
-pub fn kl_graph_viewport_zoom_around(
-    viewport: KlGraphViewport,
-    factor: f64,
-    anchor_x: f64,
-    anchor_y: f64,
-    bounds: KlGraphBounds,
-    canvas_width: f64,
-    canvas_height: f64,
-) -> KlGraphViewport {
-    viewport.zoomed_around(
-        factor,
-        anchor_x,
-        anchor_y,
-        bounds,
-        canvas_width,
-        canvas_height,
-    )
+pub fn kl_graph_clamp_scale(value: f64) -> f64 {
+    KlGraphViewport::clamp_scale(value)
 }
 
+/// The empty graph shown before the network loads.
 #[uniffi::export]
-pub fn kl_graph_viewport_pan(
-    viewport: KlGraphViewport,
-    delta_x: f64,
-    delta_y: f64,
-    canvas_width: f64,
-    canvas_height: f64,
-    bounds: KlGraphBounds,
-) -> KlGraphViewport {
-    viewport.panned(delta_x, delta_y, canvas_width, canvas_height, bounds)
-}
-
-#[uniffi::export]
-pub fn kl_graph_viewport_world_to_screen(
-    viewport: KlGraphViewport,
-    x: f64,
-    y: f64,
-    bounds: KlGraphBounds,
-    canvas_width: f64,
-    canvas_height: f64,
-) -> KlGraphPoint2D {
-    let (sx, sy) = viewport.world_to_screen(x, y, bounds, canvas_width, canvas_height);
-    KlGraphPoint2D { x: sx, y: sy }
-}
-
-#[uniffi::export]
-pub fn kl_graph_viewport_screen_to_world(
-    viewport: KlGraphViewport,
-    x: f64,
-    y: f64,
-    bounds: KlGraphBounds,
-    canvas_width: f64,
-    canvas_height: f64,
-) -> KlGraphPoint2D {
-    let (wx, wy) = viewport.screen_to_world(x, y, bounds, canvas_width, canvas_height);
-    KlGraphPoint2D { x: wx, y: wy }
+pub fn kl_graph_empty_snapshot() -> KlGraphSnapshot {
+    KlGraphSnapshot {
+        placed: Vec::new(),
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        groups: Vec::new(),
+        bounds: KlGraphBounds {
+            x: -100.0,
+            y: -100.0,
+            width: 200.0,
+            height: 200.0,
+        },
+        unresolved_count: 0,
+        total_link_count: 0,
+    }
 }
 
 #[uniffi::export]
@@ -1205,23 +1159,59 @@ mod tests {
         assert!((b.height - 257.64835148240434).abs() < 1e-9);
     }
 
+    fn render_node(id: &str, x: f64, y: f64) -> KlGraphRenderNode {
+        KlGraphRenderNode {
+            id: id.into(),
+            title: id.into(),
+            path: String::new(),
+            group: String::new(),
+            audience: String::new(),
+            is_unresolved: false,
+            x,
+            y,
+            degree: 1,
+            radius: 4.0,
+            color_hex: None,
+            is_dimmed: false,
+            is_highlighted: false,
+            show_label: true,
+        }
+    }
+
+    #[test]
+    fn hit_test_returns_the_node_under_the_point_and_none_elsewhere() {
+        let nodes = vec![render_node("a", 0.0, 0.0), render_node("b", 100.0, 0.0)];
+        assert_eq!(
+            hit_test(1.0, 1.0, &nodes, 8.0).map(|n| n.id),
+            Some("a".into())
+        );
+        assert!(hit_test(50.0, 50.0, &nodes, 8.0).is_none());
+    }
+
+    #[test]
+    fn viewport_reset_and_empty_snapshot_are_the_defaults() {
+        let vp = KlGraphViewport {
+            pan_x: 3.0,
+            pan_y: 4.0,
+            scale: 2.0,
+        }
+        .reset();
+        assert_eq!((vp.pan_x, vp.pan_y, vp.scale), (0.0, 0.0, 1.0));
+        assert_eq!(kl_graph_clamp_scale(100.0), MAX_SCALE);
+        assert_eq!(kl_graph_clamp_scale(0.0), MIN_SCALE);
+        let empty = kl_graph_empty_snapshot();
+        assert!(empty.nodes.is_empty() && empty.bounds.width == 200.0);
+    }
+
     #[test]
     fn relax_step_keeps_pinned_node_fixed_and_pulls_neighbor() {
-        let mut nodes = vec![
-            KlGraphRelaxNode {
-                id: "a".into(),
-                x: 200.0,
-                y: 0.0,
-            },
-            KlGraphRelaxNode {
-                id: "b".into(),
-                x: 0.0,
-                y: 0.0,
-            },
-        ];
-        let edges = vec![KlGraphRelaxEdge {
+        let mut nodes = vec![render_node("a", 200.0, 0.0), render_node("b", 0.0, 0.0)];
+        let edges = vec![KlGraphRenderEdge {
             source: "a".into(),
             target: "b".into(),
+            is_unresolved: false,
+            is_highlighted: false,
+            is_dimmed: false,
         }];
         let disp = relax_step(&mut nodes, &edges, Some("a"), 0.45);
         assert!(disp > 0.0);
@@ -1242,11 +1232,11 @@ mod tests {
             pan_y: -10.0,
             scale: 1.2,
         };
-        let (wx, wy) = vp.screen_to_world(640.0, 180.0, bounds, 900.0, 600.0);
+        let world = vp.screen_to_world(640.0, 180.0, bounds, 900.0, 600.0);
         let zoomed = vp.zoomed_around(1.5, 640.0, 180.0, bounds, 900.0, 600.0);
-        let (sx, sy) = zoomed.world_to_screen(wx, wy, bounds, 900.0, 600.0);
-        assert!((sx - 640.0).abs() < 1e-6);
-        assert!((sy - 180.0).abs() < 1e-6);
+        let screen = zoomed.world_to_screen(world.x, world.y, bounds, 900.0, 600.0);
+        assert!((screen.x - 640.0).abs() < 1e-6);
+        assert!((screen.y - 180.0).abs() < 1e-6);
         assert!((zoomed.scale - 1.8).abs() < 1e-9);
     }
 }
