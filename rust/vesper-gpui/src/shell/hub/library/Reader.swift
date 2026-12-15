@@ -1,0 +1,86 @@
+// AppKit adapter for PDFKit selection, printing and local AVKit playback.
+// No credentials or server URL cross this boundary.
+import AppKit
+import AVKit
+import PDFKit
+
+@main @MainActor
+final class LibraryReader: NSObject, NSWindowDelegate {
+    private let pdf = PDFView()
+    private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 680),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                  backing: .buffered, defer: false)
+    private var temporaryDirectory: URL?
+
+    static func main() throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let reader = LibraryReader()
+        defer { if let dir = reader.temporaryDirectory { try? FileManager.default.removeItem(at: dir) } }
+        let data = FileHandle.standardInput.readDataToEndOfFile()
+        let name = CommandLine.arguments.dropFirst().first ?? "Library"
+        try reader.present(data, name)
+        app.activate(ignoringOtherApps: true)
+        withExtendedLifetime(reader) { app.run() }
+    }
+
+    private func present(_ data: Data, _ name: String) throws {
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.title = name
+        if data.starts(with: Data("%PDF-".utf8)), let document = PDFDocument(data: data) {
+            pdf.document = document
+            pdf.autoScales = true
+            let bar = NSStackView(views: [
+                NSButton(title: "Copy", target: self, action: #selector(copyText)),
+                NSButton(title: "Highlight", target: self, action: #selector(highlight)),
+                NSButton(title: "Save annotated copy…", target: self, action: #selector(save)),
+                NSButton(title: "Print…", target: self, action: #selector(printPDF))
+            ])
+            let stack = NSStackView(views: [bar, pdf])
+            stack.orientation = .vertical
+            stack.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 0, right: 0)
+            pdf.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            window.contentView = stack
+        } else {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                     attributes: [.posixPermissions: 0o700])
+            temporaryDirectory = dir
+            let url = dir.appendingPathComponent("media").appendingPathExtension((name as NSString).pathExtension)
+            try data.write(to: url, options: .withoutOverwriting)
+            let view = AVPlayerView()
+            view.player = AVPlayer(url: url)
+            window.contentView = view
+            view.player?.play()
+        }
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+    }
+    @objc private func copyText() { pdf.copy(nil) }
+    @objc private func highlight() {
+        guard let selection = pdf.currentSelection else { NSSound.beep(); return }
+        for line in selection.selectionsByLine() {
+            for page in line.pages {
+                let mark = PDFAnnotation(bounds: line.bounds(for: page), forType: .highlight, withProperties: nil)
+                mark.color = .yellow
+                page.addAnnotation(mark)
+            }
+        }
+        pdf.clearSelection()
+    }
+    @objc private func printPDF() {
+        pdf.document?.printOperation(for: .shared, scalingMode: .pageScaleToFit, autoRotate: true)?.run()
+    }
+    @objc private func save() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = "Annotated.pdf"
+        if panel.runModal() == .OK, let url = panel.url, pdf.document?.write(to: url) != true {
+            let alert = NSAlert()
+            alert.messageText = "Could not save this PDF."
+            alert.runModal()
+        }
+    }
+    func windowWillClose(_ notification: Notification) { NSApp.stop(nil) }
+}
