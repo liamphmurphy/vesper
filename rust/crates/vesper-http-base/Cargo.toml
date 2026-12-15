@@ -23,6 +23,7 @@ vesper-mcp.workspace = true
 axum.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

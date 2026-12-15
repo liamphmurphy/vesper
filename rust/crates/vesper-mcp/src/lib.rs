@@ -13,6 +13,7 @@ pub mod proxy;
 pub mod services;
 pub mod tools;
 pub mod transport;
+pub mod warroom_stores;
 
 use std::collections::HashMap;
 use std::future::Future;

@@ -12,13 +12,17 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
+use vesper_comms::calendar::Service as CalendarService;
+use vesper_comms::mail::service::Service as MailService;
 use vesper_core::blob;
 use vesper_core::error::AppError;
+use vesper_customapps::customapps::service::Service as CustomAppsService;
 use vesper_dev::playground::Spec as DevSpec;
 use vesper_knowledge::artifacts::review_snapshot::ReviewSnapshot as KnowledgeSnapshot;
 use vesper_knowledge::artifacts::service::{
     self as artifacts, Actor as KnowledgeActor, Content, NewArtifact, NewVersion,
 };
+use vesper_knowledge::sheets::Service as SheetsService;
 use vesper_knowledge::wiki;
 use vesper_runner::prgates::config::{
     STORAGE_INTERNAL, STORAGE_REPO, STORAGE_UNSET, parse_repo_config_json,
@@ -30,10 +34,16 @@ use vesper_runner::runs::mockups::{Actor, MockupArtifacts, ReviewSnapshot};
 use vesper_runner::runs::playgrounds::{PlaygroundRules, Recipe, Spec, SpecError};
 use vesper_runner::runs::pr_gates::{PrGatesEngine, RemediationTarget};
 use vesper_runner::runs::research::ReportArtifacts;
-use vesper_runner::runs::workflow::{WikiMode, WikiSave, WorkflowBlobs, WorkflowWiki};
+use vesper_runner::runs::workflow::{
+    WikiMode, WikiSave, WorkflowBlobs, WorkflowSeams, WorkflowWiki,
+};
 use vesper_runner::runs::workflow_actions::EffectCausation;
 use vesper_runner::store::models::{Artifact, ArtifactVersion};
 use vesper_runner::testenv::Recipe as TestenvRecipe;
+
+use crate::workflow_effects::{
+    CalendarEffects, CustomAppEffects, MailEffects, SheetsEffects, Webhooks,
+};
 
 const ARTIFACT_BUCKET: &str = "artifacts";
 
@@ -45,17 +55,38 @@ pub fn install_runs_seams(runs: &mut RunsService, pool: PgPool, blobs: Arc<blob:
         bucket: ARTIFACT_BUCKET.to_owned(),
     };
     let store = ArtifactStore(artifact_svc.clone());
-    let wiki_svc = wiki::Service::new(pool, artifact_svc);
+    let wiki_svc = wiki::Service::new(pool.clone(), artifact_svc);
     let mut workflow_seams = runs.workflow_seams.clone().unwrap_or_default();
     workflow_seams.blobs = Some(Arc::new(WorkflowBlobsAdapter(blobs)));
     workflow_seams.blob_bucket = ARTIFACT_BUCKET.to_owned();
     workflow_seams.wiki = Some(Arc::new(WorkflowWikiAdapter(wiki_svc)));
+    install_workflow_effects(&mut workflow_seams, &pool);
 
     runs.playground_rules = Some(Arc::new(Playgrounds));
     runs.pr_gates_engine = Some(Arc::new(PrGates));
     runs.report_artifacts = Some(Arc::new(store.clone()));
     runs.mockup_artifacts = Some(Arc::new(store));
     runs.workflow_seams = Some(workflow_seams);
+}
+
+/// Fills the action nodes' effect seams. The webhook client is the only
+/// fallible part; without it the node keeps failing "isn't available".
+fn install_workflow_effects(seams: &mut WorkflowSeams, pool: &PgPool) {
+    // Proposing and creating need no sealed secrets, so no key is passed.
+    let secrets = vesper_db::secrets::Service::new(pool.clone(), None);
+    seams.calendar = Some(Arc::new(CalendarEffects(CalendarService::new(
+        pool.clone(),
+        secrets,
+    ))));
+    seams.mail = Some(Arc::new(MailEffects(MailService::new(pool.clone(), None))));
+    seams.sheets = Some(Arc::new(SheetsEffects(SheetsService::new(pool.clone()))));
+    seams.custom_apps = Some(Arc::new(CustomAppEffects(CustomAppsService::new(
+        pool.clone(),
+    ))));
+    match Webhooks::new() {
+        Ok(hooks) => seams.webhook = Some(Arc::new(hooks)),
+        Err(err) => tracing::error!(%err, "http_webhook is unavailable"),
+    }
 }
 
 struct WorkflowBlobsAdapter(Arc<blob::Store>);
@@ -526,6 +557,14 @@ mod tests {
         assert!(runs.playground_rules.is_some());
         assert!(runs.pr_gates_engine.is_some());
         assert!(runs.mockup_artifacts.is_some());
+        let seams = runs.workflow_seams.as_ref().expect("workflow seams");
+        assert!(
+            seams.calendar.is_some()
+                && seams.mail.is_some()
+                && seams.sheets.is_some()
+                && seams.custom_apps.is_some()
+                && seams.webhook.is_some()
+        );
         let reports = runs.report_artifacts.as_ref().expect("report artifacts");
 
         let agent = Uuid::new_v4();

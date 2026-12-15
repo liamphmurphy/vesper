@@ -18,6 +18,7 @@ pub mod runs_seams;
 pub mod session;
 pub mod signin;
 pub mod store;
+pub mod workflow_effects;
 
 use std::future::Future;
 use std::path::PathBuf;
