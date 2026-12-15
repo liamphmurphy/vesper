@@ -1,165 +1,174 @@
-//! One authenticated transport shared by every chat. GPUI sends intents to a private
-//! Tokio thread. No network requests or credential storage on the UI thread.
+//! One authenticated transport per workspace, isolated queues per chat.
+pub mod media;
+mod network;
 use async_channel::{Receiver, Sender};
+pub use network::{Login, login, origin};
+use network::{Work, request};
 use serde_json::{Value, json};
-use std::time::Duration;
-use tokio::time::{Instant, timeout};
+use std::{path::PathBuf, time::Duration};
+use tokio::time::timeout;
 use vesper_app_core::{
     ChatMessageItem, ChatSummary, LiveChatController, RuntimeConnectionState, VesperAppRuntime,
+    api::{parse_chat_message, parse_chat_summary},
 };
-use vesper_transport::{AuthConfig, Method, SseEvent, VesperHttpClient};
+use vesper_transport::{Method, Profile, SseEvent, VesperHttpClient};
+
+#[derive(Default, Clone)]
+pub struct Choices {
+    pub space: Option<String>,
+    pub persona: Option<String>,
+    pub model: Option<String>,
+    pub harness: Option<String>,
+    pub effort: Option<String>,
+    pub repo: Option<String>,
+    pub files: Vec<PathBuf>,
+    pub research: bool,
+    pub temporary: bool,
+}
+
+impl Choices {
+    fn options(&self, create: bool) -> Value {
+        let mut data = json!({});
+        for (name, value) in [
+            ("harness", &self.harness),
+            ("model", &self.model),
+            ("effort", &self.effort),
+        ] {
+            if let Some(value) = value
+                && !(create && value == "default")
+            {
+                data[name] = json!(value);
+            }
+        }
+        if create {
+            for (name, value) in [
+                ("space_id", &self.space),
+                ("persona_id", &self.persona),
+                ("repo_url", &self.repo),
+            ] {
+                if let Some(value) = value {
+                    data[name] = json!(value);
+                }
+            }
+            if self.temporary {
+                data["temporary"] = json!(true);
+            }
+        }
+        data
+    }
+}
 
 pub enum Intent {
-    Send(String),
-    Decide { id: String, approve: bool },
+    Send {
+        text: String,
+        options: Box<Choices>,
+        edit: bool,
+    },
+    Decide {
+        id: String,
+        approve: bool,
+    },
+    Refresh,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Proposal {
     pub id: String,
     pub name: String,
+    pub detail: String,
+}
+
+#[derive(Default)]
+pub struct Transcript {
+    pub items: Vec<ChatMessageItem>,
+    pub meta: Vec<Value>,
+    pub more: bool,
+}
+impl Transcript {
+    pub fn parse(data: &Value) -> Result<Self> {
+        let rows = data["messages"].as_array().ok_or("Missing message list")?;
+        let items = rows
+            .iter()
+            .map(|v| parse_chat_message(v).ok_or("Invalid message"))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            items,
+            meta: rows.clone(),
+            more: data["has_more"].as_bool().unwrap_or_default(),
+        })
+    }
 }
 
 pub enum Update {
     Connection(bool),
-    Accepted(String),
+    Invalidated,
+    Opened(ChatSummary),
+    Accepted(String, bool),
     Partial(String),
-    Settled(Vec<ChatMessageItem>, Option<Proposal>),
+    Running,
+    Settled(Transcript, Option<Proposal>),
     Failed(&'static str),
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
-
 struct Conversation {
     existing: Option<String>,
     commands: Receiver<Intent>,
     events: Sender<Update>,
 }
-
-pub struct Client(Sender<Conversation>);
-
+pub struct Client(Sender<Work>);
 impl Client {
-    pub fn start(port: u16, token: String) -> (Self, Receiver<Vec<ChatSummary>>) {
-        let (history, recent) = async_channel::bounded(1);
-        let (tx, requests) = async_channel::unbounded();
-        std::thread::spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
-                return;
-            };
-            runtime.block_on(async {
-                let connection = connect(port, token).await;
-                if let Ok((app, space)) = &connection {
-                    app.start_sse();
-                    // Finish the initial read before processing any create intents,
-                    // so a new chat cannot also appear as a restored document.
-                    if let Ok(Ok(mut chats)) =
-                        timeout(Duration::from_secs(10), app.api().list_chats(Some(space))).await
-                    {
-                        chats.retain(|chat| chat.space_id.as_ref() == Some(space));
-                        let _ = history.send(chats).await;
-                    }
-                }
-                drop(history);
-                while let Ok(Conversation {
-                    existing,
-                    commands,
-                    events,
-                }) = requests.recv().await
-                {
-                    match &connection {
-                        Ok((app, space)) => {
-                            let app = app.clone();
-                            let space = space.clone();
-                            tokio::spawn(async move {
-                                if let Err(message) =
-                                    conversation(&app, &space, existing, commands, &events).await
-                                {
-                                    let _ = events.send(Update::Connection(false)).await;
-                                    let _ = events.send(Update::Failed(message)).await;
-                                }
-                            });
-                        }
-                        Err(message) => {
-                            let _ = events.send(Update::Failed(message)).await;
-                        }
-                    }
-                }
-                if let Ok((app, _)) = connection {
-                    app.stop_sse().await;
-                }
-            });
-        });
-        (Self(tx), recent)
+    pub fn start(profile: Profile, demo: bool) -> (Self, Receiver<Result<network::Directory>>) {
+        network::client(profile, demo)
     }
-
+    pub fn request(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<Value>,
+    ) -> Receiver<Result<Value>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::Request(method, path, body, tx));
+        rx
+    }
+    pub fn preview(&self, path: String) -> Receiver<Result<media::Preview>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::Preview(path, tx));
+        rx
+    }
+    pub fn source(&self, id: String, file: PathBuf) -> Receiver<Result<String>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::Source(id, file, tx));
+        rx
+    }
     pub fn conversation(&self, existing: Option<String>) -> (Sender<Intent>, Receiver<Update>) {
         let (tx, commands) = async_channel::bounded(1);
         let (events, rx) = async_channel::bounded(32);
-        let _ = self.0.try_send(Conversation {
+        let _ = self.0.try_send(Work::Open(Conversation {
             existing,
             commands,
             events,
-        });
+        }));
         (tx, rx)
     }
 }
 
-async fn connect(port: u16, token: String) -> Result<(VesperAppRuntime, String)> {
-    let auth = AuthConfig::Cookie {
-        cookie_name: "vesper_session".into(),
-        token,
-    };
-    let http = VesperHttpClient::new(format!("http://127.0.0.1:{port}"), auth.to_api_auth())
-        .map_err(|_| "Could not initialize transport")?;
-    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default())
-        .map_err(|_| "Could not initialize session")?;
-    let space = timeout(Duration::from_secs(10), app.api().list_spaces())
-        .await
-        .map_err(|_| "Sign-in timed out")?
-        .map_err(|_| "Sign-in failed")?
-        .into_iter()
-        .find(|s| s.name == "Desktop Lab")
-        .ok_or("Missing demo space")?;
-    Ok((app, space.id))
-}
-
-// Each document has a private intent queue, approval state and controller. A
-// tab switch or reorder cannot reassign an in-flight turn to another document.
 async fn conversation(
     app: &VesperAppRuntime,
-    space: &str,
     mut id: Option<String>,
     commands: Receiver<Intent>,
     events: &Sender<Update>,
 ) -> Result<()> {
     let mut status = app.subscribe_chat();
-    let mut online = false;
-    if let Some(existing) = id.as_deref() {
-        // Leave the composer disabled until the authoritative transcript and
-        // any pending approval have arrived, even for a running chat.
-        let (messages, proposal) = timeout(Duration::from_secs(90), async {
-            loop {
-                if let Some(result) = settled(app, existing).await? {
-                    return Result::Ok(result);
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-        })
-        .await
-        .map_err(|_| "History timed out")??;
-        if events
-            .send(Update::Settled(messages, proposal))
-            .await
-            .is_err()
-        {
-            return Ok(());
-        }
+    if let Some(chat) = id.as_deref()
+        && let Err(e) = restore(app, chat, events).await
+    {
+        events.send(Update::Failed(e)).await.ok();
     }
+    let mut online = false;
+    let mut hints = app.subscribe_sse();
+    let mut dirty = false;
     loop {
-        // The watch sender can have had zero subscribers at connect time.
         status.borrow_and_update();
         let connected = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
         if online != connected {
@@ -169,14 +178,25 @@ async fn conversation(
             }
         }
         let command = tokio::select! {
-            change = status.changed() => {
-                if change.is_err() { break; }
+            _=events.closed()=>break,
+            change=hints.recv(),if id.is_some()=> {
+                match change{
+                    Ok(SseEvent::Server(e))=>{
+                        dirty |= e.event_type=="reset" || (e.event_type.starts_with("chat.") && e.chat_delta.is_none() && (e.ids.is_empty() || e.ids.iter().any(|key|Some(key)==id.as_ref())));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>dirty=true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed)=>break,
+                    _=>{}
+                }
                 continue;
             }
-            command = commands.recv() => {
-                let Ok(command) = command else { break; };
-                command
+            _=tokio::time::sleep(Duration::from_millis(250)),if dirty && online=>{
+                dirty=false;
+                if events.send(Update::Invalidated).await.is_err(){break;}
+                continue;
             }
+            change=status.changed()=>{if change.is_err(){break;} continue;}
+            command=commands.recv()=>{let Ok(command)=command else {break;}; command}
         };
         if !online {
             events
@@ -185,159 +205,226 @@ async fn conversation(
                 .ok();
             continue;
         }
-        // Opening a tab alone should never leave an empty chat on the server.
-        if id.is_none() {
-            let Intent::Send(text) = &command else {
-                return Err("Missing conversation");
-            };
-            let title = text
-                .trim()
-                .lines()
-                .next()
-                .unwrap_or("Chat")
-                .chars()
-                .take(64)
-                .collect::<String>();
-            let chat = timeout(
-                Duration::from_secs(10),
-                app.api().create_chat(
-                    Some(&title),
-                    Some(space),
-                    None,
-                    Some("claude-code"),
-                    None,
-                    None,
-                ),
-            )
-            .await
-            .map_err(|_| "Create timed out · restart demo")?
-            .map_err(|_| "Could not create chat")?;
-            if chat.id.is_empty() || chat.space_id.as_deref() != Some(space) {
-                return Err("Could not identify chat");
-            }
-            id = Some(chat.id);
-        }
-        let chat = id.as_deref().unwrap();
-        let mut stream = app.subscribe_sse();
-        let controller = LiveChatController::new();
-        controller.mount_chat(chat.to_owned(), None, vec![], vec![]);
-        // Subscribe before POST so a fast response cannot lose its first delta.
-        match timeout(Duration::from_secs(10), submit(app, chat, command)).await {
-            Ok(Ok(Some(text))) => {
-                events.send(Update::Accepted(text)).await.ok();
-            }
-            Ok(Ok(None)) => {}
-            Ok(Err(error)) => {
-                events.send(Update::Failed(error)).await.ok();
-                continue;
-            }
-            Err(_) => return Err("Request timed out · restart demo"),
-        }
-        let mut last = String::new();
-        let mut refresh = tokio::time::interval(Duration::from_millis(400));
-        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let started = Instant::now();
-        loop {
-            tokio::select! {
-                result = stream.recv() => {
-                    match result {
-                        Ok(SseEvent::Server(event)) if event.chat_delta.as_ref().is_some_and(|d| d.chat_id == chat) => {
-                            controller.apply_server_event(&event);
-                            if let Some(text) = controller.snapshot().live_text
-                                && !text.is_empty() && text != last {
-                                last = text.clone();
-                                if events.send(Update::Partial(text)).await.is_err() { return Ok(()); }
-                            }
-                        }
-                        Ok(SseEvent::Disconnected{..}) => {
-                            online = false;
-                            events.send(Update::Connection(false)).await.ok();
-                        }
-                        Ok(SseEvent::Connected{..}) => {
-                            online = true;
-                            events.send(Update::Connection(true)).await.ok();
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return Err("Session closed"),
-                        // Lagged broadcasts are reconciled from the stored transcript.
-                        _ => {}
-                    }
-                }
-                _ = refresh.tick() => {
-                    if started.elapsed() > Duration::from_secs(90) { return Err("Reply timed out · restart demo"); }
-                    if let Ok(Ok(Some((messages,proposal)))) = timeout(Duration::from_secs(5),settled(app,chat)).await {
-                        events.send(Update::Settled(messages,proposal)).await.ok();
-                        break;
-                    }
-                }
-            }
+        dirty = false;
+        let result = run(app, &mut id, command, events).await;
+        // A settled turn already includes the changes that arrived during execution.
+        hints = app.subscribe_sse();
+        if let Err(error) = result {
+            events.send(Update::Failed(error)).await.ok();
         }
     }
     Ok(())
 }
 
-async fn submit(app: &VesperAppRuntime, chat: &str, command: Intent) -> Result<Option<String>> {
+async fn restore(app: &VesperAppRuntime, chat: &str, events: &Sender<Update>) -> Result<()> {
+    let stream = app.subscribe_sse();
+    let summary = timeout(Duration::from_secs(12), app.api().get_chat(chat))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .flatten()
+        .ok_or("Could not load conversation")?;
+    let busy = summary.active_run_id.is_some();
+    events.send(Update::Opened(summary)).await.ok();
+    let messages = load_messages(app, chat).await?;
+    let proposal = pending(app, chat).await?;
+    events.send(Update::Settled(messages, proposal)).await.ok();
+    if busy {
+        events.send(Update::Running).await.ok();
+        observe(app, chat, stream, events).await?;
+    }
+    Ok(())
+}
+
+async fn run(
+    app: &VesperAppRuntime,
+    id: &mut Option<String>,
+    command: Intent,
+    events: &Sender<Update>,
+) -> Result<()> {
+    if let Intent::Send {
+        text,
+        options,
+        edit: false,
+    } = &command
+        && id.is_none()
+    {
+        let mut payload = options.options(true);
+        payload["title"] = json!(
+            text.trim()
+                .lines()
+                .next()
+                .unwrap_or("Chat")
+                .chars()
+                .take(64)
+                .collect::<String>()
+        );
+        let val = request(app, Method::POST, "/api/v1/chats", Some(&payload)).await?;
+        let chat = parse_chat_summary(val.get("chat").unwrap_or(&val).clone())
+            .ok_or("Could not identify chat")?;
+        if chat.id.is_empty() || chat.space_id != options.space {
+            return Err("Unexpected conversation space");
+        }
+        *id = Some(chat.id.clone());
+        events.send(Update::Opened(chat)).await.ok();
+    }
+    let chat = id.as_deref().ok_or("Missing conversation")?;
+    // Subscribe before submitting so a fast first delta isn't lost.
+    let stream = app.subscribe_sse();
     match command {
-        Intent::Send(text) => {
-            app.api()
-                .post_message(chat, &text)
-                .await
-                .map_err(|_| "Send failed · draft retained")?;
-            Ok(Some(text))
+        Intent::Refresh => return restore(app, chat, events).await,
+        Intent::Send {
+            text,
+            options,
+            edit,
+        } => {
+            let endpoint = if edit { "edit-last" } else { "messages" };
+            let mut data = options.options(false);
+            data["body"] = json!(text);
+            if edit && data["effort"] == "default" {
+                data.as_object_mut().unwrap().remove("effort");
+            }
+            if !edit && options.research {
+                data["research"] = json!(true);
+            }
+            if !options.files.is_empty() {
+                if edit {
+                    return Err("Remove attachments before editing");
+                }
+                let mut ids = Vec::new();
+                for file in options.files {
+                    ids.push(
+                        timeout(Duration::from_secs(60), network::upload(app, file, None))
+                            .await
+                            .map_err(|_| "Upload timed out")??,
+                    );
+                }
+                data["attachment_ids"] = json!(ids);
+            }
+            request(
+                app,
+                Method::POST,
+                &format!("/api/v1/chats/{chat}/{endpoint}"),
+                Some(&data),
+            )
+            .await?;
+            events.send(Update::Accepted(text, edit)).await.ok();
         }
         Intent::Decide { id, approve } => {
-            let path = format!("/api/v1/chats/{chat}/persona-proposals/{id}");
             let decision = if approve { "approve" } else { "decline" };
-            app.http()
-                .request_json::<Value>(
-                    Method::POST,
-                    &path,
-                    Some(&json!({"decision":decision})),
-                    &[],
-                )
-                .await
-                .map_err(|_| "Decision failed · try again")?;
-            Ok(None)
+            request(
+                app,
+                Method::POST,
+                &format!("/api/v1/chats/{chat}/persona-proposals/{id}"),
+                Some(&json!({"decision":decision})),
+            )
+            .await?;
+        }
+    }
+    observe(app, chat, stream, events).await
+}
+
+async fn observe(
+    app: &VesperAppRuntime,
+    chat: &str,
+    mut stream: tokio::sync::broadcast::Receiver<SseEvent>,
+    events: &Sender<Update>,
+) -> Result<()> {
+    let controller = LiveChatController::new();
+    controller.mount_chat(chat.into(), None, vec![], vec![]);
+    let mut last = String::new();
+    let mut refresh = tokio::time::interval(Duration::from_millis(650));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut failures = 0;
+    loop {
+        tokio::select! {
+            _=events.closed()=>return Ok(()),
+            result=stream.recv()=>match result {
+                Ok(SseEvent::Server(event)) if event.chat_delta.as_ref().is_some_and(|d|d.chat_id==chat)=>{
+                    controller.apply_server_event(&event);
+                    if let Some(text)=controller.snapshot().live_text && !text.is_empty() && text!=last {
+                        last=text.clone();
+                        events.send(Update::Partial(text)).await.ok();
+                    }
+                }
+                Ok(SseEvent::Disconnected{..})=>{events.send(Update::Connection(false)).await.ok();}
+                Ok(SseEvent::Connected{..})=>{events.send(Update::Connection(true)).await.ok();}
+                Err(tokio::sync::broadcast::error::RecvError::Closed)=>return Err("Session closed"),
+                _=>{}
+            },
+            _=refresh.tick()=>{
+                match timeout(Duration::from_secs(8),app.api().get_chat(chat)).await {
+                    Ok(Ok(Some(summary)))=>{
+                        failures=0;
+                        if summary.active_run_id.is_none(){
+                            let messages=load_messages(app,chat).await?;
+                            let proposal=pending(app,chat).await?;
+                            events.send(Update::Settled(messages,proposal)).await.ok();
+                            return Ok(());
+                        }
+                    }
+                    _=>{ failures+=1; if failures>=6{return Err("Lost the connection. Refresh to check this turn.");} }
+                }
+            }
         }
     }
 }
 
-async fn settled(
-    app: &VesperAppRuntime,
-    chat: &str,
-) -> Result<Option<(Vec<ChatMessageItem>, Option<Proposal>)>> {
-    let summary = app
-        .api()
-        .get_chat(chat)
-        .await
-        .ok()
-        .flatten()
-        .ok_or("Could not load chat")?;
-    if summary.active_run_id.is_some() {
-        return Ok(None);
-    }
-    let messages = app
-        .api()
-        .list_messages(chat)
-        .await
-        .map_err(|_| "Could not load messages")?;
-    Ok(Some((messages, pending(app, chat).await?)))
+async fn load_messages(app: &VesperAppRuntime, chat: &str) -> Result<Transcript> {
+    Transcript::parse(
+        &request(
+            app,
+            Method::GET,
+            &format!("/api/v1/chats/{chat}/messages?limit=200"),
+            None,
+        )
+        .await?,
+    )
 }
 
 async fn pending(app: &VesperAppRuntime, chat: &str) -> Result<Option<Proposal>> {
-    let path = format!("/api/v1/chats/{chat}/persona-proposals");
-    let data: Value = app
-        .http()
-        .request_json(Method::GET, &path, None::<&()>, &[])
-        .await
-        .map_err(|_| "Could not load proposals")?;
-    let rows = data["proposals"].as_array().ok_or("Missing proposals")?;
-    Ok(rows
+    let data = request(
+        app,
+        Method::GET,
+        &format!("/api/v1/chats/{chat}/persona-proposals"),
+        None,
+    )
+    .await?;
+    Ok(data["proposals"]
+        .as_array()
+        .ok_or("Missing proposals")?
         .iter()
         .filter(|p| p["state"] == "pending" && p["chat_id"] == chat)
         .find_map(|p| {
             Some(Proposal {
-                id: p["id"].as_str()?.to_owned(),
-                name: p["name"].as_str()?.to_owned(),
+                id: p["id"].as_str()?.into(),
+                name: p["name"].as_str()?.into(),
+                detail: format!(
+                    "{} · {}\n{}",
+                    p["tone"].as_str().unwrap_or_default(),
+                    p["reason"].as_str().unwrap_or_default(),
+                    p["custom_instructions"].as_str().unwrap_or_default()
+                ),
             })
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fixed_chat_properties_never_override_a_message() {
+        let opts = Choices {
+            space: Some("s".into()),
+            persona: Some("p".into()),
+            effort: Some("default".into()),
+            temporary: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            opts.options(true),
+            json!({"space_id":"s","persona_id":"p","temporary":true})
+        );
+        assert_eq!(opts.options(false), json!({"effort":"default"}));
+    }
 }

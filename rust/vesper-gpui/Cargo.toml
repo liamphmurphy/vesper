@@ -18,11 +18,18 @@ gpui = { version = "=0.3.0", default-features = false }
 gpui-component = "=1.0.0"
 gpui-kit-assets = "=1.0.0"
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["x11", "wayland", "font-kit", "runtime_shaders"] }
-vesper-client-markdown = { path = "../crates/client/vesper-client-markdown" }
 vesper-client-scenes = { path = "../crates/client/vesper-client-scenes" }
 vesper-client-shell = { path = "../crates/client/vesper-client-shell" }
 vesper-app-core = { path = "../vesper-app-core" }
 vesper-transport = { path = "../vesper-transport" }
+vesper-client-markdown = { path = "../crates/client/vesper-client-markdown" }
+vesper-client-chat = { path = "../crates/client/vesper-client-chat" }
+vesper-client-api = { path = "../crates/client/vesper-client-api" }
+vesper-client-rich-blocks = { path = "../crates/client/vesper-client-rich-blocks" }
+reqwest = { version = "0.13", default-features = false, features = ["multipart", "json"] }
+url = "2"
+jiff = "0.2"
+image = { version = "0.25", default-features = false, features = ["png","gif","webp","jpeg"] }
 async-channel = "2"
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }

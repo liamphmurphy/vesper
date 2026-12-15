@@ -5856,6 +5856,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -7771,6 +7772,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesper-client-chat"
+version = "0.1.0"
+dependencies = [
+ "fancy-regex 0.21.0",
+ "regex",
+ "serde",
+ "serde_json",
+ "uniffi",
+ "vesper-client-foundation",
+ "vesper-client-rich-blocks",
+ "vesper-client-store",
+]
+
+[[package]]
 name = "vesper-client-foundation"
 version = "0.1.0"
 dependencies = [
@@ -7862,14 +7877,21 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "image",
+ "jiff 0.2.46",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
+ "reqwest 0.13.5",
  "serde_json",
  "tokio",
+ "url",
  "vesper-app-core",
+ "vesper-client-api",
+ "vesper-client-chat",
  "vesper-client-markdown",
+ "vesper-client-rich-blocks",
  "vesper-client-scenes",
  "vesper-client-shell",
  "vesper-transport",

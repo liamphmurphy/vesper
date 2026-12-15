@@ -1,0 +1,335 @@
+//! Every authenticated request stays on the existing session's Tokio runtime.
+use super::*;
+use std::path::PathBuf;
+use vesper_app_core::{PersonaSummary, RepositorySummary, SpaceSummary};
+use vesper_client_api::client::api_auth_header;
+use vesper_transport::{Profile, TransportError};
+
+pub struct Directory {
+    pub spaces: Vec<SpaceSummary>,
+    pub personas: Vec<PersonaSummary>,
+    pub repos: Vec<RepositorySummary>,
+    pub chats: Vec<ChatSummary>,
+    pub models: Value,
+}
+
+pub enum Login {
+    Verify(String),
+    Ready(Profile),
+    Failed(&'static str),
+}
+
+pub fn origin(raw: &str) -> Result<String> {
+    let url = url::Url::parse(raw.trim()).map_err(|_| "Enter the full server URL")?;
+    if url.path() != "/"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.host().is_none()
+    {
+        return Err("Enter the server origin without credentials, path or query");
+    }
+    if !(url.scheme() == "https"
+        || (url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))))
+    {
+        return Err("Use HTTPS or a loopback address");
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+pub fn login(base: String) -> Receiver<Login> {
+    let (tx, rx) = async_channel::bounded(2);
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        rt.block_on(async {
+            let auth = vesper_transport::browser_link_login(
+                &base,
+                "Vesper GPUI",
+                std::env::consts::OS,
+                Duration::from_secs(1),
+                Duration::from_secs(300),
+                |start| {
+                    // Construct on the selected origin, including when a reverse proxy
+                    // returns a verification link with a different scheme.
+                    if !start.code.is_empty()
+                        && start
+                            .code
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                    {
+                        let _ =
+                            tx.try_send(Login::Verify(format!("{base}/auth/cli/{}", start.code)));
+                    }
+                },
+            );
+            let result = tokio::select! {
+                _ = tx.closed() => return,
+                result = timeout(Duration::from_secs(310),auth) => result,
+            };
+            let _ = tx
+                .send(match result {
+                    Ok(Ok(profile)) => Login::Ready(profile),
+                    Ok(Err(TransportError::AuthDenied)) => Login::Failed("Sign-in declined"),
+                    _ => {
+                        Login::Failed("Sign-in failed or expired. Check the server and try again.")
+                    }
+                })
+                .await;
+        });
+    });
+    rx
+}
+
+pub(super) enum Work {
+    Open(Conversation),
+    Preview(String, Sender<Result<media::Preview>>),
+    Source(String, PathBuf, Sender<Result<String>>),
+    Request(Method, String, Option<Value>, Sender<Result<Value>>),
+}
+
+pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<Directory>>) {
+    let (history, recent) = async_channel::bounded(1);
+    let (tx, requests) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        runtime.block_on(async {
+            let app = VesperHttpClient::from_profile(&profile)
+                .ok()
+                .and_then(|http| {
+                    VesperAppRuntime::with_in_memory_stores(http, Default::default()).ok()
+                });
+            let Some(app) = app else {
+                return;
+            };
+            let result = timeout(Duration::from_secs(20), directory(&app, demo))
+                .await
+                .unwrap_or(Err("Server timed out"));
+            if result.is_err() {
+                let _ = history.send(result).await;
+                return;
+            }
+            app.start_sse();
+            if history.send(result).await.is_err() {
+                app.stop_sse().await;
+                return;
+            }
+            while let Ok(work) = requests.recv().await {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    match work {
+                        Work::Open(Conversation {
+                            existing,
+                            commands,
+                            events,
+                        }) => {
+                            if let Err(message) =
+                                conversation(&app, existing, commands, &events).await
+                            {
+                                let _ = events.send(Update::Connection(false)).await;
+                                let _ = events.send(Update::Failed(message)).await;
+                            }
+                        }
+                        Work::Preview(path, reply) => {
+                            let result =
+                                timeout(Duration::from_secs(20), media::preview(&app, &path))
+                                    .await
+                                    .unwrap_or(Err("Preview timed out"));
+                            let _ = reply.send(result).await;
+                        }
+                        Work::Source(id, file, reply) => {
+                            let result =
+                                timeout(Duration::from_secs(60), upload(&app, file, Some(id)))
+                                    .await
+                                    .unwrap_or(Err("Upload timed out. Refresh to check."));
+                            let _ = reply.send(result).await;
+                        }
+                        Work::Request(method, path, body, reply) => {
+                            let _ = reply
+                                .send(request(&app, method, &path, body.as_ref()).await)
+                                .await;
+                        }
+                    }
+                });
+            }
+            app.stop_sse().await;
+        });
+    });
+    (Client(tx), recent)
+}
+
+async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
+    let spaces = app.api().list_spaces().await.map_err(classify)?;
+    let scope = if demo {
+        &spaces
+            .iter()
+            .find(|s| s.name == "Desktop Lab")
+            .ok_or("Missing demo space")?
+            .id
+    } else {
+        "all"
+    };
+    let (chats, personas, repos, models) = tokio::join!(
+        app.api().list_chats(Some(scope)),
+        app.api().list_personas(),
+        app.api().list_repositories(),
+        timeout(
+            Duration::from_secs(6),
+            request(app, Method::GET, "/api/v1/chat-models", None)
+        )
+    );
+    Ok(Directory {
+        spaces,
+        chats: chats.map_err(classify)?,
+        personas: personas.unwrap_or_default(),
+        repos: repos.unwrap_or_default(),
+        models: models.ok().and_then(|r| r.ok()).unwrap_or_default(),
+    })
+}
+
+fn classify(e: TransportError) -> &'static str {
+    match e {
+        TransportError::Unauthorized { .. } => "Session expired. Sign in again.",
+        TransportError::HttpStatus { status: 409, .. } => {
+            "This changed on the server. Refresh and try again."
+        }
+        TransportError::HttpStatus { status: 422, .. } => {
+            "The server could not accept those settings."
+        }
+        TransportError::HttpStatus { status: 404, .. } => "Item no longer available",
+        TransportError::HttpStatus { status: 403, .. } => "Permission denied",
+        _ => "Server request failed",
+    }
+}
+
+pub(super) async fn request(
+    app: &VesperAppRuntime,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value> {
+    if !path.starts_with("/api/v1/") {
+        return Err("Invalid API path");
+    }
+    let bytes = timeout(
+        Duration::from_secs(20),
+        app.http().request_bytes(method, path, body, &[]),
+    )
+    .await
+    .map_err(|_| "Request timed out. Check server state before retrying.")?
+    .map_err(classify)?;
+    if bytes.is_empty() {
+        Ok(Value::Null)
+    } else {
+        serde_json::from_slice(&bytes).map_err(|_| "Unexpected response")
+    }
+}
+
+// Files stay on disk until the person sends. Restrict reads to regular files
+// and recheck size after opening to bound memory if a file changes.
+pub(super) async fn upload(
+    app: &VesperAppRuntime,
+    path: PathBuf,
+    space: Option<String>,
+) -> Result<String> {
+    let (limit, endpoint) = match space {
+        None => (25 * 1024 * 1024, "chat-attachments".to_owned()),
+        Some(id)
+            if !id.is_empty()
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) =>
+        {
+            (20 * 1024 * 1024, format!("chat-spaces/{id}/sources/upload"))
+        }
+        _ => return Err("Invalid space"),
+    };
+    let (name, bytes) = tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid file name")?
+            .to_owned();
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= limit)
+        {
+            return Err("Choose a regular file within the upload limit");
+        }
+        let mut data = vec![];
+        std::fs::File::open(path)
+            .map_err(|_| "Cannot open attachment")?
+            .take(limit + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| "Cannot read attachment")?;
+        if data.is_empty() || data.len() as u64 > limit {
+            return Err("Empty or oversized attachment");
+        }
+        Ok((name, data))
+    })
+    .await
+    .map_err(|_| "Attachment failed")??;
+    let http = app.http();
+    let header = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
+    let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
+    let url = format!(
+        "{}/api/v1/{endpoint}",
+        http.base_url().trim_end_matches('/')
+    );
+    let response = http
+        .raw_client()
+        .post(url)
+        .header(header.name, header.value)
+        .multipart(reqwest::multipart::Form::new().part("file", part))
+        .send()
+        .await
+        .map_err(|_| "Attachment upload failed")?;
+    if !response.status().is_success() {
+        return Err("Attachment rejected. Check type and size.");
+    }
+    let info: Value = response
+        .json()
+        .await
+        .map_err(|_| "Invalid attachment response")?;
+    info["id"]
+        .as_str()
+        .map(String::from)
+        .ok_or("Missing attachment id")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_server_origins_can_receive_sign_in_requests() {
+        assert_eq!(
+            origin("http://127.0.0.1:8765/").unwrap(),
+            "http://127.0.0.1:8765"
+        );
+        assert_eq!(
+            origin("https://example.org/").unwrap(),
+            "https://example.org"
+        );
+        for value in [
+            "http://example.org",
+            "https://user@example.org",
+            "https://example.org/path",
+            "file:///a",
+            "https://example.org?code=123",
+        ] {
+            assert!(origin(value).is_err());
+        }
+    }
+}
