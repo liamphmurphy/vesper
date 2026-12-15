@@ -1,6 +1,7 @@
 use super::*;
 mod context;
 mod models;
+mod people;
 pub(super) use context::ContextPicker;
 use gpui_component::input::{Escape, IndentInline, MoveDown, MoveUp};
 use gpui_component::{
@@ -20,16 +21,19 @@ enum Choice {
 }
 impl Document {
     pub(super) fn speaker(&self, demo: bool) -> String {
-        self.persona.clone().unwrap_or_else(|| {
-            if self.session.is_none() {
-                "Judy"
-            } else if demo {
-                "Nova"
-            } else {
-                "Assistant"
-            }
-            .into()
-        })
+        self.persona
+            .clone()
+            .or_else(|| self.fallback_persona.clone())
+            .unwrap_or_else(|| {
+                if self.session.is_none() {
+                    "Judy"
+                } else if demo {
+                    "Nova"
+                } else {
+                    "Assistant"
+                }
+                .into()
+            })
     }
     pub(super) fn add_files(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
@@ -181,7 +185,12 @@ impl Workspace {
         let mut people = vec![];
         if doc.existing.is_none() && chat.is_some() {
             people.push((
-                "Default persona".into(),
+                format!(
+                    "Default · {}",
+                    doc.fallback_persona
+                        .as_deref()
+                        .unwrap_or(self.default_name())
+                ),
                 Choice::Persona(None, String::new()),
             ));
             people.extend(self.personas.iter().map(|p| {
@@ -232,7 +241,8 @@ impl Workspace {
                 p["name"] == speaker
                     && (p["character_svg"].is_string() || doc.extra["persona"].is_null())
             })
-            .unwrap_or(&doc.extra["persona"]);
+            .or_else(|| (doc.extra["persona"]["name"] == speaker).then_some(&doc.extra["persona"]))
+            .unwrap_or_else(|| self.portraits.get(&speaker).unwrap_or(&Value::Null));
         let text = |label: String| {
             div()
                 .text_color(rgb(MUTED))

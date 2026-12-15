@@ -54,7 +54,7 @@ fn bucket_at(epoch: f64, now: f64, zone: jiff::tz::TimeZone) -> &'static str {
 }
 
 impl Spaces {
-    pub(super) fn history_people(&self, cx: &mut Cx) -> Div {
+    pub(super) fn history_people(&self, default_name: &str, cx: &mut Cx) -> Div {
         let rows = self.rows("chats");
         let mut personas: BTreeMap<_, _> = rows
             .iter()
@@ -62,7 +62,7 @@ impl Spaces {
             .map(|p| (s(p, "id"), s(p, "name")))
             .collect();
         if rows.iter().any(|c| c["persona"].is_null()) {
-            personas.insert("none", "Assistant");
+            personas.insert("none", default_name);
         }
         let mut choices: Vec<_> = personas.into_iter().collect();
         choices.sort_by_key(|(_, name)| name.to_lowercase());

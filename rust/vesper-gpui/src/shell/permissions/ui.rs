@@ -39,7 +39,7 @@ impl Card {
         }
     }
 
-    fn summary(&self) -> String {
+    fn summary(&self, speaker: &str) -> String {
         let v = &self.data;
         let actor = match self.kind {
             Kind::Tool => "agent",
@@ -49,7 +49,7 @@ impl Card {
         let who = v[actor]["name"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .unwrap_or("Assistant");
+            .unwrap_or(speaker);
         let action = match self.kind {
             Kind::Tool => format!(
                 "Tool · {} · {}",
@@ -83,7 +83,7 @@ impl Card {
         format!("{who} · {action}")
     }
 
-    pub(super) fn confirmation(&self, choice: Choice) -> String {
+    pub(super) fn confirmation(&self, choice: Choice, speaker: &str) -> String {
         let scope = match choice {
             InChat => format!("Allow this call and future matching calls for “{}” in this chat.", field(&self.data,"allow_in_chat_label")),
             AllInChat => "Approve ALL waiting host tools in this chat and stop asking for future calls, including installs. Sudo still asks.".into(),
@@ -94,7 +94,7 @@ impl Card {
             Once if self.data["command_kind"] == "sudo" => "Confirm you already ran the command yourself. Vesper will report it as completed.".into(),
             _ => "Allow this one request only.".into(),
         };
-        format!("{scope}\n\n{}", self.summary())
+        format!("{scope}\n\n{}", self.summary(speaker))
     }
 
     fn context(&self) -> String {
@@ -300,7 +300,7 @@ impl Workspace {
                                 .overflow_x_scroll()
                                 .text_color(rgb(0xffc77a))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(card.summary()),
+                                .child(card.summary(&d.speaker(self.account.demo))),
                         )
                         .child(
                             div()

@@ -371,6 +371,9 @@ impl Workspace {
                 }
             }
             New => {
+                self.area = sidebar::Area::Chats;
+                self.archive_view = false;
+                self.searching = false;
                 let page = Self::new_chat(&mut self.pages, w, cx);
                 self.pages[page].space_id = self.default_space();
                 self.attach_chat(page, w, cx);

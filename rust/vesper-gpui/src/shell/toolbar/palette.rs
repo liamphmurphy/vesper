@@ -439,7 +439,9 @@ impl Workspace {
                         continue;
                     }
                     let mut hit = Hit::new(d.page.title.clone(), group.label(), Target::Page(i));
-                    hit.meta = d.persona.clone().unwrap_or_default();
+                    if d.session.is_some() || d.existing.is_some() {
+                        hit.meta = d.speaker(self.account.demo);
+                    }
                     if let Some(m) = d.page.messages.last() {
                         hit.preview = m.body.chars().take(750).collect();
                     }

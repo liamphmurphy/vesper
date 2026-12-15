@@ -53,6 +53,39 @@ impl Workspace {
         }
     }
 
+    pub(super) fn personal_destination(&self, i: usize) -> bool {
+        let Some(d) = self.pages.get(i) else {
+            return false;
+        };
+        !matches!(i, NOTE | SPACES)
+            && d.route.is_none()
+            && !d.deleted
+            && !d.archived
+            && !d.options.temporary
+            && d.space_id.is_none()
+            && (self.client.is_none() || d.existing.is_some() || d.session.is_some())
+            && d.options
+                .persona
+                .as_ref()
+                .is_none_or(|id| Some(id) == self.default_persona.as_ref())
+    }
+
+    fn show_personal_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let target = self
+            .personal_chat
+            .filter(|i| self.personal_destination(*i))
+            .or_else(|| {
+                (0..self.pages.len())
+                    .filter(|&i| self.personal_destination(i))
+                    .max_by_key(|&i| (self.pages[i].last_activity, i))
+            });
+        if let Some(i) = target {
+            self.navigate(i, w, cx);
+        } else {
+            self.new_in_space(None, w, cx);
+        }
+    }
+
     fn results(&self, cx: &App) -> Vec<usize> {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let mut results = (0..self.pages.len())
@@ -60,7 +93,11 @@ impl Workspace {
                 let page = &self.pages[index];
                 let relevant = self.searching
                     || match self.area {
-                        Area::Chats | Area::Spaces => !matches!(index, NOTE | SPACES),
+                        Area::Chats => {
+                            !matches!(index, NOTE | SPACES)
+                                && (page.space_id.is_none() || self.account.demo)
+                        }
+                        Area::Spaces => !matches!(index, NOTE | SPACES),
                         Area::Knowledge => index == NOTE,
                         Area::Saved => page.saved,
                         Area::Home | Area::Library => true,
@@ -132,6 +169,9 @@ impl Workspace {
                                 cx,
                             );
                         });
+                        if area == Area::Chats {
+                            this.show_personal_chat(w, cx);
+                        }
                         if area == Area::Home {
                             this.show_route(Route::Home, w, cx);
                         }
@@ -537,4 +577,37 @@ mod tests {
         assert_eq!(group(true, None, today).1, "Pinned");
         assert_eq!(group(false, None, today).1, "Earlier");
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn chats_returns_to_the_users_personal_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(1100.),px(720.)), |w,cx| {
+        let ws = cx.new(|cx| Workspace::new(w,cx));
+        ws.update(cx, |s,cx| {
+            let people = serde_json::json!({"default_persona_id":"a","personas":[{"id":"b","name":"Judy"},{"id":"a","name":"Iris"}]});
+            s.open_chat(w,cx);
+            let personal = s.nav.current();
+            s.pages[personal].session = Some(Session::fixture());
+            s.update_personas(&people,w,cx);
+            assert_eq!(s.pages[personal].speaker(false),"Iris");
+            s.pages[personal].editor.update(cx,|state,cx|state.set_value("My draft",w,cx));
+            s.focus_document(w,cx);
+            s.new_in_space(Some("work".into()),w,cx);
+            let work=s.nav.current();
+            s.pages[work].session = Some(Session::fixture());
+            s.pages[work].options.persona = Some("b".into());
+            s.update_personas(&people,w,cx);
+            assert_eq!(s.pages[work].speaker(false),"Judy");
+            s.show_personal_chat(w,cx);
+            assert_eq!(s.nav.current(),personal);
+            assert_eq!(s.pages[personal].editor.read(cx).value().as_ref(),"My draft");
+            assert!(!s.results(cx).contains(&work));
+            s.update_personas(&serde_json::json!({"personas":[{"id":"b","name":"Judy","is_default":true}]}),w,cx);
+            assert_eq!(s.pages[personal].speaker(false),"Judy");
+            assert!(s.pages[personal].options.persona.is_none());
+        });
+        gpui_component::Root::new(ws,w,cx)
+    });
 }

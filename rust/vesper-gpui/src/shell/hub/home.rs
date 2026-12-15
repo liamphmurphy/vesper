@@ -156,7 +156,12 @@ impl Workspace {
             prompt = prompt.child(row().id("home-personas").overflow_x_scroll().children(
                 self.personas.iter().enumerate().map(|(i, p)| {
                     let id = p.id.clone();
-                    let picked = doc.options.persona.as_ref() == Some(&id);
+                    let picked = doc
+                        .options
+                        .persona
+                        .as_ref()
+                        .or(self.default_persona.as_ref())
+                        == Some(&id);
                     let data = portraits
                         .iter()
                         .find(|v| v["id"] == id)

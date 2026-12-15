@@ -102,7 +102,7 @@ impl Spaces {
             form: None,
         }
     }
-    fn get(&self, key: &str) -> &Value {
+    pub(super) fn get(&self, key: &str) -> &Value {
         self.data.get(key).unwrap_or(&Value::Null)
     }
     fn rows(&self, key: &str) -> &[Value] {
@@ -186,7 +186,7 @@ impl Workspace {
         if index == SPACES
             && v.tab == Chats
             && v.form.is_none()
-            && v.filter == "All"
+            && matches!(v.filter, "All" | "All chats")
             && !v.saving
             && self.client.is_some()
             && let Some(id) = &v.id
@@ -220,7 +220,11 @@ impl Workspace {
         v.error = None;
         v.confirm = None;
         v.form = None;
-        v.filter = "All";
+        v.filter = if v.id.is_some() && tab == Chats {
+            "All chats"
+        } else {
+            "All"
+        };
         v.oldest = false;
         v.search.update(cx, |state, cx| state.set_value("", w, cx));
         if self.client.is_some() {

@@ -126,3 +126,19 @@ fn coordinator_no_cap_uses_clear_flag_only_for_existing_budget() {
     assert!(new.get("coordinator_thread_budget_tokens").is_none());
     assert!(new.get("clear_coordinator_thread_budget").is_none());
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn only_space_detail_defaults_to_all_chats(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(gpui::size(gpui::px(1100.), gpui::px(720.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.restore_space(Some("work".into()), w, cx);
+            assert_eq!(s.space_view.filter, "All chats");
+            s.restore_space(None, w, cx);
+            assert_eq!(s.space_view.filter, "All");
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
+}

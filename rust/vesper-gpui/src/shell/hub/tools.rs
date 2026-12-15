@@ -282,7 +282,7 @@ impl Workspace {
         cx.notify()
     }
     pub(super) fn tool_loaded(&mut self, key: &'static str, w: &mut Window, cx: &mut Cx) {
-        self.settings_loaded(key);
+        self.settings_loaded(key, w, cx);
         if matches!(key, "Design" | "Canvas" | "Document version") {
             self.document_loaded(key, w, cx)
         }

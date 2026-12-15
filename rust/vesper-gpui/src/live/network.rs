@@ -1,14 +1,14 @@
 //! Every authenticated request stays on the existing session's Tokio runtime.
 use super::*;
 use std::path::PathBuf;
-use vesper_app_core::{PersonaSummary, RepositorySummary, SpaceSummary};
+use vesper_app_core::{RepositorySummary, SpaceSummary};
 use vesper_client_api::client::api_auth_header;
 use vesper_transport::{Profile, TransportError};
 
 pub struct Directory {
     pub user: String,
     pub spaces: Vec<SpaceSummary>,
-    pub personas: Vec<PersonaSummary>,
+    pub personas: Value,
     pub repos: Vec<RepositorySummary>,
     pub name: String,
     pub chats: Vec<Value>,
@@ -290,7 +290,7 @@ async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
     let path = format!("/api/v1/chats?space={scope}&persona_id=all");
     let (chats, personas, repos, models) = tokio::join!(
         request(app, Method::GET, &path, None),
-        app.api().list_personas(),
+        request(app, Method::GET, "/api/v1/personas", None),
         app.api().list_repositories(),
         timeout(
             Duration::from_secs(6),

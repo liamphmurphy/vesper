@@ -67,6 +67,7 @@ struct Document {
     existing: Option<String>,
     space_id: Option<String>,
     persona: Option<String>,
+    fallback_persona: Option<String>,
     current_harness: Option<String>,
     current_model: Option<String>,
     current_repo: Option<String>,
@@ -123,6 +124,7 @@ impl Document {
             existing: None,
             space_id: None,
             persona: None,
+            fallback_persona: None,
             current_harness: None,
             current_model: None,
             current_repo: None,
@@ -173,6 +175,9 @@ pub struct Workspace {
     space_view: spaces::Spaces,
     spaces: Vec<vesper_app_core::SpaceSummary>,
     personas: Vec<vesper_app_core::PersonaSummary>,
+    default_persona: Option<String>,
+    portraits: std::collections::HashMap<String, Value>,
+    personal_chat: Option<usize>,
     repos: Vec<vesper_app_core::RepositorySummary>,
     models: Value,
     paging: bool,
@@ -260,6 +265,9 @@ impl Workspace {
             space_view: spaces::Spaces::new(window, cx),
             spaces: vec![],
             personas: vec![],
+            default_persona: None,
+            portraits: Default::default(),
+            personal_chat: None,
             repos: vec![],
             models: Value::Null,
             paging: false,
@@ -372,6 +380,9 @@ impl Workspace {
             window.focus(&self.focus, cx);
             cx.notify();
             return;
+        }
+        if self.personal_destination(index) {
+            self.personal_chat = Some(index);
         }
         if self.inspector && index != NOTE {
             self.refresh_inspector(index, window, cx);

@@ -192,7 +192,7 @@ impl Workspace {
         let answer = w.prompt(
             PromptLevel::Warning,
             card.label(choice),
-            Some(&card.confirmation(choice)),
+            Some(&card.confirmation(choice, &d.speaker(self.account.demo))),
             &["Cancel", "Confirm"],
             cx,
         );

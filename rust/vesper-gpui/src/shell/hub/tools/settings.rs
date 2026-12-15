@@ -123,16 +123,11 @@ fn remove_button(i: usize, path: String, name: String, cx: &Cx) -> Button {
     .text_color(rgb(RED))
 }
 impl Workspace {
-    pub(super) fn settings_loaded(&mut self, key: &str) {
+    pub(super) fn settings_loaded(&mut self, key: &str, w: &mut Window, cx: &mut Cx) {
         let data = self.hub.data(key);
         match key {
             "Models" => self.models = data.clone(),
-            "Personas" if data["personas"].is_array() => {
-                self.personas = array(data, "personas")
-                    .iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect()
-            }
+            "Personas" if data["personas"].is_array() => self.update_personas(&data.clone(), w, cx),
             "Repositories" if data.is_array() => {
                 self.repos = data
                     .as_array()

@@ -228,7 +228,7 @@ impl Workspace {
                 view.watch_connection(w, cx);
                 view.account.name = data.name;
                 view.spaces = data.spaces;
-                view.personas = data.personas;
+                view.update_personas(&data.personas, w, cx);
                 view.repos = data.repos;
                 view.models = data.models;
                 view.offset = if data.chats.len() == 50 { 50 } else { 0 };
@@ -305,6 +305,7 @@ impl Workspace {
         let mut doc = Document::new(Page::chat(&chat.title), false, w, cx);
         doc.adopt(chat);
         self.pages.push(doc);
+        self.refresh_speaker(self.pages.len() - 1, w, cx);
         self.pages.len() - 1
     }
     pub(super) fn open_server_chat(
@@ -325,6 +326,7 @@ impl Workspace {
         self.open_chat(w, cx);
         let page = self.nav.current();
         self.pages[page].space_id = space_id;
+        self.refresh_speaker(page, w, cx);
         self.archive_view = false;
         self.area = sidebar::Area::Chats;
         cx.notify();
