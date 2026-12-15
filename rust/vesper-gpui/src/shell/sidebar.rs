@@ -50,6 +50,7 @@ impl Workspace {
                         Area::Home => true,
                     };
                 relevant
+                    && !self.is_inline_draft(index)
                     && !page.deleted
                     && page.archived
                         == (self.archive_view && self.area == Area::Chats && !self.searching)
@@ -214,8 +215,12 @@ impl Workspace {
                             let count = self
                                 .pages
                                 .iter()
-                                .filter(|p| {
-                                    p.space_id.as_ref() == Some(&id) && !p.archived && !p.deleted
+                                .enumerate()
+                                .filter(|(index, p)| {
+                                    p.space_id.as_ref() == Some(&id)
+                                        && !p.archived
+                                        && !p.deleted
+                                        && !self.is_inline_draft(*index)
                                 })
                                 .count();
                             div()

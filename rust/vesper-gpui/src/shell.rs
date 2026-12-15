@@ -249,6 +249,7 @@ impl Workspace {
         self.pages[index].unread = false;
         self.mark_read(index, window, cx);
         if index == SPACES {
+            self.ensure_space_draft(window, cx);
             window.focus(&self.focus, cx);
             cx.notify();
             return;
@@ -465,7 +466,7 @@ impl Render for Workspace {
                                 && window.viewport_size().width < px(1030.)),
                         |v| v.child(self.sidebar(cx)),
                     )
-                    .when(index == SPACES, |v| v.child(self.spaces_screen(cx)))
+                    .when(index == SPACES, |v| v.child(self.spaces_screen(narrow, cx)))
                     .when(
                         index != SPACES
                             && !(self.inspector

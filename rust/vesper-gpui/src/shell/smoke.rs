@@ -305,10 +305,7 @@ impl Workspace {
                             19 => {
                                 let i = view.nav.current();
                                 assert_eq!(view.space(i), "Design review");
-                                view.pages[i]
-                                    .editor
-                                    .update(cx, |s, cx| s.set_value("Check my space", w, cx));
-                                view.send(w, cx);
+                                assert_eq!(view.pages[i].items[0].body_md, "Check my space");
                             }
                             20 => {
                                 let i = view.nav.current();

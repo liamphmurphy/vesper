@@ -36,7 +36,9 @@ the disposable server below to evaluate destructive actions or test credentials.
 
 - Open **Spaces** for the directory. Select a space to see its overview, chat
   history, tasks, branches, shared context, sources, memory and settings. Use
-  **New chat** on the space to start with its defaults.
+  the overview composer to write directly in a space. Switching spaces
+  preserves each draft. **New chat** opens a separate conversation using
+  the space defaults.
 - In Chat, Return sends and Shift-Return inserts a newline. File drops stage
   up to five files for upload on send. The sidebar filters local titles.
   **Search messages** sends the query to the server. Select a result to

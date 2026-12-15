@@ -29,6 +29,7 @@ enum Tab {
 use Tab::{Branches, Chats, Coordinator, Memory, Settings, SharedContext, Sources, Tasks};
 
 pub(super) struct Spaces {
+    drafts: BTreeMap<String, usize>,
     id: Option<String>,
     tab: Tab,
     generation: u64,
@@ -85,6 +86,7 @@ fn upsert(spaces: &mut Vec<SpaceSummary>, space: SpaceSummary) {
 impl Spaces {
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
+            drafts: BTreeMap::new(),
             id: None,
             tab: Chats,
             generation: 0,
@@ -151,6 +153,58 @@ impl Workspace {
         self.navigate(super::SPACES, w, cx);
     }
 
+    // A draft uses the normal chat editor and session. Only a send promotes
+    // it into history. Browsing a space never creates a chat on the server.
+    pub(super) fn ensure_space_draft(&mut self, w: &mut Window, cx: &mut Cx) {
+        let v = &self.space_view;
+        let Some(id) = v.id.clone() else { return };
+        if self.client.is_none()
+            || v.tab != Chats
+            || v.drafts.contains_key(&id)
+            || v.get("space")["id"].as_str() != Some(&id)
+        {
+            return;
+        }
+        let page = self.pages.len();
+        let mut draft = Document::new(Page::chat("New chat"), false, w, cx);
+        draft.space_id = Some(id.clone());
+        self.pages.push(draft);
+        self.space_view.drafts.insert(id, page);
+        self.attach_chat(page, w, cx);
+    }
+
+    pub(super) fn is_inline_draft(&self, i: usize) -> bool {
+        self.pages[i]
+            .space_id
+            .as_ref()
+            .is_some_and(|id| self.space_view.drafts.get(id) == Some(&i))
+    }
+
+    pub(super) fn composer_page(&self) -> usize {
+        let index = self.nav.current();
+        let v = &self.space_view;
+        if index == SPACES
+            && v.tab == Chats
+            && v.form.is_none()
+            && v.filter == "All"
+            && !v.saving
+            && self.client.is_some()
+            && let Some(id) = &v.id
+            && v.get("space")["id"].as_str() == Some(id)
+            && let Some(&draft) = v.drafts.get(id)
+        {
+            return draft;
+        }
+        index
+    }
+
+    pub(super) fn open_space_draft(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        self.space_view.drafts.retain(|_, page| *page != i);
+        self.archive_view = false;
+        self.area = sidebar::Area::Chats;
+        self.navigate(i, w, cx);
+    }
+
     fn load_space_tab(&mut self, id: Option<String>, tab: Tab, w: &mut Window, cx: &mut Cx) {
         let v = &mut self.space_view;
         v.generation += 1;
@@ -203,7 +257,7 @@ impl Workspace {
             None,
             w,
             cx,
-            move |this, result, _, cx| {
+            move |this, result, w, cx| {
                 let v = &mut this.space_view;
                 if generation != v.generation || this.client.is_none() {
                     return;
@@ -236,6 +290,9 @@ impl Workspace {
                     Err(message) => {
                         v.failures.insert(key, message);
                     }
+                }
+                if key == "space" {
+                    this.ensure_space_draft(w, cx);
                 }
                 cx.notify()
             },
@@ -291,6 +348,22 @@ impl Workspace {
                 let mut next = target.clone();
                 if delete {
                     this.spaces.retain(|x| Some(&x.id) != target.as_ref());
+                    if let Some(i) = target.as_ref().and_then(|id| v.drafts.remove(id)) {
+                        let draft = &mut this.pages[i];
+                        if draft.editor.read(cx).value().is_empty()
+                            && draft.options.files.is_empty()
+                            && draft.options.context_refs.is_empty()
+                        {
+                            draft.deleted = true;
+                            draft.session = None;
+                        } else {
+                            draft.page.title = "Draft from deleted space".into();
+                            draft.notice = Some(
+                                "Space deleted. Review the draft and context before sending."
+                                    .into(),
+                            );
+                        }
+                    }
                     for page in &mut this.pages {
                         if page.space_id == target {
                             page.space_id = None
@@ -416,7 +489,7 @@ impl Workspace {
         .detach();
         cx.notify();
     }
-    pub(super) fn spaces_screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn spaces_screen(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let v = &self.space_view;
         let mut screen = stack().w_full().max_w(px(1040.)).px_6().pt(px(60.)).pb_6();
         let space = v.get("space");
@@ -539,7 +612,7 @@ impl Workspace {
                 screen = screen.child(self.space_directory(cx));
             } else if !space.is_null() {
                 screen = screen.child(if v.tab == Chats {
-                    self.space_chats(cx)
+                    self.space_chats(narrow, cx)
                 } else {
                     self.space_resources(cx)
                 });

@@ -342,7 +342,11 @@ impl Workspace {
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let index = self.nav.current();
+        let index = self.composer_page();
+        if index == SPACES {
+            return;
+        }
+        let inline = self.nav.current() == SPACES;
         let tab = &mut self.pages[index];
         let text = tab.editor.read(cx).value().to_string();
         if text.trim().is_empty() {
@@ -362,6 +366,9 @@ impl Workspace {
                 options: Box::new(options),
                 edit: tab.editing,
             });
+            if inline && session.busy {
+                self.open_space_draft(index, window, cx);
+            }
         } else if tab.page.post(&text) {
             tab.editor.update(cx, |s, cx| {
                 s.set_value("", window, cx);

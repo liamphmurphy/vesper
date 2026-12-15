@@ -265,7 +265,7 @@ impl Workspace {
         body.child(cards).child(v.more("chats", cx))
     }
 
-    pub(super) fn space_chats(&self, cx: &mut Cx) -> Div {
+    pub(super) fn space_chats(&self, narrow: bool, cx: &mut Cx) -> Div {
         let v = &self.space_view;
         let query = v.search.read(cx).value();
         let overview = v.filter == "All";
@@ -281,18 +281,20 @@ impl Workspace {
                 },
             ));
         }
-        let mut body = stack().child(controls);
+        let mut body = stack();
+        let page = self.composer_page();
+        if page != SPACES && self.is_inline_draft(page) {
+            body = body.child(self.composer(page, narrow, cx));
+        }
+        body = body.child(controls);
         let persona = v.get("history_persona").as_str().unwrap_or_default();
         if !overview {
             body = body.child(v.history_people(cx))
         }
         let mut count = 0;
-        for (i, p) in self
-            .pages
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.space_id == v.id && p.existing.is_none())
-        {
+        for (i, p) in self.pages.iter().enumerate().filter(|(i, p)| {
+            !self.is_inline_draft(*i) && p.space_id == v.id && p.existing.is_none() && !p.deleted
+        }) {
             let preview = p.page.messages.last().map_or("", |m| m.body.as_str());
             if (overview || (v.filter == "All chats" && persona.is_empty()))
                 && matches_query(&query, &[&p.page.title, preview])

@@ -354,6 +354,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let current = self.composer_page();
         let Some(d) = self.pages.get_mut(i) else {
             return;
         };
@@ -362,7 +363,7 @@ impl Workspace {
             .labels
             .retain(|key, _| d.options.context_refs.iter().any(|v| chip_key(v) == *key));
         cx.notify();
-        if self.nav.current() != i || self.client.is_none() || !d.picker_ready() {
+        if current != i || self.client.is_none() || !d.picker_ready() {
             return;
         }
         let editor = d.editor.read(cx);
@@ -457,7 +458,7 @@ impl Workspace {
     }
 
     fn menu_matches(&self, i: usize, epoch: &Rc<()>, cx: &App) -> bool {
-        self.nav.current() == i
+        self.composer_page() == i
             && self.client.is_some()
             && self
                 .pages
@@ -536,7 +537,7 @@ impl Workspace {
             return;
         }
         let Some(menu) = d.current_menu(cx) else {
-            if key == "enter" && self.nav.current() == i {
+            if key == "enter" && self.composer_page() == i {
                 cx.stop_propagation();
                 self.send(w, cx);
             } else {

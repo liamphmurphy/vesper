@@ -574,8 +574,22 @@ impl Workspace {
             10 => self.load_space_tab(id, Settings, w, cx),
             11 => self.load_space_tab(id, Chats, w, cx),
             12 => {
-                assert!(id.is_some());
-                self.new_in_space(id, w, cx);
+                let draft = self.composer_page();
+                assert_ne!(draft, SPACES);
+                assert_eq!(self.pages[draft].space_id, id);
+                if self.pages[draft]
+                    .session
+                    .as_ref()
+                    .is_none_or(|s| !s.ready())
+                {
+                    return false;
+                }
+                self.pages[draft]
+                    .editor
+                    .update(cx, |s, cx| s.set_value("Check my space", w, cx));
+                self.send(w, cx);
+                assert_eq!(self.nav.current(), draft);
+                assert!(!self.is_inline_draft(draft));
             }
             _ => unreachable!(),
         }
@@ -604,7 +618,27 @@ impl Workspace {
                         2=>{
                             assert_eq!(s(v.get("space"),"name"),"Task lifecycle");
                             created=v.id.clone();
+                            let page = ws.composer_page();
+                            assert_ne!(page, SPACES);
+                            ws.pages[page].editor.update(cx, |s,cx| s.set_value("Only in this space",w,cx));
+                            ws.show_spaces(ws.default_space(),w,cx);
+                            step=13;
+                            return false;
+                        }
+                        13=>{
+                            let page = ws.composer_page();
+                            assert_ne!(page, SPACES);
+                            assert!(ws.pages[page].editor.read(cx).value().is_empty());
+                            ws.show_spaces(created.clone(),w,cx);
+                        }
+                        14=>{
+                            let page = ws.composer_page();
+                            assert_eq!(ws.pages[page].editor.read(cx).value().as_ref(),"Only in this space");
+                            assert!(v.rows("chats").is_empty());
+                            println!("Space drafts stayed separate without creating empty conversations.");
                             ws.load_space_tab(created.clone(),Tasks,w,cx);
+                            step=3;
+                            return false;
                         }
                         3=>ws.submit_fixture(Task,Value::Null,"Verify migration",w,cx),
                         4=>{
@@ -649,6 +683,8 @@ impl Workspace {
                         12=>{
                             assert_eq!(v.id,None);
                             assert!(!ws.spaces.iter().any(|s|Some(&s.id)==created.as_ref()));
+                            assert!(ws.pages.iter().any(|d| !d.deleted && d.space_id.is_none()
+                                && d.editor.read(cx).value().as_ref()=="Only in this space"));
                             println!("Task edit, completion, reopen, linked chat, move and deletion passed.");
                             cx.quit();return true;
                         }

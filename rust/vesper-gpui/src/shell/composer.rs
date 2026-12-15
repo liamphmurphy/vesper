@@ -267,7 +267,9 @@ impl Workspace {
                         v.child(self.picker(i, effort, efforts, cx))
                     })
                     .child(self.picker(i, repo, repos, cx))
-                    .child(self.voice_button(i, cx))
+                    .when(!self.is_inline_draft(i), |v| {
+                        v.child(self.voice_button(i, cx))
+                    })
             })
             .when(busy, |v| {
                 v.child(
