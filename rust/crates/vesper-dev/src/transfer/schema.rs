@@ -10,6 +10,10 @@ use sqlx::{PgConnection, Row};
 /// unless it is listed here, so a migration needs no change to this module.
 pub const EXCLUDED: &[(&str, &str)] = &[
     (
+        "automation_outbox",
+        "transient queue of trigger events for this instance; replaying it after import would fire workflows for old writes",
+    ),
+    (
         "search_outbox",
         "transient queue for a rebuildable cache: the search index is rebuilt from the imported rows",
     ),

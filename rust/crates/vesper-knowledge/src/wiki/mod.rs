@@ -42,7 +42,7 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod wiki_tests;
 
-pub use service::{PageSavedEvent, PageSavedHook, Service};
+pub use service::Service;
 
 pub use bases::{
     BASE_VIEW_BOARD, BASE_VIEW_GALLERY, BASE_VIEW_TABLE, BaseBoardGroup, BaseColumn, BaseFilter,

@@ -2,14 +2,10 @@
 //! so `vesper-comms::recordings` stays free of dependencies on `vesper-knowledge`
 //! or `vesper-runner`.
 
-use std::sync::Arc;
-
 use futures_util::future::BoxFuture;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_db::models::Reminder;
-
-use super::service::Recording;
 
 /// Semantic source kinds.
 pub const KIND_PAGE: &str = "page";
@@ -115,6 +111,3 @@ pub trait ReminderSyncer: Send + Sync {
         input: CreateReminderInput,
     ) -> BoxFuture<'a, Result<Reminder, AppError>>;
 }
-
-/// Callback invoked asynchronously when a recording transitions to `ready`.
-pub type OnRecordingReadyFn = Arc<dyn Fn(Recording) -> BoxFuture<'static, ()> + Send + Sync>;

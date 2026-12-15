@@ -1370,7 +1370,6 @@ mod tests {
             wiki: Some(fake_wiki.clone()),
             semantic: None,
             calendar: None,
-            on_recording_ready: None,
         };
 
         let cal_id = Uuid::now_v7();
@@ -1561,7 +1560,6 @@ mod tests {
             wiki: Some(fake_wiki.clone()),
             semantic: Some(fake_sem),
             calendar: Some(fake_cal.clone()),
-            on_recording_ready: None,
         };
 
         let rec = svc

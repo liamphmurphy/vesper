@@ -16,9 +16,9 @@ pub use diarization::{
     SpeakerClusterInput, SpeakerVoiceprint, UpsertVoiceprintInput, cosine_similarity,
 };
 pub use ports::{
-    CreateReminderInput, KIND_CALENDAR, KIND_MAIL, KIND_PAGE, KIND_RECORDING, OnRecordingReadyFn,
-    ReminderFilter, ReminderSyncer, SemanticMatch, SemanticSearchQuery, SemanticSearcher,
-    WikiExporter, WikiSave, WikiSaveMode, WikiSaveResult,
+    CreateReminderInput, KIND_CALENDAR, KIND_MAIL, KIND_PAGE, KIND_RECORDING, ReminderFilter,
+    ReminderSyncer, SemanticMatch, SemanticSearchQuery, SemanticSearcher, WikiExporter, WikiSave,
+    WikiSaveMode, WikiSaveResult,
 };
 pub use service::{
     ActionItem, AudioStream, CopilotHint, CreateInput, DEFAULT_MAX_AUDIO_BYTES, DIARIZATION_LIVE,
