@@ -1,14 +1,14 @@
 # GPUI desktop comparison with SwiftUI
 
-The SwiftUI app remains the reference and owns the local server. GPUI is a separate development build for testing against an existing server. These rows describe the journeys available to try and the exceptions found during review. No row implies final user acceptance.
+The Mac bundle launches GPUI. VesperHost owns the local server and native services. The last SwiftUI reference for these checks is revision 697795fb. These rows record journeys and review findings. User acceptance and signed upgrade testing remain separate.
 
 ## Scope check
 
-Run `python3 scripts/check-parity.py` in this directory after changes to Swift navigation. It compares the paths below with VesperCore’s NativeRoutes.swift and the Settings names and order with SettingsView.swift. It cannot verify a click, a layout, a server operation or a shortcut. For behavior, start with NativeScreenHost.swift and the screen it dispatches to. GPUI dispatch lives in src/shell/hub.rs and src/shell/hub/tools.rs.
+Run `python3 scripts/check-parity.py` in this directory after navigation changes. It compares the paths below with VesperCore’s NativeRoutes.swift and checks Settings against the reference labels and order captured from SettingsView.swift. It cannot verify interactions or layout. Compare NativeScreenHost.swift at the reference revision with src/shell/hub.rs and src/shell/hub/tools.rs.
 
 | Swift paths | GPUI behavior to exercise | Differences and further checks |
 | --- | --- | --- |
-| `/` `/setup` `/home` `/apps` | Connect by device approval, restore the workspace or start a conversation from Home. Open the agenda, calendar and reminders. | Setup connects to an existing server. First-run stack provisioning and offline startup remain separate work. |
+| `/` `/setup` `/home` `/apps` | Connect by device approval, restore the workspace or start a conversation from Home. Open the agenda, calendar and reminders. | Standalone setup connects to an existing server. The bundled Mac build starts the local stack or loads a saved profile. Check first-run guidance and offline recovery separately. |
 | `/inbox` `/mission` | Review approvals, mail and inbox entries. Filter and clear a queue. | Both use Mission Control. Check the full mail account and provider flows separately. |
 | `/chat` `/chat/:id` | Stream, interrupt, review permissions, switch models, search and reopen, inspect activity, and review workflow input before starting it. | Test real voice, long conversations, live tool scenes, embedded media and every rich block with the same account. |
 | `/spaces` `/spaces/new` `/spaces/:id` | Create and select spaces, edit context, draft separately and open related chats. | Check coordinator behavior with real multi-persona work. |
@@ -64,9 +64,9 @@ done
 ## Outside the route registry
 
 - Compare MainMenu.swift, ToolbarController.swift, TabStripView.swift and WindowRootController.swift. Try ⌘K, ⌘F, ⌘D, ⇧⌘D, swap and zoom, new windows and draft recovery. Find covers loaded messages and selected lists. Check tab transfer between windows, full command coverage and global shortcuts separately.
-- Settings has all 26 sidebar entries. Compare individual controls, persistence and relaunch behavior. GPUI uses the dark palette. Desktop notifications, local server management, backups, security, companion pairing and updates still depend on SwiftUI or have informational sections.
+- Settings has all 26 sidebar entries. Check individual controls, persistence and relaunch behavior. VesperHost handles local server management, native notifications, backup administration, pairing and updates. Confirm OS permissions on a signed install.
 - Test VoiceOver, keyboard-only navigation, accessibility announcements, actual input methods, display scaling, scrolling cadence, idle resource use, sleep and reconnect. Automated accessibility and marked-text checks cover a subset.
-- Linux verification, packaging for distribution, data migration, rollback and the final change of app ownership remain open.
+- The Mac upgrade fixture checks legacy tab URLs, active selection, compact layout and encrypted workspace relaunch. It does not cover every route parameter, split geometry or real account. Verify signed upgrades, rollback and Linux builds separately.
 
 ## Evidence for this pass
 

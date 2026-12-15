@@ -1,12 +1,12 @@
 # Vesper for macOS (native shell)
 
-Swift app that supervises the bundled `vesper app` and shows the web UI in native windows. Design,
-contracts and the parity checklist: [`docs/dev/native-mac-app.md`](../docs/dev/native-mac-app.md).
+[GPUI](../rust/vesper-gpui) renders the desktop. The Swift VesperHost helper supervises
+the bundled `vesper app` and runs Apple services. See [builds and upgrade checks](../docs/dev/native-mac-app.md).
 
 ```
 make mac-app                        # auto-rebuild stale VM images, build/sign Vesper.app, install to /Applications
 SKIP_STAGE=1 make mac-app           # reuse macos/staged as it is (fast)
-make test-mac                       # swift test (VesperCore)
+make test-mac                       # Swift and GPUI tests
 make -C macos dmg                   # pack build/Vesper-arm64.dmg (+ .sha256) for releases
 VESPER_STACK_IT=1 swift test --filter StackIntegrationTests   # starts the real stack (needs macos/staged)
 ```

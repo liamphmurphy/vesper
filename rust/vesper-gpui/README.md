@@ -1,6 +1,14 @@
-# Vesper GPUI desktop development build
+# Vesper GPUI desktop
 
-This standalone Cargo workspace runs alongside the SwiftUI clients. Launch it
+The Mac release bundles this executable as Vesper with a private VesperHost
+helper. See [Mac builds and upgrade checks](../../docs/dev/native-mac-app.md)
+for packaging and isolated tests. In the desktop, ⌘-click a chat or internal
+destination to open it in a new tab. Use ⌘Return on a Knowledge link or
+the selected search result. Inline media keeps its source in the document.
+
+## Standalone development build
+
+The development app has its own identity, storage and login. Launch it
 with offline samples, an existing Vesper server or a disposable authenticated
 server. The disposable server uses the repository’s fake harness for scripted
 replies. It needs no provider account or installed Vesper data.
@@ -35,9 +43,9 @@ On macOS the local scratch workspace is separate from any server account.
 Choose **Connect to Vesper** from the sidebar, enter the server origin
 (HTTPS or loopback HTTP), choose **Sign in**, then **Open browser**. Approve
 the device in the browser. On macOS the next launch reconnects automatically.
-The GPUI client starts no backend and does not import SwiftUI settings.
+This standalone build starts no backend and does not import SwiftUI settings.
 
-The regular Mac build keeps its login and workspace encryption key in separate
+The standalone Mac build keeps its login and workspace encryption key in separate
 Keychain entries under `dev.vesper.gpui.local`. Window geometry and encrypted
 workspace files live under `~/Library/Application Support/dev.vesper.gpui.local`.
 Server origin and verified user ID select the workspace. Tabs, history, saved
@@ -156,8 +164,9 @@ section. Chat text and avatar sizes, width, contrast, reduced motion and
 badge preferences belong to the GPUI profile. Server settings such as personas, templates,
 connectors and repository policies are shared. Secret inputs are masked and
 excluded from saved drafts. Settings opens in a tab and the app uses a dark
-palette. Use SwiftUI for local stack controls, backup administration, pairing,
-system security settings, shortcut customization and editor integration.
+palette. The bundled Mac app also exposes native server controls, backup
+import and export, pairing, updates and local VM management through VesperHost.
+Check individual system preferences and editor integrations separately.
 
 ## Run a live test chat
 
@@ -341,6 +350,10 @@ display interval (8.33 ms on a 120 Hz display). Callback timing alone cannot
 confirm the number of frames the display physically presented.
 
 ## Compare the Mac conversation layout
+
+For both Swift reference scripts, set `SWIFT_REFERENCE_ROOT` to the absolute
+path of a clean, detached checkout of `697795fb`. The old Mac UI and its
+fixture tests live in that revision.
 
 Run `./scripts/compare-macos.sh` from this directory on the Mac host. It
 builds the Swift test fixture in a temporary store and launches the signed

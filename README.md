@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" width="88" height="88" alt="Vesper logo" />
   <h1>Vesper</h1>
   <p><strong>A native macOS frontier-model chat and workbench where your memory, personas, knowledge, and apps stay yours—no matter which harness runs underneath.</strong></p>
-  <p>Talk with Claude, GPT, and Gemini models through their labs' own harnesses—<strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong>—inside a native Apple Silicon Mac app built with Swift, SwiftUI, and AppKit. Switch harness mid-conversation, co-edit documents, decks, and designs with a persona beside you, or build persistent React + SQLite Custom Apps that live in your workspace.</p>
+  <p>Talk with Claude, GPT, and Gemini models through their labs' own harnesses—<strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong>—inside a native Apple Silicon Mac app built with Rust, GPUI, and native Apple services. Switch harness mid-conversation, co-edit documents, decks, and designs with a persona beside you, or build persistent React + SQLite Custom Apps that live in your workspace.</p>
   <p>
     <a href="#why-vesper">Why Vesper</a> ·
     <a href="#switch-harness-keep-everything">Switch harness</a> ·
@@ -53,11 +53,11 @@ When a persona runs tickets or workflows in the background, you can give it an o
 
 ![Native macOS Chat with Iris answering why refunds are failing using a folded step strip, a native Swift Chart bar chart, and a table of linked tickets](docs/images/chat.png)
 
-Vesper's native SwiftUI chat is built for both everyday thinking and deep engineering pairing:
+Vesper's native GPUI chat is built for both everyday thinking and deep engineering pairing:
 
 | | |
 | :--- | :--- |
-| **Rich replies & inline apps** | Native **Swift Charts** (bar, line, scatter), Mermaid and theme-aware SVG diagrams, step-through visual explainers (`svg-steps`), LaTeX math, numbered source citations, YouTube and web preview cards, and sandboxed HTML/JS `app` blocks that run live inside the reply. |
+| **Rich replies & inline apps** | Native charts, Mermaid and theme-aware SVG diagrams, step-through visual explainers (`svg-steps`), LaTeX math, numbered source citations, YouTube and web preview cards, and sandboxed HTML/JS `app` blocks that run live inside the reply. |
 | **Animated personas & activity scenes** | Native animated persona characters and tool-specific SVG activity scenes play while the persona works, then fold into a compact step strip above the finished reply so you can inspect every lookup, decision note, and reasoning trace. |
 | **Queue, Steer, Aside & Interrupt** | While a persona is working, choose between four composer modes: queue a **Follow-up**, **Steer** the in-flight turn, ask an **Aside** against a snapshot of the live turn without interrupting it, or **Interrupt** immediately. Branch any message into an anchored **Thread** (`T`) or request a targeted edit (`E`). |
 | **Subagents with model tiers** | Personas can spawn parallel read-only explorers or scoped helpers with configurable model tiers (`fast`, `standard`, `deep`) and concurrency limits. |
@@ -70,10 +70,10 @@ Vesper's native SwiftUI chat is built for both everyday thinking and deep engine
 
 ## Built as a native Mac app
 
-`Vesper.app` is a first-class native macOS application in [`macos/`](macos/README.md), written in Swift, SwiftUI, and AppKit for Apple Silicon:
+`Vesper.app` is a first-class native macOS application in [`macos/`](macos/README.md), built around [GPUI](rust/vesper-gpui/README.md) for Apple Silicon.
 
-- **Native macOS workbench**: full-height Liquid Glass sidebar, unified toolbar, native window tabs (`⌘T`, `⌘`-click any sidebar item to open in a new tab), a collapsible right inspector rail (with floating pop-out/re-dock panels), native SwiftUI **Command Palette** (`⌘K`), and a grouped native **Settings** window (`⌘,`).
-- **System integration**: menu bar extra with live run and **Needs you** counts, Dock badge and quick-action menu, Notification Center alerts with inline **Approve / Decline / Reply**, global **Quick Capture** (`⌥⇧Space`), **Screenshot to Chat** (`⌥⇧S`), Show/Hide shortcut, Touch ID gate for approvals, `vesper://` deep links, Time Machine exclusion for VM disks, scheduled encrypted backups, and automatic slot throttling under thermal pressure or Low Power Mode ([all native features](docs/dev/mac-native-features.md)).
+- **Desktop navigation** — Open a tab with ⌘T, ⌘-click a chat or use ⌘Return on a Knowledge link. Use ⌘K for global search and ⌘, for Settings.
+- **System integration** — The VesperHost helper provides the menu bar, notifications, global shortcuts, local server management, encrypted backups, pairing and updates. See the [migration notes](docs/dev/native-mac-app.md) for verification limits.
 - **Self-contained local runtime**: bundles Postgres 17, local file storage, and an **Apple Virtualization** microVM runner—no Docker Desktop, external database, or cloud sync required. Coding personas build and test Swift/Xcode projects natively via `mac` in a network-off host `sandbox-exec` sandbox.
 
 ## Apps with a persona beside you
@@ -105,15 +105,9 @@ When a one-off inline `app` block in chat isn't enough, you—or any persona in 
 - **Bundled MCP servers (`@vesper/server`)**: add a `server.ts` entrypoint (`defineServer`, `sql`, `secretFetch`, `fetch`, `api`) and Vesper runs it in a stripped Node `--permission` sandbox. The tools your app defines are automatically exposed as an MCP server (`app_<slug>`) to your personas in chats, workflows, and the app UI itself.
 - **Workbench inspector, permissions & versions**: every Custom App opens inside Vesper with a companion inspector containing **Chat** (talk to a persona that can inspect files, run `custom_app_sql`, and ship new versions), **Code** (edit files and compile in place), and **Permissions** (set `vesper.api:read`, `vesper.api:write`, outbound HTTPS, workspace secrets, and MCP connectors to **Allow**, **Ask**, or **Deny**, scope SQL access to **All chats** or **This app only**, and restore any numbered release from **Version history**).
 
-## Dev workspace
+## Desktops
 
-![Native macOS Dev workspace running LazyVim and tmux inside a persistent Nix microVM via SwiftTerm](docs/images/dev-workspace.png)
-
-Open a persistent **Dev workspace** (`/dev`, from the Apps menu or `⌘K`) whenever you want a full terminal editor alongside Vesper without leaving the Mac app:
-
-- **Native SwiftTerm + Nix microVM**: renders natively via **SwiftTerm** connected to a persistent `nixos-unstable` Linux microVM preloaded with **LazyVim**, **zsh** (Oh My Zsh), **tmux**, **Go**, and **Node.js**, plus any extra Nix packages you add in Settings.
-- **Live-editable shell & tmux config**: customize your `.zshrc`, `.tmux.conf`, and tmux prefix (`Ctrl+a`, `Ctrl+b`, `Ctrl+Space`, or `Ctrl+s`) in **Settings → Dev Workspace** with live reload.
-- **Repository & terminal ergonomics**: clone or switch between any repository your GitHub token can reach, open any PR branch directly in Dev workspace, use OSC 52 clipboard and native fullscreen, and click **Send to chat** to drop a terminal snapshot into a persona conversation.
+Open Desktops to manage server desktops, attach a display or terminal, or open the Mac VM console. The [desktop comparison](rust/vesper-gpui/PARITY.md) lists the guest interactions that need testing on real machines.
 
 ## Workflows and scheduled tasks
 
@@ -163,12 +157,12 @@ Building `Vesper.app` locally requires Xcode 16+ / Swift 6, Rust, Node 24+, Dock
 git clone https://github.com/liamphmurphy/Vesper.git
 cd Vesper
 make mac-app    # auto-rebuild stale VM images, build/sign Vesper.app, install to /Applications
-make test-mac   # run Swift tests
+make test-mac   # run Swift and GPUI tests
 ```
 
 Use `VESPER_CODESIGN_IDENTITY` with a local self-signed certificate so Keychain and macOS privacy grants survive rebuilds ([`macos/README.md`](macos/README.md)). Releases are built and published from version tags via [`.github/workflows/mac-release.yml`](.github/workflows/mac-release.yml) ([updates](docs/dev/mac-updates.md)).
 
-Developing Vesper's Rust server headless? `make dev` starts a local Postgres (`make dev-infra`) and the Rust API (`rust/`, with `migrations/`), and you can run the native Swift app against it with `make mac-app` or `swift run` in `macos/`. Run `make test-rust` and `make lint-rust` to test and lint the Rust workspace. See **[Develop](docs/guide.md#develop)**.
+Developing Vesper's Rust server headless? `make dev` starts a local Postgres (`make dev-infra`) and the Rust API (`rust/`, with `migrations/`), and you can connect the [standalone GPUI build](rust/vesper-gpui/README.md) to it. Run `make test-rust` and `make lint-rust` to test and lint the Rust workspace. See **[Develop](docs/guide.md#develop)**.
 
 ### Terminal client (`vesper-tui`)
 
