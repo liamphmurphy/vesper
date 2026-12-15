@@ -18,9 +18,9 @@ struct GPUIKnowledgeReferenceTests {
         return found
     }
 
-    @Test("Capture Knowledge in an isolated Mac window",
-          arguments: [false, true])
-    func wholeWindow(compact: Bool) async throws {
+    @Test("Capture native destinations in an isolated Mac window",
+          arguments: [false, true], ["knowledge", "home", "mission", "library"])
+    func wholeWindow(compact: Bool, page: String) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -46,7 +46,14 @@ struct GPUIKnowledgeReferenceTests {
         store.setData(table, for: KnowledgeAPI.listPages(includeAgent: false, limit: 200, offset: 0))
         store.setData(table, for: KnowledgeAPI.listPages(includeAgent: false, limit: 16, offset: 0))
         store.setData(sample, for: KnowledgeAPI.getPage(id: id))
-        let tab = app.makeTab(kind: .vesper, path: "/knowledge/\(id)/design-review")
+        store.setData(HomeSummary(), for: HomeAPI.summary())
+        store.setData(API.ListInboxResponse(items: []), for: API.listInbox())
+        store.setData(API.ListChatsResponse(chats: [], hasMore: false), for: API.listChats(archived: false))
+        store.setData(API.WorkflowRuns(runs: []), for: API.listWorkflowRuns())
+        store.setData(API.ListCustomAppsResponse(apps: []), for: API.listCustomApps())
+        store.setData(API.LibraryList(hasMore: false, items: []), for: API.listLibraryItems(kind: .image))
+        let path = page == "knowledge" ? "/knowledge/\(id)/design-review" : "/\(page)"
+        let tab = app.makeTab(kind: .vesper, path: path)
         tab.state.pageMode = .dark
         tab.state.theme = ThemeTokens(mode: .dark, colors: [
             "bg": "#1E1E1E", "surface": "#262626", "surface-raised": "#2C2C2C",
@@ -89,7 +96,7 @@ struct GPUIKnowledgeReferenceTests {
                 root.cacheDisplay(in: root.bounds, to: rep)
                 let png = try #require(rep.representation(using: .png, properties: [:]))
                 let layout = compact ? "compact" : "standard"
-                try png.write(to: url.appendingPathComponent("knowledge-\(layout)-\(Int(width)).png"))
+                try png.write(to: url.appendingPathComponent("\(page)-\(layout)-\(Int(width)).png"))
             }
         }
     }

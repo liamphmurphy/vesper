@@ -72,6 +72,33 @@ the disposable server below to evaluate destructive actions or test credentials.
   and listens again after a reply. Stop ends the session. Leaving the chat
   or switching away from the app also stops capture.
 
+## Home, Mission Control and Library
+
+Fresh sign-ins open **Home**. Returning accounts restore their tabs. Use the
+house in the sidebar to pick a persona and repository, start a chat, switch
+between All, Personal and Engineering, or check the agenda and reminders.
+Home and Chat keep separate drafts. Home also lists Saved pages, spaces and
+custom apps. The app directory shows cards and tools. Use SwiftUI to run
+embedded app interfaces or edit the full calendar and workflows.
+
+Open **Mission Control** with ⌘0 or use the inbox tray in the toolbar.
+Use J/K to move and Return to open an item. Where available, A and D request
+approval or denial, E marks an inbox entry done and U requests a mail undo.
+Review the confirmation before deciding. Clear All applies to the filtered
+queue. Restore inbox and Restore mail appear when the server returns IDs
+for those operations. Other decisions can have permanent effects.
+
+**Library** separates Yours from From spaces. Choose a kind, filter the loaded
+items and use Show more to fetch another page. Use Command-click or Shift-click
+for file selection. Uploads are limited to 25 MiB and downloads to 64 MiB.
+Open items for previews, image references, links and Reader highlights. In
+Fridge, choose a persona to save a moment. Space documents are read-only here.
+Open notes in Knowledge to edit them.
+
+The Mac bundle includes a separate PDFKit and AVKit viewer for PDFs, audio
+and video. Highlight selected PDF text and use **Save annotated copy…** to
+keep a local copy. This leaves the server file unchanged.
+
 ## Run a live test chat
 
 Use Python 3 and PostgreSQL 17 with `initdb` and `pg_ctl` on PATH and
@@ -146,12 +173,20 @@ python3 demo.py --multi
 python3 demo.py --interrupt
 python3 demo.py --spaces
 python3 demo.py --workflows
+python3 demo.py --pages
 python3 demo.py --knowledge
 VESPER_GPUI_NARROW=1 python3 demo.py --knowledge
 target/debug/vesper-gpui --web-check
 VESPER_GPUI_SNAPSHOT=target/desktop.png target/debug/vesper-gpui
 VESPER_GPUI_NARROW=1 VESPER_GPUI_SNAPSHOT=target/narrow.png target/debug/vesper-gpui
 ```
+
+The pages check sends a chat from Home, fetches the Mission Control queues
+and exercises Library uploads, previews, rename, removal, image references
+and Fridge moments on a disposable server. It uses this README and a generated
+PNG. Run `./scripts/knowledge-reference.sh` and `./scripts/compare-pages.sh`
+on macOS to compare the native and GPUI fixtures in `target/comparison`.
+The latter requires the debug build with snapshots enabled.
 
 The Knowledge check uses two client processes, one disposable server and a
 temporary state directory. It covers version-checked writes, an intervening
@@ -193,7 +228,7 @@ ignored target tree and registers no URL handlers, updater or login items.
 The app leaves the shipping service and installed client’s profile alone. The demo script
 uses its own temporary server and database.
 
-## Measure chat scrolling
+## Measure scrolling
 
 Run the following from this directory with a foreground Mac desktop session.
 Keep the window visible and the machine idle for consistent comparisons.
@@ -202,9 +237,14 @@ Keep the window visible and the machine idle for consistent comparisons.
 cargo +stable build --release --locked --features snapshots
 target/release/vesper-gpui --scroll-bench 200
 target/release/vesper-gpui --scroll-bench 1000
+for page in home mission library; do
+    VESPER_GPUI_PAGE="$page" target/release/vesper-gpui --scroll-bench 200
+done
 ```
 
-The fixture alternates user messages and Markdown replies with lists and code.
+The Chat fixture alternates user messages and Markdown replies with lists and code.
+The other fixtures use synthetic queue entries and Library tiles without live
+image downloads.
 It drives pixel scroll events in both directions and measures 120 successive
 window frame callback intervals after warmup. A separate 24-step measurement
 times event dispatch and drawing without presentation. Compare against the
