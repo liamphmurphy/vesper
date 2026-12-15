@@ -272,39 +272,7 @@ impl VesperApi {
             .await?;
         Ok(extract_list(&val, &["messages", "items"])
             .into_iter()
-            .filter_map(|v| {
-                let id = v.get("id")?.as_str()?.to_string();
-                let role = v
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .unwrap_or("assistant")
-                    .to_string();
-                let body_md = v
-                    .get("body_md")
-                    .or_else(|| v.get("body"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let persona_name = v
-                    .get("persona_name")
-                    .or_else(|| v.pointer("/persona/name"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let run_id = v.get("run_id").and_then(Value::as_str).map(str::to_string);
-                let created_at = v
-                    .get("created_at")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                Some(ChatMessageItem {
-                    id,
-                    role,
-                    body_md,
-                    persona_name,
-                    run_id,
-                    created_at,
-                })
-            })
+            .filter_map(|v| parse_chat_message(&v))
             .collect())
     }
 
@@ -596,7 +564,41 @@ pub(crate) fn extract_list(val: &Value, keys: &[&str]) -> Vec<Value> {
     Vec::new()
 }
 
-pub(crate) fn parse_chat_summary(v: Value) -> Option<ChatSummary> {
+pub fn parse_chat_message(v: &Value) -> Option<ChatMessageItem> {
+    let id = v.get("id")?.as_str()?.to_string();
+    let role = v
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("assistant")
+        .to_string();
+    let body_md = v
+        .get("body_md")
+        .or_else(|| v.get("body"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let persona_name = v
+        .get("persona_name")
+        .or_else(|| v.pointer("/persona/name"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let run_id = v.get("run_id").and_then(Value::as_str).map(str::to_string);
+    let created_at = v
+        .get("created_at")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Some(ChatMessageItem {
+        id,
+        role,
+        body_md,
+        persona_name,
+        run_id,
+        created_at,
+    })
+}
+
+pub fn parse_chat_summary(v: Value) -> Option<ChatSummary> {
     let id = v.get("id")?.as_str()?.to_string();
     let title = v
         .get("title")
