@@ -5,123 +5,14 @@ use std::io;
 use std::sync::atomic::AtomicBool;
 
 use futures_util::future::BoxFuture;
-use sqlx::postgres::PgPoolOptions;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::engine::backend::{ExecSpec, Fake, Process, ProcessReader};
+use crate::engine::backend::{ExecSpec, Process, ProcessReader};
 use crate::engine::outbox::OutboxFile;
 use crate::engine::test_support::setup;
 use crate::engine::videofiles::{VideoFile, VideoFilesRequest};
 use crate::store::{runner as qr, runs as qs};
-
-/// A runner whose pool never connects, for tests that touch no database.
-fn offline_runner(cfg: Config) -> Runner {
-    let pool = PgPoolOptions::new()
-        .connect_lazy("postgres://offline.invalid/none")
-        .expect("lazy pool");
-    Runner::new(cfg, pool, Arc::new(Fake::default()))
-}
-
-#[test]
-fn runner_adaptive_poll_intervals() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _g = rt.enter();
-    let r = offline_runner(Config::default());
-    let (active, idle) = r.poll_intervals();
-    assert_eq!(
-        (active, idle),
-        (Duration::from_secs(1), Duration::from_secs(30)),
-        "defaults"
-    );
-    assert_eq!(
-        r.next_poll_interval(active, idle),
-        active,
-        "with listener down"
-    );
-    r.set_listener_up(true);
-    assert_eq!(
-        r.next_poll_interval(active, idle),
-        idle,
-        "when idle + listener up"
-    );
-    r.slots().active = 1;
-    assert_eq!(
-        r.next_poll_interval(active, idle),
-        active,
-        "with active run"
-    );
-    r.slots().active = 0;
-    r.usage_checks.store(1, Ordering::SeqCst);
-    assert_eq!(
-        r.next_poll_interval(active, idle),
-        active,
-        "with usage check in flight"
-    );
-    r.usage_checks.store(0, Ordering::SeqCst);
-    assert_eq!(r.next_poll_interval(active, idle), idle, "back to idle");
-
-    // An explicit short poll (e.g. in tests) keeps idle equal to it unless
-    // idle_poll is set.
-    let fast = offline_runner(Config {
-        poll: Duration::from_millis(25),
-        ..Config::default()
-    });
-    assert_eq!(
-        fast.poll_intervals(),
-        (Duration::from_millis(25), Duration::from_millis(25)),
-        "explicit poll"
-    );
-}
-
-#[test]
-fn classify_runner_notify_cases() {
-    let cases = [
-        ("vesper_work", "sign_in", true, false),
-        ("vesper_work", "model_listing", true, false),
-        ("vesper_work", "usage_check", true, false),
-        // Control-plane work (AppWorkers dispatches it to Node Link runners).
-        ("vesper_work", "scheduled_task", false, false),
-        ("vesper_work", "war_room", false, false),
-        ("vesper_work", "skill_mining", false, false),
-        ("vesper_work", "slot_limit", false, true),
-        ("vesper_work", "knowledge_import", false, false),
-        (
-            "vesper_changes",
-            r#"{"type":"run.updated","ids":["1"]}"#,
-            true,
-            false,
-        ),
-        (
-            "vesper_changes",
-            r#"{"type":"chat.updated","ids":["1"]}"#,
-            true,
-            false,
-        ),
-        (
-            "vesper_changes",
-            r#"{"type":"playground.updated","ids":["1"]}"#,
-            true,
-            false,
-        ),
-        (
-            "vesper_changes",
-            r#"{"type":"ticket.updated","ids":["1"]}"#,
-            false,
-            false,
-        ),
-    ];
-    for (channel, payload, tick, cap) in cases {
-        assert_eq!(
-            classify_runner_notify(channel, payload),
-            (tick, cap),
-            "classify_runner_notify({channel:?}, {payload:?})"
-        );
-    }
-}
 
 #[tokio::test]
 async fn heartbeat_applies_and_lifts_slot_limit() {
@@ -348,7 +239,12 @@ async fn runner_on_heartbeat_clears_starting_after_registration() {
     let run = {
         let r = Arc::clone(&e.runner);
         let cancel = cancel.clone();
-        tokio::spawn(async move { r.run(cancel).await })
+        tokio::spawn(async move {
+            let ctx = Ctx::new(cancel);
+            r.recover(&ctx).await?;
+            r.heartbeat(&ctx).await;
+            Ok::<_, vesper_core::error::AppError>(())
+        })
     };
 
     cleaning.notified().await;
@@ -379,6 +275,6 @@ async fn runner_on_heartbeat_clears_starting_after_registration() {
     );
 
     cancel.cancel();
-    run.await.unwrap().expect("runner run exit");
+    run.await.unwrap().expect("recover and register");
     e.finish().await;
 }

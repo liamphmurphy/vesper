@@ -109,19 +109,6 @@ fn spawn_capture(
     })
 }
 
-/// Reads a stream to its end into `out`, keeping the first MiB, and reports a read error.
-pub(crate) fn spawn_buffer(
-    rd: Option<ProcessReader>,
-    out: Arc<Mutex<Vec<u8>>>,
-) -> JoinHandle<Option<String>> {
-    let emit = LineEmitter {
-        on_line: None,
-        mu: Arc::new(Mutex::new(())),
-        buf: Vec::new(),
-    };
-    spawn_capture(rd, out, emit)
-}
-
 /// Lets trailing output arrive after exit, but cuts the readers off (and
 /// kills the process) if a detached child or a lost attach connection keeps
 /// the streams open. Returns each reader's result (`None` for one that was

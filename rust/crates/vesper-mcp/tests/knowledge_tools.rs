@@ -468,3 +468,51 @@ async fn a_suggested_new_page_can_be_reviewed_and_reaches_the_inbox() {
     .await
     .expect("withdraw_suggestion");
 }
+
+#[tokio::test]
+async fn sync_folder_now_reports_a_request_and_never_runs_on_the_server() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+    let sync_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO knowledge_folder_syncs \
+         (workspace_id, user_id, local_path, knowledge_prefix, direction, conflict_policy, enabled) \
+         VALUES ($1, $2, '/Users/client/Vault', 'Vault', 'bidirectional', 'keep_both', $3) RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(true)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+
+    let out = h
+        .call("sync_folder_now", json!({"sync_id": sync_id.to_string()}))
+        .await
+        .unwrap();
+    assert_eq!(out["requested"], true, "{out}");
+    assert_eq!(out["sync"]["id"], sync_id.to_string());
+    assert!(out["note"].as_str().unwrap().contains("Mac"));
+    assert!(out["sync"]["last_synced_at"].is_null());
+
+    sqlx::query("UPDATE knowledge_folder_syncs SET enabled = false WHERE id = $1")
+        .bind(sync_id)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    assert!(
+        h.call("sync_folder_now", json!({"sync_id": sync_id.to_string()}))
+            .await
+            .unwrap_err()
+            .mcp_message()
+            .contains("disabled")
+    );
+    assert!(
+        h.call(
+            "sync_folder_now",
+            json!({"sync_id": Uuid::new_v4().to_string()})
+        )
+        .await
+        .is_err()
+    );
+}

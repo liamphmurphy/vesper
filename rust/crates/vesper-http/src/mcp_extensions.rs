@@ -80,6 +80,9 @@ pub(crate) fn install_mcp_extensions(state: &AppState, deps: Deps) -> Deps {
         deps = deps.with_connector_caller(caller);
     }
 
+    if std::env::var("VESPER_MESH_INFERENCE").as_deref() == Ok("1") {
+        deps.node_jobs = Some(Arc::clone(&state.node_jobs));
+    }
     if deps.local_models.is_none() {
         let mut svc = LocalModelService::new(pool.clone());
         svc.secret_box = state

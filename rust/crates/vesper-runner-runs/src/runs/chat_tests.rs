@@ -999,7 +999,7 @@ async fn chat_classifier_logs_firing() {
     );
 }
 
-/// The stand-ins degrade as documented when no domain is wired in: refs
+/// The ports degrade as documented when no domain is wired in: refs
 /// beyond the limit are invalid, and any ref at all can't be resolved yet.
 #[tokio::test]
 async fn context_refs_need_a_resolver() {

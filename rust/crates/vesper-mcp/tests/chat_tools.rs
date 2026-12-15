@@ -17,6 +17,9 @@ use vesper_runner::agents::tokens::Caller;
 use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 
+#[path = "chat_tools/mesh.rs"]
+mod mesh;
+
 struct Harness {
     _db: testdb::TestDb,
     pool: PgPool,

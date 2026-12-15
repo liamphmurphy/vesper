@@ -126,7 +126,6 @@ impl Runner {
                     .push(id);
                 continue;
             }
-            self.warm_sessions.evict(id).await;
             self.cleanup_with_policy(ctx, id, row.checkpoint_abandoned)
                 .await;
         }
@@ -417,7 +416,6 @@ impl Runner {
                         tracing::warn!(run = %cand.id, %err, "budget cap: expire idle chat");
                         continue;
                     }
-                    self.warm_sessions.evict(cand.id).await;
                     self.cleanup_with_policy(ctx, cand.id, false).await;
                     // Confirm removal actually occurred before crediting freed bytes.
                     if !matches!(

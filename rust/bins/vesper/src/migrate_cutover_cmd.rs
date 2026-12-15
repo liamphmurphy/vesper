@@ -32,11 +32,14 @@ use vesper_core::pgembed;
 use vesper_desktop::paths::DesktopDirs;
 use vesper_dev::transfer::export::Exporter;
 use vesper_dev::transfer::{
-    BucketEntry, EncryptWriter, ObjectEntry, discover, exclude_blob_reason, key_fingerprint,
+    BucketEntry, MANIFEST_NAME, MIN_PASSPHRASE_CHARS, Manifest, ObjectEntry,
+    decrypt_archive_to_temp, discover, exclude_blob_reason, is_encrypted_file, key_fingerprint,
+    seal_handover,
 };
 use vesper_http::routes::instance_migrate::{
     MigrateBeginRequest, MigrateBeginResponse, MigrateBlobObjectRef, MigrateCommitResponse,
-    MissingBlobsRequest, MissingBlobsResponse, StageTableRequest, StageTableResponse,
+    MigrateHandoverRequest, MissingBlobsRequest, MissingBlobsResponse, StageTableRequest,
+    StageTableResponse,
 };
 
 use crate::commands::Shutdown;
@@ -61,9 +64,24 @@ pub struct MigrateArgs {
     /// Replace existing workspace data on the target server.
     #[arg(long = "replace", default_value_t = false)]
     pub replace: bool,
-    /// Environment variable holding the passphrase used to wrap `SECRETS_KEY` verification metadata.
+    /// Environment variable holding the owner passphrase that seals `SECRETS_KEY` for the target
+    /// (required when the source has encrypted secrets; the target needs the same passphrase in
+    /// `VESPER_MIGRATE_PASSPHRASE`).
     #[arg(long = "passphrase-env")]
     pub passphrase_env: Option<String>,
+    /// Move a Vesper backup archive (`.zip`, or `.vesper.enc` with `--archive-password-env`)
+    /// to the target instead of this machine's live instance.
+    #[arg(long = "from-archive")]
+    pub from_archive: Option<PathBuf>,
+    /// Environment variable holding the backup password of an encrypted `--from-archive`.
+    #[arg(long = "archive-password-env")]
+    pub archive_password_env: Option<String>,
+    /// Environment variable holding the `SECRETS_KEY` the archive's secrets are sealed with.
+    #[arg(long = "archive-key-env")]
+    pub archive_key_env: Option<String>,
+    /// Import without the archive's sealed secrets (nothing is handed over).
+    #[arg(long = "drop-secrets", default_value_t = false)]
+    pub drop_secrets: bool,
     /// Run Phase A online CAS blob pre-sync only without final table cutover.
     #[arg(long = "blobs-only", default_value_t = false)]
     pub blobs_only: bool,
@@ -88,6 +106,9 @@ pub struct MigrateCheckpointState {
     pub linked_objects: BTreeSet<String>,
     #[serde(default)]
     pub uploaded_tables: BTreeSet<String>,
+    /// The target accepted the secrets envelope for this session.
+    #[serde(default)]
+    pub handover_sent: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -108,6 +129,7 @@ impl MigrateCheckpointState {
             uploaded_digests: BTreeSet::new(),
             linked_objects: BTreeSet::new(),
             uploaded_tables: BTreeSet::new(),
+            handover_sent: false,
             updated_at: Utc::now(),
         }
     }
@@ -311,30 +333,58 @@ fn read_bearer_token_from_env(token_env: Option<&str>) -> anyhow::Result<String>
     Ok(trimmed.to_owned())
 }
 
-fn maybe_wrap_secrets_key(
-    secrets_key: &str,
+/// The owner passphrase is mandatory whenever the source holds sealed secrets
+/// (a non-empty key fingerprint); it is never accepted on the command line.
+fn read_handover_passphrase(
     passphrase_env: Option<&str>,
+    source_has_secrets: bool,
 ) -> anyhow::Result<Option<String>> {
-    let Some(env_name) = passphrase_env.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    if secrets_key.trim().is_empty() {
+    if !source_has_secrets {
         return Ok(None);
     }
+    let Some(env_name) = passphrase_env.map(str::trim).filter(|s| !s.is_empty()) else {
+        bail!(
+            "this instance has encrypted secrets: pass --passphrase-env <VAR> naming an environment variable that holds an owner passphrase (the target needs the same value in VESPER_MIGRATE_PASSPHRASE)"
+        );
+    };
     let passphrase = std::env::var(env_name).map_err(|_| {
         anyhow!("--passphrase-env {env_name} was specified, but {env_name} is not set")
     })?;
-    if passphrase.trim().is_empty() {
-        bail!("--passphrase-env {env_name} is empty");
+    if passphrase.trim().chars().count() < MIN_PASSPHRASE_CHARS {
+        bail!("{env_name} must hold a passphrase of at least {MIN_PASSPHRASE_CHARS} characters");
     }
-    let mut encrypted = Vec::new();
-    let mut writer = EncryptWriter::new(&mut encrypted, passphrase.trim())
-        .context("initialize VSPBENC1 wrapper for SECRETS_KEY")?;
-    writer
-        .write_all(secrets_key.trim().as_bytes())
-        .context("encrypt SECRETS_KEY metadata")?;
-    let _ = writer.finish().context("finalize VSPBENC1 wrapper")?;
-    Ok(Some(hex::encode(encrypted)))
+    Ok(Some(passphrase))
+}
+
+fn build_handover_url(base_url: &str, session_id: Uuid) -> String {
+    format!(
+        "{}/api/v1/instance/migrate/{session_id}/handover",
+        base_url.trim_end_matches('/')
+    )
+}
+
+/// Seals the source `SECRETS_KEY` to the session's ephemeral target key and
+/// posts it. A rejected envelope aborts the session on the target.
+async fn send_handover(
+    client: &reqwest::Client,
+    target_url: &str,
+    session_id: Uuid,
+    target_public_key_hex: &str,
+    passphrase: &str,
+    secrets_key: &str,
+    fingerprint: &str,
+) -> anyhow::Result<()> {
+    let envelope = seal_handover(target_public_key_hex, passphrase, secrets_key, fingerprint)
+        .context("seal SECRETS_KEY for the target")?;
+    let url = build_handover_url(target_url, session_id);
+    let resp = client
+        .post(&url)
+        .json(&MigrateHandoverRequest { envelope })
+        .send()
+        .await
+        .with_context(|| format!("POST {url}"))?;
+    check_http_error(resp, "POST /instance/migrate/{session}/handover").await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -348,8 +398,19 @@ struct DesktopRuntimeJson {
     database_url: String,
 }
 
+/// A backup archive standing in for the live database: its blobs are unpacked
+/// into `SourceRuntime::blobs` and its catalog zip is uploaded as-is.
+struct ArchiveCatalog {
+    zip_path: PathBuf,
+    manifest: Manifest,
+}
+
 struct SourceRuntime {
-    pool: PgPool,
+    pool: Option<PgPool>,
+    archive: Option<ArchiveCatalog>,
+    /// Holds unpacked archive blobs; removed with the runtime.
+    _scratch: Option<tempfile::TempDir>,
+    scratch_files: Vec<PathBuf>,
     blobs: blob::Store,
     known_buckets: Vec<String>,
     secrets_key: String,
@@ -359,7 +420,12 @@ struct SourceRuntime {
 
 impl SourceRuntime {
     async fn close(self) {
-        self.pool.close().await;
+        if let Some(pool) = &self.pool {
+            pool.close().await;
+        }
+        for path in &self.scratch_files {
+            let _ = fs::remove_file(path);
+        }
         if let Some(cluster) = self.embedded_pg {
             let _ = cluster.stop(pgembed::STOP_GRACE).await;
         }
@@ -397,7 +463,10 @@ async fn open_source_runtime(shutdown: &Shutdown) -> anyhow::Result<SourceRuntim
             () = stop.wait() => bail!("context canceled"),
         };
         return Ok(SourceRuntime {
-            pool,
+            pool: Some(pool),
+            archive: None,
+            _scratch: None,
+            scratch_files: Vec::new(),
             blobs: blob::Store::new(&cfg.blob),
             known_buckets: cfg.blob.buckets,
             secrets_key: cfg.secrets_key,
@@ -446,7 +515,10 @@ async fn open_source_runtime(shutdown: &Shutdown) -> anyhow::Result<SourceRuntim
         && let Ok(pool) = vesper_db::open(rt.database_url.trim(), Duration::from_secs(5)).await
     {
         return Ok(SourceRuntime {
-            pool,
+            pool: Some(pool),
+            archive: None,
+            _scratch: None,
+            scratch_files: Vec::new(),
             blobs: blob::Store::new(&blob_cfg),
             known_buckets: buckets,
             secrets_key,
@@ -482,7 +554,10 @@ async fn open_source_runtime(shutdown: &Shutdown) -> anyhow::Result<SourceRuntim
         }
     };
     Ok(SourceRuntime {
-        pool,
+        pool: Some(pool),
+        archive: None,
+        _scratch: None,
+        scratch_files: Vec::new(),
         blobs: blob::Store::new(&blob_cfg),
         known_buckets: buckets,
         secrets_key,
@@ -840,11 +915,109 @@ pub async fn run_migrate_cutover(args: MigrateArgs, shutdown: Shutdown) -> anyho
         .clone()
         .unwrap_or_else(|| PathBuf::from(DEFAULT_STATE_FILE));
 
-    let source = open_source_runtime(&shutdown).await?;
+    let source = match args.from_archive.as_deref() {
+        Some(archive) => open_archive_runtime(&args, archive).await?,
+        None => open_source_runtime(&shutdown).await?,
+    };
     let result =
         run_cutover_with_source(&args, &target_url, &state_file, &client, &source, &shutdown).await;
     source.close().await;
     result
+}
+
+/// Opens a backup archive as a migration source: decrypts it if needed, reads
+/// its manifest, checks the supplied `SECRETS_KEY` against the manifest
+/// fingerprint and unpacks its blobs into a scratch store.
+async fn open_archive_runtime(args: &MigrateArgs, archive: &Path) -> anyhow::Result<SourceRuntime> {
+    let mut scratch_files = Vec::new();
+    let zip_path = if is_encrypted_file(archive).context("read backup archive")? {
+        let env_name = args
+            .archive_password_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow!("this backup is encrypted: pass --archive-password-env <VAR>")
+            })?;
+        let password = std::env::var(env_name)
+            .map_err(|_| anyhow!("--archive-password-env {env_name} is not set"))?;
+        let path = decrypt_archive_to_temp(archive, &password).context("decrypt backup archive")?;
+        scratch_files.push(path.clone());
+        path
+    } else {
+        archive.to_path_buf()
+    };
+
+    let mut zip = zip::ZipArchive::new(fs::File::open(&zip_path).context("open backup archive")?)
+        .context("read backup archive")?;
+    let manifest: Manifest = {
+        let entry = zip
+            .by_name(MANIFEST_NAME)
+            .context("backup archive has no manifest.json")?;
+        serde_json::from_reader(entry).context("parse backup manifest")?
+    };
+
+    let secrets_key = match args
+        .archive_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(env_name) => std::env::var(env_name)
+            .map_err(|_| anyhow!("--archive-key-env {env_name} is not set"))?,
+        None => String::new(),
+    };
+    if !args.drop_secrets && !manifest.secrets_key_fingerprint.is_empty() {
+        if secrets_key.trim().is_empty() {
+            bail!(
+                "this backup holds encrypted secrets: pass --archive-key-env <VAR> with its SECRETS_KEY, or --drop-secrets"
+            );
+        }
+        if key_fingerprint(&secrets_key) != manifest.secrets_key_fingerprint {
+            bail!("the supplied SECRETS_KEY does not match this backup");
+        }
+    }
+
+    let scratch = tempfile::tempdir().context("create scratch dir for backup blobs")?;
+    let buckets: Vec<String> = manifest.buckets.iter().map(|b| b.name.clone()).collect();
+    let blobs = blob::Store::with_dir(scratch.path().join("blobs"), buckets.clone());
+    blobs
+        .ensure_buckets()
+        .await
+        .context("prepare scratch blob store")?;
+    for bucket in &manifest.buckets {
+        for object in &bucket.objects {
+            let staged = scratch.path().join("object.tmp");
+            {
+                let mut entry = zip
+                    .by_name(&object.entry)
+                    .with_context(|| format!("locate {} in backup", object.entry))?;
+                let mut out = fs::File::create(&staged).context("stage backup blob")?;
+                io::copy(&mut entry, &mut out).context("unpack backup blob")?;
+            }
+            let file = tokio::fs::File::open(&staged)
+                .await
+                .context("open staged blob")?;
+            let len = file.metadata().await.context("stat staged blob")?.len();
+            blobs
+                .put(&bucket.name, &object.key, file, len, &object.content_type)
+                .await
+                .with_context(|| format!("unpack blob {}/{}", bucket.name, object.key))?;
+        }
+    }
+    let _ = fs::remove_file(scratch.path().join("object.tmp"));
+
+    Ok(SourceRuntime {
+        pool: None,
+        archive: Some(ArchiveCatalog { zip_path, manifest }),
+        _scratch: Some(scratch),
+        scratch_files,
+        blobs,
+        known_buckets: buckets,
+        secrets_key,
+        app_version: String::new(),
+        embedded_pg: None,
+    })
 }
 
 async fn run_cutover_with_source(
@@ -855,11 +1028,19 @@ async fn run_cutover_with_source(
     source: &SourceRuntime,
     shutdown: &Shutdown,
 ) -> anyhow::Result<()> {
-    let (source_schema_version, expected_tables) =
-        read_source_schema_and_table_count(&source.pool).await?;
+    let (source_schema_version, expected_tables) = match (&source.archive, &source.pool) {
+        (Some(archive), _) => (
+            archive.manifest.schema_version,
+            archive.manifest.tables.len(),
+        ),
+        (None, Some(pool)) => read_source_schema_and_table_count(pool).await?,
+        (None, None) => bail!("migration source has neither a database nor an archive"),
+    };
     let key_fp = key_fingerprint(&source.secrets_key);
-    let wrapped_key_hex =
-        maybe_wrap_secrets_key(&source.secrets_key, args.passphrase_env.as_deref())?;
+    let passphrase = read_handover_passphrase(
+        args.passphrase_env.as_deref(),
+        !key_fp.is_empty() && !args.drop_secrets,
+    )?;
 
     println!("Scanning local blobs across buckets...");
     let initial_inventory = enumerate_local_blobs(&source.blobs, &source.known_buckets).await?;
@@ -868,6 +1049,9 @@ async fn run_cutover_with_source(
     let mut checkpoint = match load_checkpoint(state_file, target_url) {
         Some(existing)
             if existing.replace == args.replace
+                && existing.key_fingerprint == key_fp
+                && existing.source_schema_version == source_schema_version
+                && existing.handover_sent
                 && probe_existing_session(client, target_url, existing.session_id).await? =>
         {
             println!(
@@ -886,9 +1070,8 @@ async fn run_cutover_with_source(
                 .json(&MigrateBeginRequest {
                     source_schema_version,
                     key_fingerprint: key_fp.clone(),
-                    wrapped_secrets_key_hex: wrapped_key_hex,
                     replace: args.replace,
-                    drop_secrets: false,
+                    drop_secrets: args.drop_secrets,
                     expected_blobs: if args.blobs_only { 0 } else { expected_blobs },
                     expected_tables: if args.blobs_only { 0 } else { expected_tables },
                     dry_run: false,
@@ -909,6 +1092,29 @@ async fn run_cutover_with_source(
                 key_fp.clone(),
                 args.replace,
             );
+            save_checkpoint(state_file, &mut fresh)?;
+            if begin_out.handover_required {
+                let (Some(public_key), Some(passphrase)) = (
+                    begin_out.handover_public_key_hex.as_deref(),
+                    passphrase.as_deref(),
+                ) else {
+                    bail!(
+                        "the target requires a secrets handover but offered no key or no passphrase was set"
+                    );
+                };
+                send_handover(
+                    client,
+                    target_url,
+                    begin_out.session_id,
+                    public_key,
+                    passphrase,
+                    &source.secrets_key,
+                    &key_fp,
+                )
+                .await?;
+                println!("Secrets key handed over inside a passphrase envelope.");
+            }
+            fresh.handover_sent = true;
             save_checkpoint(state_file, &mut fresh)?;
             println!(
                 "Started migration session {} (source schema {}, target schema {})",
@@ -964,24 +1170,29 @@ async fn run_cutover_with_source(
     )
     .await?;
 
-    let empty_export_blobs_dir =
-        tempfile::tempdir().context("create temp dir for catalog export")?;
-    let catalog_zip_path = empty_export_blobs_dir.path().join("catalog-only.zip");
-    let exporter = Exporter {
-        pool: source.pool.clone(),
-        blobs: blob::Store::with_dir(empty_export_blobs_dir.path().join("empty"), Vec::new()),
-        app_version: source.app_version.clone(),
-        secrets_key: source.secrets_key.clone(),
-        known_buckets: Vec::new(),
-    };
-
-    let mut manifest = {
+    let export_scratch = tempfile::tempdir().context("create temp dir for catalog export")?;
+    let (catalog_zip_path, mut manifest) = if let Some(archive) = &source.archive {
+        (archive.zip_path.clone(), archive.manifest.clone())
+    } else {
+        let pool = source
+            .pool
+            .clone()
+            .ok_or_else(|| anyhow!("migration source has no database"))?;
+        let catalog_zip_path = export_scratch.path().join("catalog-only.zip");
+        let exporter = Exporter {
+            pool,
+            blobs: blob::Store::with_dir(export_scratch.path().join("empty"), Vec::new()),
+            app_version: source.app_version.clone(),
+            secrets_key: source.secrets_key.clone(),
+            known_buckets: Vec::new(),
+        };
         let zip_file = fs::File::create(&catalog_zip_path)
             .context("create temporary catalog snapshot archive")?;
-        exporter
+        let manifest = exporter
             .export(zip_file)
             .await
-            .context("export local Postgres catalog snapshot")?
+            .context("export local Postgres catalog snapshot")?;
+        (catalog_zip_path, manifest)
     };
     manifest.buckets = final_inventory.buckets;
 
@@ -1240,6 +1451,14 @@ mod tests {
         );
         assert!(build_auth_headers("   ").is_err());
         assert!(build_auth_headers("vcd_bad\ntoken").is_err());
+    }
+
+    #[test]
+    fn handover_passphrase_is_mandatory_when_the_source_has_secrets() {
+        assert!(read_handover_passphrase(None, true).is_err());
+        assert!(read_handover_passphrase(Some("  "), true).is_err());
+        assert!(read_handover_passphrase(Some("VESPER_TEST_UNSET_HANDOVER_VAR"), true).is_err());
+        assert!(matches!(read_handover_passphrase(None, false), Ok(None)));
     }
 
     #[test]

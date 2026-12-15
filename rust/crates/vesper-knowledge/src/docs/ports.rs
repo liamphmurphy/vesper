@@ -1,4 +1,4 @@
-//! Narrow stand-in traits for services this crate can't depend on
+//! Narrow port traits for services this crate can't depend on
 //! (`vesper-runner` is a Layer-2 sibling that depends on knowledge, not the
 //! other way round). Without an implementation the feature that needs one is
 //! off and says so; nothing is faked.
@@ -19,7 +19,8 @@ pub struct StartChatInput {
     pub space_id: Option<Uuid>,
 }
 
-/// Stand-in for the runs service's chat start: creates an idle chat
+/// Port for the runs service's chat start (implemented by
+/// `vesper_http_base::chat_ports::RunsChats`): creates an idle chat
 /// for `user` in workspace `ws` and returns its session row.
 pub trait ChatStarter: Send + Sync {
     fn start_chat<'a>(

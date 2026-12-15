@@ -1,7 +1,7 @@
 //! Mockups a chat persona drafts or
 //! revises with a person, and the person's review of them.
 //!
-//! The artifact store joins as the stand-in [`MockupArtifacts`] on
+//! The artifact store joins as the [`MockupArtifacts`] port on
 //! [`Service::mockup_artifacts`](super::Service). Without one a mockup can't be
 //! created or revised and a review can't carry a snapshot. The pure helpers of
 //! the artifacts package this file calls (`clean_review_pins`,
@@ -63,8 +63,8 @@ pub struct ReviewSnapshot {
     pub source_sha256: String,
 }
 
-/// The artifact store a chat's mockups live in. A
-/// stand-in until that domain is ported.
+/// The artifact store a chat's mockups live in, implemented by
+/// `vesper_http_base::runs_seams`.
 pub trait MockupArtifacts: Send + Sync {
     /// Creates a mockup from SVG source inside the caller's transaction.
     fn create_mockup_tx<'a>(

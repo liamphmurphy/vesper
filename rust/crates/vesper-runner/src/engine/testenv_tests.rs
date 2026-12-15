@@ -2,13 +2,10 @@
 //! database boundary.
 
 use std::collections::HashMap;
-use std::io;
 
-use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use super::*;
-use crate::engine::backend::{ProcessReader, ProcessWriter};
 use crate::engine::test_support::{Env, setup};
 use crate::runs::chat::{ChatInput, ChatMessageInput};
 use crate::store::{runs as qs, test_environments as qt};
@@ -129,33 +126,6 @@ async fn infers_a_first_recipe_once() {
     e.finish().await;
 }
 
-/// A finished turn whose Nix profile holds `manifest`.
-struct ManifestProc(Option<Vec<u8>>);
-
-impl Process for ManifestProc {
-    fn take_stdin(&self) -> Option<ProcessWriter> {
-        None
-    }
-    fn take_stdout(&self) -> Option<ProcessReader> {
-        None
-    }
-    fn take_stderr(&self) -> Option<ProcessReader> {
-        None
-    }
-    fn interrupt(&self) -> io::Result<()> {
-        Ok(())
-    }
-    fn kill(&self) -> io::Result<()> {
-        Ok(())
-    }
-    fn wait(&self) -> BoxFuture<'_, io::Result<i32>> {
-        Box::pin(async { Ok(0) })
-    }
-    fn nix_manifest(&self) -> Option<Vec<u8>> {
-        self.0.clone()
-    }
-}
-
 // What agents install joins the recipe, once, and the timeline says what
 // was new.
 #[tokio::test]
@@ -176,15 +146,12 @@ async fn learns_installed_packages() {
     .await
     .unwrap();
 
+    // The Node Link entry point (what a finished turn reports) and a repeat
+    // of the same manifest, which must add nothing new.
     e.runner
-        .learn_test_env(&e.ctx, &c, &ManifestProc(None))
+        .learn_node_test_env(&e.ctx.cancel, c.run.id, manifest)
         .await;
-    e.runner
-        .learn_test_env(&e.ctx, &c, &ManifestProc(Some(manifest.to_vec())))
-        .await;
-    e.runner
-        .learn_test_env(&e.ctx, &c, &ManifestProc(Some(manifest.to_vec())))
-        .await;
+    e.runner.learn_test_env(&e.ctx, &c, manifest).await;
 
     let row = qt::get_test_environment(&e.pool, c.run.workspace_id, &repo)
         .await
@@ -223,9 +190,7 @@ async fn learning_leaves_an_undecodable_recipe_alone() {
         .unwrap();
     let manifest = br#"{"version":3,"elements":{
         "jq":{"attrPath":"legacyPackages.x86_64-linux.jq","originalUrl":"flake:nixpkgs"}}}"#;
-    e.runner
-        .learn_test_env(&e.ctx, &c, &ManifestProc(Some(manifest.to_vec())))
-        .await;
+    e.runner.learn_test_env(&e.ctx, &c, manifest).await;
     let row = qt::get_test_environment(&e.pool, c.run.workspace_id, &repo)
         .await
         .unwrap()

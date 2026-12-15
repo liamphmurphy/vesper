@@ -55,3 +55,14 @@ pub async fn stage(
         slot += 1;
     }
 }
+
+/// Report the same warning from both executors without leaking host paths.
+pub fn outbox_warning() -> vesper_proto::runner_node::RunnerTurnEvent {
+    vesper_proto::runner_node::RunnerTurnEvent::RunEvent {
+        event_type: "lifecycle".into(),
+        payload: serde_json::json!({
+            "state": "chat_images_failed",
+            "detail": "Could not read the generated image outbox",
+        }),
+    }
+}

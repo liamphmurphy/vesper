@@ -3,7 +3,7 @@
 //! policy is [`crate::personas::prgates_policy`]; repository configuration,
 //! reports, the Tier 1 checks, stack inference (`MarshalYAML` lives in
 //! [`infer`]), skipping and remediation prompts are here.
-//! Not here: `CheckUnwiredExports` (it needs the unported code graph),
+//! Not here: `CheckUnwiredExports` (it needs the code graph; see `vesper-dev::prgates_extra::unwired`),
 //! `ValidateYAMLWithSamples`, the catalog's preset
 //! descriptions and `PromptMarkdown`.
 

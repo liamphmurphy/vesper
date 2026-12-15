@@ -465,7 +465,7 @@ struct KnowledgeFolderSyncSheet: View {
                         }
                     }
                     .buttonStyle(.vesper())
-                    .disabled(isSyncing)
+                    .disabled(isSyncing || !sync.enabled)
 
                     Menu {
                         Button {
@@ -581,7 +581,7 @@ struct KnowledgeFolderSyncSheet: View {
                     .foregroundStyle(p.text)
                     .lineLimit(1)
                 if !conflict.conflictPath.isEmpty {
-                    Text("Backup saved at \(conflict.conflictPath)")
+                    Text("Local copy backed up at \(conflict.conflictPath)")
                         .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                         .foregroundStyle(p.secondaryText)
                         .lineLimit(1)
@@ -589,18 +589,8 @@ struct KnowledgeFolderSyncSheet: View {
                 }
             }
             Spacer(minLength: 6)
-            Button("Keep Local") {
-                resolveConflict(conflict, syncId: sync.id, resolution: "use_local")
-            }
-            .buttonStyle(.vesper(.primary))
-            .disabled(busy)
-
-            Button("Keep Vesper") {
-                resolveConflict(conflict, syncId: sync.id, resolution: "use_vesper")
-            }
-            .buttonStyle(.vesper())
-            .disabled(busy)
-
+            Text("Review both copies before dismissing.")
+                .font(.caption)
             Button("Dismiss") {
                 resolveConflict(conflict, syncId: sync.id, resolution: "dismiss")
             }
@@ -624,7 +614,7 @@ struct KnowledgeFolderSyncSheet: View {
                 Text("How two-way sync stays safe")
                     .font(.system(size: theme.pointSize(.small), weight: .semibold))
                     .foregroundStyle(p.text)
-                Text("Vesper tracks 3-way SHA-256 watermarks per file. If you edit the same note both on disk and in Vesper before a sync completes, Vesper writes a conflict backup and queues it here for one-click resolution—never silently clobbering work.")
+                Text("Vesper tracks 3-way SHA-256 watermarks per file. If you edit the same note both on disk and in Vesper before a sync completes, your Mac saves the local copy as a .vesper-conflict file next to the original and Vesper queues the conflict here for review. Dismiss it once you have compared both copies.")
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(p.secondaryText)
             }
@@ -716,7 +706,12 @@ struct KnowledgeFolderSyncSheet: View {
 
     private func mountFolder() {
         let cleanPath = localPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanPath.isEmpty, !creating else { return }
+        guard !creating else { return }
+        guard FolderSyncWatcher.validRoot(cleanPath) else {
+            bannerIsError = true
+            bannerMessage = "Choose a readable local subfolder without symbolic links."
+            return
+        }
         guard let client = context.store.client else { return }
         let cleanPrefix = knowledgePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         creating = true
@@ -736,6 +731,8 @@ struct KnowledgeFolderSyncSheet: View {
                     )
                 )
                 context.store.invalidate(KnowledgeAPI.invalidation)
+                guard res.sync.localPath == cleanPath, context.store.client === client else { return }
+                context.window()?.app.system.folderSyncWatcher.approve(id: res.sync.id, path: cleanPath)
                 localPath = ""
                 knowledgePrefix = ""
                 showMountForm = false
@@ -756,22 +753,27 @@ struct KnowledgeFolderSyncSheet: View {
     }
 
     private func syncNow(_ sync: KnowledgeFolderSync) {
-        guard let client = context.store.client, !syncingIds.contains(sync.id) else { return }
+        guard let watcher = context.window()?.app.system.folderSyncWatcher,
+              !syncingIds.contains(sync.id) else { return }
+        if !watcher.watches(id: sync.id, path: sync.localPath) {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.message = "Confirm the folder for this Mac by choosing \(sync.localPath)."
+            guard panel.runModal() == .OK, panel.url?.path == sync.localPath,
+                  FolderSyncWatcher.validRoot(sync.localPath) else { return }
+            watcher.approve(id: sync.id, path: sync.localPath)
+            Task { await reloadSyncs() }
+            return
+        }
         syncingIds.insert(sync.id)
         bannerMessage = nil
         Task {
             defer { syncingIds.remove(sync.id) }
             do {
-                let res = try await apiFolderSyncNow(
-                    config: client.rustSessionConfig,
-                    transport: client.asRustTransport(),
-                    id: sync.id
-                )
-                context.store.invalidate(KnowledgeAPI.invalidation)
-                if let report = res.report {
-                    bannerIsError = false
-                    bannerMessage = "\(sync.folderName): pulled \(report.pulled), pushed \(report.pushed), \(report.unchanged) unchanged\(report.conflicts > 0 ? ", \(report.conflicts) conflicts" : "")."
-                }
+                try await watcher.syncNow(id: sync.id)
+                bannerIsError = false
+                bannerMessage = "\(sync.folderName) synced."
                 await reloadSyncs()
             } catch {
                 bannerIsError = true
@@ -819,6 +821,7 @@ struct KnowledgeFolderSyncSheet: View {
                     transport: client.asRustTransport(),
                     id: sync.id
                 )
+                context.window()?.app.system.folderSyncWatcher.forget(id: sync.id)
                 conflictsBySyncId.removeValue(forKey: sync.id)
                 expandedConflictSyncIds.remove(sync.id)
                 bannerIsError = false

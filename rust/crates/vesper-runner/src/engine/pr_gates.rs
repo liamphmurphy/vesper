@@ -34,11 +34,10 @@ use vesper_harness::gocompat::go_quote;
 use super::backend::{ExecSpec, shell_quote};
 use super::codechanges::{CodeChange, parse_code_changes};
 use super::codechanges_run::CODE_DIFF_READ_LIMIT;
-use super::execution::{Ctx, cancellable, control, db};
+use super::execution::{Ctx, cancellable, db};
 use super::hold::go_duration;
 use super::process::{LineFn, capture_process_streaming};
 use super::push_staging::last_line;
-use super::runner::StopFn;
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 use super::runner_start::ws_id;
 use super::stream_progress::{
@@ -83,15 +82,9 @@ use crate::store::code_review::{
     update_push_request_gate_report,
 };
 use crate::store::coordinator::chat_total_tokens;
-use crate::store::models::{ChatSession, PrGateJob, PushRequest, Run, RunTurn};
-use crate::store::pr_gates::{
-    cancel_pending_pr_gate_jobs_for_run, claim_next_pr_gate_job, complete_pr_gate_job,
-    fail_pr_gate_job,
-};
+use crate::store::models::{ChatSession, PushRequest, Run, RunTurn};
 use crate::store::runs::recent_run_turn_triggers;
 
-/// How often an idle worker looks for a queued job.
-pub const PR_GATE_WORKER_POLL: Duration = Duration::from_millis(40);
 const PR_GATE_OUTPUT_TAIL_SIZE: usize = 4096;
 const PR_GATE_MAX_SCAN_FILES: usize = 32;
 pub(crate) const PR_GATE_MAX_FILE_BYTES: usize = 65536;
@@ -594,84 +587,6 @@ struct PrGateExecInput<'a> {
 // The worker
 
 impl Runner {
-    /// Claims queued `pr_gate_jobs` (infer_repo_gates, run_pr_gates) for a
-    /// running turn and runs them in the credential-free workspace. Its stop
-    /// cancels what is still pending.
-    pub async fn start_pr_gates_worker(
-        self: &Arc<Self>,
-        ctx: &Ctx,
-        c: &RunCtx,
-        dir: &str,
-    ) -> StopFn {
-        let wctx = ctx.child();
-        let handle = {
-            let (r, wctx, c, dir) = (Arc::clone(self), wctx.clone(), c.clone(), dir.to_string());
-            tokio::spawn(async move {
-                loop {
-                    if wctx.is_cancelled() {
-                        return;
-                    }
-                    let claimed = tokio::select! {
-                        j = claim_next_pr_gate_job(&r.pool, c.run.id) => j,
-                        () = wctx.cancel.cancelled() => return,
-                    };
-                    match claimed {
-                        Ok(Some(job)) => r.run_pr_gate_job(&wctx, &c, job, &dir).await,
-                        other => {
-                            if let Err(err) = other
-                                && !wctx.is_cancelled()
-                            {
-                                tracing::warn!(run = %c.run.id, %err, "claim pr gate job");
-                            }
-                            tokio::select! {
-                                () = wctx.cancel.cancelled() => return,
-                                () = tokio::time::sleep(PR_GATE_WORKER_POLL) => {}
-                            }
-                        }
-                    }
-                }
-            })
-        };
-        let (r, run_id) = (Arc::clone(self), c.run.id);
-        StopFn::new(move || {
-            Box::pin(async move {
-                wctx.cancel.cancel();
-                let _ = handle.await;
-                let fresh = Ctx::new(CancellationToken::new());
-                if let Err(err) = control(
-                    &fresh,
-                    cancel_pending_pr_gate_jobs_for_run(&r.pool, "parent turn ended", run_id),
-                )
-                .await
-                {
-                    tracing::warn!(run = %run_id, %err, "cancel pending pr gate jobs");
-                }
-            })
-        })
-    }
-
-    async fn run_pr_gate_job(&self, ctx: &Ctx, c: &RunCtx, job: PrGateJob, default_dir: &str) {
-        // Finalize with a fresh timeout at write time: the job itself can
-        // run for minutes, so an entry-scoped timeout would expire first.
-        let fail = |err: String| async move {
-            let fresh = Ctx::new(CancellationToken::new());
-            if let Err(ferr) = control(&fresh, fail_pr_gate_job(&self.pool, &err, job.id)).await {
-                tracing::warn!(job = %job.id, err = %ferr, "fail pr gate job");
-            }
-        };
-        let raw = match self
-            .eval_pr_gate_job(ctx, c, &job.op, &job.params, default_dir)
-            .await
-        {
-            Ok(v) => v,
-            Err(err) => return fail(err).await,
-        };
-        let fresh = Ctx::new(CancellationToken::new());
-        if let Err(err) = control(&fresh, complete_pr_gate_job(&self.pool, &raw, job.id)).await {
-            tracing::warn!(job = %job.id, %err, "complete pr gate job");
-        }
-    }
-
     /// Evaluates one in-turn `pr_gate_jobs` request (`infer` or `run`) and
     /// returns the serialized JSON payload (`InferenceResult` or `Report`).
     /// Shared by the legacy in-turn worker and Node Link's `TurnJobKind::PrGate`.
@@ -3268,22 +3183,6 @@ print(json.dumps(files, separators=(',', ':')), flush=True)
         let last = out.trim().split('\n').next_back()?;
         let raw: BTreeMap<String, String> = serde_json::from_str(last).ok()?;
         Some(raw.into_iter().map(|(k, v)| (k, v.into_bytes())).collect())
-    }
-
-    /// Consecutive PR gate remediation turns, read on the runner's pool.
-    pub async fn consecutive_pr_gate_remediations(
-        &self,
-        ctx: &Ctx,
-        run_id: Uuid,
-        seq: i32,
-    ) -> Result<i32, AppError> {
-        cancellable(ctx, async {
-            let triggers = recent_run_turn_triggers(&self.pool, run_id, seq)
-                .await
-                .map_err(db)?;
-            Ok(count_remediations(&triggers))
-        })
-        .await
     }
 }
 

@@ -2,7 +2,9 @@
 //! Argon2id + AES-256-GCM (`VSPBENC1`) encryption.
 
 pub mod crypto;
+mod envelope;
 pub mod export;
+mod handover;
 pub mod import;
 pub mod manifest;
 pub mod schema;
@@ -11,7 +13,11 @@ pub use crypto::{
     BACKUP_PASSWORD_SCOPE, CryptoError, ENCRYPTED_EXTENSION, EncryptWriter,
     decrypt_archive_to_temp, decrypt_stream, has_encrypted_magic, is_encrypted_file,
 };
+pub use envelope::{
+    EnvelopeError, EnvelopeKeypair, HandoverEnvelope, MIN_PASSPHRASE_CHARS, seal as seal_handover,
+};
 pub use export::{Exporter, TransferError};
+pub use handover::Handover;
 pub use import::{Importer, inspect_archive_path, inspect_archive_path_with_password};
 pub use manifest::{
     BucketEntry, FORMAT_VERSION, MANIFEST_NAME, Manifest, ObjectEntry, TableEntry, key_fingerprint,
@@ -324,6 +330,91 @@ mod tests {
             .import_bytes(&zip_bytes, "")
             .await
             .expect("import replace");
+
+        src_db.close().await;
+        dst_db.close().await;
+    }
+
+    #[tokio::test]
+    async fn db_import_refuses_sealed_secrets_without_a_valid_envelope() {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let (src_key, dst_key) = (b64.encode([1u8; 32]), b64.encode([2u8; 32]));
+
+        let src_db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("testdb src: {e}"),
+        };
+        let dst_db = vesper_db::testdb::new().await.expect("testdb dst");
+        sqlx::query("INSERT INTO workspaces (id, name, slug) VALUES ($1, 'WS', 'ws')")
+            .bind(Uuid::new_v4())
+            .execute(&src_db.pool)
+            .await
+            .expect("insert ws");
+
+        let dir = tempfile::tempdir().expect("blob dir");
+        let exporter = Exporter {
+            pool: src_db.pool.clone(),
+            blobs: blob::Store::with_dir(dir.path(), Vec::new()),
+            app_version: "test-1.0".into(),
+            secrets_key: src_key.clone(),
+            known_buckets: Vec::new(),
+        };
+        let mut zip_bytes = Vec::new();
+        exporter.export(&mut zip_bytes).await.expect("export");
+        let importer = Importer {
+            pool: dst_db.pool.clone(),
+            blobs: blob::Store::with_dir(dir.path(), Vec::new()),
+            secrets_key: dst_key,
+            replace: false,
+            drop_secrets: false,
+        };
+
+        // No envelope: the target key can't read the source's sealed rows.
+        assert!(importer.import_bytes(&zip_bytes, "").await.is_err());
+
+        // A wrong passphrase never produces a Handover, so there is nothing to import with.
+        let fp = key_fingerprint(&src_key);
+        let target = EnvelopeKeypair::generate().expect("keypair");
+        let env = seal_handover(
+            &target.public_key_hex(),
+            "correct horse battery",
+            &src_key,
+            &fp,
+        )
+        .expect("seal");
+        assert!(target.open(&env, "wrong passphrase here", &fp).is_err());
+
+        // An envelope proven against another fingerprint is refused by the importer.
+        let other_fp = key_fingerprint(&b64.encode([3u8; 32]));
+        let other_env = seal_handover(
+            &target.public_key_hex(),
+            "correct horse battery",
+            &b64.encode([3u8; 32]),
+            &other_fp,
+        )
+        .expect("seal other");
+        let mismatched = target
+            .open(&other_env, "correct horse battery", &other_fp)
+            .expect("open other");
+        let dir_path = tempfile::tempdir().expect("staging");
+        zip::ZipArchive::new(Cursor::new(zip_bytes.as_slice()))
+            .expect("open zip")
+            .extract(dir_path.path())
+            .expect("extract zip");
+        assert!(
+            importer
+                .import_dir_with_handover(dir_path.path(), Some(&mismatched))
+                .await
+                .is_err()
+        );
+
+        let ws: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces")
+            .fetch_one(&dst_db.pool)
+            .await
+            .expect("count");
+        assert_eq!(ws, 0, "a refused import must leave nothing behind");
 
         src_db.close().await;
         dst_db.close().await;

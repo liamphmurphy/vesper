@@ -57,6 +57,7 @@ const READ_CHAT_MAX_CHARS: usize = 4000;
 /// Registers all Phase 0/1 chat, space, persona, history, schedule, local-model,
 /// and Step-Into-Run tools.
 pub fn register(reg: &mut ToolRegistry) {
+    mesh::register(reg);
     reg.register(ToolDef::new(
         "set_chat_title",
         "Name this conversation after the person's first message: a concise title of 2 to 6 words. Does nothing if the person already named it.",
@@ -1960,6 +1961,9 @@ async fn delete_scheduled_task(ctx: ToolContext, args: Value) -> Result<Value, M
 // list_local_models
 // ---------------------------------------------------------------------------
 
+#[path = "chat/mesh.rs"]
+mod mesh;
+
 fn require_local_models(deps: &Deps) -> Result<&LocalModelService, McpError> {
     deps.local_models
         .as_deref()
@@ -1978,6 +1982,7 @@ async fn list_local_models(ctx: ToolContext, _args: Value) -> Result<Value, McpE
     Ok(json!({
         "providers": providers,
         "models": models,
+        "mesh_capabilities": mesh::capabilities(&ctx),
         "chat_local_only": local_only,
         "local_only_source": reason
     }))

@@ -1,6 +1,8 @@
-//! Narrow stand-in traits for cross-crate services (`wiki`, `semantic`, `calendar`)
+//! Narrow port traits for cross-crate services (`wiki`, `semantic`, `calendar`)
 //! so `vesper-comms::recordings` stays free of dependencies on `vesper-knowledge`
-//! or `vesper-runner`.
+//! or `vesper-runner`. Only the calendar side has a production implementor
+//! (`calendar::Service`); no production code installs a `WikiExporter` or
+//! `SemanticSearcher` yet, so those features are off outside tests.
 
 use futures_util::future::BoxFuture;
 use uuid::Uuid;
@@ -37,7 +39,7 @@ pub struct WikiSaveResult {
     pub created: bool,
 }
 
-/// Stand-in for the wiki service's save-as-user operation.
+/// Port for the wiki service's save-as-user operation. No production adapter yet.
 pub trait WikiExporter: Send + Sync {
     fn save_as_user<'a>(
         &'a self,
@@ -70,7 +72,7 @@ pub struct SemanticMatch {
     pub score: f64,
 }
 
-/// Stand-in for the semantic service's workspace search.
+/// Port for the semantic service's workspace search. No production adapter yet.
 pub trait SemanticSearcher: Send + Sync {
     fn search_workspace<'a>(
         &'a self,
@@ -95,7 +97,8 @@ pub struct CreateReminderInput {
     pub priority: i32,
 }
 
-/// Stand-in for the calendar service's reminder listing and creation.
+/// Port for the calendar service's reminder listing and creation
+/// (implemented by `calendar::Service`).
 pub trait ReminderSyncer: Send + Sync {
     fn list_reminders<'a>(
         &'a self,

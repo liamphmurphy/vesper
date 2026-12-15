@@ -1,6 +1,8 @@
-//! Stand-in provider traits for the packages Home calls into that
+//! Provider traits for the packages Home calls into that
 //! `vesper-knowledge` can't depend on. Each has exactly the operations the
-//! Home service uses; the real services implement them.
+//! Home service uses. No production code installs any of them yet (only the
+//! tests do), so the Home feed's calendar, mail and Custom Apps parts are
+//! empty at runtime.
 
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
@@ -46,7 +48,7 @@ pub struct CalendarFocusState {
     pub mode: String,
 }
 
-/// Stand-in for the calendar service (events, reminders, proposals and
+/// Provider for the calendar service (events, reminders, proposals and
 /// the Focus state).
 pub trait CalendarProvider: Send + Sync {
     /// Lists events between `start` and `end`, up to `limit`.
@@ -91,7 +93,7 @@ pub struct MailFollowup {
     pub subject: String,
 }
 
-/// Stand-in for the mail service's follow-up radar.
+/// Provider for the mail service's follow-up radar.
 pub trait MailProvider: Send + Sync {
     /// Lists due follow-ups, up to `limit`.
     fn list_due_followups<'a>(
@@ -161,7 +163,7 @@ pub struct HomeFeedApp {
 /// What `EvaluateHomeFeed` returns: the native cards and the enabled apps.
 pub type HomeFeed = (Vec<HomeFeedCard>, Vec<HomeFeedApp>);
 
-/// Stand-in for the Custom Apps service's home feed.
+/// Provider for the Custom Apps service's home feed.
 pub trait CustomAppsProvider: Send + Sync {
     /// Evaluates the home feed: every enabled app's native cards
     /// and the enabled apps themselves.

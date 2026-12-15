@@ -106,7 +106,6 @@ pub struct WorkerDeps {
     pub runs: Arc<vesper_runner::runs::Service>,
     pub pr_sync_interval_secs: i64,
     pub memory_consolidate_interval_secs: i64,
-    pub enable_local_disk_folder_sync: bool,
     pub cancel: CancellationToken,
 }
 
@@ -176,6 +175,8 @@ pub struct AppWorkers {
     mail: Option<Arc<vesper_comms::mail::service::Service>>,
     push: Option<Arc<vesper_realtime::push::Service>>,
     node_dispatch: Option<NodeDispatchContext>,
+    /// Replaces the Gemini API for workflow image steps (tests).
+    workflow_image_media: Option<Arc<dyn vesper_runner::engine::chat_images::ImageMedia>>,
     node_jobs_slot: SharedNodeJobs,
     pool_for_jobs: PgPool,
     secret_box_for_jobs: Option<Arc<SecretBox>>,
@@ -188,12 +189,7 @@ impl AppWorkers {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let mut tasks: Vec<(&'static str, JoinHandle<()>)> = Vec::new();
 
-        // 1 & 2. Knowledge vault worker + Knowledge folder sync loop.
-        // Both `wiki::Service::run_vault_worker` and `FolderSyncService::run_loop`
-        // call into `vesper-knowledge` artifact writes that hold a `!Sync`
-        // `Box<dyn AsyncRead>` across an `.await`, so their futures are `!Send`.
-        // Run both concurrently on a dedicated lightweight current-thread Tokio
-        // runtime so they execute cleanly alongside the multi-threaded runtime.
+        // The vault worker holds non-Send reads across awaits. Keep its dedicated runtime.
         let (wiki_thread, folder_sync) = {
             let vault_artifacts = vesper_knowledge::artifacts::Service {
                 pool: deps.pool.clone(),
@@ -209,14 +205,8 @@ impl AppWorkers {
                 bucket: deps.artifact_bucket.clone(),
             };
             let sync_wiki = vesper_knowledge::wiki::Service::new(deps.pool.clone(), sync_artifacts);
-            // Shared with the MCP tools (one folder-sync service serves both
-            // the loop and the tools).
             let folder_sync = Arc::new(vesper_knowledge::wiki::FolderSyncService::new(sync_wiki));
-            let loop_sync = Arc::clone(&folder_sync);
-
-            let enable_local_disk_folder_sync = deps.enable_local_disk_folder_sync;
             let vault_cancel = cancel.clone();
-            let sync_cancel = cancel.clone();
             let handle = match std::thread::Builder::new()
                 .name("vesper-wiki-workers".to_owned())
                 .spawn(move || {
@@ -224,16 +214,7 @@ impl AppWorkers {
                         .enable_all()
                         .build()
                     {
-                        Ok(rt) => rt.block_on(async move {
-                            if enable_local_disk_folder_sync {
-                                tokio::join!(
-                                    vault_wiki.run_vault_worker(vault_cancel),
-                                    loop_sync.run_loop(sync_cancel),
-                                );
-                            } else {
-                                vault_wiki.run_vault_worker(vault_cancel).await;
-                            }
-                        }),
+                        Ok(rt) => rt.block_on(vault_wiki.run_vault_worker(vault_cancel)),
                         Err(err) => {
                             tracing::warn!(err = %err, "failed to build wiki workers runtime");
                         }
@@ -610,6 +591,7 @@ impl AppWorkers {
             mail: Some(mail_svc),
             push: Some(push_svc),
             node_dispatch: Some(node_dispatch),
+            workflow_image_media: None,
             node_jobs_slot,
             pool_for_jobs,
             secret_box_for_jobs,
@@ -657,8 +639,29 @@ impl AppWorkers {
         public_url: String,
     ) -> Self {
         if let Some(ctx) = self.node_dispatch.take() {
+            // Gemini-engine workflow image steps are drawn here, not on a node.
+            let gemini_media: Arc<dyn vesper_runner::engine::chat_images::ImageMedia> =
+                self.workflow_image_media.clone().unwrap_or_else(|| {
+                    Arc::new(crate::app_wiring::MediaAdapter(
+                        crate::app_wiring::build_media_service(
+                            ctx.pool.clone(),
+                            vesper_db::secrets::Service::new(
+                                ctx.pool.clone(),
+                                ctx.secret_box.clone(),
+                            ),
+                        ),
+                    ))
+                });
+            let workflow_gemini =
+                Arc::new(vesper_runner::engine::workflow_images::WorkflowGemini::new(
+                    ctx.pool.clone(),
+                    Some(gemini_media),
+                    Arc::clone(&ctx.blobs),
+                    ctx.artifact_bucket.clone(),
+                ));
             let mut compiler =
                 TurnCompiler::with_secret_box(ctx.pool.clone(), ctx.secret_box, public_url)
+                    .with_workflow_gemini(workflow_gemini)
                     .with_blobs(ctx.blobs, ctx.artifact_bucket)
                     .with_chat_refs(vesper_http::chat_ports::canvas_chat_refs())
                     .with_chat_sources(Arc::new(crate::app_wiring::ChatSourcesAdapter {
@@ -687,6 +690,17 @@ impl AppWorkers {
                 }),
             ));
         }
+        self
+    }
+
+    /// Draws workflow image steps with `media` instead of the Gemini API.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_workflow_image_media(
+        mut self,
+        media: Arc<dyn vesper_runner::engine::chat_images::ImageMedia>,
+    ) -> Self {
+        self.workflow_image_media = Some(media);
         self
     }
 
@@ -3748,6 +3762,35 @@ async fn dispatch_turns_via_scheduler(
             }
         };
 
+        // A Gemini image step is an API call: the control plane draws it, so
+        // the node's slot goes back and nothing is sent to it.
+        if vesper_runner::engine::workflow_images::is_gemini_image_step(&run) {
+            log_db_err(
+                "release node turn slot",
+                release_node_turn_slot(pool, &node_id).await,
+            );
+            local_exclusions.push(run.id);
+            match compiler.workflow_gemini() {
+                Some(gemini) => spawn_workflow_gemini_step(
+                    pool,
+                    Arc::clone(gemini),
+                    run,
+                    claimed.turn.clone(),
+                    cancel,
+                ),
+                None => {
+                    fail_non_retryable_turn(
+                        pool,
+                        &run,
+                        claimed.turn.id,
+                        "Gemini API isn't configured on this runner.",
+                    )
+                    .await;
+                }
+            }
+            continue;
+        }
+
         if !live.supports_backend(&run.harness) {
             requeue_claimed_turn(pool, claimed.turn.id).await;
             log_db_err(
@@ -3864,6 +3907,41 @@ async fn dispatch_turns_via_scheduler(
         }
         record_context_reads(pool, &claimed.turn, run.agent_id, versions).await;
     }
+}
+
+/// Draws a Gemini workflow image step in the background and settles its turn.
+/// The claim is renewed while the API call runs, so the expiry sweep doesn't
+/// hand the turn to a node.
+fn spawn_workflow_gemini_step(
+    pool: &PgPool,
+    gemini: Arc<vesper_runner::engine::workflow_images::WorkflowGemini>,
+    run: vesper_runner::store::models::Run,
+    turn: vesper_runner::store::models::RunTurn,
+    cancel: &CancellationToken,
+) {
+    let (pool, cancel) = (pool.clone(), cancel.clone());
+    tokio::spawn(async move {
+        let renew = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(NODE_TURN_CLAIM_TTL_SECS as u64 / 3)).await;
+                log_db_err(
+                    "renew gemini workflow claim",
+                    sqlx::query(
+                        "UPDATE run_turns SET execution_expires_at = $2 \
+                         WHERE id = $1 AND status = 'running'",
+                    )
+                    .bind(turn.id)
+                    .bind(Utc::now() + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS))
+                    .execute(&pool)
+                    .await,
+                );
+            }
+        };
+        tokio::select! {
+            () = gemini.run(&cancel, &run, &turn) => {}
+            () = renew => {}
+        }
+    });
 }
 
 async fn fail_non_retryable_turn(
@@ -3995,6 +4073,7 @@ mod tests {
             mail: None,
             push: None,
             node_dispatch: None,
+            workflow_image_media: None,
             node_jobs_slot: Arc::new(StdRwLock::new(None)),
             pool_for_jobs: sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
@@ -4034,6 +4113,7 @@ mod tests {
             mail: None,
             push: None,
             node_dispatch: None,
+            workflow_image_media: None,
             node_jobs_slot: Arc::new(StdRwLock::new(None)),
             pool_for_jobs: sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
@@ -4078,6 +4158,7 @@ mod tests {
             mail: None,
             push: Some(push_svc),
             node_dispatch: None,
+            workflow_image_media: None,
             node_jobs_slot: Arc::new(StdRwLock::new(None)),
             pool_for_jobs: sqlx::postgres::PgPoolOptions::new()
                 .connect_lazy("postgres://vesper:vesper@127.0.0.1:1/vesper")
@@ -4358,7 +4439,6 @@ mod tests {
             runs: Arc::clone(&runs),
             pr_sync_interval_secs: 0,
             memory_consolidate_interval_secs: 0,
-            enable_local_disk_folder_sync: false,
             cancel: bg_cancel.clone(),
         })
         .await;
@@ -4699,7 +4779,6 @@ mod tests {
             runs: Arc::clone(&runs),
             pr_sync_interval_secs: 0,
             memory_consolidate_interval_secs: 0,
-            enable_local_disk_folder_sync: false,
             cancel: bg_cancel.clone(),
         })
         .await
@@ -5148,7 +5227,6 @@ mod tests {
             runs: Arc::clone(&runs),
             pr_sync_interval_secs: 0,
             memory_consolidate_interval_secs: 0,
-            enable_local_disk_folder_sync: false,
             cancel: bg_cancel.clone(),
         })
         .await

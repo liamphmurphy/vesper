@@ -306,7 +306,7 @@ async fn resolve_chat_refs_documents_pages_and_sections() {
     assert!(err.to_string().contains("attach at most 20 references"));
 }
 
-/// A canvas stand-in: one canvas that exists.
+/// A fake canvas port: one canvas that exists.
 struct FakeCanvas(Uuid);
 
 impl CanvasRefs for FakeCanvas {
@@ -439,7 +439,7 @@ fn ref_string_names_the_ref() {
     );
 }
 
-/// A posted message's refs go through `chatrefs` itself, not a stand-in: a
+/// A posted message's refs go through `chatrefs` itself, not a fake: a
 /// missing document is the person's 422, not an "isn't ported" failure.
 #[tokio::test]
 async fn posting_a_message_resolves_its_refs() {

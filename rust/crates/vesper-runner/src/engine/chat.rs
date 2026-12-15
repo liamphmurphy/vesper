@@ -32,13 +32,11 @@ use super::execution::{Ctx, db, is_no_rows, one, verify_execution};
 use super::goals::advance_goal_after_turn;
 use super::outbox::OutboxFile;
 use super::pr_gates::plan_pr_gate_remediation;
-use super::prepare::{KEEP_OUR_FILES_OUT_OF_GIT, chat_commit_author, ssh_setup};
 use super::presynth::pre_synthesize_reply;
 use super::runner::usd_micros;
 use super::runner_lifecycle::{RunCtx, Runner};
 use super::runner_start::allowed_scope;
 use crate::personas::repos::MAX_WORK_BRANCHES;
-use crate::repositories::setup_script_with_fork;
 use crate::runs;
 use crate::runs::attachments::{
     MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_key, chat_attachment_name,
@@ -94,103 +92,6 @@ pub async fn idle_chat(
 pub const DEFAULT_CHAT_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
 
 impl Runner {
-    /// A chat segment's workspace setup: the coding persona's repositories
-    /// when the frozen spec grants repo:write, otherwise just the context
-    /// directory (and the outbox image-generating chats copy their pictures
-    /// to).
-    pub async fn chat_setup_script(&self, _ctx: &Ctx, c: &RunCtx) -> Result<String, AppError> {
-        let mut script = String::from("mkdir -p .vesper-run/context");
-        if c.spec.option(OPTION_IMAGE_GENERATION) == "true" {
-            script.push_str(" .vesper-run/outbox");
-        }
-        if !allowed_scope(&c.spec, "repo:write") {
-            return Ok(script);
-        }
-        let chat = one(qc::chat_session_for_run(&self.pool, Some(c.run.id)).await)?;
-        let repos = qrepo::chat_repositories(&self.pool, chat.id)
-            .await
-            .map_err(db)?;
-        let (name, email) = chat_commit_author(&self.pool, &chat).await?;
-        // The persona can write the home volume's git config (a credential
-        // helper or url.insteadOf there would see the token setup clones
-        // with); the checkout's own config only exists once cloned, and setup
-        // does nothing on the network with an existing one.
-        if self.backend.isolates() {
-            script.push_str("\nexport GIT_CONFIG_GLOBAL=/dev/null");
-        }
-        script.push('\n');
-        script.push_str(&ssh_setup());
-        for repo in &repos {
-            script.push_str(&setup_script_with_fork(
-                &repo.repo_url,
-                &repo.directory,
-                &repo.work_branches,
-                repo.checkpoint_branch.as_deref(),
-                repo.fork_branch.as_deref(),
-                &name,
-                &email,
-            ));
-            if repo.directory == "." {
-                script.push_str("if [ ! -f .vesper-run/chat-checkout-ready ]; then\n");
-                script.push_str(KEEP_OUR_FILES_OUT_OF_GIT);
-                script.push_str("touch .vesper-run/chat-checkout-ready\nfi\n");
-            }
-        }
-        Ok(script)
-    }
-
-    /// A stopped setup has no harness result to finalize, but must still
-    /// release the chat and deliver any message that interrupted it.
-    ///
-    /// Reports whether the setup was stopped, even when releasing the chat
-    /// then fails: the caller must not treat a stopped setup as a failed one.
-    pub async fn finish_stopped_chat_setup(&self, ctx: &Ctx, c: &RunCtx) -> bool {
-        let mut stopped = false;
-        if let Err(err) = self.release_stopped_setup(ctx, c, &mut stopped).await {
-            tracing::error!(run = %c.run.id, %err, "finish stopped chat setup");
-        }
-        stopped
-    }
-
-    async fn release_stopped_setup(
-        &self,
-        ctx: &Ctx,
-        c: &RunCtx,
-        stopped: &mut bool,
-    ) -> Result<(), AppError> {
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        let chat = lock_run_chat(&mut tx, c.run.id, c.run.workspace_id).await?;
-        let run = one(qs::lock_run(&mut *tx, c.run.id).await)?;
-        if run.state != "paused" {
-            return Ok(());
-        }
-        verify_execution(ctx, &mut tx, run.id).await?;
-        *stopped = true;
-        // Setup may have been killed halfway through a clone or the Space's
-        // package install. Setup only runs when a run starts, and a waiting
-        // run takes the next message as it is, so end this segment: the next
-        // turn gets a fresh run whose setup starts over.
-        qc::finish_unfinished_chat_turns(&mut *tx, run.id)
-            .await
-            .map_err(db)?;
-        let chat_id = chat.id;
-        let chat = ChatSession {
-            state: "idle".into(),
-            ..chat
-        };
-        end_chat_segment(
-            &mut tx,
-            chat,
-            "Workspace setup was stopped before it finished.",
-            "setup_stopped",
-        )
-        .await?;
-        self.runs_service()
-            .resume_interrupted_chat(&mut tx, chat_id, run.id, None, 0)
-            .await?;
-        tx.commit().await.map_err(db)
-    }
-
     /// Answers a turn whose segment can't continue here (its session or
     /// workspace is gone, or on the other backend) from a new segment that
     /// gets the conversation so far. Reports `false` when the turn isn't
@@ -610,10 +511,10 @@ impl Runner {
     }
 }
 
-/// The `lifecycle` event state carrying a Node Link turn's code changes
-/// (`{"state": …, "changes": [...]}`), stored with its events before it
-/// ends so [`settle_node_chat_turn`] puts them on the reply.
-pub const TURN_CODE_CHANGES_STATE: &str = "turn_code_changes";
+/// The `lifecycle` event states a node reports a coding turn's changes and
+/// pushed work branches with, stored with its events before it ends so
+/// [`settle_node_chat_turn`] puts them on the reply and the chat.
+pub use vesper_proto::runner_node::{TURN_CODE_CHANGES_STATE, TURN_REPOSITORY_BRANCHES_STATE};
 
 /// How a Node Link node reported a chat turn's end, for
 /// [`settle_node_chat_turn`].
@@ -631,6 +532,16 @@ pub struct NodeChatTurn {
     pub cached_tokens: i64,
     pub cost_usd: f64,
     pub log_key: Option<String>,
+}
+
+/// What [`settle_node_chat_turn`] may use besides the database. Each is
+/// optional: without one, that part of the legacy settlement is skipped.
+#[derive(Clone, Copy, Default)]
+pub struct NodeSettleDeps<'a> {
+    /// Where the images the node staged go.
+    pub images: Option<NodeImageStore<'a>>,
+    /// Records which skills the turn read, for Skill Curator.
+    pub skill_usage: Option<&'a dyn super::skill_telemetry::SkillUsageRecorder>,
 }
 
 /// Where [`settle_node_chat_turn`] keeps the images a node staged for the
@@ -657,15 +568,18 @@ pub struct NodeChatTurnOutcome {
 ///
 /// The opening line and tool-call count come from the turn's stored
 /// `run_events`; pending push requests staged in the turn drive PR-gate
-/// remediation. With `images`, a successful turn of a run that may generate
-/// images gets the images its node staged attached to the reply; every other
-/// turn's staged images are deleted.
+/// remediation. With `deps.images`, a successful turn of a run that may
+/// generate images gets the images its node staged attached to the reply;
+/// every other turn's staged images are deleted. With `deps.skill_usage`, the
+/// SKILL.md playbooks its tool calls opened are recorded (the legacy
+/// `flush_skill_usage`).
 pub async fn settle_node_chat_turn(
     pool: &sqlx::PgPool,
     svc: runs::Service,
     t: NodeChatTurn,
-    images: Option<NodeImageStore<'_>>,
+    deps: NodeSettleDeps<'_>,
 ) -> Result<NodeChatTurnOutcome, AppError> {
+    let images = deps.images;
     let turn = one(qr::get_turn(pool, t.turn_id).await)?;
     let turn_seq = turn.seq;
 
@@ -681,7 +595,14 @@ pub async fn settle_node_chat_turn(
     let mut tool_calls = 0i64;
     let mut subagent_tool_calls = 0i64;
     let mut changes = Vec::new();
+    let mut reported_branches: HashMap<String, Vec<String>> = HashMap::new();
+    let skill_reads = super::skill_telemetry::SkillReadTracker::default();
     for (typ, payload) in &events {
+        // Helpers' reads count too, as they did when the legacy runner
+        // watched the harness's whole stream.
+        if let Some(p) = payload.as_object() {
+            skill_reads.observe(typ, p);
+        }
         // Keep helper usage separate from main-agent activity and opening text.
         if payload.get("subagent").and_then(Value::as_bool) == Some(true) {
             if typ == "tool_call" {
@@ -694,6 +615,14 @@ pub async fn settle_node_chat_turn(
         {
             if let Some(list) = payload.get("changes") {
                 changes = serde_json::to_vec(list).unwrap_or_default();
+            }
+            continue;
+        }
+        if typ == "lifecycle"
+            && payload.get("state").and_then(Value::as_str) == Some(TURN_REPOSITORY_BRANCHES_STATE)
+        {
+            if let Some(map) = payload.get("branches") {
+                reported_branches = serde_json::from_value(map.clone()).unwrap_or_default();
             }
             continue;
         }
@@ -741,16 +670,22 @@ pub async fn settle_node_chat_turn(
         ..TurnResult::default()
     };
     let turn_failed = error.is_some() || t.exit_code != 0;
+    let run = qs::get_run(pool, t.run_id, t.workspace_id)
+        .await
+        .ok()
+        .flatten();
+    let spec = run.as_ref().and_then(|run| runs::spec(run).ok());
+    let repository_branches = match (&run, &spec) {
+        (Some(run), Some(spec)) => node_repository_branches(run, spec, reported_branches),
+        _ => HashMap::new(),
+    };
     let mut imgs = Vec::new();
     if let Some(store) = images {
         // The node's own check isn't trusted: only a successful turn of a run
         // frozen with image generation on keeps what it staged.
         let generates = !turn_failed
-            && qs::get_run(pool, t.run_id, t.workspace_id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|run| runs::spec(&run).ok())
+            && spec
+                .as_ref()
                 .is_some_and(|spec| spec.option(OPTION_IMAGE_GENERATION) == "true");
         match &chat {
             Some(chat) if generates => {
@@ -782,6 +717,7 @@ pub async fn settle_node_chat_turn(
             .or_else(|| Some(format!("runs/{}/turn-{:03}.jsonl", t.run_id, turn_seq))),
         work: ChatTurnCode {
             changes,
+            repository_branches,
             staged_pushes,
             ..ChatTurnCode::default()
         },
@@ -810,6 +746,25 @@ pub async fn settle_node_chat_turn(
         super::node_images::discard(store.blobs, store.bucket, &f.imgs).await;
     }
     let out = last?;
+    // Like the legacy `flush_skill_usage`, with its own deadline.
+    let read = skill_reads.snapshot();
+    if let Some(recorder) = deps.skill_usage
+        && !read.is_empty()
+        && tokio::time::timeout(
+            super::process::CONTROL_TIMEOUT,
+            super::skill_telemetry::record_chat_skill_reads(
+                pool,
+                recorder,
+                t.run_id,
+                t.workspace_id,
+                &read,
+            ),
+        )
+        .await
+        .is_err()
+    {
+        tracing::warn!(run = %t.run_id, "record skill usage: deadline exceeded");
+    }
     // A clean reply may teach a skill (the legacy runner's
     // enqueue_friction_skill_mining after finish_chat_turn).
     if out.replied
@@ -835,6 +790,33 @@ pub async fn settle_node_chat_turn(
         replied: out.replied,
         reply: out.reply,
     })
+}
+
+/// The work branches a node reported for a coding chat's checkouts, kept as
+/// the legacy `chat_pushed_branches` did: only for a chat allowed to write
+/// repositories, only valid work-branch names, each listed once. The node
+/// reports what git recorded; this is where it is trusted or not.
+fn node_repository_branches(
+    run: &Run,
+    spec: &vesper_harness::agentdef::Resolved,
+    reported: HashMap<String, Vec<String>>,
+) -> HashMap<String, Vec<String>> {
+    if run.purpose != runs::PURPOSE_CHAT || !allowed_scope(spec, "repo:write") {
+        return HashMap::new();
+    }
+    reported
+        .into_iter()
+        .filter(|(url, _)| !url.trim().is_empty())
+        .map(|(url, names)| {
+            let mut kept: Vec<String> = Vec::new();
+            for name in names {
+                if crate::personas::repos::valid_work_branch(&name) && !kept.contains(&name) {
+                    kept.push(name);
+                }
+            }
+            (url, kept)
+        })
+        .collect()
 }
 
 /// What a coding chat's turn did in its repository: the changes JSON for its reply, the branches it

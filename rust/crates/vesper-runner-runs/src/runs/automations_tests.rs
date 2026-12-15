@@ -1,6 +1,6 @@
 //! Tests of `automations.rs`: event triggers (dedup, rate limit, loop guard,
 //! webhooks and templates) and causation depth with untrusted propagation. The
-//! workflow engine they run through is a stand-in ([`FakeWorkflows`]); its own
+//! workflow engine they run through is a fake ([`FakeWorkflows`]); its own
 //! tests belong to `workflow.rs`.
 
 use std::sync::{Arc, Mutex};

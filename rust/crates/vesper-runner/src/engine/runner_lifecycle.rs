@@ -1,4 +1,4 @@
-//! The runner's configuration, host-local poll loop (sign-ins, listings, playgrounds, VM
+//! The runner's configuration, host-local operations (sign-ins, listings, playgrounds, VM
 //! dependencies, sweeps, heartbeat), slots, run context loading, run events and endings.
 //!
 //! Runs and turns are never claimed from the database here: the control
@@ -22,7 +22,6 @@ use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use sqlx::postgres::PgListener;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -45,9 +44,7 @@ use super::model_listings::ModelLister;
 use super::playgrounds::{PlaygroundAuth, PlaygroundConfig, PlaygroundHost};
 use super::pr_gates::{DraftPrBackup, PrGateCodeGraph, PrGateCommandCache, PrGateTier2Cache};
 use super::prepare::ChatContextSources;
-use super::process::CONTROL_TIMEOUT;
 use super::push_staging::{HostGitPusher, PushGitHub};
-use super::repomap::RepoMapCache;
 use super::sandbox_shared::{PlaygroundBackend, ProxyBackend};
 use super::services::TurnEnvironment;
 use super::signin::{LoginStarter, SecretStorer};
@@ -57,7 +54,6 @@ use super::stream::{ChatDeltaStreamer, EventPublisher};
 use super::turn_checkpoint::PreTurnCheckpoints;
 use super::turngate::TurnGateBackend;
 use super::usage_checks::UsageProber;
-use super::warm_session::WarmSessionPool;
 use crate::agents::store::Agent;
 use crate::chatmodels::SecretReader;
 use crate::policy::tool::ToolCheck;
@@ -79,9 +75,6 @@ pub const PURPOSE_LEARNING: &str = "learning";
 /// Workflow step runs.
 pub const PURPOSE_WORKFLOW: &str = "workflow";
 
-const DEFAULT_ACTIVE_POLL: Duration = Duration::from_secs(1);
-const DEFAULT_IDLE_POLL: Duration = Duration::from_secs(30);
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 const FAST_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const GC_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_TOOL_APPROVAL_WAIT: Duration = Duration::from_secs(90);
@@ -135,17 +128,6 @@ pub struct Config {
     /// Bounds one chat image step; zero is
     /// [`DEFAULT_CHAT_IMAGE_TIMEOUT`](super::chat_images::DEFAULT_CHAT_IMAGE_TIMEOUT).
     pub chat_image_timeout: Duration,
-    /// Delivers a generated map of a ticket run's repository at its base
-    /// commit (RUNNER_REPO_MAP, `repomap.rs`).
-    pub repo_map: bool,
-    /// Keeps a chat's initialized stdio harness process alive between turns
-    /// to avoid CLI/MCP cold-start latency; zero disables warm reuse (Vesper's
-    /// commands set
-    /// [`DEFAULT_WARM_SESSION_TTL`](super::warm_session::DEFAULT_WARM_SESSION_TTL)).
-    pub warm_session_ttl: Duration,
-    /// Vesper's /mcp as the runner host reaches it, for in-process local model turns; empty falls
-    /// back to `mcp_url` unless that only resolves inside a microVM.
-    pub host_mcp_url: String,
     /// Serves chats' playgrounds on gateway ports (`RUNNER_PLAYGROUND_PORTS`, `playgrounds.rs`).
     pub playgrounds: PlaygroundConfig,
     /// How long failed/cancelled non-chat run workspaces stay on disk before
@@ -376,26 +358,17 @@ pub struct Runner {
     /// crowd this runner's sweeps. Only a sweep touches it (one at a time).
     pub(crate) other_backend: Mutex<Vec<Uuid>>,
     pub(crate) wg: WaitGroup,
-    /// Keeps `run` to one fast sweep in flight.
-    sweeping: AtomicBool,
-    /// Keeps `run` to one GC sweep in flight.
-    gc_sweeping: AtomicBool,
-    /// Whether the Postgres LISTEN connection is up, so `run` can back off
-    /// to the idle poll.
-    listener_up: AtomicBool,
     /// Serialises worktree creation, merges and removal per workspace within
     /// this process (`wt_lock`).
-    wt_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Generated repo maps by repository and commit (`repomap.rs`).
-    pub(crate) repo_maps: RepoMapCache,
-    /// Parked warm harness sessions (`warm_session.rs`).
-    pub(crate) warm_sessions: Arc<WarmSessionPool>,
+    wt_locks: WorktreeLocks,
     /// Passing per-command Tier 2 PR gate results across turns.
     pub(crate) pr_gate_hist: PrGateCommandCache,
     /// Commit-keyed LRU cache of base code-graph indexes (`codegraph_worker.rs`).
     pub(crate) code_graph_cache: CodeGraphCache,
     /// Active playground gateway and port pool (`playgrounds.rs`).
     pub(crate) playgrounds: Mutex<Option<Arc<PlaygroundHost>>>,
+    /// Serialises the lazy first [`Runner::serve_playgrounds`] done by node-driven launches.
+    pub(crate) playgrounds_init: tokio::sync::Mutex<()>,
     /// Keeps runner cache jobs to one drain at a time (`vm_deps.rs`).
     pub(crate) cache_job_busy: AtomicBool,
     /// Keeps nixpkgs pin refreshes to one at a time (`vm_deps.rs`).
@@ -445,42 +418,6 @@ impl RunCtx {
 pub struct PendingRunEvent {
     pub typ: String,
     pub payload: Vec<u8>,
-}
-
-/// Wakes the run loop without blocking.
-fn signal(tx: &mpsc::Sender<()>) {
-    let _ = tx.try_send(());
-}
-
-/// Which loops a notification wakes: (tick, slot limit). Runs, turns,
-/// scheduled tasks, War Rooms and skill mining are dispatched by the control
-/// plane (`AppWorkers`) to Node Link runners, so only host-local work wakes
-/// the tick.
-pub fn classify_runner_notify(channel: &str, payload: &str) -> (bool, bool) {
-    if channel == "vesper_work" {
-        return match payload {
-            "sign_in" | "model_listing" | "usage_check" => (true, false),
-            "slot_limit" => (false, true),
-            _ => (false, false),
-        };
-    }
-    #[derive(serde::Deserialize)]
-    struct P {
-        #[serde(default, rename = "type")]
-        typ: String,
-    }
-    let Ok(p) = serde_json::from_str::<P>(payload) else {
-        return (false, false);
-    };
-    match p.typ.as_str() {
-        "run.updated" | "chat.updated" | "playground.updated" => (true, false),
-        _ => (false, false),
-    }
-}
-
-/// Whether a `vesper_changes` payload wakes the runner's tick.
-pub fn should_wake_runner(payload: &str) -> bool {
-    classify_runner_notify("vesper_changes", payload).0
 }
 
 /// Removes secret values from text shown to people.
@@ -549,15 +486,11 @@ impl Runner {
             war_rooms: AtomicI32::new(0),
             other_backend: Mutex::new(Vec::new()),
             wg: WaitGroup::default(),
-            sweeping: AtomicBool::new(false),
-            gc_sweeping: AtomicBool::new(false),
-            listener_up: AtomicBool::new(false),
-            wt_locks: Mutex::new(HashMap::new()),
-            repo_maps: RepoMapCache::default(),
-            warm_sessions: Arc::default(),
+            wt_locks: Default::default(),
             pr_gate_hist: PrGateCommandCache::default(),
             code_graph_cache: CodeGraphCache::default(),
             playgrounds: Mutex::new(None),
+            playgrounds_init: tokio::sync::Mutex::new(()),
             cache_job_busy: AtomicBool::new(false),
             nixpkgs_refreshing: AtomicBool::new(false),
             last_nix_lru_at: AtomicI64::new(0),
@@ -592,41 +525,6 @@ impl Runner {
         s
     }
 
-    /// The (active, idle) poll intervals.
-    pub fn poll_intervals(&self) -> (Duration, Duration) {
-        let mut active = self.cfg.poll;
-        let mut idle = self.cfg.idle_poll;
-        if active.is_zero() {
-            active = DEFAULT_ACTIVE_POLL;
-            if idle.is_zero() {
-                idle = DEFAULT_IDLE_POLL;
-            }
-        } else if idle.is_zero() {
-            idle = active;
-        }
-        (active, idle)
-    }
-
-    /// Polls fast while LISTEN is down or anything is in flight.
-    pub fn next_poll_interval(&self, active: Duration, idle: Duration) -> Duration {
-        if !self.listener_up.load(Ordering::SeqCst) {
-            return active;
-        }
-        let busy = self.active() > 0;
-        if busy
-            || self.listings.load(Ordering::SeqCst) > 0
-            || self.usage_checks.load(Ordering::SeqCst) > 0
-        {
-            return active;
-        }
-        idle
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_listener_up(&self, up: bool) {
-        self.listener_up.store(up, Ordering::SeqCst);
-    }
-
     /// Workspace housekeeping for a host whose turns arrive over Node Link
     /// (`vesper app`'s loopback microVM node), where [`Runner::run`] no longer
     /// runs: Node Link claims and executes turns, and `AppWorkers` owns the
@@ -646,148 +544,6 @@ impl Runner {
                 _ = gc.tick() => self.sweep_host_gc(&ctx).await,
             }
         }
-    }
-
-    /// Polls until `cancel` fires. In-flight processes are killed on exit;
-    /// their turns run again when a runner starts (the harness resumes).
-    pub async fn run(self: &Arc<Self>, cancel: CancellationToken) -> Result<(), AppError> {
-        let ctx = Ctx::new(cancel);
-        let (active_poll, idle_poll) = self.poll_intervals();
-        self.recover(&ctx).await?;
-        // Hydrate the nixpkgs pin before booting spares, then kick off the
-        // async bootstrap.
-        self.sync_nixpkgs_rev_from_db(&ctx).await;
-        if let Some(w) = &self.caps.spares {
-            w.warm_spares(); // after recover, which clears spares a previous runner left
-        }
-        self.refresh_nixpkgs_async(&ctx);
-        self.expire_model_listings(&ctx).await;
-        self.serve_playgrounds(&ctx).await;
-        let mut beat = ticker(HEARTBEAT_INTERVAL);
-        let mut sweep = ticker(FAST_SWEEP_INTERVAL);
-        let mut gc_sweep = ticker(GC_SWEEP_INTERVAL);
-        let (wake_tx, mut wake) = mpsc::channel::<()>(1);
-        let (slot_limit_wake_tx, mut slot_limit_wake) = mpsc::channel::<()>(1);
-        {
-            self.wg.add();
-            let r = Arc::clone(self);
-            let ctx = ctx.clone();
-            tokio::spawn(async move {
-                r.listen_for_work(&ctx, wake_tx, slot_limit_wake_tx).await;
-                r.wg.done();
-            });
-        }
-        self.heartbeat(&ctx).await;
-        let poll = tokio::time::sleep(self.next_poll_interval(active_poll, idle_poll));
-        tokio::pin!(poll);
-        loop {
-            tokio::select! {
-                () = ctx.cancel.cancelled() => {
-                    self.warm_sessions.close_all().await;
-                    self.wg.wait().await;
-                    let _ = tokio::time::timeout(
-                        CONTROL_TIMEOUT,
-                        qr::delete_runner(&self.pool, &self.cfg.id),
-                    )
-                    .await;
-                    return Ok(());
-                }
-                _ = beat.tick() => self.heartbeat(&ctx).await,
-                Some(()) = slot_limit_wake.recv() => self.refresh_slot_limit(&ctx).await,
-                _ = sweep.tick() => {
-                    // Off this loop: a sweep runs checkpoint pushes, and while
-                    // one is slow nothing would be claimed and no heartbeat
-                    // sent. One at a time.
-                    if self.sweeping.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                        self.wg.add();
-                        let r = Arc::clone(self);
-                        let ctx = ctx.clone();
-                        tokio::spawn(async move {
-                            r.sweep_fast(&ctx).await;
-                            r.sweeping.store(false, Ordering::SeqCst);
-                            r.wg.done();
-                        });
-                    }
-                }
-                _ = gc_sweep.tick() => {
-                    if self.gc_sweeping.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                        self.wg.add();
-                        let r = Arc::clone(self);
-                        let ctx = ctx.clone();
-                        tokio::spawn(async move {
-                            r.sweep_gc(&ctx).await;
-                            r.gc_sweeping.store(false, Ordering::SeqCst);
-                            r.wg.done();
-                        });
-                    }
-                }
-                () = &mut poll => {
-                    self.tick(&ctx).await;
-                    poll.as_mut().reset(tokio::time::Instant::now() + self.next_poll_interval(active_poll, idle_poll));
-                }
-                Some(()) = wake.recv() => {
-                    self.tick(&ctx).await;
-                    poll.as_mut().reset(tokio::time::Instant::now() + self.next_poll_interval(active_poll, idle_poll));
-                }
-            }
-        }
-    }
-
-    /// Wakes `run` as soon as Postgres notifies a run, chat or background
-    /// work change, letting the fallback poll back off while idle.
-    async fn listen_for_work(
-        &self,
-        ctx: &Ctx,
-        wake: mpsc::Sender<()>,
-        slot_limit_wake: mpsc::Sender<()>,
-    ) {
-        while !ctx.is_cancelled() {
-            self.listen_once(ctx, &wake, &slot_limit_wake).await;
-            self.listener_up.store(false, Ordering::SeqCst);
-            tokio::select! {
-                () = ctx.cancel.cancelled() => return,
-                () = tokio::time::sleep(Duration::from_secs(1)) => {}
-            }
-        }
-    }
-
-    async fn listen_once(
-        &self,
-        ctx: &Ctx,
-        wake: &mpsc::Sender<()>,
-        slot_limit_wake: &mpsc::Sender<()>,
-    ) {
-        // PgListener holds its own connection, never one of the general
-        // pool's, and closes it when dropped.
-        let connected = tokio::select! {
-            l = async {
-                let mut l = PgListener::connect_with(&self.pool).await?;
-                l.listen_all(["vesper_changes", "vesper_work"]).await?;
-                Ok::<_, sqlx::Error>(l)
-            } => l,
-            () = ctx.cancel.cancelled() => return,
-        };
-        let Ok(mut listener) = connected else { return };
-        self.listener_up.store(true, Ordering::SeqCst);
-        // Recover any work queued before LISTEN took effect.
-        signal(wake);
-        loop {
-            let n = tokio::select! {
-                n = listener.try_recv() => n,
-                () = ctx.cancel.cancelled() => break,
-            };
-            // `None` is a lost connection: reconnect from scratch, which
-            // wakes the loop to catch up on what was missed.
-            let Ok(Some(n)) = n else { break };
-            let (tick, slot_limit) = classify_runner_notify(n.channel(), n.payload());
-            if tick {
-                signal(wake);
-            }
-            if slot_limit {
-                signal(slot_limit_wake);
-            }
-        }
-        self.listener_up.store(false, Ordering::SeqCst);
     }
 
     /// Requeues work a dead runner left half-done.
@@ -965,104 +721,6 @@ impl Runner {
         Box::pin(self.tick_runner_cache_jobs(ctx)).await;
     }
 
-    /// Test-only driver for the in-process turn engine (`Runner::start` /
-    /// `Runner::turn`): claims queued runs, then pending turns, while slots
-    /// last, as the retired direct-claim loop did.
-    #[cfg(test)]
-    pub(crate) async fn claim_and_run_for_tests(self: &Arc<Self>, ctx: &Ctx) {
-        use super::execution::EXECUTION_TTL;
-        {
-            while self.slot() {
-                let token = Uuid::new_v4();
-                let expires =
-                    Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
-                let claimed = control(
-                    ctx,
-                    qr::claim_queued_run(
-                        &self.pool,
-                        Some(&self.cfg.id),
-                        Some(token),
-                        Some(expires),
-                    ),
-                )
-                .await;
-                let run = match claimed {
-                    Ok(Some(run)) => run,
-                    Ok(None) => {
-                        self.unslot();
-                        break;
-                    }
-                    Err(err) => {
-                        self.unslot();
-                        if !ctx.is_cancelled() {
-                            tracing::error!(%err, "claim run");
-                        }
-                        break;
-                    }
-                };
-                self.wg.add();
-                let r = Arc::clone(self);
-                let ctx = ctx.clone();
-                tokio::spawn(async move {
-                    let (id, token, expires) =
-                        (run.id, run.execution_token, run.execution_expires_at);
-                    let w = Arc::clone(&r);
-                    Box::pin(r.execute(&ctx, id, false, token, expires, |ctx| {
-                        Box::pin(async move {
-                            w.start(&ctx, run).await;
-                        })
-                    }))
-                    .await;
-                    r.release();
-                });
-            }
-            while self.slot() {
-                let token = Uuid::new_v4();
-                let expires =
-                    Utc::now() + chrono::Duration::seconds(EXECUTION_TTL.as_secs() as i64);
-                let claimed = control(
-                    ctx,
-                    qr::claim_pending_turn(
-                        &self.pool,
-                        Some(&self.cfg.id),
-                        Some(token),
-                        Some(expires),
-                    ),
-                )
-                .await;
-                let turn = match claimed {
-                    Ok(Some(turn)) => turn,
-                    Ok(None) => {
-                        self.unslot();
-                        break;
-                    }
-                    Err(err) => {
-                        self.unslot();
-                        if !ctx.is_cancelled() {
-                            tracing::error!(%err, "claim turn");
-                        }
-                        break;
-                    }
-                };
-                self.wg.add();
-                let r = Arc::clone(self);
-                let ctx = ctx.clone();
-                tokio::spawn(async move {
-                    let (id, token, expires) =
-                        (turn.id, turn.execution_token, turn.execution_expires_at);
-                    let w = Arc::clone(&r);
-                    Box::pin(r.execute(&ctx, id, true, token, expires, |ctx| {
-                        Box::pin(async move {
-                            w.turn(&ctx, turn).await;
-                        })
-                    }))
-                    .await;
-                    r.release();
-                });
-            }
-        }
-    }
-
     /// Waits until in-flight work finishes.
     pub async fn wait(&self) {
         self.wg.wait().await;
@@ -1151,28 +809,6 @@ impl Runner {
                 }
             })
         })
-    }
-
-    /// Adds to a run's cumulative phase timings. Best-effort, with its own
-    /// deadline so a shutting-down runner still records the phase.
-    pub async fn add_timing(&self, run_id: Uuid, setup: Duration, harness: Duration) {
-        let r = tokio::time::timeout(
-            CONTROL_TIMEOUT,
-            qs::add_run_timing(
-                &self.pool,
-                run_id,
-                i64::try_from(setup.as_millis()).unwrap_or(i64::MAX),
-                i64::try_from(harness.as_millis()).unwrap_or(i64::MAX),
-            ),
-        )
-        .await;
-        match r {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => tracing::warn!(run = %run_id, %err, "record timing"),
-            Err(_) => {
-                tracing::warn!(run = %run_id, err = "context deadline exceeded", "record timing")
-            }
-        }
     }
 
     /// Records a run event.
@@ -1425,6 +1061,41 @@ impl Runner {
     /// Runs a script in a directory of the workspace, returning its output (stdout then stderr),
     /// exit code and any error.
     pub async fn exec_in(
+        &self,
+        ctx: &Ctx,
+        ws: &str,
+        dir: &str,
+        name: &str,
+        script: &str,
+        env: HashMap<String, String>,
+    ) -> (String, i32, Option<String>) {
+        self.worktrees()
+            .exec_in(ctx, ws, dir, name, script, env)
+            .await
+    }
+
+    pub fn worktrees(&self) -> WorktreeRunner {
+        WorktreeRunner {
+            backend: self.backend.clone(),
+            wt_locks: self.wt_locks.clone(),
+        }
+    }
+    pub async fn wt_lock(&self, ws: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        self.worktrees().wt_lock(ws).await
+    }
+}
+
+type WorktreeLocks = Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
+
+/// Backend-only workspace operations. Helpers share checkpoint locks without
+/// receiving a database pool or the control plane's credential stores.
+pub struct WorktreeRunner {
+    backend: Arc<dyn Backend>,
+    wt_locks: WorktreeLocks,
+}
+
+impl WorktreeRunner {
+    pub(super) async fn exec_in(
         &self,
         ctx: &Ctx,
         ws: &str,

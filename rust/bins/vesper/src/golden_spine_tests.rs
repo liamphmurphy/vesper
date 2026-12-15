@@ -109,7 +109,8 @@ fn fake_harness() -> &'static Path {
 
 /// A `claude` for the executor: the fake harness under that name (it picks
 /// the CLI it plays from argv[0]), started in `chat` mode with `hold` as its
-/// hold file (a prompt `held` waits until it exists).
+/// hold file (a prompt `held` waits until it exists). A `harness-env` file in
+/// `dir` is sourced first, so a test can switch the fake's mode.
 fn harness_wrapper(dir: &Path, hold: &Path, name: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -121,8 +122,10 @@ fn harness_wrapper(dir: &Path, hold: &Path, name: &str) -> PathBuf {
     std::fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nexport FAKE_HARNESS_MODE=chat\nexport FAKE_HARNESS_HOLD='{}'\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nexport FAKE_HARNESS_MODE=chat\nexport FAKE_HARNESS_HOLD='{}'\n[ -f '{}' ] && . '{}'\nexec '{}' \"$@\"\n",
             hold.display(),
+            dir.join("harness-env").display(),
+            dir.join("harness-env").display(),
             claude.display()
         ),
     )
@@ -156,6 +159,15 @@ impl Spine {
     }
 
     async fn start_with_executor(custom_executor: Option<Arc<dyn TurnExecutor>>) -> Option<Self> {
+        Self::start_with(custom_executor, None).await
+    }
+
+    /// [`Spine::start`] with an executor and a Gemini stand-in for workflow
+    /// image steps.
+    async fn start_with(
+        custom_executor: Option<Arc<dyn TurnExecutor>>,
+        workflow_media: Option<Arc<dyn vesper_runner::engine::chat_images::ImageMedia>>,
+    ) -> Option<Self> {
         let db = match testdb::new().await {
             Ok(db) => db,
             Err(err) if err.is_skip() => return None,
@@ -188,6 +200,14 @@ impl Spine {
             // Starting a chat must not look for harness CLIs on the host:
             // codex chats would fail as "unavailable" without one.
             |runs| {
+                // A Gemini-engine workflow image step validates as connected;
+                // the control plane then draws it with no key configured.
+                runs.workflow_seams = Some(vesper_runner::runs::workflow::WorkflowSeams {
+                    gemini_image_status: Some(Arc::new(|_ws| {
+                        Box::pin(async { ("gem-img".to_owned(), true, String::new()) })
+                    })),
+                    ..Default::default()
+                });
                 runs.model_discovery = Some(Arc::new(|harness, _key| {
                     Box::pin(async move {
                         Ok(vec![vesper_runner::chatmodels::Model {
@@ -210,7 +230,7 @@ impl Spine {
         });
 
         let bg_cancel = CancellationToken::new();
-        let workers = AppWorkers::start(WorkerDeps {
+        let mut workers = AppWorkers::start(WorkerDeps {
             pool: pool.clone(),
             blobs: Arc::clone(&blobs),
             artifact_bucket: "artifacts".into(),
@@ -219,12 +239,15 @@ impl Spine {
             runs: Arc::clone(&runs),
             pr_sync_interval_secs: 0,
             memory_consolidate_interval_secs: 0,
-            enable_local_disk_folder_sync: false,
             cancel: bg_cancel.clone(),
         })
-        .await
-        .with_node_leases(Arc::clone(&node_leases), base_url.clone())
-        .with_node_jobs(node_jobs, Arc::clone(&node_leases), resolver);
+        .await;
+        if let Some(media) = workflow_media {
+            workers = workers.with_workflow_image_media(media);
+        }
+        let workers = workers
+            .with_node_leases(Arc::clone(&node_leases), base_url.clone())
+            .with_node_jobs(node_jobs, Arc::clone(&node_leases), resolver);
 
         let hold = dir.path().join("release-held-turn");
         let data_dir = dir.path().join("loopback-node");
@@ -993,10 +1016,24 @@ async fn golden_spine_binds_only_this_turns_generated_images() {
         images,
         vec![("demo.gif".into(), "image/gif".into(), turn.id)]
     );
-    spine.post(chat, "again").await;
+    spine
+        .post(
+            chat,
+            "sh: mv .vesper-run/outbox .vesper-run/saved && echo ok",
+        )
+        .await;
     let next = spine.settled_turn(run, 2).await;
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM chat_attachments a JOIN chat_messages m ON m.id=a.message_id WHERE m.run_turn_id=$1").bind(next.id).fetch_one(&spine.pool).await.unwrap();
     assert_eq!(count, 0);
+    let warnings: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM run_events WHERE run_id=$1 AND type='lifecycle'
+         AND payload->>'state'='chat_images_failed'",
+    )
+    .bind(run)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    assert_eq!(warnings, 1, "a missing prepared outbox must be reported");
     spine.stop().await;
 }
 
@@ -1085,3 +1122,4 @@ async fn golden_spine_goal_mode_worker_verifier_countdown_loop() {
     spine.stop().await;
 }
 mod image_inputs;
+mod workflow_images;

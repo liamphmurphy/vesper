@@ -1,5 +1,5 @@
-//! Narrow stand-in traits for services `sheets` calls that this crate can't
-//! depend on or that aren't ported yet. Without an implementation the feature
+//! Narrow port traits for services `sheets` calls that this crate can't
+//! depend on. Without an implementation the feature
 //! that needs one is off and says so; nothing is faked.
 
 use std::collections::HashMap;
@@ -16,7 +16,7 @@ pub struct HttpExecution {
     pub response_body: String,
 }
 
-/// Stand-in for the HTTP Client's saved-request runner (variable and
+/// Port for the HTTP Client's saved-request runner (variable and
 /// secret resolution, SSRF-safe transport), run with default options.
 /// `Service::run_http_feed` is unavailable without one.
 pub trait SavedRequestRunner: Send + Sync {
@@ -28,7 +28,7 @@ pub trait SavedRequestRunner: Send + Sync {
     ) -> BoxFuture<'a, Result<HttpExecution, AppError>>;
 }
 
-/// Stand-in for the local categorizer: classifies transaction descriptions into one of `categories`
+/// Port for the local categorizer (no production implementor yet): classifies transaction descriptions into one of `categories`
 /// with a local model. Maps
 /// description to category. Without one, local auto-categorization is skipped.
 pub trait LocalCategorizer: Send + Sync {

@@ -292,7 +292,7 @@ pub fn parse_inference_capability(capability: &str) -> Option<(String, Option<St
     if trimmed.len() <= "inference:".len() {
         return None;
     }
-    let (prefix, rest) = trimmed.split_at("inference:".len());
+    let (prefix, rest) = trimmed.split_at_checked("inference:".len())?;
     if !prefix.eq_ignore_ascii_case("inference:") {
         return None;
     }
@@ -323,6 +323,24 @@ pub fn parse_inference_capability(capability: &str) -> Option<(String, Option<St
     };
 
     Some((provider_kind, raw_model))
+}
+
+/// Job routing requires a concrete, canonical offer. Discovery may also
+/// contain runtime-wide selectors, which cannot authorize an arbitrary model.
+#[must_use]
+pub fn mesh_inference_model(capability: &str) -> Option<String> {
+    let (kind, model) = parse_inference_capability(capability)?;
+    let model = model?;
+    if capability != format!("inference:{kind}:{model}")
+        || matches!(
+            model.to_ascii_lowercase().as_str(),
+            "apple_foundation" | "apple-foundation" | "foundation"
+        )
+        || model.contains(['*', '\n', '\r'])
+    {
+        return None;
+    }
+    Some(model)
 }
 
 fn is_node_schedulable_for_inference(node: &RunnerNode, now: DateTime<Utc>) -> bool {
@@ -509,6 +527,24 @@ mod tests {
         // Locked scope NEVER permits non-local remote/cloud endpoints even if mesh is allowed!
         assert!(validate_local_only_privacy_target(None, true, false).is_err());
         assert!(validate_local_only_privacy_target(None, true, true).is_err());
+    }
+
+    #[test]
+    fn mesh_inference_preserves_model_tags_and_rejects_apple_and_broad_selectors() {
+        assert_eq!(
+            mesh_inference_model("inference:ollama:qwen:32b").as_deref(),
+            Some("qwen:32b")
+        );
+        for cap in [
+            "inference:mlx",
+            "inference:mlx:*",
+            "inference:apple_foundation:model",
+            "inference:openai_compat:foundation",
+            "inference:ollama:apple_foundation",
+            "123456789🦀",
+        ] {
+            assert!(mesh_inference_model(cap).is_none(), "{cap}");
+        }
     }
 
     #[test]

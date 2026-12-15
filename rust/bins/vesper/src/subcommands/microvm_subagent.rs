@@ -20,6 +20,18 @@ use vesper_runner::runs::subagents::subagent_runs_isolated;
 
 use super::MicroVmNodeTurnExecutor;
 
+/// Only the main turn stages the generated instruction section. Running its
+/// wrapper in a helper would truncate the checkout's AGENTS.md before failing
+/// to read the missing section. Shared helpers must leave the parent's file alone.
+pub(super) fn launch_argv(is_subagent: bool, invocation: Vec<String>) -> Vec<String> {
+    if is_subagent {
+        return invocation;
+    }
+    let mut argv = vesper_runner::engine::prepare::turn_wrapper();
+    argv.extend(invocation);
+    argv
+}
+
 /// What sets a subagent job's turn apart from a main turn.
 pub(super) struct MicroVmSubagent {
     pub job_id: String,
@@ -244,6 +256,27 @@ impl MicroVmNodeTurnExecutor {
 mod tests {
     use super::*;
     use vesper_proto::runner_node::RunnerTurnUsage;
+
+    #[test]
+    fn golden_spine_microvm_helper_runs_without_parent_rule_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = dir.path().join("AGENTS.md");
+        std::fs::write(&rules, "repo instructions").unwrap();
+        let invocation = vec!["cat".to_owned(), "AGENTS.md".to_owned()];
+        let argv = launch_argv(true, invocation.clone());
+        let out = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        assert_eq!(out.stdout, b"repo instructions");
+        assert_eq!(std::fs::read(&rules).unwrap(), out.stdout);
+        assert!(
+            launch_argv(false, invocation)
+                .starts_with(&vesper_runner::engine::prepare::turn_wrapper())
+        );
+    }
 
     #[test]
     fn every_job_gets_its_own_process() {

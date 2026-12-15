@@ -105,27 +105,7 @@ impl Runner {
         let flushed = tokio::time::timeout(CONTROL_TIMEOUT, async {
             let ws = c.run.workspace_id;
             if is_chat_purpose(&c.run.purpose) {
-                let Ok(Some(chat)) = qc::chat_session_for_run(&self.pool, Some(c.run.id)).await
-                else {
-                    return;
-                };
-                if let Err(err) = svc.record_usage(ws, "workspace", "", &names).await {
-                    tracing::warn!(run = %c.run.id, %err, "record workspace skill usage");
-                }
-                if let Some(space) = chat.space_id.filter(|s| !s.is_nil())
-                    && let Err(err) = svc
-                        .record_usage(ws, "space", &space.to_string(), &names)
-                        .await
-                {
-                    tracing::warn!(run = %c.run.id, %err, "record space skill usage");
-                }
-                if let Some(speaker) = chat_speaker_id(&chat).filter(|s| !s.is_nil())
-                    && let Err(err) = svc
-                        .record_usage(ws, "persona", &speaker.to_string(), &names)
-                        .await
-                {
-                    tracing::warn!(run = %c.run.id, %err, "record persona skill usage");
-                }
+                record_chat_skill_reads(&self.pool, svc.as_ref(), c.run.id, ws, &names).await;
                 return;
             }
             if !c.agent.handle.is_empty()
@@ -140,6 +120,41 @@ impl Runner {
         if flushed.is_err() {
             tracing::warn!(run = %c.run.id, err = "context deadline exceeded", "record skill usage");
         }
+    }
+}
+
+/// Records a chat turn's skill reads against the chat's workspace, its
+/// space and its speaking persona (what Skill Curator counts). Failures are
+/// logged; the caller bounds how long this may take.
+pub async fn record_chat_skill_reads(
+    pool: &sqlx::PgPool,
+    recorder: &dyn SkillUsageRecorder,
+    run_id: Uuid,
+    workspace_id: Uuid,
+    names: &[String],
+) {
+    let Ok(Some(chat)) = qc::chat_session_for_run(pool, Some(run_id)).await else {
+        return;
+    };
+    if let Err(err) = recorder
+        .record_usage(workspace_id, "workspace", "", names)
+        .await
+    {
+        tracing::warn!(run = %run_id, %err, "record workspace skill usage");
+    }
+    if let Some(space) = chat.space_id.filter(|s| !s.is_nil())
+        && let Err(err) = recorder
+            .record_usage(workspace_id, "space", &space.to_string(), names)
+            .await
+    {
+        tracing::warn!(run = %run_id, %err, "record space skill usage");
+    }
+    if let Some(speaker) = chat_speaker_id(&chat).filter(|s| !s.is_nil())
+        && let Err(err) = recorder
+            .record_usage(workspace_id, "persona", &speaker.to_string(), names)
+            .await
+    {
+        tracing::warn!(run = %run_id, %err, "record persona skill usage");
     }
 }
 

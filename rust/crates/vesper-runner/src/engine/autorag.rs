@@ -14,15 +14,14 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::HARNESS_LOCAL;
 
-use super::execution::{Ctx, db};
-use super::runner_lifecycle::{RunCtx, Runner};
+use super::execution::db;
+use super::runner_lifecycle::Runner;
 use crate::runs::chat_images::TRIGGER_IMAGE_FOLLOWUP;
 use crate::runs::chat_personas::{chat_request_text, chat_speaker_id};
 use crate::runs::is_chat_purpose;
 use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
 use crate::runs::spaces::chat_memory_space;
 use crate::store::chat as qc;
-use crate::store::models::RunTurn;
 
 /// Bounds the local semantic pre-pass so a cold-mmap or busy embedder can
 /// never noticeably delay turn startup (typical local recall is <15ms).
@@ -197,35 +196,7 @@ pub async fn auto_rag_for_turn(
     })
 }
 
-impl Runner {
-    /// [`auto_rag_for_turn`] for the legacy runner: also records and
-    /// publishes the `context_recalled` lifecycle event.
-    pub async fn chat_auto_rag_prompt(
-        &self,
-        ctx: &Ctx,
-        c: &RunCtx,
-        turn: &RunTurn,
-    ) -> Option<String> {
-        let recall = self.recall.as_ref()?;
-        let res = auto_rag_for_turn(
-            &self.pool,
-            recall.as_ref(),
-            AutoRagTurn {
-                run_id: c.run.id,
-                turn_id: turn.id,
-                purpose: &c.run.purpose,
-                harness: &c.run.harness,
-                trigger: &turn.trigger,
-            },
-        )
-        .await?;
-        if let Ok(b) = serde_json::to_vec(&res.event) {
-            self.event_json(ctx, c.run.id, "lifecycle", &b).await;
-            self.publish_run_event(c, "lifecycle", &b);
-        }
-        Some(res.prompt)
-    }
-}
+impl Runner {}
 
 #[cfg(test)]
 #[path = "autorag_tests.rs"]

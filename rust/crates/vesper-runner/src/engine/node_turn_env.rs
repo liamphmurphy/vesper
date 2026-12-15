@@ -41,6 +41,22 @@ fn has_test_environment(c: &RunCtx) -> bool {
 }
 
 impl Runner {
+    /// Teaches the repository's test recipe the packages a Node Link turn
+    /// left in the run's Nix profile, as the in-process engine did after
+    /// every turn. A run that can't be loaded teaches nothing.
+    pub async fn learn_node_test_env(
+        self: &Arc<Self>,
+        cancel: &CancellationToken,
+        run_id: Uuid,
+        manifest: &[u8],
+    ) {
+        let ctx = Ctx::new(cancel.clone());
+        let Ok(c) = self.load(run_id).await else {
+            return;
+        };
+        self.learn_test_env(&ctx, &c, manifest).await;
+    }
+
     /// Legacy parity for a Node Link main turn. A coding chat on a repository
     /// runs its test environment setup in the run workspace (installing the
     /// recipe's packages, inferring a recipe on first sight). Every main turn

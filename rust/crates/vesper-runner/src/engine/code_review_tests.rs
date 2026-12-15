@@ -113,33 +113,6 @@ fn reads_git_archives() {
 
 // A coding chat turn gets no credential that can push; its setup ends by
 // dropping them.
-#[tokio::test]
-async fn push_credentials_are_scrubbed() {
-    let Some(e) = setup().await else { return };
-    let env = HashMap::from([
-        ("GH_TOKEN".to_string(), "t1".to_string()),
-        ("GITHUB_TOKEN".to_string(), "t2".to_string()),
-        ("GIT_PAT".to_string(), "t3".to_string()),
-        (SSH_KEY_ENV.to_string(), "key".to_string()),
-        ("KEEP".to_string(), "yes".to_string()),
-    ]);
-    let out = e.runner.without_push_credentials(&env).unwrap();
-    assert_eq!(
-        out,
-        HashMap::from([
-            ("KEEP".to_string(), "yes".to_string()),
-            ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
-        ])
-    );
-    let (c, _) = coding_chat(&e, false).await;
-    assert_eq!(e.runner.chat_setup_credentials_done(&c).unwrap(), "");
-    let (c, _) = coding_chat(&e, true).await;
-    assert_eq!(
-        e.runner.chat_setup_credentials_done(&c).unwrap(),
-        "rm -f \"${VESPER_SSH_DIR:-$PWD/.vesper-run/ssh}/id\"\nunset GH_TOKEN GITHUB_TOKEN GIT_PAT VESPER_SSH_KEY\nexport GIT_TERMINAL_PROMPT=0\n"
-    );
-    e.finish().await;
-}
 
 /// A chat's run, with repo:write when `write`, and its workspace.
 async fn coding_chat(e: &Env, write: bool) -> (RunCtx, PathBuf) {

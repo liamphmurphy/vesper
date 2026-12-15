@@ -132,17 +132,19 @@ pub struct Service {
     /// Mirrors the runner's `ROLLOVER_CONTEXT_TOKENS`: a run at least this
     /// large continues in a fresh session. 0 is off.
     pub rollover_context_tokens: i64,
-    /// Resolves a chat message's context refs, with the canvas stand-in it reads.
+    /// Resolves a chat message's context refs, with the canvas port it reads.
     pub chat_refs: chatrefs::ChatRefs,
-    /// Prefetches YouTube transcripts a message links. A
-    /// stand-in until that domain is ported: without one nothing is fetched.
+    /// Prefetches YouTube transcripts a message links. No production adapter
+    /// yet (`vesper-comms::transcript` has the fetcher): without one nothing is fetched.
     pub transcripts: Option<Arc<dyn chat::TranscriptPrefetcher>>,
     /// The repository catalog; `None` builds one over
     /// `pool` and `secrets`.
     pub repository_catalog: Option<Arc<crate::repositories::Service>>,
     /// The services workflow steps write to (wiki,
     /// custom apps, blobs, calendar, mail, sheets, webhook and image-engine
-    /// fields). Stand-ins until those domains are ported: without one the
+    /// fields). Only `wiki` and `blobs` are installed in production
+    /// (`vesper_http_base::runs_seams`); `custom_apps`, `calendar`, `mail`, `sheets`
+    /// and `webhook` have no adapter yet. Without one the
     /// step that needs it fails as "isn't available to this process".
     pub workflow_seams: Option<workflow::WorkflowSeams>,
 
@@ -150,8 +152,8 @@ pub struct Service {
     /// (the workflow engine and service); `None` is the default,
     /// [`automations::PortedWorkflows`].
     pub workflow_launcher: Option<Arc<dyn automations::WorkflowLauncher>>,
-    /// Reads and calls Custom App MCP servers. A
-    /// stand-in until that domain is ported: without one scheduled Custom App
+    /// Reads and calls Custom App MCP servers. No production adapter yet
+    /// (`vesper-customapps` exists): without one scheduled Custom App
     /// tasks can't be created or run.
     pub custom_app_mcp: Option<Arc<dyn scheduled::CustomAppMcp>>,
 
@@ -159,23 +161,22 @@ pub struct Service {
     /// test substitutes one. `None` refuses a lesson with a diagram or chart.
     pub learning_visuals: Option<Arc<dyn learning_content::LessonVisualChecker>>,
     /// Creates a finished research report's artifact.
-    /// A stand-in until that domain is ported: without one a report can't be
+    /// Installed by `vesper_http_base::runs_seams`; without one a report can't be
     /// saved.
     pub report_artifacts: Option<Arc<dyn research::ReportArtifacts>>,
     /// Reports whether the Gemini API can make images for a workspace. Without one it reads as not
     /// configured.
     pub gemini_image_status: Option<image_engine::GeminiImageStatusFn>,
-    /// The artifact store a chat's mockups are saved to and reviewed in. A stand-in until that
-    /// domain is ported: without one a mockup can't be created or reviewed.
+    /// The artifact store a chat's mockups are saved to and reviewed in. Installed by `vesper_http_base::runs_seams`; without one a mockup can't be created or reviewed.
     pub mockup_artifacts: Option<Arc<dyn mockups::MockupArtifacts>>,
 
     /// Validates playground specs and reads a repository's test
     /// environment recipe.
-    /// A stand-in until those domains are ported: without one playgrounds
+    /// Installed by `vesper_http_base::runs_seams`; without one playgrounds
     /// can't be started.
     pub playground_rules: Option<Arc<dyn playgrounds::PlaygroundRules>>,
-    /// The PR quality gates engine. A stand-in until that
-    /// domain is ported: without one repository gate settings can't be
+    /// The PR quality gates engine, installed by `vesper_http_base::runs_seams`:
+    /// without one repository gate settings can't be
     /// proposed and failed gates can't be remediated.
     pub pr_gates_engine: Option<Arc<dyn pr_gates::PrGatesEngine>>,
 }

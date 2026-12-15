@@ -12,8 +12,10 @@ use super::{Config, Digest, Signal, score_signals, should_interrupt, store};
 
 /// Delivers a low-noise notification to the person.
 ///
-/// Stand-in for the msgbridge service heartbeat holds, carrying only
-/// the call heartbeat makes (`SendNotification`), until msgbridge is ported.
+/// Port for the one msgbridge call heartbeat makes (`SendNotification`), so
+/// this crate needn't depend on `vesper-comms`. `vesper-comms::msgbridge`
+/// exists, but no production code installs a `Notifier` yet (every caller
+/// passes `None`), so digests are recorded without being delivered.
 pub trait Notifier: Send + Sync {
     /// Sends `body` (with `title`, which heartbeat leaves empty) to the
     /// workspace's bridge; returns the transport's message ID. Honours the

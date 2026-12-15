@@ -28,7 +28,6 @@ use super::codechanges_run::{
 };
 use super::execution::{Ctx, cancellable, db};
 use super::git_batch::{GitBatchRequest, GitBatchResult, GitSignatureEntry, run_git_batch};
-use super::prepare::{SSH_DIR_ENV, SSH_KEY_ENV, env_name};
 use super::runner::StopFn;
 use super::runner_lifecycle::{RunCtx, Runner, redact};
 use super::runner_start::allowed_scope;
@@ -840,26 +839,6 @@ impl Runner {
         (Some(cache), stop)
     }
 
-    /// A coding chat turn's environment without anything that can push: personas ask with
-    /// request_push and the runner ships what the person approves. Setup, checkpoints and staging
-    /// still get the credentials, in their own containers. Never fails.
-    pub fn without_push_credentials(
-        &self,
-        env: &HashMap<String, String>,
-    ) -> Result<HashMap<String, String>, AppError> {
-        let mut out = env.clone();
-        for k in [
-            "GH_TOKEN".to_string(),
-            "GITHUB_TOKEN".to_string(),
-            env_name("git:pat"),
-            SSH_KEY_ENV.to_string(),
-        ] {
-            out.remove(&k);
-        }
-        out.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
-        Ok(out)
-    }
-
     /// The workspace's GitHub token for the run's project, "" when none.
     pub async fn git_token(&self, c: &RunCtx) -> Result<String, AppError> {
         let Some(secrets) = &self.secrets else {
@@ -870,20 +849,6 @@ impl Runner {
             Err(AppError::NotFound | AppError::NoSecretsKey(_)) => Ok(String::new()),
             Err(e) => Err(e),
         }
-    }
-
-    /// Ends the git part of a coding chat's setup: what follows (the repository's dependency
-    /// installs, which run its own scripts) and the turn itself get no credential that can push.
-    /// The SSH key file is removed too, as the turn shares the home volume it was written to. Never
-    /// fails.
-    pub fn chat_setup_credentials_done(&self, c: &RunCtx) -> Result<String, AppError> {
-        if c.run.purpose != PURPOSE_CHAT || !allowed_scope(&c.spec, "repo:write") {
-            return Ok(String::new());
-        }
-        Ok(format!(
-            "rm -f \"${{{SSH_DIR_ENV}:-$PWD/.vesper-run/ssh}}/id\"\nunset GH_TOKEN GITHUB_TOKEN {} {SSH_KEY_ENV}\nexport GIT_TERMINAL_PROMPT=0\n",
-            env_name("git:pat")
-        ))
     }
 }
 
