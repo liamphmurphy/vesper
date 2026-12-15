@@ -36,16 +36,7 @@ public enum KnowledgeInspectorLogic {
                 proseSegs.append(KlProseSegmentInput(segmentIndex: Int64(segIdx), text: prose.text))
             }
         }
-        return klInspectorExtractHeadings(segments: proseSegs).map {
-            KnowledgeOutlineHeading(
-                index: Int($0.index),
-                level: Int($0.level),
-                text: $0.text,
-                segmentIndex: Int($0.segmentIndex),
-                utf16Location: Int($0.utf16Location),
-                utf16Length: Int($0.utf16Length)
-            )
-        }
+        return klInspectorExtractHeadings(segments: proseSegs)
     }
 
     public static func extractHeadings(from markdown: String) -> [KnowledgeOutlineHeading] {
@@ -74,17 +65,7 @@ public enum KnowledgeInspectorLogic {
 
     /// Builds declarative `InspectorSection`s for the Outline tab, matching the web Knowledge outline format.
     public static func buildOutlineSections(headings: [KnowledgeOutlineHeading]) -> [InspectorSection] {
-        let rustHeadings = headings.map {
-            KlOutlineHeading(
-                index: Int64($0.index),
-                level: Int64($0.level),
-                text: $0.text,
-                segmentIndex: Int64($0.segmentIndex),
-                utf16Location: Int64($0.utf16Location),
-                utf16Length: Int64($0.utf16Length)
-            )
-        }
-        let sec = klInspectorBuildOutline(headings: rustHeadings)
+        let sec = klInspectorBuildOutline(headings: headings)
         if sec.rows.isEmpty {
             return [
                 InspectorSection(
@@ -111,38 +92,6 @@ public enum KnowledgeInspectorLogic {
                 ]
             )
         ]
-    }
-
-    /// Human-readable Knowledge screen label passed to `knowledge.chat` when not viewing a specific page.
-    public static func screenLabel(for destination: KnowledgeDestination) -> String {
-        switch destination {
-        case .home:
-            return klInspectorScreenLabel(kind: "home", startKind: nil, folder: nil)
-        case .graph:
-            return klInspectorScreenLabel(kind: "graph", startKind: nil, folder: nil)
-        case .connect:
-            return klInspectorScreenLabel(kind: "connect", startKind: nil, folder: nil)
-        case .search:
-            return klInspectorScreenLabel(kind: "search", startKind: nil, folder: nil)
-        case .start(let kind):
-            let sk: String = switch kind {
-            case .document: "document"
-            case .sheet: "sheet"
-            case .deck: "deck"
-            case .design: "design"
-            }
-            return klInspectorScreenLabel(kind: "start", startKind: sk, folder: nil)
-        case .page:
-            return klInspectorScreenLabel(kind: "page", startKind: nil, folder: nil)
-        case .base:
-            return klInspectorScreenLabel(kind: "base", startKind: nil, folder: nil)
-        case .folderBase(let folder):
-            return klInspectorScreenLabel(kind: "folderBase", startKind: nil, folder: folder)
-        case .legacyWiki:
-            return klInspectorScreenLabel(kind: "legacyWiki", startKind: nil, folder: nil)
-        case .attachment:
-            return klInspectorScreenLabel(kind: "attachment", startKind: nil, folder: nil)
-        }
     }
 
     /// Builds the complete `InspectorModel` for the current Knowledge destination.

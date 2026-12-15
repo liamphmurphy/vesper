@@ -123,7 +123,7 @@ public final class ChatStreamingTurn {
     public private(set) var rawTextRevision: UInt64 = 0
     /// This turn's text segments that a tool call has already closed, oldest first (trimmed).
     /// A reset clears `rawText`, but the live card keeps showing what was said
-    /// (see `ChatLiveCaptionLogic.streamBlocks`), so a closed line never vanishes while its run
+    /// (see `ccChatLiveCaptionStreamBlocks`), so a closed line never vanishes while its run
     /// event is still on the way.
     public private(set) var closedSegments: [String] = []
     /// Flips true once on the first non-empty token of a turn (and resets only on `turnChanged`),

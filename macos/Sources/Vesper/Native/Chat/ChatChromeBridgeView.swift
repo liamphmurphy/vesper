@@ -21,6 +21,11 @@ struct ChatChromeBridge: View {
     @State private var watched: [QueryKey] = []
 
     private static let scheduledTasksRequest = API.listScheduledTasks()
+    private static let activeGoalsRequest = API.listActiveGoalChats()
+
+    private var goalStateRequest: APIRequest<API.GoalStateBundle>? {
+        chatId.map { API.getChatGoalState(id: $0) }
+    }
 
     private var chatsRequest: APIRequest<API.ListChatsResponse> {
         API.listChats(
@@ -62,7 +67,7 @@ struct ChatChromeBridge: View {
 
     private var watchKey: String {
         let spaceId = session?.space?.id ?? ""
-        return "\(chatId ?? "")|\(spaceId)|\(model.viewMode.rawValue)|\(model.selectedSpaceId)|\(model.selectedPersonaId)|\(model.searchQuery)"
+        return "\(chatId ?? "")|\(spaceId)|\(model.viewMode)|\(model.selectedSpaceId)|\(model.selectedPersonaId)|\(model.searchQuery)"
     }
 
     var body: some View {
@@ -76,6 +81,8 @@ struct ChatChromeBridge: View {
         let playgroundState = playgroundRequest.flatMap { store.entry($0).data }
         let canvases = canvasesRequest.flatMap { store.entry($0).data?.canvases } ?? []
         let costs = costsRequest.flatMap { store.entry($0).data }
+        let activeGoalChatIds = Set(store.entry(Self.activeGoalsRequest).data?.chatIds ?? [])
+        let goalState = goalStateRequest.flatMap { store.entry($0).data }
 
         Color.clear
             .frame(width: 0, height: 0)
@@ -90,7 +97,9 @@ struct ChatChromeBridge: View {
                     costs: costs,
                     codeReviews: codeReviews,
                     playgroundState: playgroundState,
-                    canvases: canvases
+                    canvases: canvases,
+                    activeGoalChatIds: activeGoalChatIds,
+                    goalState: goalState
                 ),
                 initial: true
             ) { _, next in
@@ -115,7 +124,9 @@ struct ChatChromeBridge: View {
         costs: API.CostReport?,
         codeReviews: [API.CodeReview],
         playgroundState: API.ChatPlaygroundState?,
-        canvases: [API.ChatCanvasSummary]
+        canvases: [API.ChatCanvasSummary],
+        activeGoalChatIds: Set<String>,
+        goalState: API.GoalStateBundle?
     ) -> NativeChrome {
         if let activeWizardMode {
             return NativeChrome(
@@ -129,15 +140,13 @@ struct ChatChromeBridge: View {
         input.chats = chats.map { ChatNav.ChatRow($0, pinned: model.pinnedIds.contains($0.id)) }
         input.scheduledChats = scheduledChats.map { ChatNav.ChatRow($0, pinned: model.pinnedIds.contains($0.id)) }
         input.activeScheduledTaskCount = scheduledTasks.filter(\.enabled).count
+        input.activeGoalChatIds = activeGoalChatIds
         input.viewedChatId = chatId
-        input.spaces = spaces.map(ChatNav.SpaceRow.init)
         input.selectedSpaceId = model.selectedSpaceId
-        input.personas = personas.map { ChatNav.FilterOption(value: $0.id, label: $0.name) }
         input.selectedPersonaId = model.selectedPersonaId
         input.view = model.viewMode
         input.query = model.searchQuery
         input.error = chatsError
-        input.origin = context.baseURL()
 
         if !model.selectedPersonaId.isEmpty,
            let matched = personas.first(where: { $0.id == model.selectedPersonaId }) {
@@ -150,9 +159,9 @@ struct ChatChromeBridge: View {
                 input.searchState = .short
             } else if let searchEntry {
                 if let err = searchEntry.error {
-                    input.searchState = .error(err.userMessage)
+                    input.searchState = .error(message: err.userMessage)
                 } else if let data = searchEntry.data {
-                    input.searchState = .ready(data.hits.map(ChatNav.SearchHit.init))
+                    input.searchState = .ready(hits: data.hits.map(ChatNav.SearchHit.init))
                 } else {
                     input.searchState = .pending
                 }
@@ -192,7 +201,8 @@ struct ChatChromeBridge: View {
             startingPlayground: model.startingPlayground,
             scheduledTask: matchedScheduledTask,
             coordinatorThreadCount: coordinatorCounts.total,
-            coordinatorWaitingCount: coordinatorCounts.waiting
+            coordinatorWaitingCount: coordinatorCounts.waiting,
+            goalState: goalState
         ))
 
         let navigator: NavModel
@@ -207,7 +217,8 @@ struct ChatChromeBridge: View {
                 allSpaceChats: allSpaceChats,
                 viewedChatId: chatId,
                 personas: personas,
-                origin: context.baseURL()
+                origin: context.baseURL(),
+                activeGoalChatIds: activeGoalChatIds
             )
             areaOverride = .spaces
         } else {
@@ -215,14 +226,15 @@ struct ChatChromeBridge: View {
             areaOverride = nil
         }
 
-        let hasPendingApprovals = chatId.map { id in
+        let goalNeedsYou = goalState?.goal.map { $0.status == "paused_needs_you" || $0.status == "awaiting_approval" } ?? false
+        let hasPendingApprovals = goalNeedsYou || (chatId.map { id in
             ChatCardDisplay.hasPendingChatApprovals(
                 toolApprovals: context.store.entry(API.listChatToolApprovals(id: id)).data?.approvals ?? [],
                 connectorApprovals: context.store.entry(API.listConnectorApprovals(id: id)).data?.approvals ?? [],
                 secretApprovals: context.store.entry(API.listApiSecretApprovals(id: id)).data?.approvals ?? [],
                 vmDepRequests: context.store.entry(API.listChatVMDependencies(id: id)).data?.requests ?? []
             ) || (context.store.entry(API.listChatWorkflowRuns(id: id)).data?.runs.contains { $0.state == .waiting } ?? false)
-        } ?? false
+        } ?? false)
         let tabActivity = TabStripLogic.chatTabActivity(
             state: session?.state,
             unread: session?.unread ?? 0,
@@ -253,6 +265,8 @@ struct ChatChromeBridge: View {
         track(chatsRequest)
         track(scheduledChatsRequest)
         track(Self.scheduledTasksRequest)
+        track(Self.activeGoalsRequest)
+        if let goalStateRequest { track(goalStateRequest) }
         if let spaceId = session?.space?.id, session?.scheduledTask?.isPersistentThread != true {
             track(SpacesLogic.spaceChatsRequest(spaceId: spaceId))
             track(SpacesLogic.allSpaceChatsRequest)

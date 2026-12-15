@@ -206,10 +206,7 @@ public enum ScheduledLogic {
     public typealias RunStats = ShWsScheduledRunStats
 
     public static func recentRunStats(_ runs: [API.ScheduledRun], now: Date = Date()) -> RunStats {
-        let inputs = runs.map {
-            ShWsScheduledRunInput(startedAt: $0.startedAt, state: $0.state.rawValue, costMicros: Int64($0.costMicros))
-        }
-        return shWsScheduledRecentRunStats(runs: inputs, nowEpoch: now.timeIntervalSince1970)
+        shWsScheduledRecentRunStats(runs: runs, nowEpoch: now.timeIntervalSince1970)
     }
 
     public static func moneyLabel(micros: Int) -> String {

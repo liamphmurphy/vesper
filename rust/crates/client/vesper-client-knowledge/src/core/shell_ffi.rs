@@ -3,6 +3,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
+use vesper_client_api::generated::domain_schemas::{
+    DomainInt, KnowledgeAttachment, KnowledgeAttachmentUsage, KnowledgeAudience,
+    KnowledgeImportReportSummary, KnowledgeImportResult, KnowledgeNetwork, KnowledgePageKind,
+    KnowledgeVaultEntry, KnowledgeVaultPlan,
+};
 
 use crate::core::shell::{
     self, DuplicatePageInputArgs, EditorTargetInput, KnowledgeDestinationWire,
@@ -31,6 +36,35 @@ fn encode_props_json(props: &BTreeMap<String, Value>) -> String {
         return "{}".to_string();
     }
     serde_json::to_string(props).unwrap_or_else(|_| "{}".to_string())
+}
+
+// MARK: - Domain Enum Wire Names (the shell logic matches on the API strings)
+
+pub(crate) fn audience_wire(audience: &KnowledgeAudience) -> &'static str {
+    match audience {
+        KnowledgeAudience::Private => "private",
+        KnowledgeAudience::Shared => "shared",
+        KnowledgeAudience::Agent => "agent",
+    }
+}
+
+pub(crate) fn page_kind_wire(kind: &KnowledgePageKind) -> &'static str {
+    match kind {
+        KnowledgePageKind::Document => "document",
+        KnowledgePageKind::Sheet => "sheet",
+        KnowledgePageKind::Deck => "deck",
+        KnowledgePageKind::Design => "design",
+    }
+}
+
+/// Unknown kinds fall back to a document, as the page decoder does.
+fn page_kind_from_wire(raw: &str) -> KnowledgePageKind {
+    match raw {
+        "sheet" => KnowledgePageKind::Sheet,
+        "deck" => KnowledgePageKind::Deck,
+        "design" => KnowledgePageKind::Design,
+        _ => KnowledgePageKind::Document,
+    }
 }
 
 // MARK: - Core Enums & Records (aliased directly in Swift)
@@ -154,7 +188,7 @@ impl From<KnowledgeSelectionWire> for KnSelectionState {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum KnDestination {
     Home,
-    Start { kind: String },
+    Start { kind: KnowledgePageKind },
     Search { initial_query: Option<String> },
     Connect,
     Graph,
@@ -169,7 +203,9 @@ impl From<KnowledgeDestinationWire> for KnDestination {
     fn from(w: KnowledgeDestinationWire) -> Self {
         match w {
             KnowledgeDestinationWire::Home => Self::Home,
-            KnowledgeDestinationWire::Start { kind } => Self::Start { kind },
+            KnowledgeDestinationWire::Start { kind } => Self::Start {
+                kind: page_kind_from_wire(&kind),
+            },
             KnowledgeDestinationWire::Search { initial_query } => Self::Search { initial_query },
             KnowledgeDestinationWire::Connect => Self::Connect,
             KnowledgeDestinationWire::Graph => Self::Graph,
@@ -179,6 +215,55 @@ impl From<KnowledgeDestinationWire> for KnDestination {
             KnowledgeDestinationWire::Attachment { id } => Self::Attachment { id },
             KnowledgeDestinationWire::LegacyWiki { path } => Self::LegacyWiki { path },
         }
+    }
+}
+
+#[uniffi::export]
+impl KnDestination {
+    /// The page the destination shows, so the explorer can highlight its row.
+    pub fn active_page_id(&self) -> Option<String> {
+        match self {
+            Self::Page { id } => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn active_attachment_id(&self) -> Option<String> {
+        match self {
+            Self::Attachment { id } => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn active_base_id(&self) -> Option<String> {
+        match self {
+            Self::Base { id } => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn active_folder_base(&self) -> Option<String> {
+        match self {
+            Self::FolderBase { folder } => Some(folder.clone()),
+            _ => None,
+        }
+    }
+
+    /// Human-readable screen label passed to `knowledge.chat` when not viewing a specific page.
+    pub fn screen_label(&self) -> String {
+        let (kind, start_kind, folder) = match self {
+            Self::Home => ("home", None, None),
+            Self::Graph => ("graph", None, None),
+            Self::Connect => ("connect", None, None),
+            Self::Search { .. } => ("search", None, None),
+            Self::Start { kind } => ("start", Some(page_kind_wire(kind)), None),
+            Self::Page { .. } => ("page", None, None),
+            Self::Base { .. } => ("base", None, None),
+            Self::FolderBase { folder } => ("folderBase", None, Some(folder.as_str())),
+            Self::LegacyWiki { .. } => ("legacyWiki", None, None),
+            Self::Attachment { .. } => ("attachment", None, None),
+        };
+        crate::panels::inspector::screen_label(kind, start_kind, folder)
     }
 }
 
@@ -391,89 +476,64 @@ impl KnPageRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnAttachmentUsage {
-    pub id: String,
-    pub title: String,
-    pub path: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnAttachment {
-    pub id: String,
-    pub filename: String,
-    pub title: String,
-    pub path: String,
-    pub ref_val: String,
-    pub url: String,
-    pub content_type: String,
-    pub size_bytes: i64,
-    pub created_at: String,
-    pub usage_count: i64,
-    pub used_in: Vec<KnAttachmentUsage>,
-    pub is_owner: bool,
-}
-
-impl KnAttachment {
-    fn to_wire(&self) -> KnowledgeAttachmentWire {
-        KnowledgeAttachmentWire {
-            id: self.id.clone(),
-            filename: self.filename.clone(),
-            title: self.title.clone(),
-            path: self.path.clone(),
-            ref_val: self.ref_val.clone(),
-            url: self.url.clone(),
-            content_type: self.content_type.clone(),
-            size_bytes: self.size_bytes,
-            created_at: self.created_at.clone(),
-            usage_count: self.usage_count,
-            used_in: self
-                .used_in
-                .iter()
-                .map(|u| KnowledgeAttachmentUsageDto {
-                    id: u.id.clone(),
-                    title: u.title.clone(),
-                    path: u.path.clone(),
-                })
-                .collect(),
-            is_owner: self.is_owner,
-        }
+fn attachment_to_wire(a: &KnowledgeAttachment) -> KnowledgeAttachmentWire {
+    KnowledgeAttachmentWire {
+        id: a.id.clone(),
+        filename: a.filename.clone(),
+        title: a.title.clone(),
+        path: a.path.clone(),
+        ref_val: a.r#ref.clone(),
+        url: a.url.clone(),
+        content_type: a.content_type.clone(),
+        size_bytes: a.size_bytes,
+        created_at: a.created_at.clone(),
+        usage_count: a.usage_count.0,
+        used_in: a
+            .used_in
+            .iter()
+            .map(|u| KnowledgeAttachmentUsageDto {
+                id: u.id.clone(),
+                title: u.title.clone(),
+                path: u.path.clone(),
+            })
+            .collect(),
+        is_owner: a.is_owner,
     }
+}
 
-    fn from_wire(w: KnowledgeAttachmentWire) -> Self {
-        Self {
-            id: w.id,
-            filename: w.filename,
-            title: w.title,
-            path: w.path,
-            ref_val: w.ref_val,
-            url: w.url,
-            content_type: w.content_type,
-            size_bytes: w.size_bytes,
-            created_at: w.created_at,
-            usage_count: w.usage_count,
-            used_in: w
-                .used_in
-                .into_iter()
-                .map(|u| KnAttachmentUsage {
-                    id: u.id,
-                    title: u.title,
-                    path: u.path,
-                })
-                .collect(),
-            is_owner: w.is_owner,
-        }
+fn attachment_from_wire(w: KnowledgeAttachmentWire) -> KnowledgeAttachment {
+    KnowledgeAttachment {
+        id: w.id,
+        filename: w.filename,
+        title: w.title,
+        path: w.path,
+        r#ref: w.ref_val,
+        url: w.url,
+        content_type: w.content_type,
+        size_bytes: w.size_bytes,
+        created_at: w.created_at,
+        usage_count: DomainInt(w.usage_count),
+        used_in: w
+            .used_in
+            .into_iter()
+            .map(|u| KnowledgeAttachmentUsage {
+                id: u.id,
+                title: u.title,
+                path: u.path,
+            })
+            .collect(),
+        is_owner: w.is_owner,
     }
 }
 
 /// Flattened pre-order tree node (index 0 is root; `parent_index` references an earlier node).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct KnTreeFolderNode {
     pub name: String,
     pub path: String,
     pub parent_index: Option<u32>,
     pub pages: Vec<KnPageRow>,
-    pub attachments: Vec<KnAttachment>,
+    pub attachments: Vec<KnowledgeAttachment>,
     pub count: i64,
     pub word_count: i64,
 }
@@ -499,7 +559,7 @@ fn flatten_folder_to_nodes(root: &KnowledgeTreeFolderWire) -> Vec<KnTreeFolderNo
                 .attachments
                 .iter()
                 .cloned()
-                .map(KnAttachment::from_wire)
+                .map(attachment_from_wire)
                 .collect(),
             count: folder.count,
             word_count: folder.word_count,
@@ -549,7 +609,7 @@ fn unflatten_nodes_to_folder(nodes: &[KnTreeFolderNode]) -> KnowledgeTreeFolderW
             path: node.path.clone(),
             folders,
             pages: node.pages.iter().map(KnPageRow::to_dto).collect(),
-            attachments: node.attachments.iter().map(KnAttachment::to_wire).collect(),
+            attachments: node.attachments.iter().map(attachment_to_wire).collect(),
             count: node.count,
             word_count: node.word_count,
         }
@@ -557,7 +617,7 @@ fn unflatten_nodes_to_folder(nodes: &[KnTreeFolderNode]) -> KnowledgeTreeFolderW
     build(0, nodes, &children_map)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum KnExplorerRowKind {
     Folder {
         folder_nodes: Vec<KnTreeFolderNode>,
@@ -566,7 +626,7 @@ pub enum KnExplorerRowKind {
         page: KnPageRow,
     },
     Attachment {
-        attachment: KnAttachment,
+        attachment: KnowledgeAttachment,
     },
     ShowMore {
         folder_path: String,
@@ -574,7 +634,7 @@ pub enum KnExplorerRowKind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct KnExplorerRow {
     pub id: String,
     pub depth: i64,
@@ -630,20 +690,33 @@ impl KnEmbed {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// The Knowledge search screen's filter bar, edited in place by the view.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
 pub struct KnSearchFilter {
+    #[uniffi(default = "")]
     pub text: String,
+    #[uniffi(default = "")]
     pub tag: String,
+    #[uniffi(default = "")]
     pub folder: String,
+    #[uniffi(default = "")]
     pub property_key: String,
+    #[uniffi(default = "")]
     pub property_value: String,
-    pub audience: Option<String>,
-    pub kind: Option<String>,
+    #[uniffi(default = None)]
+    pub audience: Option<KnowledgeAudience>,
+    #[uniffi(default = None)]
+    pub kind: Option<KnowledgePageKind>,
+    #[uniffi(default = false)]
     pub orphans_only: bool,
+    #[uniffi(default = false)]
     pub unresolved_only: bool,
+    #[uniffi(default = false)]
     pub include_agent: bool,
-    pub limit: i64,
-    pub offset: i64,
+    #[uniffi(default = 100)]
+    pub limit: DomainInt,
+    #[uniffi(default = 0)]
+    pub offset: DomainInt,
 }
 
 impl KnSearchFilter {
@@ -654,14 +727,26 @@ impl KnSearchFilter {
             folder: self.folder.clone(),
             property_key: self.property_key.clone(),
             property_value: self.property_value.clone(),
-            audience: self.audience.clone(),
-            kind: self.kind.clone(),
+            audience: self.audience.as_ref().map(|a| audience_wire(a).to_string()),
+            kind: self.kind.as_ref().map(|k| page_kind_wire(k).to_string()),
             orphans_only: self.orphans_only,
             unresolved_only: self.unresolved_only,
             include_agent: self.include_agent,
-            limit: self.limit,
-            offset: self.offset,
+            limit: self.limit.0,
+            offset: self.offset.0,
         }
+    }
+}
+
+#[uniffi::export]
+impl KnSearchFilter {
+    pub fn has_active_filters(&self) -> bool {
+        shell::search_has_active_filters(&self.to_wire())
+    }
+
+    /// The `POST /api/v1/knowledge/query` endpoint is required when filtering by `properties` key=value.
+    pub fn requires_post_query(&self) -> bool {
+        shell::search_requires_post_query(&self.to_wire())
     }
 }
 
@@ -742,50 +827,27 @@ pub struct KnPropertyEntry {
     pub value_json: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnNetworkNode {
-    pub id: String,
-    pub title: String,
-    pub path: String,
-    pub audience: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnNetworkLink {
-    pub source: String,
-    pub target: Option<String>,
-    pub unresolved: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnNetwork {
-    pub nodes: Vec<KnNetworkNode>,
-    pub links: Vec<KnNetworkLink>,
-}
-
-impl KnNetwork {
-    fn to_wire(&self) -> KnowledgeNetworkWire {
-        KnowledgeNetworkWire {
-            nodes: self
-                .nodes
-                .iter()
-                .map(|n| KnowledgeNetworkNodeWire {
-                    id: n.id.clone(),
-                    title: n.title.clone(),
-                    path: n.path.clone(),
-                    audience: n.audience.clone(),
-                })
-                .collect(),
-            links: self
-                .links
-                .iter()
-                .map(|l| KnowledgeNetworkLinkWire {
-                    source: l.source.clone(),
-                    target: l.target.clone(),
-                    unresolved: l.unresolved.clone(),
-                })
-                .collect(),
-        }
+fn network_to_wire(n: &KnowledgeNetwork) -> KnowledgeNetworkWire {
+    KnowledgeNetworkWire {
+        nodes: n
+            .nodes
+            .iter()
+            .map(|n| KnowledgeNetworkNodeWire {
+                id: n.id.clone(),
+                title: n.title.clone(),
+                path: n.path.clone(),
+                audience: audience_wire(&n.audience).to_string(),
+            })
+            .collect(),
+        links: n
+            .links
+            .iter()
+            .map(|l| KnowledgeNetworkLinkWire {
+                source: l.source.clone(),
+                target: l.target.clone(),
+                unresolved: l.unresolved.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -814,66 +876,52 @@ pub struct KnSplitOutline {
     pub slides: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnVaultEntry {
-    pub source: String,
-    pub path: String,
-    pub kind: String,
-    pub title: Option<String>,
-    pub renamed: Option<bool>,
-    pub conflict: Option<bool>,
-    pub duplicate: Option<bool>,
-    pub original_title: Option<String>,
-    pub existing_id: Option<String>,
-    pub tags: Option<Vec<String>>,
-    pub daily: Option<bool>,
-    pub error: Option<String>,
-    pub unsupported: Option<bool>,
-}
-
-impl KnVaultEntry {
-    fn to_wire(&self) -> KnowledgeVaultEntryWire {
-        KnowledgeVaultEntryWire {
-            source: self.source.clone(),
-            path: self.path.clone(),
-            kind: self.kind.clone(),
-            title: self.title.clone(),
-            renamed: self.renamed,
-            conflict: self.conflict,
-            duplicate: self.duplicate,
-            original_title: self.original_title.clone(),
-            existing_id: self.existing_id.clone(),
-            tags: self.tags.clone(),
-            daily: self.daily,
-            error: self.error.clone(),
-            unsupported: self.unsupported,
-        }
-    }
-
-    fn from_wire(w: KnowledgeVaultEntryWire) -> Self {
-        Self {
-            source: w.source,
-            path: w.path,
-            kind: w.kind,
-            title: w.title,
-            renamed: w.renamed,
-            conflict: w.conflict,
-            duplicate: w.duplicate,
-            original_title: w.original_title,
-            existing_id: w.existing_id,
-            tags: w.tags,
-            daily: w.daily,
-            error: w.error,
-            unsupported: w.unsupported,
-        }
+fn vault_entry_to_wire(e: &KnowledgeVaultEntry) -> KnowledgeVaultEntryWire {
+    KnowledgeVaultEntryWire {
+        source: e.source.clone(),
+        path: e.path.clone(),
+        kind: e.kind.clone(),
+        title: e.title.clone(),
+        renamed: e.renamed,
+        conflict: e.conflict,
+        duplicate: e.duplicate,
+        original_title: e.original_title.clone(),
+        existing_id: e.existing_id.clone(),
+        tags: e.tags.clone(),
+        daily: e.daily,
+        error: e.error.clone(),
+        unsupported: e.unsupported,
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnImportResult {
-    pub source: String,
-    pub status: String,
-    pub reason: String,
+fn vault_entry_from_wire(w: KnowledgeVaultEntryWire) -> KnowledgeVaultEntry {
+    KnowledgeVaultEntry {
+        source: w.source,
+        path: w.path,
+        kind: w.kind,
+        title: w.title,
+        renamed: w.renamed,
+        conflict: w.conflict,
+        duplicate: w.duplicate,
+        original_title: w.original_title,
+        existing_id: w.existing_id,
+        tags: w.tags,
+        daily: w.daily,
+        error: w.error,
+        unsupported: w.unsupported,
+    }
+}
+
+fn vault_plan_to_wire(p: &KnowledgeVaultPlan) -> KnowledgeVaultPlanWire {
+    KnowledgeVaultPlanWire {
+        entries: p.entries.iter().map(vault_entry_to_wire).collect(),
+        notes: p.notes.0,
+        attachments: p.attachments.0,
+        resolved: p.resolved.0,
+        unresolved: p.unresolved.clone(),
+        folders: p.folders.clone(),
+        tags: p.tags.clone(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -882,15 +930,6 @@ pub struct KnImportEntryClassification {
     pub note: String,
     pub symbol: String,
     pub tone: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KnImportReportSummary {
-    pub created_or_updated: i64,
-    pub unchanged: i64,
-    pub conflicts: i64,
-    pub skipped_or_failed: i64,
-    pub failures: Vec<KnImportResult>,
 }
 
 // MARK: - UniFFI Exported Functions
@@ -940,16 +979,6 @@ pub fn kn_shell_selection_targets(
     ids: Vec<String>,
 ) -> Vec<String> {
     shell::selection_targets(&state.into(), &id, &ids)
-}
-
-#[uniffi::export]
-pub fn kn_shell_search_has_active_filters(filter: KnSearchFilter) -> bool {
-    shell::search_has_active_filters(&filter.to_wire())
-}
-
-#[uniffi::export]
-pub fn kn_shell_search_requires_post_query(filter: KnSearchFilter) -> bool {
-    shell::search_requires_post_query(&filter.to_wire())
 }
 
 #[uniffi::export]
@@ -1031,12 +1060,12 @@ pub fn kn_shell_format_word_count_tooltip(count: i64) -> String {
 #[uniffi::export]
 pub fn kn_shell_build_tree(
     rows: Vec<KnPageRow>,
-    attachments: Vec<KnAttachment>,
+    attachments: Vec<KnowledgeAttachment>,
     prioritize_inbox: bool,
     include_empty_attachments_folder: bool,
 ) -> Vec<KnTreeFolderNode> {
     let row_dtos: Vec<_> = rows.iter().map(KnPageRow::to_dto).collect();
-    let att_wires: Vec<_> = attachments.iter().map(KnAttachment::to_wire).collect();
+    let att_wires: Vec<_> = attachments.iter().map(attachment_to_wire).collect();
     let tree = shell::build_tree(
         &row_dtos,
         &att_wires,
@@ -1077,7 +1106,7 @@ pub fn kn_shell_flatten_tree(
             },
             KnowledgeExplorerRowKindWire::Attachment { attachment } => {
                 KnExplorerRowKind::Attachment {
-                    attachment: KnAttachment::from_wire(attachment),
+                    attachment: attachment_from_wire(attachment),
                 }
             }
             KnowledgeExplorerRowKindWire::ShowMore {
@@ -1114,13 +1143,13 @@ pub fn kn_shell_explorer_decor(root_nodes: Vec<KnTreeFolderNode>) -> KnExplorerD
 
 #[uniffi::export]
 pub fn kn_shell_filter_attachments(
-    attachments: Vec<KnAttachment>,
+    attachments: Vec<KnowledgeAttachment>,
     text: String,
-) -> Vec<KnAttachment> {
-    let wires: Vec<_> = attachments.iter().map(KnAttachment::to_wire).collect();
+) -> Vec<KnowledgeAttachment> {
+    let wires: Vec<_> = attachments.iter().map(attachment_to_wire).collect();
     shell::filter_attachments(&wires, &text)
         .into_iter()
-        .map(KnAttachment::from_wire)
+        .map(attachment_from_wire)
         .collect()
 }
 
@@ -1428,8 +1457,8 @@ pub fn kn_shell_folder_display(path: String) -> String {
 }
 
 #[uniffi::export]
-pub fn kn_shell_page_symbol(kind: String, has_query: bool) -> String {
-    shell::page_symbol(&kind, has_query).to_string()
+pub fn kn_shell_page_symbol(kind: KnowledgePageKind, has_query: bool) -> String {
+    shell::page_symbol(page_kind_wire(&kind), has_query).to_string()
 }
 
 #[uniffi::export]
@@ -1438,13 +1467,13 @@ pub fn kn_shell_home_summary(
     recent_pages: Vec<KnPageRow>,
     inbox_pages: Vec<KnPageRow>,
     proposal_pages: Vec<KnPageRow>,
-    network: Option<KnNetwork>,
+    network: Option<KnowledgeNetwork>,
 ) -> KnHomeSummary {
     let all_dtos: Vec<_> = all_pages.iter().map(KnPageRow::to_dto).collect();
     let recent_dtos: Vec<_> = recent_pages.iter().map(KnPageRow::to_dto).collect();
     let inbox_dtos: Vec<_> = inbox_pages.iter().map(KnPageRow::to_dto).collect();
     let prop_dtos: Vec<_> = proposal_pages.iter().map(KnPageRow::to_dto).collect();
-    let net_wire = network.as_ref().map(KnNetwork::to_wire);
+    let net_wire = network.as_ref().map(network_to_wire);
     let s = shell::home_summary(
         &all_dtos,
         &recent_dtos,
@@ -1514,8 +1543,8 @@ pub fn kn_shell_recent_day_groups(
 }
 
 #[uniffi::export]
-pub fn kn_shell_unresolved_targets(network: KnNetwork) -> Vec<KnUnresolvedTarget> {
-    shell::unresolved_targets(&network.to_wire())
+pub fn kn_shell_unresolved_targets(network: KnowledgeNetwork) -> Vec<KnUnresolvedTarget> {
+    shell::unresolved_targets(&network_to_wire(&network))
         .into_iter()
         .map(|t| KnUnresolvedTarget {
             name: t.name,
@@ -1619,8 +1648,8 @@ pub fn kn_shell_is_import_polling(state: Option<String>) -> bool {
 }
 
 #[uniffi::export]
-pub fn kn_shell_classify_import_entry(entry: KnVaultEntry) -> KnImportEntryClassification {
-    let c = shell::classify_import_entry(&entry.to_wire());
+pub fn kn_shell_classify_import_entry(entry: KnowledgeVaultEntry) -> KnImportEntryClassification {
+    let c = shell::classify_import_entry(&vault_entry_to_wire(&entry));
     KnImportEntryClassification {
         filter: KnImportFilter::parse(&c.filter),
         note: c.note,
@@ -1629,59 +1658,34 @@ pub fn kn_shell_classify_import_entry(entry: KnVaultEntry) -> KnImportEntryClass
     }
 }
 
+/// Entry counts per review filter; every filter is present (zero without a plan).
 #[uniffi::export]
 pub fn kn_shell_import_filter_counts(
-    entries: Vec<KnVaultEntry>,
-    unresolved_count: i64,
-    has_plan: bool,
-) -> HashMap<String, i64> {
-    let plan = if has_plan {
-        Some(KnowledgeVaultPlanWire {
-            entries: entries.iter().map(KnVaultEntry::to_wire).collect(),
-            notes: 0,
-            attachments: 0,
-            resolved: 0,
-            unresolved: vec![String::new(); unresolved_count.max(0) as usize],
-            folders: Vec::new(),
-            tags: Vec::new(),
-        })
-    } else {
-        None
-    };
+    plan: Option<KnowledgeVaultPlan>,
+) -> HashMap<KnImportFilter, i64> {
+    let plan = plan.as_ref().map(vault_plan_to_wire);
     shell::import_filter_counts(plan.as_ref())
         .into_iter()
+        .map(|(filter, count)| (KnImportFilter::parse(&filter), count))
         .collect()
 }
 
 #[uniffi::export]
 pub fn kn_shell_filtered_import_entries(
-    entries: Vec<KnVaultEntry>,
-    has_plan: bool,
+    plan: Option<KnowledgeVaultPlan>,
     filter: KnImportFilter,
-) -> Vec<KnVaultEntry> {
-    let plan = if has_plan {
-        Some(KnowledgeVaultPlanWire {
-            entries: entries.iter().map(KnVaultEntry::to_wire).collect(),
-            notes: 0,
-            attachments: 0,
-            resolved: 0,
-            unresolved: Vec::new(),
-            folders: Vec::new(),
-            tags: Vec::new(),
-        })
-    } else {
-        None
-    };
+) -> Vec<KnowledgeVaultEntry> {
+    let plan = plan.as_ref().map(vault_plan_to_wire);
     shell::filtered_import_entries(plan.as_ref(), filter.as_str())
         .into_iter()
-        .map(KnVaultEntry::from_wire)
+        .map(vault_entry_from_wire)
         .collect()
 }
 
 #[uniffi::export]
 pub fn kn_shell_import_report_summary(
-    report: Option<Vec<KnImportResult>>,
-) -> KnImportReportSummary {
+    report: Option<Vec<KnowledgeImportResult>>,
+) -> KnowledgeImportReportSummary {
     let job = KnowledgeImportJobWire {
         id: String::new(),
         state: String::new(),
@@ -1704,15 +1708,15 @@ pub fn kn_shell_import_report_summary(
         updated_at: String::new(),
     };
     let s = shell::import_report_summary(&job);
-    KnImportReportSummary {
-        created_or_updated: s.created_or_updated,
-        unchanged: s.unchanged,
-        conflicts: s.conflicts,
-        skipped_or_failed: s.skipped_or_failed,
+    KnowledgeImportReportSummary {
+        created_or_updated: DomainInt(s.created_or_updated),
+        unchanged: DomainInt(s.unchanged),
+        conflicts: DomainInt(s.conflicts),
+        skipped_or_failed: DomainInt(s.skipped_or_failed),
         failures: s
             .failures
             .into_iter()
-            .map(|r| KnImportResult {
+            .map(|r| KnowledgeImportResult {
                 source: r.source,
                 status: r.status,
                 reason: r.reason,
@@ -1724,4 +1728,147 @@ pub fn kn_shell_import_report_summary(
 #[uniffi::export]
 pub fn kn_shell_format_byte_count(bytes: i64) -> String {
     shell::format_byte_count(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use vesper_client_api::generated::domain_schemas::{
+        KnowledgeNetworkLink, KnowledgeNetworkNode,
+    };
+
+    use super::*;
+
+    #[test]
+    fn destination_exposes_active_ids_and_screen_labels() {
+        let page = KnDestination::Page { id: "p1".into() };
+        assert_eq!(page.active_page_id().as_deref(), Some("p1"));
+        assert_eq!(page.active_attachment_id(), None);
+        let folder = KnDestination::FolderBase {
+            folder: "Work".into(),
+        };
+        assert_eq!(folder.active_folder_base().as_deref(), Some("Work"));
+        assert_eq!(folder.screen_label(), "Work Base");
+        let start = KnDestination::Start {
+            kind: KnowledgePageKind::Deck,
+        };
+        assert_eq!(start.screen_label(), "Decks");
+        assert_eq!(
+            KnDestination::from(KnowledgeDestinationWire::Start {
+                kind: "unknown".into()
+            }),
+            KnDestination::Start {
+                kind: KnowledgePageKind::Document
+            }
+        );
+    }
+
+    #[test]
+    fn search_filter_sends_audience_and_kind_wire_names() {
+        let filter = KnSearchFilter {
+            text: String::new(),
+            tag: String::new(),
+            folder: String::new(),
+            property_key: String::new(),
+            property_value: String::new(),
+            audience: Some(KnowledgeAudience::Shared),
+            kind: Some(KnowledgePageKind::Sheet),
+            orphans_only: false,
+            unresolved_only: false,
+            include_agent: false,
+            limit: DomainInt(100),
+            offset: DomainInt(0),
+        };
+        assert!(filter.has_active_filters());
+        assert!(!filter.requires_post_query());
+        let query = kn_shell_search_build_query(filter);
+        assert_eq!(query.audience.as_deref(), Some("shared"));
+        assert_eq!(query.kind.as_deref(), Some("sheet"));
+    }
+
+    #[test]
+    fn attachments_survive_the_tree_round_trip() {
+        let attachment = KnowledgeAttachment {
+            id: "a1".into(),
+            filename: "map.png".into(),
+            title: "map.png".into(),
+            path: "attachments/map.png".into(),
+            r#ref: "asset:a1".into(),
+            usage_count: DomainInt(2),
+            used_in: vec![KnowledgeAttachmentUsage {
+                id: "p1".into(),
+                title: "Notes".into(),
+                path: "Notes".into(),
+            }],
+            is_owner: true,
+            ..Default::default()
+        };
+        let nodes = kn_shell_build_tree(Vec::new(), vec![attachment.clone()], true, false);
+        let found = nodes
+            .iter()
+            .flat_map(|n| n.attachments.iter())
+            .find(|a| a.id == "a1");
+        assert_eq!(found, Some(&attachment));
+    }
+
+    #[test]
+    fn import_counts_are_keyed_by_filter_and_report_summarizes() {
+        let plan = KnowledgeVaultPlan {
+            entries: vec![KnowledgeVaultEntry {
+                source: "a.md".into(),
+                path: "a".into(),
+                kind: "note".into(),
+                error: Some("bad".into()),
+                ..Default::default()
+            }],
+            unresolved: vec!["x".into(), "y".into()],
+            ..Default::default()
+        };
+        let counts = kn_shell_import_filter_counts(Some(plan.clone()));
+        assert_eq!(counts.get(&KnImportFilter::All), Some(&1));
+        assert_eq!(counts.get(&KnImportFilter::Unresolved), Some(&2));
+        assert_eq!(counts.get(&KnImportFilter::Skipped), Some(&1));
+        assert_eq!(
+            kn_shell_import_filter_counts(None).get(&KnImportFilter::All),
+            Some(&0)
+        );
+        let skipped = kn_shell_filtered_import_entries(Some(plan), KnImportFilter::Skipped);
+        assert_eq!(skipped.len(), 1);
+
+        let summary = kn_shell_import_report_summary(Some(vec![
+            KnowledgeImportResult {
+                source: "a.md".into(),
+                status: "created".into(),
+                reason: String::new(),
+            },
+            KnowledgeImportResult {
+                source: "b.md".into(),
+                status: "failed".into(),
+                reason: "nope".into(),
+            },
+        ]));
+        assert_eq!(summary.created_or_updated, DomainInt(1));
+        assert_eq!(summary.skipped_or_failed, DomainInt(1));
+        assert_eq!(summary.failures.len(), 1);
+    }
+
+    #[test]
+    fn unresolved_targets_read_the_domain_network() {
+        let network = KnowledgeNetwork {
+            nodes: vec![KnowledgeNetworkNode {
+                id: "p1".into(),
+                title: "Notes".into(),
+                path: "Notes".into(),
+                audience: KnowledgeAudience::Private,
+            }],
+            links: vec![KnowledgeNetworkLink {
+                source: "p1".into(),
+                target: None,
+                unresolved: Some("Missing".into()),
+            }],
+        };
+        let targets = kn_shell_unresolved_targets(network);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].name, "Missing");
+        assert_eq!(targets[0].sources[0].id, "p1");
+    }
 }

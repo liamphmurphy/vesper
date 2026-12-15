@@ -22,6 +22,7 @@ extension RbGraphEdge: Identifiable {
 
 
 public typealias ChatGraphSpec = RbGraphSpec
+public typealias ChatGraphPosition = CcChatGraphPosition
 
 extension RbGraphSpec {
     public static let maxNodes = 80
@@ -35,7 +36,7 @@ extension RbGraphSpec {
         ChatFenceParsers.firstWord(of: info) == "graph"
     }
 
-    /// Parsed by the Rust core (`rich_blocks/graphs/graph.rs`); the layout below stays here.
+    /// Parsed by the Rust core (`rich_blocks/graphs/graph.rs`); laid out by `ccChatGraphLayout`.
     public static func parse(_ code: String) -> Result<ChatGraphSpec, ChatVisualizationError> {
         RustRichBlock.parse({ try parseRbGraph(source: code) }, map: { $0 })
     }
@@ -47,141 +48,6 @@ extension RbGraphSpec {
             if edge.to == nodeID { out.insert(edge.from) }
         }
         return out
-    }
-
-    /// Deterministic force-directed layout with label-clearance collision resolution so a 40-node
-    /// graph renders cleanly without overlapping labels at default zoom.
-    public func computeLayout(width: Double = 720, height: Double = 460, iterations: Int = 140) -> [String: ChatGraphPosition] {
-        let n = nodes.count
-        guard n > 0 else { return [:] }
-        if n == 1 {
-            return [nodes[0].id: ChatGraphPosition(x: width / 2, y: height / 2)]
-        }
-
-        // Golden-angle spiral initial placement (deterministic & well-spaced)
-        var xs = Array(repeating: 0.0, count: n)
-        var ys = Array(repeating: 0.0, count: n)
-        let cx = width / 2
-        let cy = height / 2
-        let maxR = min(width, height) * 0.42
-        let goldenAngle = Double.pi * (3.0 - sqrt(5.0))
-        for i in 0..<n {
-            let r = maxR * sqrt(Double(i + 1) / Double(n))
-            let theta = Double(i) * goldenAngle
-            xs[i] = cx + r * cos(theta)
-            ys[i] = cy + r * sin(theta)
-        }
-
-        var indexByID: [String: Int] = [:]
-        for (i, node) in nodes.enumerated() { indexByID[node.id] = i }
-        let edgePairs: [(Int, Int)] = edges.compactMap { e in
-            guard let u = indexByID[e.from], let v = indexByID[e.to], u != v else { return nil }
-            return (u, v)
-        }
-
-        // Scale virtual canvas area gently with node count so dense graphs stay legible.
-        let area = max(width * height, Double(n) * 6_400)
-        let k = sqrt(area / Double(n))
-        let minLabelSepX = 68.0
-        let minLabelSepY = 30.0
-
-        var dispX = Array(repeating: 0.0, count: n)
-        var dispY = Array(repeating: 0.0, count: n)
-        var temp = min(width, height) * 0.14
-
-        for _ in 0..<iterations {
-            for i in 0..<n { dispX[i] = 0; dispY[i] = 0 }
-
-            // Pairwise repulsion
-            for i in 0..<n {
-                for j in (i + 1)..<n {
-                    let dx = xs[i] - xs[j]
-                    let dy = ys[i] - ys[j]
-                    let dist = max(sqrt(dx * dx + dy * dy), 0.01)
-                    let force = (k * k) / dist
-                    let fx = (dx / dist) * force
-                    let fy = (dy / dist) * force
-                    dispX[i] += fx; dispY[i] += fy
-                    dispX[j] -= fx; dispY[j] -= fy
-                }
-            }
-
-            // Spring attraction along edges
-            for (u, v) in edgePairs {
-                let dx = xs[u] - xs[v]
-                let dy = ys[u] - ys[v]
-                let dist = max(sqrt(dx * dx + dy * dy), 0.01)
-                let force = (dist * dist) / k
-                let fx = (dx / dist) * force * 0.7
-                let fy = (dy / dist) * force * 0.7
-                dispX[u] -= fx; dispY[u] -= fy
-                dispX[v] += fx; dispY[v] += fy
-            }
-
-            // Gentle gravity toward center
-            for i in 0..<n {
-                dispX[i] += (cx - xs[i]) * 0.08
-                dispY[i] += (cy - ys[i]) * 0.08
-            }
-
-            for i in 0..<n {
-                let len = max(sqrt(dispX[i] * dispX[i] + dispY[i] * dispY[i]), 0.01)
-                let step = min(len, temp)
-                xs[i] += (dispX[i] / len) * step
-                ys[i] += (dispY[i] / len) * step
-            }
-
-            temp *= 0.965
-        }
-
-        // Dedicated label-box collision resolution pass so node labels never overlap.
-        for _ in 0..<45 {
-            var moved = false
-            for i in 0..<n {
-                for j in (i + 1)..<n {
-                    let dx = xs[j] - xs[i]
-                    let dy = ys[j] - ys[i]
-                    let overlapX = minLabelSepX - abs(dx)
-                    let overlapY = minLabelSepY - abs(dy)
-                    if overlapX > 0 && overlapY > 0 {
-                        moved = true
-                        if overlapX < overlapY {
-                            let push = (overlapX / 2.0) + 1.0
-                            let sign = dx >= 0 ? 1.0 : -1.0
-                            xs[i] -= sign * push
-                            xs[j] += sign * push
-                        } else {
-                            let push = (overlapY / 2.0) + 1.0
-                            let sign = dy >= 0 ? 1.0 : -1.0
-                            ys[i] -= sign * push
-                            ys[j] += sign * push
-                        }
-                    }
-                }
-            }
-            if !moved { break }
-        }
-
-        // Normalize into padded viewport preserving aspect ratio and label spacing.
-        let minX = xs.min() ?? 0
-        let maxX = xs.max() ?? width
-        let minY = ys.min() ?? 0
-        let maxY = ys.max() ?? height
-        let spanX = max(maxX - minX, 1)
-        let spanY = max(maxY - minY, 1)
-        let padX = 56.0
-        let padY = 34.0
-        let targetW = max(width - padX * 2, spanX)
-        let targetH = max(height - padY * 2, spanY)
-        let scale = min(1.0, min(targetW / spanX, targetH / spanY))
-        let offsetX = (width - spanX * scale) / 2 - minX * scale
-        let offsetY = (height - spanY * scale) / 2 - minY * scale
-
-        var result: [String: ChatGraphPosition] = [:]
-        for (i, node) in nodes.enumerated() {
-            result[node.id] = ChatGraphPosition(x: xs[i] * scale + offsetX, y: ys[i] * scale + offsetY)
-        }
-        return result
     }
 }
 

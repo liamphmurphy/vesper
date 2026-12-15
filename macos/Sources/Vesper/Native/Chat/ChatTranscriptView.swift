@@ -552,6 +552,8 @@ struct ChatTranscriptView: View {
                                 failedBanner(sessionError)
                             }
 
+                            ChatGoalThreadSlot(chatId: chatId, personas: personas, harnessModels: harnessModels)
+
                             ChatTranscriptProposalsSlot(chatId: chatId, canvases: canvases)
 
                             if let suggestedPromptError {
@@ -2003,7 +2005,7 @@ private struct ChatMessageRowView: View, Equatable {
         case .choices(let card):
             ChatChoicesCardView(
                 card: card,
-                chosenOption: card.chosenOption(nextMessageBody: nextMessageBody),
+                chosenOption: ccChatChoicesChosenOption(card: card, nextMessageBody: nextMessageBody),
                 disabled: isRunning,
                 onSelect: fireReply
             )

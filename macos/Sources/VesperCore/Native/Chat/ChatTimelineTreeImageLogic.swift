@@ -4,42 +4,13 @@ import VesperClient
 // MARK: - Timeline & Waterfall Block (LAZYAGENTS-320)
 
 public typealias ChatTimelineAxisMode = RbTimelineAxisMode
+public typealias ChatTimelineSpec = RbTimelineSpec
+public typealias ChatTimelineItem = RbTimelineItem
+public typealias ChatTimelineTick = RbTimelineTick
 
-extension ChatTimelineItem {
-    public var isPoint: Bool { end == nil || (end ?? start) <= start }
-}
+extension RbTimelineItem: Identifiable {}
 
-
-public struct ChatTimelineSpec: Sendable, Equatable, Hashable {
-    public var title: String?
-    public var subtitle: String?
-    public var mode: ChatTimelineAxisMode
-    public var unit: String
-    public var lanes: [String]
-    public var items: [ChatTimelineItem]
-    public var minValue: Double
-    public var maxValue: Double
-
-    public init(
-        title: String? = nil,
-        subtitle: String? = nil,
-        mode: ChatTimelineAxisMode,
-        unit: String,
-        lanes: [String],
-        items: [ChatTimelineItem],
-        minValue: Double,
-        maxValue: Double
-    ) {
-        self.title = title
-        self.subtitle = subtitle
-        self.mode = mode
-        self.unit = unit
-        self.lanes = lanes
-        self.items = items
-        self.minValue = minValue
-        self.maxValue = maxValue
-    }
-
+extension RbTimelineSpec {
     public static func isTimelineFence(_ info: String?) -> Bool {
         let w = ChatFenceParsers.firstWord(of: info)
         return w == "timeline" || w == "waterfall"
@@ -47,84 +18,7 @@ public struct ChatTimelineSpec: Sendable, Equatable, Hashable {
 
     /// Parsed by the Rust core (`rich_blocks/comparisons/timeline.rs`).
     public static func parse(_ code: String) -> Result<ChatTimelineSpec, ChatVisualizationError> {
-        RustRichBlock.parse({ try parseRbTimeline(source: code) }) { spec in
-            ChatTimelineSpec(
-                title: spec.title,
-                subtitle: spec.subtitle,
-                mode: spec.mode,
-                unit: spec.unit,
-                lanes: spec.lanes,
-                items: spec.items.map {
-                    ChatTimelineItem(
-                        id: Int($0.id),
-                        label: $0.label,
-                        lane: $0.lane,
-                        start: $0.start,
-                        end: $0.end,
-                        annotation: $0.annotation,
-                        tone: $0.tone
-                    )
-                },
-                minValue: spec.minValue,
-                maxValue: spec.maxValue
-            )
-        }
-    }
-
-    /// Generates evenly spaced adaptive ticks formatted from milliseconds/seconds to years.
-    public func axisTicks(count: Int = 5) -> [ChatTimelineTick] {
-        let steps = max(2, count)
-        let span = max(maxValue - minValue, 1e-9)
-        return (0..<steps).map { i in
-            let f = Double(i) / Double(steps - 1)
-            let v = minValue + f * span
-            return ChatTimelineTick(fraction: f, label: formatTick(v, span: span))
-        }
-    }
-
-    public func fraction(for value: Double) -> Double {
-        let span = max(maxValue - minValue, 1e-9)
-        return max(0, min(1, (value - minValue) / span))
-    }
-
-    public func formatTick(_ value: Double, span: Double) -> String {
-        if mode == .numeric {
-            let u = unit.lowercased()
-            if u == "ms" {
-                if span >= 120_000 {
-                    return String(format: "%.1fm", value / 60_000)
-                }
-                if span >= 2_000 {
-                    return String(format: "%.1fs", value / 1_000)
-                }
-                return "\(Int(value.rounded()))ms"
-            }
-            if u == "s" || u == "sec" {
-                if span >= 7200 { return String(format: "%.1fh", value / 3600) }
-                if span >= 120 { return String(format: "%.1fm", value / 60) }
-                return String(format: "%.1fs", value)
-            }
-            return ChatChartSpec.withUnit(ChatChartSpec.compactNumber(value), unit: unit)
-        }
-
-        let date = Date(timeIntervalSince1970: value)
-        let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        fmt.timeZone = TimeZone(secondsFromGMT: 0)
-        if span <= 120 {
-            fmt.dateFormat = "HH:mm:ss"
-        } else if span <= 86_400 {
-            fmt.dateFormat = "HH:mm"
-        } else if span <= 86_400 * 7 {
-            fmt.dateFormat = "MMM d HH:mm"
-        } else if span <= 86_400 * 120 {
-            fmt.dateFormat = "MMM d"
-        } else if span <= 86_400 * 730 {
-            fmt.dateFormat = "MMM yyyy"
-        } else {
-            fmt.dateFormat = "yyyy"
-        }
-        return fmt.string(from: date)
+        RustRichBlock.parse({ try parseRbTimeline(source: code) }, map: { $0 })
     }
 }
 

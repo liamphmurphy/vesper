@@ -1,9 +1,9 @@
 import Foundation
 import VesperClient
 
-/// Chat list sidebar `NavModel` builder and command mapper.
-/// Groups chats by local day (`Today`, `Yesterday`,
-/// `Previous 7 days`, `Older`), pinned/running/unread indicators, search, and space/persona filters.
+/// Chat list sidebar `NavModel` builder and command mapper. Filtering, day grouping, the
+/// scheduled-chat section and row/menu construction live in Rust (`shNavChatModel`); this
+/// adapter precomputes the locale-bound strings (relative times, cadence) and maps the result.
 public enum ChatNav {
     public static let id = "chats"
     public static let newChatAction = "new-chat"
@@ -36,32 +36,11 @@ public enum ChatNav {
         public static let editSchedule = "edit-schedule"
     }
 
-    public enum ViewMode: String, Sendable, Equatable, Hashable {
-        case active
-        case archived
-    }
+    public typealias ViewMode = ShNavChatViewMode
 
     public enum RowMark: String, Sendable, Equatable, Hashable {
         case running
         case unread
-    }
-
-    public enum DayBucket: String, Sendable, Equatable, Hashable, CaseIterable {
-        case pinned = "Pinned"
-        case today = "Today"
-        case yesterday = "Yesterday"
-        case previous7Days = "Previous 7 days"
-        case older = "Older"
-
-        public var sectionId: String {
-            switch self {
-            case .pinned: return "chats-pinned"
-            case .today: return "chats-today"
-            case .yesterday: return "chats-yesterday"
-            case .previous7Days: return "chats-previous-7-days"
-            case .older: return "chats-older"
-            }
-        }
     }
 
     public struct ChatRow: Sendable, Equatable {
@@ -148,73 +127,10 @@ public enum ChatNav {
         }
     }
 
-    public struct SearchHit: Sendable, Equatable {
-        public var messageId: String
-        public var chatId: String
-        public var chatTitle: String
-        public var role: String
-        public var archived: Bool
-        public var personaName: String?
-        public var snippet: String
 
-        public init(
-            messageId: String, chatId: String, chatTitle: String,
-            role: String, archived: Bool = false, personaName: String? = nil, snippet: String
-        ) {
-            self.messageId = messageId; self.chatId = chatId; self.chatTitle = chatTitle
-            self.role = role; self.archived = archived; self.personaName = personaName; self.snippet = snippet
-        }
-
-        public init(_ hit: API.ChatSearchHit) {
-            self.init(
-                messageId: hit.messageId, chatId: hit.chatId, chatTitle: hit.chatTitle,
-                role: hit.role.rawValue, archived: hit.archived, personaName: hit.personaName, snippet: hit.snippet
-            )
-        }
-    }
-
-    public enum SearchState: Sendable, Equatable {
-        case short
-        case pending
-        case error(String)
-        case ready([SearchHit])
-    }
-
-    public struct SpaceRow: Sendable, Equatable {
-        public var id: String
-        public var name: String
-        public var color: String?
-        public var chatCount: Int?
-
-        public init(id: String, name: String, color: String? = nil, chatCount: Int? = nil) {
-            self.id = id; self.name = name; self.color = color; self.chatCount = chatCount
-        }
-
-        public init(_ space: API.ChatSpace) {
-            self.init(
-                id: space.id, name: space.name, color: space.color.rawValue,
-                chatCount: space.chatCount
-            )
-        }
-    }
-
-    public struct FilterOption: Sendable, Equatable {
-        public var value: String
-        public var label: String
-
-        public init(value: String, label: String) {
-            self.value = value; self.label = label
-        }
-    }
-
-    public struct Group: Sendable, Equatable {
-        public var bucket: DayBucket
-        public var chats: [ChatRow]
-
-        public init(bucket: DayBucket, chats: [ChatRow]) {
-            self.bucket = bucket; self.chats = chats
-        }
-    }
+    public typealias SearchHit = ShNavChatSearchHit
+    public typealias SearchState = ShNavChatSearchState
+    public typealias Action = ShNavChatAction
 
     public struct Input: Sendable {
         public var chats: [ChatRow] = []
@@ -222,11 +138,9 @@ public enum ChatNav {
         public var scheduledChats: [ChatRow] = []
         /// Total enabled scheduled tasks (including workflows/custom apps), shown on the `All Schedules` footer item.
         public var activeScheduledTaskCount: Int = 0
+        public var activeGoalChatIds: Set<String> = []
         public var viewedChatId: String?
-        public var viewedSpaceId: String?
-        public var spaces: [SpaceRow] = []
         public var selectedSpaceId: String = ""
-        public var personas: [FilterOption] = []
         public var selectedPersonaId: String = ""
         public var view: ViewMode = .active
         public var query: String = ""
@@ -234,7 +148,6 @@ public enum ChatNav {
         public var filteredToPersona: (id: String, name: String)?
         public var error: String?
         public var newChatDisabled: Bool = false
-        public var origin: URL?
         public var now: Date = Date()
         public var calendar: Calendar = .current
 
@@ -248,58 +161,6 @@ public enum ChatNav {
         shNavChatRowMark(state: state, unread: Int64(unread), isOpen: isOpen).flatMap(RowMark.init(rawValue:))
     }
 
-    public static func filterChats(
-        _ chats: [ChatRow],
-        query: String = "",
-        spaceId: String = "",
-        personaId: String = ""
-    ) -> [ChatRow] {
-        let inputs = chats.map { row in
-            ShNavChatRowFilterInput(
-                title: row.title,
-                spaceId: row.spaceId,
-                personaId: row.personaId,
-                personaName: row.personaName,
-                participantNames: row.participantNames
-            )
-        }
-        return shNavChatFilterIndices(rows: inputs, query: query, spaceId: spaceId, personaId: personaId).compactMap { idx in
-            let i = Int(idx)
-            return i < chats.count ? chats[i] : nil
-        }
-    }
-
-    /// Groups chats into `Pinned`, `Today`, `Yesterday`, `Previous 7 days`, and `Older` using local calendar day boundaries.
-    public static func groupByDay(
-        _ chats: [ChatRow],
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> [Group] {
-        let startToday = calendar.startOfDay(for: now)
-        let startYesterday = calendar.date(byAdding: .day, value: -1, to: startToday) ?? startToday.addingTimeInterval(-86_400)
-        let start7Days = calendar.date(byAdding: .day, value: -7, to: startToday) ?? startToday.addingTimeInterval(-7 * 86_400)
-
-        let inputs = chats.map { chat in
-            ShNavChatDayInput(
-                pinned: chat.pinned,
-                timestampEpoch: APIDate.parse(chat.lastMessageAt ?? chat.createdAt)?.timeIntervalSince1970
-            )
-        }
-        return shNavChatGroupByDay(
-            rows: inputs,
-            startTodayEpoch: startToday.timeIntervalSince1970,
-            startYesterdayEpoch: startYesterday.timeIntervalSince1970,
-            start7DaysEpoch: start7Days.timeIntervalSince1970
-        ).compactMap { group in
-            guard let bucket = DayBucket(rawValue: group.bucket) else { return nil }
-            let rows = group.indices.compactMap { idx -> ChatRow? in
-                let i = Int(idx)
-                return i < chats.count ? chats[i] : nil
-            }
-            return rows.isEmpty ? nil : Group(bucket: bucket, chats: rows)
-        }
-    }
-
     public static func avatar(name: String, color: String?, imageUrl: String?, origin: URL?) -> Avatar {
         let literal = shNavChatAvatarColor(color: color)
         let resolvedImage = imageUrl.flatMap { raw -> String? in
@@ -309,348 +170,139 @@ public enum ChatNav {
         return Avatar(initials: shNavChatInitials(name: name), color: literal, imageUrl: resolvedImage)
     }
 
-    public static func chatMenu(archived: Bool, pinned: Bool) -> [MenuItem] {
-        let openInNewTab: [MenuItem] = [
-            MenuItem(id: MenuAction.openInNewTab, label: "Open in New Tab", icon: "external"),
-            MenuItem(id: "sep-open", separator: true),
-        ]
-        if archived {
-            return openInNewTab + [
-                MenuItem(id: MenuAction.restore, label: "Restore", icon: "refresh"),
-                MenuItem(id: "sep", separator: true),
-                MenuItem(id: MenuAction.delete, label: "Delete…", icon: "trash", destructive: true),
-            ]
+    /// Rust row with the strings that need the person's calendar and locale filled in.
+    private static func rustRow(_ chat: ChatRow, now: Date, calendar: Calendar, goalChatIds: Set<String>) -> ShNavChatRow {
+        let schedule = chat.scheduledTask.map { task -> ShNavChatSchedule in
+            let running = task.lastRunState == .running
+            return ShNavChatSchedule(
+                enabled: task.enabled,
+                isPersistentThread: task.isPersistentThread ?? false,
+                lastRunState: task.lastRunState?.rawValue,
+                lastRunError: task.lastRunError,
+                lastRunAgo: task.lastRunAt.map { APIDate.shortAgo($0, now: now, calendar: calendar) },
+                lastRunDuration: running
+                    ? task.lastRunAt.flatMap { ScheduledLogic.runDurationLabel(startedAt: $0, finishedAt: nil, now: now) }
+                    : nil,
+                cadence: ScheduledLogic.compactCadence(task)
+            )
         }
-        return openInNewTab + [
-            MenuItem(id: pinned ? MenuAction.unpin : MenuAction.pin, label: pinned ? "Unpin" : "Pin", icon: "pin"),
-            MenuItem(id: MenuAction.rename, label: "Rename…", icon: "edit"),
-            MenuItem(id: MenuAction.archive, label: "Archive", icon: "folder"),
-            MenuItem(id: "sep", separator: true),
-            MenuItem(id: MenuAction.delete, label: "Delete…", icon: "trash", destructive: true),
-        ]
+        return ShNavChatRow(
+            id: chat.id,
+            title: chat.title,
+            state: chat.state,
+            unread: Int64(chat.unread),
+            pinned: chat.pinned,
+            temporary: chat.temporary,
+            lastMessageAt: chat.lastMessageAt,
+            createdAt: chat.createdAt,
+            ago: APIDate.shortAgo(chat.lastMessageAt ?? chat.createdAt, now: now, calendar: calendar),
+            spaceId: chat.spaceId,
+            spaceName: chat.spaceName,
+            personaId: chat.personaId,
+            personaName: chat.personaName,
+            participantNames: chat.participantNames,
+            schedule: schedule,
+            runsOnHost: chat.runsOnHost,
+            hasActiveGoal: goalChatIds.contains(chat.id)
+        )
     }
 
-    public static func scheduledChatMenu(enabled: Bool) -> [MenuItem] {
-        [
-            MenuItem(id: MenuAction.openInNewTab, label: "Open in New Tab", icon: "external"),
-            MenuItem(id: "sep-open", separator: true),
-            MenuItem(id: MenuAction.runScheduledNow, label: "Run now", icon: "play"),
-            MenuItem(id: MenuAction.toggleScheduledEnabled, label: enabled ? "Pause schedule" : "Resume schedule", icon: "clock"),
-            MenuItem(id: MenuAction.editSchedule, label: "Edit schedule…", icon: "edit"),
-            MenuItem(id: "sep-manage", separator: true),
-            MenuItem(id: MenuAction.rename, label: "Rename…", icon: "edit"),
-            MenuItem(id: MenuAction.archive, label: "Archive", icon: "folder"),
-            MenuItem(id: MenuAction.delete, label: "Delete…", icon: "trash", destructive: true),
-        ]
-    }
-
-    public static func scheduledChatItem(
-        _ chat: ChatRow,
-        viewedChatId: String?,
-        now: Date,
-        calendar: Calendar
-    ) -> NavItem {
-        let isOpen = chat.id == viewedChatId
-        let task = chat.scheduledTask
-        let isRunning = chat.state == "running" || task?.lastRunState == .running
-        let isFailed = !isRunning && (chat.state == "failed" || task?.lastRunState == .failed)
-        let isWaiting = !isRunning && !isFailed && task?.lastRunState == .waiting
-        let isPaused = task?.enabled == false
-
-        let status: Tone?
-        let icon: String?
-        let badge: NavBadge?
-        let trailing: String?
-        let subtitle: String
-
-        if isRunning {
-            status = .done
-            icon = nil
-            badge = NavBadge(text: "Live", tone: .done)
-            trailing = nil
-            if let started = task?.lastRunAt, let elapsed = ScheduledLogic.runDurationLabel(startedAt: started, finishedAt: nil, now: now) {
-                subtitle = "Running now · \(elapsed)"
-            } else {
-                subtitle = "Running now"
-            }
-        } else if isFailed {
-            status = .danger
-            icon = nil
-            badge = NavBadge(text: "!", tone: .danger)
-            trailing = nil
-            let ago = task?.lastRunAt.map { APIDate.shortAgo($0, now: now, calendar: calendar) }
-            let shortErr = task?.lastRunError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            var parts = [ago.map { "Failed \($0)" } ?? "Failed"]
-            if !shortErr.isEmpty { parts.append(shortErr) }
-            subtitle = parts.joined(separator: " · ")
-        } else if isWaiting {
-            status = .human
-            icon = nil
-            badge = NavBadge(text: "Needs you", tone: .human)
-            trailing = nil
-            subtitle = "Waiting for approval"
-        } else {
-            status = nil
-            icon = "clock"
-            let hasUnread = !isOpen && chat.unread > 0
-            badge = hasUnread ? NavBadge(text: "\(chat.unread)", tone: .human) : nil
-            trailing = hasUnread ? nil : APIDate.shortAgo(chat.lastMessageAt ?? chat.createdAt, now: now, calendar: calendar)
-            var parts: [String] = []
-            if isPaused { parts.append("Paused") }
-            if let task { parts.append(ScheduledLogic.compactCadence(task)) }
-            if let spaceName = chat.spaceName, !spaceName.isEmpty { parts.append(spaceName) }
-            subtitle = parts.joined(separator: " · ")
+    private static func menuItems(_ items: [ShNavChatMenuItem]) -> [MenuItem] {
+        items.map {
+            if $0.separator { return MenuItem(id: $0.id, separator: true) }
+            return MenuItem(id: $0.id, label: $0.label, icon: $0.icon, destructive: $0.destructive ? true : nil, checked: $0.checked)
         }
-
-        return NavItem(
-            id: chat.id,
-            title: shNavChatTitle(raw: chat.title),
-            subtitle: subtitle.isEmpty ? nil : subtitle,
-            icon: icon,
-            avatar: nil,
-            badge: badge,
-            status: status,
-            trailing: trailing,
-            href: "/chat/\(chat.id)",
-            contextMenu: scheduledChatMenu(enabled: task?.enabled ?? true)
-        )
     }
 
-    public static func chatItem(
-        _ chat: ChatRow,
-        viewedChatId: String?,
-        origin: URL?,
-        now: Date,
-        calendar: Calendar,
-        archived: Bool
-    ) -> NavItem {
-        let isOpen = chat.id == viewedChatId
-        let mark = rowMark(state: chat.state, unread: chat.unread, isOpen: isOpen)
-        var sub: [String] = []
-        if chat.pinned { sub.append("Pinned") }
-        if chat.state == "failed" { sub.append("Failed") }
-        if chat.temporary { sub.append("Temporary") }
-        if chat.participantNames.count > 1 { sub.append(chat.participantNames.joined(separator: ", ")) }
-
-        return NavItem(
-            id: chat.id,
-            title: shNavChatTitle(raw: chat.title),
-            subtitle: sub.isEmpty ? nil : sub.joined(separator: " · "),
-            avatar: nil,
-            badge: mark == .unread ? NavBadge(text: "\(chat.unread)", tone: .human) : nil,
-            status: mark == .running ? .done : nil,
-            trailing: mark == .unread ? nil : APIDate.shortAgo(chat.lastMessageAt ?? chat.createdAt, now: now, calendar: calendar),
-            href: archived ? "/chat/\(chat.id)?view=archived" : "/chat/\(chat.id)",
-            contextMenu: chatMenu(archived: archived, pinned: chat.pinned),
-            hostExecution: chat.runsOnHost ? true : nil
-        )
-    }
-
-    public static func hitItem(_ hit: SearchHit) -> NavItem {
-        let cleanSnippet = shNavChatCleanSnippet(snippet: hit.snippet)
-        return NavItem(
-            id: "\(hitPrefix)\(hit.messageId)",
-            title: shNavChatTitle(raw: hit.chatTitle),
-            subtitle: cleanSnippet,
-            badge: hit.archived ? NavBadge(text: "Archived") : nil,
-            trailing: hit.role == "user" ? "You" : (hit.personaName ?? "Assistant"),
-            href: "/chat/\(hit.chatId)?message=\(hit.messageId)",
-            contextMenu: [MenuItem(id: MenuAction.openInNewTab, label: "Open in New Tab", icon: "external")]
-        )
+    private static func badge(_ b: ShNavChatBadge) -> NavBadge {
+        NavBadge(text: b.text, tone: b.tone.flatMap(Tone.init(rawValue:)))
     }
 
     // MARK: - NavModel Builder
 
     public static func model(_ input: Input) -> NavModel {
-        let archived = input.view == .archived
-        let query = input.query
-        let filteredChats = filterChats(
-            input.chats,
-            query: input.searchState == nil ? query : "",
-            spaceId: input.selectedSpaceId,
-            personaId: input.selectedPersonaId
-        )
+        let built = shNavChatModel(input: ShNavChatInput(
+            chats: input.chats.map {
+                rustRow($0, now: input.now, calendar: input.calendar, goalChatIds: input.activeGoalChatIds)
+            },
+            scheduledChats: input.scheduledChats.map { rustRow($0, now: input.now, calendar: input.calendar, goalChatIds: []) },
+            activeScheduledTaskCount: Int64(input.activeScheduledTaskCount),
+            viewedChatId: input.viewedChatId,
+            selectedSpaceId: input.selectedSpaceId,
+            selectedPersonaId: input.selectedPersonaId,
+            view: input.view,
+            query: input.query,
+            searchState: input.searchState,
+            filteredToPersonaId: input.filteredToPersona?.id,
+            filteredToPersonaName: input.filteredToPersona?.name,
+            error: input.error,
+            newChatDisabled: input.newChatDisabled,
+            startTodayEpoch: dayStart(input, daysBack: 0),
+            startYesterdayEpoch: dayStart(input, daysBack: 1),
+            start7DaysEpoch: dayStart(input, daysBack: 7)
+        ))
 
-        var sections: [NavSection]
-        if !query.isEmpty, let searchState = input.searchState {
-            let items: [NavItem]
-            let emptyText: String
-            switch searchState {
-            case .ready(let hits):
-                items = hits.map(hitItem)
-                emptyText = "No messages match."
-            case .error(let msg):
-                items = []
-                emptyText = msg
-            case .pending:
-                items = []
-                emptyText = "Searching…"
-            case .short:
-                items = []
-                emptyText = "Keep typing…"
-            }
-            sections = [NavSection(id: "chat-search-results", title: "Search results", items: items, emptyText: emptyText)]
-        } else if archived {
-            let items = filteredChats.map {
-                chatItem($0, viewedChatId: input.viewedChatId, origin: input.origin, now: input.now, calendar: input.calendar, archived: true)
-            }
-            sections = [NavSection(id: "chats-archived", title: "Archived", items: items, emptyText: input.error ?? "No archived conversations.")]
-        } else {
-            // Merge persistent recurring scheduled chats (deduped) into their own collapsible section
-            // so `Today` and `Yesterday` stay uncluttered.
-            let inlineScheduled = filteredChats.filter { $0.scheduledTask?.isPersistentThread == true }
-            let extraScheduled = filterChats(
-                input.scheduledChats,
-                query: input.searchState == nil ? query : "",
-                spaceId: input.selectedSpaceId,
-                personaId: input.selectedPersonaId
+        let sections = built.sections.map { sec in
+            NavSection(
+                id: sec.id,
+                title: sec.title,
+                items: sec.items.map { item in
+                    NavItem(
+                        id: item.id,
+                        title: item.title,
+                        subtitle: item.subtitle,
+                        icon: item.icon,
+                        avatar: nil,
+                        badge: item.badge.map(badge),
+                        status: item.status.flatMap(Tone.init(rawValue:)),
+                        trailing: item.trailing,
+                        href: item.href,
+                        contextMenu: item.contextMenu.isEmpty ? nil : menuItems(item.contextMenu),
+                        hostExecution: item.hostExecution ? true : nil
+                    )
+                },
+                actions: sec.actions.isEmpty ? nil : sec.actions.map {
+                    NavAction(id: $0.id, label: $0.label, icon: $0.icon, showsLabel: $0.showsLabel ? true : nil)
+                },
+                collapsible: sec.collapsible ? true : nil,
+                badge: sec.badge.map(badge),
+                emptyText: sec.emptyText
             )
-            var seenScheduled = Set<String>()
-            var scheduledRows: [ChatRow] = []
-            for row in extraScheduled + inlineScheduled {
-                guard seenScheduled.insert(row.id).inserted else { continue }
-                scheduledRows.append(row)
-            }
-            scheduledRows.sort { lhs, rhs in
-                let la = APIDate.parse(lhs.lastMessageAt ?? lhs.createdAt) ?? .distantPast
-                let ra = APIDate.parse(rhs.lastMessageAt ?? rhs.createdAt) ?? .distantPast
-                if la != ra { return la > ra }
-                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
-            }
-
-            let regularChats = filteredChats.filter { $0.scheduledTask?.isPersistentThread != true && !seenScheduled.contains($0.id) }
-            let groups = groupByDay(regularChats, now: input.now, calendar: input.calendar)
-            sections = groups.map { group in
-                NavSection(
-                    id: group.bucket.sectionId,
-                    title: group.bucket.rawValue,
-                    items: group.chats.map {
-                        chatItem($0, viewedChatId: input.viewedChatId, origin: input.origin, now: input.now, calendar: input.calendar, archived: false)
-                    }
-                )
-            }
-
-            let showScheduledSection = query.isEmpty
-                ? (!scheduledRows.isEmpty || input.activeScheduledTaskCount > 0)
-                : !scheduledRows.isEmpty
-            if showScheduledSection {
-                let unreadOrFailed = scheduledRows.reduce(0) { partial, row in
-                    let isOpen = row.id == input.viewedChatId
-                    let failed = row.state == "failed" || row.scheduledTask?.lastRunState == .failed
-                    let unread = !isOpen && row.unread > 0
-                    return partial + (unread || failed ? 1 : 0)
-                }
-                var items = scheduledRows.map {
-                    scheduledChatItem($0, viewedChatId: input.viewedChatId, now: input.now, calendar: input.calendar)
-                }
-                let activeLabel = input.activeScheduledTaskCount > 0 ? "\(input.activeScheduledTaskCount) active" : nil
-                items.append(NavItem(
-                    id: allSchedulesItemId,
-                    title: "All Schedules",
-                    icon: "clock",
-                    trailing: activeLabel,
-                    href: "/scheduled"
-                ))
-                let scheduledSection = NavSection(
-                    id: scheduledSectionId,
-                    title: "Scheduled",
-                    items: items,
-                    actions: [NavAction(id: newScheduledAction, label: "New scheduled chat", icon: "plus")],
-                    collapsible: true,
-                    badge: unreadOrFailed > 0 ? NavBadge(text: "\(unreadOrFailed) new", tone: .accent) : nil
-                )
-                let insertIdx = sections.first?.id == DayBucket.pinned.sectionId ? 1 : 0
-                sections.insert(scheduledSection, at: insertIdx)
-            }
-
-            if sections.isEmpty {
-                let empty = input.error ?? (query.isEmpty ? "No conversations yet" : "No chats match.")
-                sections = [NavSection(id: "chats", title: "Chats", items: [], emptyText: empty)]
-            }
-            if let persona = input.filteredToPersona, input.error == nil {
-                sections[sections.count - 1].items.append(
-                    NavItem(id: "\(startWithPrefix)\(persona.id)", title: "New chat with \(persona.name)", icon: "plus")
-                )
-            }
         }
-
-        if !input.newChatDisabled, !sections.isEmpty {
-            let targetIdx = sections.firstIndex(where: { $0.id != scheduledSectionId }) ?? 0
-            if targetIdx < sections.count {
-                var existing = sections[targetIdx].actions ?? []
-                existing.append(NavAction(id: newChatAction, label: "New Chat", icon: "compose", showsLabel: true))
-                sections[targetIdx].actions = existing
-            }
-        }
-
-        let viewMenu: [MenuItem] = [
-            MenuItem(id: viewActive, label: "Recent", checked: !archived),
-            MenuItem(id: viewArchived, label: "Archived", icon: "folder", checked: archived),
-            MenuItem(id: "sep-sched", separator: true),
-            MenuItem(id: newScheduledAction, label: "New Scheduled Chat…", icon: "plus"),
-            MenuItem(id: viewAllSchedules, label: "All Schedules…", icon: "clock"),
-        ]
 
         return NavModel(
-            id: id,
-            title: "Chat",
-            actions: [NavAction(id: viewAction, label: "View", icon: "folder", menu: viewMenu)],
+            id: built.id,
+            title: built.title,
+            actions: [NavAction(id: built.viewActionId, label: "View", icon: "folder", menu: menuItems(built.viewMenu))],
             picker: nil,
             filters: nil,
-            search: NavSearch(id: searchId, placeholder: "Find in chats", value: query),
+            search: NavSearch(id: built.searchId, placeholder: built.searchPlaceholder, value: built.searchValue),
             sections: sections,
-            selectedId: input.viewedChatId
+            selectedId: built.selectedId
         )
+    }
+
+    /// Start of the local day `daysBack` days before `input.now`, as epoch seconds (DST-safe via the calendar).
+    private static func dayStart(_ input: Input, daysBack: Int) -> Double {
+        let today = input.calendar.startOfDay(for: input.now)
+        guard daysBack > 0 else { return today.timeIntervalSince1970 }
+        let day = input.calendar.date(byAdding: .day, value: -daysBack, to: today)
+            ?? today.addingTimeInterval(-Double(daysBack) * 86_400)
+        return day.timeIntervalSince1970
     }
 
     // MARK: - Command Mapper
 
-    public enum Action: Sendable, Equatable {
-        case newChat(personaId: String?)
-        case newSpace
-        case newScheduledChat
-        case openAllSchedules(newTab: Bool)
-        case selectChat(id: String, newTab: Bool)
-        case selectSearchHit(messageId: String, newTab: Bool)
-        case selectSpace(id: String, newTab: Bool)
-        case selectView(ViewMode)
-        case filterSpace(String)
-        case filterPersona(String)
-        case pickPersona(String)
-        case search(String)
-        case renameChat(id: String)
-        case pinChat(id: String, pinned: Bool)
-        case archiveChat(id: String)
-        case restoreChat(id: String)
-        case deleteChat(id: String)
-        case runScheduledNow(chatId: String)
-        case toggleScheduledEnabled(chatId: String)
-        case editSchedule(chatId: String)
-    }
-
     public static func action(for command: NativeCommand) -> Action? {
-        guard let raw = shNavChatRouteCommand(cmd: command.shNavInput) else { return nil }
-        switch raw {
-        case .newChat(let personaId): return .newChat(personaId: personaId)
-        case .newSpace: return .newSpace
-        case .newScheduledChat: return .newScheduledChat
-        case .openAllSchedules(let newTab): return .openAllSchedules(newTab: newTab)
-        case .selectChat(let id, let newTab): return .selectChat(id: id, newTab: newTab)
-        case .selectSearchHit(let messageId, let newTab): return .selectSearchHit(messageId: messageId, newTab: newTab)
-        case .selectSpace(let id, let newTab): return .selectSpace(id: id, newTab: newTab)
-        case .selectView(let view): return ViewMode(rawValue: view).map(Action.selectView)
-        case .filterSpace(let value): return .filterSpace(value)
-        case .filterPersona(let value): return .filterPersona(value)
-        case .pickPersona(let value): return .pickPersona(value)
-        case .search(let value): return .search(value)
-        case .renameChat(let id): return .renameChat(id: id)
-        case .pinChat(let id, let pinned): return .pinChat(id: id, pinned: pinned)
-        case .archiveChat(let id): return .archiveChat(id: id)
-        case .restoreChat(let id): return .restoreChat(id: id)
-        case .deleteChat(let id): return .deleteChat(id: id)
-        case .runScheduledNow(let chatId): return .runScheduledNow(chatId: chatId)
-        case .toggleScheduledEnabled(let chatId): return .toggleScheduledEnabled(chatId: chatId)
-        case .editSchedule(let chatId): return .editSchedule(chatId: chatId)
-        }
+        shNavChatRouteCommand(cmd: command.shNavInput)
+    }
+}
+
+extension ShNavChatSearchHit {
+    public init(_ hit: API.ChatSearchHit) {
+        self.init(
+            messageId: hit.messageId, chatId: hit.chatId, chatTitle: hit.chatTitle,
+            role: hit.role.rawValue, archived: hit.archived, personaName: hit.personaName, snippet: hit.snippet
+        )
     }
 }

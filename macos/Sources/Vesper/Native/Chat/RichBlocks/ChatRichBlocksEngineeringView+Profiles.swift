@@ -13,7 +13,7 @@ struct ChatFlameCardView: View {
 
     private var title: String { spec.title ?? ChatRichBlockKind.flame.displayName }
     private var subtitle: String {
-        "Total \(spec.formatValue(spec.total)) · \(spec.nodes.count) \(spec.nodes.count == 1 ? "frame" : "frames")"
+        "Total \(spec.formatValue(value: spec.total())) · \(spec.nodes.count) \(spec.nodes.count == 1 ? "frame" : "frames")"
     }
 
     var body: some View {
@@ -54,7 +54,7 @@ private struct EngFlameBody: View {
 
     var body: some View {
         let zoom = ChatRichBlockStateStore.shared.int(env, "zoom", default: 0)
-        let target = spec.zoomTarget(zoom.wrappedValue)
+        let target = spec.zoomTarget(id: Int64(zoom.wrappedValue))
         VStack(alignment: .leading, spacing: 12) {
             if target.id != 0 { breadcrumb(zoom: zoom, target: target) }
             chart(zoom: zoom, target: target)
@@ -65,7 +65,7 @@ private struct EngFlameBody: View {
 
     // MARK: Breadcrumb
 
-    private func breadcrumb(zoom: Binding<Int>, target: ChatFlameSpec.Node) -> some View {
+    private func breadcrumb(zoom: Binding<Int>, target: RbFlameNode) -> some View {
         let p = theme.palette
         let path = spec.breadcrumb(zoom: target.id)
         return ScrollView(.horizontal, showsIndicators: false) {
@@ -81,7 +81,7 @@ private struct EngFlameBody: View {
                             .font(.system(size: theme.pointSize(.small), weight: .semibold, design: .monospaced))
                             .foregroundStyle(p.text)
                     } else {
-                        Button(node.name) { zoom.wrappedValue = node.id }
+                        Button(node.name) { zoom.wrappedValue = Int(node.id) }
                             .buttonStyle(.plain)
                             .font(.system(size: theme.pointSize(.small), design: .monospaced))
                             .foregroundStyle(p.accent)
@@ -99,11 +99,11 @@ private struct EngFlameBody: View {
 
     // MARK: Chart
 
-    private func chart(zoom: Binding<Int>, target: ChatFlameSpec.Node) -> some View {
+    private func chart(zoom: Binding<Int>, target: RbFlameNode) -> some View {
         let p = theme.palette
         let viz = ChatVizPalette(theme: theme)
         let rowHeight = Self.rowHeight
-        let height = CGFloat(spec.maxDepth + 1) * rowHeight
+        let height = CGFloat(spec.maxDepth() + 1) * rowHeight
         let isDark = theme.mode == .dark
         return GeometryReader { geo in
             let width = max(1, geo.size.width)
@@ -111,16 +111,16 @@ private struct EngFlameBody: View {
             let placements = spec.placements(zoom: target.id, minWidth: 1 / Double(width))
             Canvas { ctx, size in
                 for placement in placements {
-                    let node = spec.nodes[placement.id]
+                    let node = spec.nodes[Int(placement.id)]
                     let rect = CGRect(
                         x: placement.x * size.width,
                         y: CGFloat(placement.depth) * rowHeight,
                         width: max(1, placement.width * size.width - 1),
                         height: rowHeight - 1
                     )
-                    let color = viz.seriesColor(at: ChatFlameSpec.colorIndex(for: node.name, count: viz.series.count))
+                    let color = viz.seriesColor(at: Int(rbFlameColorIndex(name: node.name, count: Int64(viz.series.count))))
                     let isAncestor = placement.depth < target.depth
-                    let alpha: Double = hover?.id == placement.id ? 0.95 : (isAncestor ? 0.22 : (isDark ? 0.5 : 0.42))
+                    let alpha: Double = hover?.id == Int(placement.id) ? 0.95 : (isAncestor ? 0.22 : (isDark ? 0.5 : 0.42))
                     ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color.opacity(alpha)))
                     let maxChars = Int((rect.width - 8) / Self.charWidth)
                     if let label = ChatFlameSpec.label(node.name, maxChars: maxChars) {
@@ -153,13 +153,13 @@ private struct EngFlameBody: View {
         }
         .frame(height: height)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Flame graph of \(spec.nodes.count) frames, total \(spec.formatValue(spec.total)). Click a frame to zoom into it.")
+        .accessibilityLabel("Flame graph of \(spec.nodes.count) frames, total \(spec.formatValue(value: spec.total())). Click a frame to zoom into it.")
     }
 
-    private func hit(_ point: CGPoint, placements: [ChatFlameSpec.Placement], width: CGFloat) -> Int? {
+    private func hit(_ point: CGPoint, placements: [RbFlamePlacement], width: CGFloat) -> Int? {
         let depth = Int(point.y / Self.rowHeight)
         let fraction = Double(point.x / width)
-        return placements.first { $0.depth == depth && fraction >= $0.x && fraction <= $0.x + $0.width }?.id
+        return placements.first { $0.depth == depth && fraction >= $0.x && fraction <= $0.x + $0.width }.map { Int($0.id) }
     }
 
     private func tooltip(_ hover: Hover, width: CGFloat) -> some View {
@@ -171,11 +171,11 @@ private struct EngFlameBody: View {
                 .font(.system(size: theme.pointSize(.small), weight: .semibold, design: .monospaced))
                 .foregroundStyle(p.text)
                 .lineLimit(3)
-            Text("\(spec.formatValue(node.value)) · \(spec.percentText(node.value)) of total")
+            Text("\(spec.formatValue(value: node.value)) · \(spec.percentText(value: node.value)) of total")
                 .font(.system(size: theme.pointSize(.small)))
                 .foregroundStyle(p.secondaryText)
             if node.selfValue > 0, node.selfValue < node.value {
-                Text("self \(spec.formatValue(node.selfValue))")
+                Text("self \(spec.formatValue(value: node.selfValue))")
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(p.tertiaryText)
             }
@@ -204,7 +204,7 @@ private struct EngFlameBody: View {
                 ForEach(top, id: \.name) { item in
                     HStack(spacing: 8) {
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(viz.seriesColor(at: ChatFlameSpec.colorIndex(for: item.name, count: viz.series.count)))
+                            .fill(viz.seriesColor(at: Int(rbFlameColorIndex(name: item.name, count: Int64(viz.series.count)))))
                             .frame(width: 8, height: 8)
                             .accessibilityHidden(true)
                         Text(item.name)
@@ -214,10 +214,10 @@ private struct EngFlameBody: View {
                             .truncationMode(.middle)
                             .textSelection(.enabled)
                         Spacer(minLength: 8)
-                        Text(spec.formatValue(item.value))
+                        Text(spec.formatValue(value: item.value))
                             .font(.system(size: theme.pointSize(.small), design: .monospaced))
                             .foregroundStyle(p.text)
-                        Text(spec.percentText(item.value))
+                        Text(spec.percentText(value: item.value))
                             .font(.system(size: theme.pointSize(.small), design: .monospaced))
                             .foregroundStyle(p.secondaryText)
                             .frame(width: 48, alignment: .trailing)
@@ -250,7 +250,7 @@ struct ChatLogsCardView: View {
             isLightboxPresented: $showLightbox
         ) {
             EngHeaderIconButton(symbol: "doc.on.doc", help: "Copy logs") {
-                context.copyToClipboard(spec.plainText(Array(spec.lines.indices)))
+                context.copyToClipboard(spec.plainText(indices: spec.lines.indices.map(Int64.init)))
                 context.showToast(ToastItemModel(id: "logs.copy", title: "Copied logs", tone: .success))
             }
         } content: {
@@ -315,7 +315,7 @@ private struct EngLogsBody: View {
         return HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
-                    ForEach(spec.levelCounts, id: \.key) { item in
+                    ForEach(spec.levelCounts(), id: \.key) { item in
                         let isHidden = hidden.contains(item.key)
                         let color = levelColor(item.level)
                         Button {
@@ -387,7 +387,7 @@ private struct EngLogsBody: View {
                 Group {
                     if let level = line.level {
                         let color = levelColor(level)
-                        Text(level.label)
+                        Text(level.label())
                             .font(.system(size: theme.pointSize(.micro), weight: .bold, design: .monospaced))
                             .foregroundStyle(color)
                             .padding(.vertical, 1)
@@ -417,7 +417,7 @@ private struct EngLogsBody: View {
         }
     }
 
-    private func levelColor(_ level: ChatLogsSpec.Level?) -> Color {
+    private func levelColor(_ level: RbLogLevel?) -> Color {
         switch level {
         case .error, .fatal: EngColors.fail(theme)
         case .warn: EngColors.warn(theme)
@@ -471,7 +471,7 @@ struct ChatCronCardView: View {
 private struct EngCronRow: View {
     @Environment(\.vesperTheme) private var theme
 
-    let entry: ChatCronSpec.Entry
+    let entry: RbCronEntry
     let index: Int
     let env: ChatRichBlockEnv
     let now: Date
@@ -483,7 +483,7 @@ private struct EngCronRow: View {
         let p = theme.palette
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(entry.heading)
+                Text(entry.heading())
                     .font(.system(size: theme.pointSize(.body), weight: .semibold, design: entry.label == nil && entry.command != nil ? .monospaced : .default))
                     .foregroundStyle(p.text)
                     .lineLimit(2)
@@ -501,7 +501,7 @@ private struct EngCronRow: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(EngColors.fail(theme))
-            } else if let description = entry.description {
+            } else if let description = entry.description() {
                 Text(description)
                     .font(.system(size: theme.pointSize(.small)))
                     .foregroundStyle(p.secondaryText)
@@ -523,7 +523,7 @@ private struct EngCronRow: View {
     }
 
     @ViewBuilder
-    private func nextRuns(_ schedule: ChatCronSpec.Schedule) -> some View {
+    private func nextRuns(_ schedule: RbCronSchedule) -> some View {
         let p = theme.palette
         let expanded = ChatRichBlockStateStore.shared.bool(env, "cron.\(index).runs")
         if schedule.isReboot {
@@ -536,7 +536,7 @@ private struct EngCronRow: View {
                     .imageScale(.small)
                     .foregroundStyle(p.tertiaryText)
                     .accessibilityHidden(true)
-                Text("Next run \(ChatCronSpec.relativeText(from: now, to: first))")
+                Text("Next run \(rbCronRelativeText(seconds: first.timeIntervalSince(now)))")
                     .font(.system(size: theme.pointSize(.small), weight: .medium))
                     .foregroundStyle(p.text)
                 Text(ChatCronSpec.absoluteText(first, timeZone: zone, now: now))
@@ -566,7 +566,7 @@ private struct EngCronRow: View {
                             Text(ChatCronSpec.absoluteText(run, timeZone: zone, now: now))
                                 .font(.system(size: theme.pointSize(.small), design: .monospaced))
                                 .foregroundStyle(p.text)
-                            Text(ChatCronSpec.relativeText(from: now, to: run))
+                            Text(rbCronRelativeText(seconds: run.timeIntervalSince(now)))
                                 .font(.system(size: theme.pointSize(.small)))
                                 .foregroundStyle(p.tertiaryText)
                         }
@@ -646,8 +646,8 @@ struct ChatCodeTourCardView: View {
     }
 
     @ViewBuilder
-    private func code(step: ChatCodeTourSpec.Step, current: Int) -> some View {
-        let lines = spec.codeLines
+    private func code(step: RbCodeTourStep, current: Int) -> some View {
+        let lines = spec.codeLines()
         let lineHeight = theme.pointSize(.mono) * 1.45 + 2
         if CGFloat(lines.count) * lineHeight > Self.maxCodeHeight {
             ScrollViewReader { proxy in
@@ -667,12 +667,12 @@ struct ChatCodeTourCardView: View {
         }
     }
 
-    private func codeLines(_ lines: [String], step: ChatCodeTourSpec.Step) -> some View {
+    private func codeLines(_ lines: [String], step: RbCodeTourStep) -> some View {
         let p = theme.palette
-        let gutter = CGFloat(String(spec.endLine).count) * theme.pointSize(.micro) * 0.65 + 4
+        let gutter = CGFloat(String(spec.endLine()).count) * theme.pointSize(.micro) * 0.65 + 4
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(lines.enumerated()), id: \.offset) { offset, line in
-                let number = spec.startLine + offset
+                let number = Int(spec.startLine) + offset
                 let inStep = step.lines.contains(number)
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text("\(number)")
@@ -744,7 +744,7 @@ struct ChatCodeTourCardView: View {
                     .accessibilityAddTraits(index == current ? .isSelected : [])
                 }
             }
-            Text(spec.stepCaption(current))
+            Text(spec.stepCaption(index: Int64(current)))
                 .font(.system(size: theme.pointSize(.small)))
                 .foregroundStyle(p.secondaryText)
             Spacer(minLength: 8)

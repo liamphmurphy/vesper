@@ -1036,5 +1036,90 @@ async fn golden_spine_binds_only_this_turns_generated_images() {
     assert_eq!(warnings, 1, "a missing prepared outbox must be reported");
     spine.stop().await;
 }
+
+#[tokio::test]
+async fn golden_spine_goal_mode_worker_verifier_countdown_loop() {
+    use vesper_runner::runs::goals::{GoalCriterion, GoalRunCreateInput};
+
+    let Some(spine) = Spine::start().await else {
+        return;
+    };
+    let chat = spine.new_chat("Goal Mode Spine").await;
+    let created = spine
+        .runs
+        .create_and_start_goal_run(
+            spine.workspace_id,
+            chat,
+            GoalRunCreateInput {
+                title: "Port sync engine".to_string(),
+                original_prompt: "Port sync engine and verify all gates".to_string(),
+                criteria: vec![
+                    GoalCriterion {
+                        id: "c1".to_string(),
+                        text: "Core logic ported".to_string(),
+                        source: "your message".to_string(),
+                        status: "pending".to_string(),
+                        evidence: String::new(),
+                    },
+                    GoalCriterion {
+                        id: "c2".to_string(),
+                        text: "PR gates pass".to_string(),
+                        source: "Space PR gates".to_string(),
+                        status: "pending".to_string(),
+                        evidence: String::new(),
+                    },
+                ],
+                verifier_persona_id: None,
+                verifier_harness: Some("codex".to_string()),
+                verifier_model: None,
+                verifier_effort: None,
+                protected_paths: None,
+                max_iterations: Some(5),
+                max_tokens: None,
+                max_spend_usd: None,
+                max_wall_clock_sec: None,
+                stall_threshold: None,
+                auto_continue_sec: Some(1),
+                proposal_id: None,
+            },
+        )
+        .await
+        .expect("create and start goal run");
+    assert_eq!(
+        created.goal.as_ref().map(|g| g.status.as_str()),
+        Some("running_worker")
+    );
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut last_state = None;
+    while tokio::time::Instant::now() < deadline {
+        let state = spine
+            .runs
+            .get_goal_state_for_chat(spine.workspace_id, chat)
+            .await
+            .expect("get goal state");
+        let done = state.goal.as_ref().is_some_and(|g| g.status == "done");
+        last_state = Some(state);
+        if done {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    let state = last_state.expect("goal state polled");
+    let goal = state.goal.as_ref().expect("goal present");
+    assert_eq!(
+        goal.status, "done",
+        "expected Goal run to complete after 2 iterations via verifier + countdown sweeper; state={state:?}"
+    );
+    assert_eq!(
+        state.iterations.len(),
+        2,
+        "expected 2 iterations: {state:?}"
+    );
+    assert_eq!(state.iterations[0].criteria_met_count, 1);
+    assert_eq!(state.iterations[1].criteria_met_count, 2);
+    assert_eq!(state.iterations[1].verdict_status, "met");
+    spine.stop().await;
+}
 mod image_inputs;
 mod workflow_images;

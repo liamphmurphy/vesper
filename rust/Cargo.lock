@@ -8198,6 +8198,7 @@ dependencies = [
  "serde_json",
  "uniffi",
  "vesper-client-foundation",
+ "vesper-client-rich-blocks",
  "vesper-client-store",
 ]
 
@@ -8220,6 +8221,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uniffi",
+ "vesper-client-api",
  "vesper-client-foundation",
  "vesper-client-markdown",
  "vesper-client-rich-blocks",
@@ -8270,6 +8272,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uniffi",
+ "vesper-client-api",
  "vesper-client-foundation",
 ]
 
@@ -8299,6 +8302,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "uniffi",
+ "vesper-client-api",
  "vesper-client-foundation",
 ]
 

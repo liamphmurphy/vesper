@@ -375,7 +375,7 @@ struct ChatCompareCardView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(crit.name).font(.caption.weight(.medium))
                                 if let w = crit.weight {
-                                    Text("wt \(ChatChartSpec.compactNumber(w))")
+                                    Text("wt \(rbCompactNumber(value: w))")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -392,7 +392,7 @@ struct ChatCompareCardView: View {
                                         .fontWeight(isWinner ? .semibold : .regular)
                                         .foregroundStyle(isWinner ? .green : .primary)
                                     if let score {
-                                        Text("\(ChatChartSpec.compactNumber(score))/10")
+                                        Text("\(rbCompactNumber(value: score))/10")
                                             .font(.caption2.monospacedDigit())
                                             .foregroundStyle(.secondary)
                                     }
@@ -1025,9 +1025,9 @@ struct ChatRecommendCardsView: View {
                 if let url = URL(string: card.url) {
                     Link(destination: url) {
                         HStack(spacing: 10) {
-                            Image(systemName: card.youtubeVideoID != nil ? "play.rectangle.fill" : "safari.fill")
+                            Image(systemName: card.youtubeVideoId != nil ? "play.rectangle.fill" : "safari.fill")
                                 .font(.title3)
-                                .foregroundStyle(card.youtubeVideoID != nil ? .red : .accentColor)
+                                .foregroundStyle(card.youtubeVideoId != nil ? .red : .accentColor)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(ChatMediaURL.hostLabel(card.url))
                                     .font(.caption2)

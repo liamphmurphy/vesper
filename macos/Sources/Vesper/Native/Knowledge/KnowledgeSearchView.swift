@@ -101,7 +101,7 @@ struct KnowledgeSearchView: View {
                 .background(p.surface, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(queryFocused ? p.accent : p.border))
 
-                if controller.searchFilter.hasActiveFilters {
+                if controller.searchFilter.hasActiveFilters() {
                     Button("Clear") {
                         controller.searchFilter = KnowledgeSearchFilter()
                     }

@@ -31,7 +31,7 @@ struct ChatTurnInspectorScriptsSection: View {
         let source = self.source
         let scripts = latestScripts(source)
         let earlier = earlierFocusedScript(latest: scripts, source: source)
-        let expandedByDefault = earlier?.id ?? ChatScriptInspectorLogic.defaultExpandedId(scripts: scripts, focusId: focusScriptId)
+        let expandedByDefault = earlier?.id ?? ccChatScriptDefaultExpandedId(scriptIds: scripts.map(\.id), focusId: focusScriptId)
         let now = Date()
 
         // A stack rather than a Group, so the loading tasks below run before there is anything to show.
@@ -128,7 +128,7 @@ struct ChatTurnInspectorScriptsSection: View {
                 .padding(.vertical, 2)
                 .background(p.surface, in: Capsule())
             Spacer()
-            Text(ChatScriptInspectorLogic.headerSummary(scripts, now: now))
+            Text(ccChatScriptHeaderSummary(scripts: scripts, nowEpoch: now.timeIntervalSince1970))
                 .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                 .foregroundStyle(p.secondaryText)
         }
@@ -173,14 +173,14 @@ private struct ChatTurnInspectorScriptCard: View {
     var body: some View {
         let p = theme.palette
         let failedColor = theme.swiftUIColor("pill-blocked-fg", fallback: .red)
-        let failed = script.status.failed
+        let failed = script.status.failed()
 
         VStack(alignment: .leading, spacing: 10) {
             Button(action: onToggle) {
                 VStack(alignment: .leading, spacing: 6) {
                     headerRow
-                    if failed, let message = script.errorMessage {
-                        Text(script.errorLine.map { "\(message) · line \($0)" } ?? message)
+                    if failed, let message = script.errorMessage() {
+                        Text(script.errorLine().map { "\(message) · line \($0)" } ?? message)
                             .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                             .foregroundStyle(p.secondaryText)
                             .lineLimit(expanded ? nil : 2)
@@ -203,7 +203,7 @@ private struct ChatTurnInspectorScriptCard: View {
                 if !script.logs.isEmpty {
                     logsSection
                 }
-                if script.result != nil || script.resultPreview != nil {
+                if script.resultJson != nil || script.resultPreview != nil {
                     resultSection
                 }
             }
@@ -221,14 +221,14 @@ private struct ChatTurnInspectorScriptCard: View {
             Text(title)
                 .font(.system(size: theme.pointSize(.small), weight: .semibold))
                 .foregroundStyle(p.text)
-            Text(script.status.rawValue)
+            Text(script.status.rawValue())
                 .font(.system(size: theme.pointSize(.micro), weight: .medium, design: .monospaced))
                 .foregroundStyle(color)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(color.opacity(0.14), in: Capsule())
             Spacer(minLength: 4)
-            Text(ChatScriptInspectorLogic.cardMeta(script, now: now))
+            Text(ccChatScriptCardMeta(script: script, nowEpoch: now.timeIntervalSince1970))
                 .font(.system(size: theme.pointSize(.micro), design: .monospaced))
                 .foregroundStyle(p.secondaryText)
             Image(systemName: expanded ? "chevron.up" : "chevron.down")
@@ -295,21 +295,21 @@ private struct ChatTurnInspectorScriptCard: View {
                 .foregroundStyle(theme.palette.accent)
                 .disabled(script.code.isEmpty)
             }
-            ChatScriptCodeView(code: script.code, errorLine: script.errorLine)
+            ChatScriptCodeView(code: script.code, errorLine: script.errorLine().map(Int.init))
         }
     }
 
     private var callsSection: some View {
-        let chart = ChatScriptInspectorLogic.timingChart(for: script, now: now)
+        let chart = ccChatScriptTimingChart(script: script, nowEpoch: now.timeIntervalSince1970)
         return VStack(alignment: .leading, spacing: 6) {
-            sectionHeader("TOOL CALLS", detail: ChatScriptInspectorLogic.parallelismLabel(script, chart: chart))
+            sectionHeader("TOOL CALLS", detail: ccChatScriptParallelismLabel(peakParallel: chart.peakParallel, maxParallel: script.maxParallel))
             ChatScriptTimingChartView(chart: chart, calls: script.calls)
         }
     }
 
     private var logsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            sectionHeader("LOGS", detail: ChatScriptInspectorLogic.logsLabel(script.logs))
+            sectionHeader("LOGS", detail: ccChatScriptLogsLabel(count: Int64(script.logs.count)))
             sunken {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(script.logs.enumerated()), id: \.offset) { _, line in
@@ -326,9 +326,9 @@ private struct ChatTurnInspectorScriptCard: View {
 
     private var resultSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            sectionHeader("RESULT", detail: ChatScriptInspectorLogic.resultLabel(script))
-            if let result = script.result {
-                sunken { ChatScriptResultTreeView(value: result) }
+            sectionHeader("RESULT", detail: ccChatScriptResultLabel(resultBytes: script.resultBytes, truncated: script.truncated))
+            if let result = script.resultJson {
+                sunken { ChatScriptResultTreeView(json: result) }
             } else if let preview = script.resultPreview {
                 // The server keeps at most 8 KB of a result; past that only its start survives.
                 Text("Too large to keep whole: showing the start.")
@@ -389,7 +389,7 @@ private struct ChatScriptTimingChartView: View {
                             RoundedRectangle(cornerRadius: 3)
                                 .fill(barColor(row, warm: warm))
                                 .frame(width: max(3, row.width * track), height: rowHeight - 4)
-                            Text(row.durationMs.map(ChatScriptRun.formatMs) ?? "running")
+                            Text(row.durationMs.map { taScriptFormatMs(ms: $0) } ?? "running")
                                 .font(axisFont)
                                 .foregroundStyle(p.secondaryText)
                                 .fixedSize()
@@ -425,13 +425,13 @@ private struct ChatScriptTimingChartView: View {
                             .foregroundStyle(p.tertiaryText)
                             .offset(y: 3)
                         if let mid = chart.midTickMs, mid < chart.totalMs {
-                            Text(ChatScriptRun.formatMs(mid))
+                            Text(taScriptFormatMs(ms: mid))
                                 .font(axisFont)
                                 .foregroundStyle(p.tertiaryText)
                                 .fixedSize()
                                 .position(x: CGFloat(mid) / CGFloat(chart.totalMs) * track, y: 10)
                         }
-                        Text(ChatScriptRun.formatMs(chart.totalMs))
+                        Text(taScriptFormatMs(ms: chart.totalMs))
                             .font(axisFont)
                             .foregroundStyle(p.tertiaryText)
                             .fixedSize()
@@ -460,14 +460,14 @@ private struct ChatScriptTimingChartView: View {
 private struct ChatScriptResultTreeView: View {
     @Environment(\.vesperTheme) private var theme
 
-    let value: JSONValue
+    let json: String
 
     @State private var expanded: Set<String> = []
 
     var body: some View {
         let p = theme.palette
         VStack(alignment: .leading, spacing: 3) {
-            ForEach(ChatScriptInspectorLogic.jsonTreeRows(value, expanded: expanded)) { row in
+            ForEach(ccChatScriptJsonTreeRows(jsonText: json, expandedIds: Array(expanded))) { row in
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     switch row.content {
                     case .container(let summary, let isOpen):

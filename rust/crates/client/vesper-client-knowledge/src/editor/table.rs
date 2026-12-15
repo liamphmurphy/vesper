@@ -821,15 +821,23 @@ pub fn ke_table_apply_raw_markdown(table: KeTableModel, raw: String) -> KeBoolTa
     }
 }
 
+/// `original_raw_text` verbatim while untouched, so a no-op open/save is byte-for-byte
+/// identical; Tiptap-padded GFM once anything was edited.
 #[uniffi::export]
-pub fn ke_table_serialize_tiptap_formatted(
-    headers: Vec<String>,
-    rows: Vec<Vec<String>>,
-    alignments: Vec<KeTableAlignment>,
-    line_ending: String,
-) -> String {
-    let converted: Vec<TableAlignment> = alignments.into_iter().map(Into::into).collect();
-    serialize_tiptap_formatted(&headers, &rows, &converted, &line_ending)
+pub fn ke_table_serialize(table: KeTableModel) -> String {
+    if !table.is_dirty {
+        return table.original_raw_text;
+    }
+    ke_table_serialize_tiptap_formatted(table)
+}
+
+/// The column padding of `@tiptap/extension-table` (`renderTableToMarkdown`): each column
+/// padded to its widest cell, separators at least 3 wide.
+#[uniffi::export]
+pub fn ke_table_serialize_tiptap_formatted(table: KeTableModel) -> String {
+    let alignments: Vec<TableAlignment> =
+        table.alignments.iter().copied().map(Into::into).collect();
+    serialize_tiptap_formatted(&table.headers, &table.rows, &alignments, &table.line_ending)
 }
 
 #[cfg(test)]
@@ -873,6 +881,28 @@ mod tests {
         assert!(t.apply_raw_markdown(edited_raw));
         assert_eq!(t.headers, vec!["Key", "Val"]);
         assert_eq!(t.cell_text(TableCellCoordinate { row: 1, column: 1 }), "v1");
+    }
+
+    #[test]
+    fn ke_table_model_serializes_verbatim_until_edited() {
+        let md = "|a|b|\n|-|-|\n|1|2|";
+        let table = ke_table_parse_tables(md.into()).remove(0);
+        assert_eq!(ke_table_serialize(table.clone()), md);
+        assert_eq!(
+            ke_table_serialize_tiptap_formatted(table.clone()),
+            "| a   | b   |\n| --- | --- |\n| 1   | 2   |"
+        );
+
+        let edited = ke_table_set_cell_text(
+            table,
+            "one".into(),
+            KeTableCellCoordinate { row: 1, column: 0 },
+        );
+        assert!(edited.is_dirty);
+        assert_eq!(
+            ke_table_serialize(edited),
+            "| a   | b   |\n| --- | --- |\n| one | 2   |"
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ public enum ChatInspectorLogic {
     public static let modelId = "chat"
     public static let landingModelId = "chat-landing"
     public static let runsTabId = "runs"
+    public static let goalTabId = "goal"
     public static let coordinatorTabId = "coordinator"
     public static let turnTabId = "turn"
     public static let spaceTabId = "space"
@@ -61,6 +62,7 @@ public enum ChatInspectorLogic {
         public var scheduledTask: API.ScheduledTask?
         public var coordinatorThreadCount: Int
         public var coordinatorWaitingCount: Int
+        public var goalState: API.GoalStateBundle?
 
         public init(
             chatId: String?,
@@ -82,7 +84,8 @@ public enum ChatInspectorLogic {
             startingPlayground: Bool = false,
             scheduledTask: API.ScheduledTask? = nil,
             coordinatorThreadCount: Int = 0,
-            coordinatorWaitingCount: Int = 0
+            coordinatorWaitingCount: Int = 0,
+            goalState: API.GoalStateBundle? = nil
         ) {
             self.chatId = chatId
             self.session = session
@@ -104,6 +107,7 @@ public enum ChatInspectorLogic {
             self.scheduledTask = scheduledTask
             self.coordinatorThreadCount = coordinatorThreadCount
             self.coordinatorWaitingCount = coordinatorWaitingCount
+            self.goalState = goalState
         }
     }
 
@@ -190,7 +194,7 @@ public enum ChatInspectorLogic {
                     let summary = ccChatInspectorLiveNoteSummary(
                         speakerName: speakerName,
                         phrase: liveActivity.status.phrase,
-                        elapsedMs: liveActivity.elapsedMs.map(Int64.init)
+                        elapsedMs: liveActivity.elapsedMs
                     )
                     liveItems.append(InspectorItem(id: "live_note", kind: .note, detail: summary, tone: .accent))
                     if !liveActivity.steps.isEmpty {
@@ -361,6 +365,13 @@ public enum ChatInspectorLogic {
                 width: .regular,
                 badge: badge
             ))
+        }
+
+        if let goal = input.goalState?.goal {
+            let met = goal.criteria.filter { $0.status == "met" }.count
+            let gb = glInspectorBadge(status: goal.status, criteriaMet: Int32(met), criteriaTotal: Int32(goal.criteria.count))
+            let tone: Tone = gb.tone == "warning" ? .warning : (gb.tone == "success" ? .done : .neutral)
+            tabs.append(InspectorTab(id: goalTabId, label: "Goal", icon: "target", kind: .native, width: .regular, busy: gb.busy ? true : nil, badge: gb.text.map { NavBadge(text: $0, tone: tone) }))
         }
 
         if hasRuns {

@@ -29,6 +29,7 @@ use super::chat_images::{
     ChatImages, DirectChatImage, IMAGE_FAIL_ERROR, IMAGE_FOLLOWUP_PROMPT, image_failure_message,
 };
 use super::execution::{Ctx, db, is_no_rows, one, verify_execution};
+use super::goals::advance_goal_after_turn;
 use super::outbox::OutboxFile;
 use super::pr_gates::plan_pr_gate_remediation;
 use super::presynth::pre_synthesize_reply;
@@ -1226,8 +1227,27 @@ async fn settle_chat_turn(
                 image_followup = true;
                 followup = true;
             }
+            let goal_outcome = if !is_eval_turn && !followup {
+                advance_goal_after_turn(
+                    &mut *conn,
+                    &chat,
+                    &run,
+                    turn,
+                    res,
+                    &f.work.changes,
+                    f.turn_failed,
+                    &reply,
+                )
+                .await?
+            } else {
+                Default::default()
+            };
+            if goal_outcome.queued_followup {
+                followup = true;
+            }
             if !is_eval_turn
                 && !followup
+                && !goal_outcome.suppress_pr_remediation
                 && !f.work.staged_pushes.is_empty()
                 && !(chat.parent_chat_id.is_some() && chat.anchor_message_id.is_none())
                 && let Some(plan) =

@@ -68,7 +68,7 @@ struct LibraryView: View {
         .navigationTitle("Library")
         .searchable(text: $searchText, prompt: "Filter loaded items")
         .refreshable { await load() }
-        .task(id: "\(filter.rawValue)|\(connection.state)") { await load() }
+        .task(id: "\(filter)|\(connection.state)") { await load() }
         .sheet(item: $preview) { ChatMediaPreviewSheet(preview: $0) }
         .sheet(item: $imageItem) { selection in
             LibraryImageSheet(client: client, item: selection.item)

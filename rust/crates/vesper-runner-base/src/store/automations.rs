@@ -479,3 +479,157 @@ RETURNING id, workspace_id, user_id, workflow_id, space_id, name, kind, filter_j
     .fetch_optional(db)
     .await
 }
+
+/// A queued `automation_outbox` id.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AutomationOutboxRow {
+    pub id: i64,
+    pub kind: String,
+    pub source_id: uuid::Uuid,
+}
+
+/// ListAutomationOutbox returns the oldest queued events first.
+pub async fn list_automation_outbox<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    limit: i64,
+) -> sqlx::Result<Vec<AutomationOutboxRow>> {
+    sqlx::query_as("SELECT id, kind, source_id FROM automation_outbox ORDER BY id ASC LIMIT $1")
+        .bind(limit)
+        .fetch_all(db)
+        .await
+}
+
+/// DeleteAutomationOutbox removes handled queue rows.
+pub async fn delete_automation_outbox<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    ids: &[i64],
+) -> sqlx::Result<u64> {
+    sqlx::query("DELETE FROM automation_outbox WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(db)
+        .await
+        .map(|r| r.rows_affected())
+}
+
+/// A person's published Knowledge page version, for `knowledge_updated`.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct KnowledgeEventSourceRow {
+    pub workspace_id: uuid::Uuid,
+    pub user_id: uuid::Uuid,
+    pub page_id: uuid::Uuid,
+    pub version_id: uuid::Uuid,
+    pub path: String,
+    pub title: String,
+    pub properties: serde_json::Value,
+    pub note: String,
+}
+
+/// GetKnowledgeEventSource loads a version queued by the outbox; `None` when
+/// it is gone or is not a Knowledge page.
+pub async fn get_knowledge_event_source<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    version_id: uuid::Uuid,
+) -> sqlx::Result<Option<KnowledgeEventSourceRow>> {
+    sqlx::query_as(
+        "SELECT a.workspace_id, v.created_by_id AS user_id, a.id AS page_id, v.id AS version_id,
+       a.path, a.title, v.properties, v.note
+FROM artifact_versions v
+JOIN artifacts a ON a.id = v.artifact_id
+WHERE v.id = $1 AND a.type = 'note' AND a.path IS NOT NULL",
+    )
+    .bind(version_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// A Mail Butler triage decision, for `mail_matched`.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct MailTriageEventSourceRow {
+    pub workspace_id: uuid::Uuid,
+    pub user_id: uuid::Uuid,
+    pub account_id: uuid::Uuid,
+    pub log_id: uuid::Uuid,
+    pub from_email: String,
+    pub from_name: String,
+    pub subject: String,
+    pub source_folder: String,
+    pub target_folder: String,
+    pub action: String,
+    pub tier: String,
+    pub reason: String,
+    pub dry_run: bool,
+}
+
+/// GetMailTriageEventSource loads a triage log row queued by the outbox.
+pub async fn get_mail_triage_event_source<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    log_id: uuid::Uuid,
+) -> sqlx::Result<Option<MailTriageEventSourceRow>> {
+    sqlx::query_as(
+        "SELECT a.workspace_id, a.user_id, l.account_id, l.id AS log_id, l.from_email, l.from_name,
+       l.subject, l.source_folder, l.target_folder, l.action, l.tier, l.reason, l.dry_run
+FROM mail_triage_log l
+JOIN mail_accounts a ON a.id = l.account_id
+WHERE l.id = $1",
+    )
+    .bind(log_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// A recording that reached 'ready', for `recording_finished`.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RecordingEventSourceRow {
+    pub workspace_id: uuid::Uuid,
+    pub user_id: uuid::Uuid,
+    pub id: uuid::Uuid,
+    pub title: String,
+    pub source_kind: String,
+    pub duration_ms: i64,
+    pub summary_md: String,
+    pub transcript_text: String,
+}
+
+/// GetRecordingEventSource loads a recording queued by the outbox; `None`
+/// when it is gone or no longer ready.
+pub async fn get_recording_event_source<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    id: uuid::Uuid,
+) -> sqlx::Result<Option<RecordingEventSourceRow>> {
+    sqlx::query_as(
+        "SELECT workspace_id, user_id, id, title, source_kind, duration_ms, summary_md, transcript_text
+FROM meeting_recordings
+WHERE id = $1 AND status = 'ready'",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// A GitHub PR approval, for `pr_event`.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct PrApprovalEventSourceRow {
+    pub workspace_id: uuid::Uuid,
+    pub id: uuid::Uuid,
+    pub repository: String,
+    pub number: i32,
+    pub title: String,
+    pub url: String,
+    pub approver: String,
+    pub approved_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// GetPrApprovalEventSource loads an approval queued by the outbox.
+pub async fn get_pr_approval_event_source<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    id: uuid::Uuid,
+) -> sqlx::Result<Option<PrApprovalEventSourceRow>> {
+    sqlx::query_as(
+        "SELECT workspace_id, id, repository, number, title, url, approver, approved_at
+FROM github_pr_approvals
+WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}

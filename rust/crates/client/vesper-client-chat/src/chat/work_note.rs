@@ -1,11 +1,12 @@
 //! Work note vs reply classification, decision-tag stripping, and stored work-note grouping
 //! (`ChatWorkNoteLogic.swift`).
 
-use super::live_caption::{CcChatIntentTag, CcChatTimingPhase, outgrows_caption};
+use super::live_caption::outgrows_caption;
+use vesper_client_store::turn_activity::{TaIntentTag, TaTurnTimingPhase};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CcChatTaggedWorkNote {
-    pub tag: Option<CcChatIntentTag>,
+    pub tag: Option<TaIntentTag>,
     pub body: String,
 }
 
@@ -27,9 +28,9 @@ pub struct CcChatWorkNoteGroup {
 pub fn cc_chat_work_note_live_reads_as_reply(
     live_text: String,
     is_settling: bool,
-    timing_phase: CcChatTimingPhase,
+    timing_phase: TaTurnTimingPhase,
 ) -> bool {
-    is_settling || timing_phase == CcChatTimingPhase::WritingReply || outgrows_caption(&live_text)
+    is_settling || timing_phase == TaTurnTimingPhase::WritingReply || outgrows_caption(&live_text)
 }
 
 #[uniffi::export]
@@ -37,8 +38,8 @@ pub fn cc_chat_work_note_tagged(markdown: String) -> CcChatTaggedWorkNote {
     let rest = markdown.trim_start();
     let lower = rest.to_ascii_lowercase();
     for (tag, prefix) in [
-        (CcChatIntentTag::Approach, "new approach:"),
-        (CcChatIntentTag::Surprise, "surprise:"),
+        (TaIntentTag::Approach, "new approach:"),
+        (TaIntentTag::Surprise, "surprise:"),
     ] {
         if lower.starts_with(prefix) {
             let body = rest[prefix.len()..].trim_start_matches([' ', '\t']);
@@ -101,11 +102,11 @@ mod tests {
     #[test]
     fn tagged_strips_prefix_and_keeps_markdown() {
         let surprise = cc_chat_work_note_tagged("Surprise: it fails on `main` too.".into());
-        assert_eq!(surprise.tag, Some(CcChatIntentTag::Surprise));
+        assert_eq!(surprise.tag, Some(TaIntentTag::Surprise));
         assert_eq!(surprise.body, "it fails on `main` too.");
 
         let approach = cc_chat_work_note_tagged("  new approach: read the **runner** logs".into());
-        assert_eq!(approach.tag, Some(CcChatIntentTag::Approach));
+        assert_eq!(approach.tag, Some(TaIntentTag::Approach));
         assert_eq!(approach.body, "read the **runner** logs");
 
         let bare = cc_chat_work_note_tagged("Surprise: ".into());

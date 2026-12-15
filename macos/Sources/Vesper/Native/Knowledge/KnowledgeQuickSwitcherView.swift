@@ -23,7 +23,7 @@ struct KnowledgeQuickSwitcherView: View {
     @FocusState private var searchFocused: Bool
 
     private var currentPageId: String? {
-        controller.activeDestination.activePageId
+        controller.activeDestination.activePageId()
     }
 
     private var currentPage: KnowledgePage? {

@@ -233,6 +233,24 @@ final class NeedsYouStore {
         }
     }
 
+    func resolveGoalPause(itemId: String, goalId: String, body: API.GoalResolvePauseRequest) async -> Bool {
+        await perform(itemId) { client in
+            _ = try await client.send(API.resolveGoalPause(goalId: goalId, body: body))
+        }
+    }
+
+    func acceptGoalDone(itemId: String, goalId: String) async -> Bool {
+        await perform(itemId) { client in
+            _ = try await client.send(API.acceptGoalDone(goalId: goalId))
+        }
+    }
+
+    func stopGoal(itemId: String, goalId: String) async -> Bool {
+        await perform(itemId) { client in
+            _ = try await client.send(API.stopGoal(goalId: goalId))
+        }
+    }
+
     func decideSpaceMemoryProposal(
         itemId: String,
         spaceId: String,

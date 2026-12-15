@@ -270,6 +270,13 @@ struct ChatScreen: View {
                     }
                 }
 
+                if let chatId {
+                    ChatGoalBannerView(chatId: chatId) {
+                        model.inspectorTabId = ChatInspectorLogic.goalTabId
+                        model.inspectorOpen = true
+                    }
+                }
+
                 Group {
                     if let chatId {
                         transcriptSection(
@@ -806,7 +813,7 @@ struct ChatScreen: View {
             onQuoteMessage: { body, mention in
                 let hostName = activePersona?.name ?? session?.persona?.name
                 let tag = (mention != nil && mention != hostName) ? mention : nil
-                let text = ChatQuoteLogic.quoteForComposer(body, mention: tag)
+                let text = ccChatQuoteForComposer(body: body, mention: tag)
                 model.prefillToken += 1
                 model.composerPrefill = ChatComposerPrefill(token: model.prefillToken, text: text)
             },

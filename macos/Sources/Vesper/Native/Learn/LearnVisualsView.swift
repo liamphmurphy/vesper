@@ -269,7 +269,7 @@ struct LessonChartView: View {
         let range = seriesNames.indices.map { seriesColor($0) }
 
         Group {
-            switch spec.type {
+            switch spec.chartType {
             case .bar:
                 let rows = barRows(spec: spec, categories: categories, seriesNames: seriesNames)
                 Chart(rows) { row in
@@ -362,7 +362,7 @@ struct LessonChartView: View {
         let p = theme.palette
         return ScrollView(.horizontal) {
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 0) {
-                if spec.type == .scatter {
+                if spec.chartType == .scatter {
                     GridRow {
                         Text("Series").fontWeight(.medium)
                         Text(spec.xLabel ?? "x").fontWeight(.medium).gridColumnAlignment(.trailing)

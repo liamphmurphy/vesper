@@ -17,7 +17,6 @@ extension CcChatSlashCommand: Identifiable {
 }
 
 public typealias ChatParsedCommand = CcChatParsedCommand
-public typealias ChatCommandMenuState = CcChatCommandMenuState
 
 public typealias ChatCompareOption = CcChatCompareOption
 
@@ -25,8 +24,6 @@ extension CcChatCompareOption: Identifiable {
     public var id: String { "\(harness):\(model)" }
 }
 
-public typealias ChatCompareResolution = CcChatCompareResolution
-public typealias ChatThinkingToggleResolution = CcChatThinkingToggleResolution
 
 /// Persistent preference for streaming reasoning blocks inline in Chat transcripts (`false` by default).
 public enum ChatLiveThinkingPreference {
@@ -42,8 +39,6 @@ public enum ChatLiveThinkingPreference {
 }
 
 public enum ChatSlashCommandLogic {
-    public static let docDraft = "Create a doc: "
-
     public static func matchingCommands(query: String, isRunning: Bool = false) -> [ChatSlashCommand] {
         _ = isRunning
         return ccChatComposerMatchingCommands(query: query)
@@ -118,10 +113,6 @@ public enum ChatAttachmentRules {
     public static let allowedExtensions: [String] = [
         "pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "md", "csv", "json", "zip",
     ]
-
-    public static func problem(filename: String, sizeBytes: Int) -> String? {
-        ccChatComposerAttachmentProblem(filename: filename, sizeBytes: Int64(sizeBytes))
-    }
 
     public static func canAdd(currentCount: Int, filename: String, sizeBytes: Int) -> String? {
         ccChatComposerAttachmentCanAdd(currentCount: Int64(currentCount), filename: filename, sizeBytes: Int64(sizeBytes))
@@ -228,7 +219,9 @@ public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifia
         self.anchor = anchor
         self.agent = agent
         self.pinned = pinned
-        self.key = [kind.rawValue, refId ?? refKey ?? label, anchor ?? ""].joined(separator: ":")
+        self.key = ccChatContextChipKey(
+            kind: kind.rawValue, label: label, refId: refId, refKey: refKey, anchor: anchor
+        )
     }
 
     public var asAPIContextRef: API.ChatContextRef? {
@@ -246,27 +239,12 @@ public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifia
         }
     }
 
-    public var sfSymbol: String {
-        switch kind {
-        case .page, .knowledgePage: return "doc.text"
-        case .knowledgeFolder: return "folder"
-        case .recording: return "waveform"
-        case .mail: return "envelope"
-        case .calendar: return "calendar"
-        case .annotation: return "highlighter"
-        case .sheet: return "tablecells"
-        case .canvas: return "rectangle.on.rectangle"
-        case .section: return "number"
-        case .artifact: return "doc.richtext"
-        }
-    }
+    public var sfSymbol: String { ccChatContextChipSymbol(kind: kind.rawValue) }
 }
 
 /// Active `[[query` inline context-pinning trigger detected at the composer caret.
 
 public enum ChatComposerContextLogic {
-    public static let maxContextRefs = 20
-
     /// Detects an open `[[query` token ending at `cursorUTF16` (no closing `]]` or newline).
     public static func detectWikiLinkTrigger(in text: String, cursorUTF16: Int) -> ChatWikiLinkTrigger? {
         ccChatComposerDetectWikiLinkTrigger(text: text, cursorUtf16: Int64(cursorUTF16)).map {
@@ -287,26 +265,18 @@ public enum ChatComposerContextLogic {
     /// Maps a `SemanticRelatedItem` from workspace search into an attachable `ChatContextChip`.
     public static func chip(from item: SemanticRelatedItem) -> ChatContextChip? {
         let label = item.title.isEmpty ? peSrchKindDisplayName(kind: item.kind) : item.title
-        switch item.kind {
-        case "page":
-            return ChatContextChip(kind: .page, label: label, refId: item.id, refKey: item.subtitle)
-        case "recording":
-            return ChatContextChip(kind: .recording, label: label, refId: item.id)
-        case "mail":
-            return ChatContextChip(kind: .mail, label: label, refId: item.id)
-        case "calendar":
-            return ChatContextChip(kind: .calendar, label: label, refId: item.id)
-        case "annotation":
-            return ChatContextChip(kind: .annotation, label: label, refId: item.id)
-        case "sheet":
-            return ChatContextChip(kind: .sheet, label: label, refId: item.id)
-        default:
-            return nil
-        }
+        guard let raw = ccChatContextChipKindForSearch(searchKind: item.kind),
+              let kind = ChatContextChip.Kind(rawValue: raw) else { return nil }
+        return ChatContextChip(
+            kind: kind,
+            label: label,
+            refId: item.id,
+            refKey: kind == .page ? item.subtitle : nil
+        )
     }
 
     public static func addChip(_ chip: ChatContextChip, to chips: [ChatContextChip]) -> [ChatContextChip] {
-        guard chips.count < maxContextRefs, !chips.contains(where: { $0.key == chip.key }) else { return chips }
+        guard ccChatContextCanAddChip(existingKeys: chips.map(\.key), key: chip.key) else { return chips }
         return chips + [chip]
     }
 
@@ -484,10 +454,6 @@ public enum ChatHarnessCapabilityLogic {
         caps?.vision ?? true
     }
 
-    public static func isOfflineTier(_ caps: API.HarnessCapabilities?) -> Bool {
-        caps?.offlineTier ?? false
-    }
-
     public static func diffLineSteerHelpText(path: String, line: Int, supportsSteer: Bool) -> String {
         ccChatCapabilityDiffLineSteerHelp(path: path, line: Int64(line), supportsSteer: supportsSteer)
     }
@@ -507,11 +473,6 @@ public enum ChatHarnessCapabilityLogic {
 public typealias ChatDictationAnchor = CcChatDictationAnchor
 
 public enum ChatComposerDictationLogic {
-    /// Minimum press duration (seconds) that activates press-and-hold push-to-talk.
-    public static let holdThresholdSeconds: TimeInterval = 0.28
-
-    public typealias ReleaseAction = CcChatDictationReleaseAction
-
     /// Splits `text` at a UTF-16 cursor offset (clamped to valid bounds) into prefix and suffix.
     public static func anchor(in text: String, cursorUTF16: Int) -> ChatDictationAnchor {
         ccChatDictationAnchor(text: text, cursorUtf16: Int64(cursorUTF16))
@@ -572,10 +533,6 @@ public enum ChatHarnessUsageLogic {
         }
     }
 }
-
-// MARK: - Multi-Persona Roundtable (`/roundtable`)
-
-public typealias ChatRoundtableResolution = CcChatRoundtableResolution
 
 // MARK: - Model & Reasoning Effort Picker
 

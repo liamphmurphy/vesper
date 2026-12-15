@@ -27,6 +27,55 @@ pub(super) fn signed(n: i64) -> String {
     }
 }
 
+/// An ability score's modifier: floor((score − 10) / 2).
+pub fn ability_modifier(score: i64) -> i64 {
+    (score - 10).div_euclid(2)
+}
+
+/// A Challenge Rating as a number: "1/4" is 0.25; None for anything else.
+pub fn cr_value(cr: &str) -> Option<f64> {
+    let t = cr.trim();
+    if let Some((a, b)) = t.split_once('/') {
+        let na: f64 = a.parse().ok()?;
+        let nb: f64 = b.parse().ok()?;
+        return (nb > 0.0).then(|| na / nb);
+    }
+    t.parse::<f64>().ok()
+}
+
+/// The Proficiency Bonus a Challenge Rating implies, None for one outside 0–30.
+pub fn cr_proficiency_bonus(cr: &str) -> Option<i64> {
+    let v = cr_value(cr)?;
+    if !(0.0..=30.0).contains(&v) {
+        return None;
+    }
+    if v < 5.0 {
+        return Some(2);
+    }
+    Some(((v as i64) - 1) / 4 + 2)
+}
+
+const XP_TABLE: [i64; 31] = [
+    10, 200, 450, 700, 1_100, 1_800, 2_300, 2_900, 3_900, 5_000, 5_900, 7_200, 8_400, 10_000,
+    11_500, 13_000, 15_000, 18_000, 20_000, 22_000, 25_000, 33_000, 41_000, 50_000, 62_000, 75_000,
+    90_000, 105_000, 120_000, 135_000, 155_000,
+];
+
+/// The XP a Challenge Rating is worth, None for one not on the table.
+pub fn cr_experience(cr: &str) -> Option<i64> {
+    let v = cr_value(cr)?;
+    for (fraction, xp) in [(0.125, 25), (0.25, 50), (0.5, 100)] {
+        if (v - fraction).abs() < f64::EPSILON {
+            return Some(xp);
+        }
+    }
+    if v.fract() == 0.0 && (0.0..=30.0).contains(&v) {
+        XP_TABLE.get(v as usize).copied()
+    } else {
+        None
+    }
+}
+
 /// Typographic minus and en dash read as "-", as printed stat blocks use them.
 pub(super) fn normalize_minus(text: &str) -> String {
     text.replace(['−', '–'], "-")

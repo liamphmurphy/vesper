@@ -283,6 +283,121 @@ fn parse_unified(
     })
 }
 
+/// A unified-view row: one line, or a run of unchanged lines folded behind an Expand banner.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RbDiffChunk {
+    Line { line: RbDiffLine },
+    Collapsed { id: u32, lines: Vec<RbDiffLine> },
+}
+
+/// One side-by-side row: removed lines on the left, added lines on the right, aligned row for row.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RbDiffSidePair {
+    pub id: u32,
+    pub left: Option<RbDiffLine>,
+    pub right: Option<RbDiffLine>,
+}
+
+#[uniffi::export]
+impl RbDiffSpec {
+    /// Collapses unchanged runs longer than `threshold` lines, keeping `keep_context` lines next
+    /// to each edit (none before the first edit or after the last).
+    #[uniffi::method(default(threshold = 7, keep_context = 2))]
+    pub fn collapsed_chunks(&self, threshold: u32, keep_context: u32) -> Vec<RbDiffChunk> {
+        let threshold = threshold as usize;
+        let keep_context = keep_context as usize;
+        let mut chunks = Vec::new();
+        let mut context_run: Vec<RbDiffLine> = Vec::new();
+        let mut next_collapse_id = 0;
+        let mut flush = |run: &mut Vec<RbDiffLine>,
+                         chunks: &mut Vec<RbDiffChunk>,
+                         is_start: bool,
+                         is_end: bool| {
+            if run.is_empty() {
+                return;
+            }
+            let lead = if is_start { 0 } else { keep_context };
+            let trail = if is_end { 0 } else { keep_context };
+            if run.len() > threshold && run.len() > lead + trail + 2 {
+                let mut lines = std::mem::take(run);
+                let tail = lines.split_off(lines.len() - trail);
+                let hidden = lines.split_off(lead);
+                chunks.extend(lines.into_iter().map(|line| RbDiffChunk::Line { line }));
+                chunks.push(RbDiffChunk::Collapsed {
+                    id: next_collapse_id,
+                    lines: hidden,
+                });
+                next_collapse_id += 1;
+                chunks.extend(tail.into_iter().map(|line| RbDiffChunk::Line { line }));
+            } else {
+                chunks.extend(run.drain(..).map(|line| RbDiffChunk::Line { line }));
+            }
+        };
+
+        let mut seen_change = false;
+        for line in &self.lines {
+            if line.kind == RbDiffLineKind::Context {
+                context_run.push(line.clone());
+            } else {
+                flush(&mut context_run, &mut chunks, !seen_change, false);
+                seen_change = true;
+                chunks.push(RbDiffChunk::Line { line: line.clone() });
+            }
+        }
+        flush(&mut context_run, &mut chunks, !seen_change, true);
+        chunks
+    }
+}
+
+/// Builds side-by-side rows, aligning each removed/added hunk row for row.
+#[uniffi::export]
+pub fn rb_diff_side_by_side_pairs(lines: Vec<RbDiffLine>) -> Vec<RbDiffSidePair> {
+    let mut pairs = Vec::new();
+    let mut next_id = 0;
+    let mut iter = lines.into_iter().peekable();
+    while let Some(line) = iter.next() {
+        match line.kind {
+            RbDiffLineKind::Context | RbDiffLineKind::HunkHeader => {
+                pairs.push(RbDiffSidePair {
+                    id: next_id,
+                    left: Some(line.clone()),
+                    right: Some(line),
+                });
+                next_id += 1;
+            }
+            RbDiffLineKind::Removed | RbDiffLineKind::Added => {
+                let mut removed = Vec::new();
+                let mut added = Vec::new();
+                let mut push = |l: RbDiffLine| {
+                    if l.kind == RbDiffLineKind::Removed {
+                        removed.push(l);
+                    } else {
+                        added.push(l);
+                    }
+                };
+                push(line);
+                while let Some(l) = iter
+                    .next_if(|l| matches!(l.kind, RbDiffLineKind::Removed | RbDiffLineKind::Added))
+                {
+                    push(l);
+                }
+                let count = removed.len().max(added.len());
+                let mut removed = removed.into_iter();
+                let mut added = added.into_iter();
+                for _ in 0..count {
+                    pairs.push(RbDiffSidePair {
+                        id: next_id,
+                        left: removed.next(),
+                        right: added.next(),
+                    });
+                    next_id += 1;
+                }
+            }
+        }
+    }
+    pairs
+}
+
 enum DiffOp<'a, T> {
     Equal(&'a T),
     Delete(&'a T),
@@ -577,6 +692,101 @@ index 1234567..89abcdef 100644
         let spec = parse_rb_diff(unified.into(), None).unwrap();
         assert_eq!(spec.filename, None);
         assert_eq!(spec.deletions, 1);
+    }
+
+    fn line(id: u32, kind: RbDiffLineKind) -> RbDiffLine {
+        RbDiffLine {
+            id,
+            kind,
+            old_line: None,
+            new_line: None,
+            text: format!("l{id}"),
+            word_spans: Vec::new(),
+        }
+    }
+
+    fn spec_with(kinds: &[RbDiffLineKind]) -> RbDiffSpec {
+        RbDiffSpec {
+            title: None,
+            filename: None,
+            language: None,
+            mode: RbDiffMode::Code,
+            lines: kinds
+                .iter()
+                .enumerate()
+                .map(|(i, k)| line(i as u32, *k))
+                .collect(),
+            additions: 0,
+            deletions: 0,
+        }
+    }
+
+    #[test]
+    fn collapses_long_unchanged_runs_keeping_context_around_edits() {
+        use RbDiffLineKind::{Added, Context};
+        let mut kinds = vec![Context; 10];
+        kinds.push(Added);
+        kinds.extend([Context; 10]);
+        kinds.push(Added);
+        kinds.extend([Context; 3]);
+        let chunks = spec_with(&kinds).collapsed_chunks(7, 2);
+
+        // Leading run: no lead context, two trailing lines before the edit.
+        let RbDiffChunk::Collapsed { id: 0, lines } = &chunks[0] else {
+            panic!("expected leading collapse, got {:?}", chunks[0]);
+        };
+        assert_eq!(lines.len(), 8);
+        assert!(matches!(&chunks[1], RbDiffChunk::Line { line } if line.id == 8));
+        assert!(matches!(&chunks[3], RbDiffChunk::Line { line } if line.id == 10));
+        // Middle run keeps two lines on each side of the fold.
+        let RbDiffChunk::Collapsed { id: 1, lines } = &chunks[6] else {
+            panic!("expected middle collapse, got {:?}", chunks[6]);
+        };
+        assert_eq!(lines.first().map(|l| l.id), Some(13));
+        assert_eq!(lines.len(), 6);
+        // A short trailing run stays expanded.
+        assert_eq!(chunks.len(), 3 + 1 + 2 + 1 + 2 + 1 + 3);
+        assert!(
+            chunks[10..]
+                .iter()
+                .all(|c| matches!(c, RbDiffChunk::Line { .. }))
+        );
+    }
+
+    #[test]
+    fn keeps_short_runs_and_unchanged_only_diffs_whole_below_threshold() {
+        let chunks = spec_with(&[RbDiffLineKind::Context; 7]).collapsed_chunks(7, 2);
+        assert_eq!(chunks.len(), 7);
+    }
+
+    #[test]
+    fn pairs_removed_and_added_hunks_row_for_row() {
+        use RbDiffLineKind::{Added, Context, HunkHeader, Removed};
+        let lines = spec_with(&[HunkHeader, Removed, Removed, Added, Context, Added]).lines;
+        let pairs = rb_diff_side_by_side_pairs(lines);
+        let shape: Vec<(Option<u32>, Option<u32>)> = pairs
+            .iter()
+            .map(|p| {
+                (
+                    p.left.as_ref().map(|l| l.id),
+                    p.right.as_ref().map(|l| l.id),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (Some(0), Some(0)),
+                (Some(1), Some(3)),
+                (Some(2), None),
+                (Some(4), Some(4)),
+                (None, Some(5)),
+            ]
+        );
+        assert_eq!(
+            pairs.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4]
+        );
     }
 
     #[test]

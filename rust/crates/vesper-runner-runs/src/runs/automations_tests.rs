@@ -1294,3 +1294,242 @@ async fn a_webhook_without_a_payload_fires_with_a_summary_only() {
             .is_some()
     );
 }
+
+async fn outbox_len(e: &Env) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM automation_outbox")
+        .fetch_one(&e.svc.pool)
+        .await
+        .unwrap()
+}
+
+/// Logged events that started a workflow run.
+async fn fired_events(e: &Env) -> Vec<AutomationEventView> {
+    let mut log = e
+        .svc
+        .list_automation_events(e.ws, e.user, None, 50)
+        .await
+        .unwrap();
+    log.retain(|l| l.status == "fired");
+    log
+}
+
+#[tokio::test]
+async fn write_driven_triggers_fire_from_the_outbox() {
+    let Some(e) = env().await else { return };
+    let p = &e.svc.pool;
+    let wf = e.published_workflow("React").await;
+    e.trigger(
+        wf.id,
+        "Specs",
+        TRIGGER_KNOWLEDGE_UPDATED,
+        &[("folder_prefix", "Specs")],
+        0,
+    )
+    .await;
+    e.trigger(
+        wf.id,
+        "Receipts",
+        TRIGGER_MAIL_MATCHED,
+        &[("folder", "Receipts")],
+        0,
+    )
+    .await;
+    e.trigger(
+        wf.id,
+        "Meetings",
+        TRIGGER_RECORDING_FINISHED,
+        &[("min_duration_sec", "60")],
+        0,
+    )
+    .await;
+    e.trigger(
+        wf.id,
+        "Approvals",
+        TRIGGER_PR_EVENT,
+        &[("event_type", "approved")],
+        0,
+    )
+    .await;
+
+    // Knowledge: a person's published save under Specs/ fires; an automation's
+    // save and a pending suggestion do not even queue.
+    let page: Uuid = sqlx::query_scalar(
+        "INSERT INTO artifacts (workspace_id, type, title, path, author_type, author_id, audience)
+         VALUES ($1, 'note', 'Wisps', 'Specs/Wisps', 'user', $2, 'shared') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.user)
+    .fetch_one(p)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO artifact_versions (artifact_id, seq, label, created_by_type, created_by_id, body_md, note, state, properties)
+         VALUES ($1, 1, 'v1', 'user', $2, 'Body', 'tidy', 'published', '{\"tags\": [\"wisps\", \"design\"]}'),
+                ($1, 2, 'v2', 'user', $2, 'Body', 'Automation: Nightly', 'published', '{}'),
+                ($1, 3, 'v3', 'user', $2, 'Body', '', 'suggested', '{}')",
+    )
+    .bind(page)
+    .bind(e.user)
+    .execute(p)
+    .await
+    .unwrap();
+
+    // Mail: a triage decision into Receipts fires.
+    let acct: Uuid = sqlx::query_scalar(
+        "INSERT INTO mail_accounts (workspace_id, user_id, email, imap_host, imap_port, password_nonce, password_ciphertext)
+         VALUES ($1, $2, 'me@example.com', 'imap.example.com', 993, '\\x00', '\\x00') RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.user)
+    .fetch_one(p)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO mail_triage_log (account_id, imap_uid, from_email, from_name, subject, action, target_folder, tier, reason)
+         VALUES ($1, 7, 'receipts@airline.test', 'Airline', 'Your receipt', 'move', 'Receipts', 'rule', 'Receipt')",
+    )
+    .bind(acct)
+    .execute(p)
+    .await
+    .unwrap();
+
+    // Recordings: only the move into 'ready' queues; later edits do not.
+    let rec: Uuid = sqlx::query_scalar(
+        "INSERT INTO meeting_recordings (workspace_id, user_id, title, source_kind, status, duration_ms, started_at)
+         VALUES ($1, $2, 'Design Sync', 'meeting', 'transcribing', 1800000, now()) RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.user)
+    .fetch_one(p)
+    .await
+    .unwrap();
+    for sql in [
+        "UPDATE meeting_recordings SET status = 'ready', summary_md = 'Agreed on Wisps' WHERE id = $1",
+        "UPDATE meeting_recordings SET title = 'Design Sync (edited)' WHERE id = $1",
+    ] {
+        sqlx::query(sql).bind(rec).execute(p).await.unwrap();
+    }
+
+    // PR approvals: a new approval queues, a title-only refresh does not.
+    let pr: Uuid = sqlx::query_scalar(
+        "INSERT INTO github_pr_approvals (workspace_id, repository, number, title, url, approver, approved_at)
+         VALUES ($1, 'liamphmurphy/vesper', 1047, 'Fire write-driven triggers', 'https://github.com/liamphmurphy/vesper/pull/1047', 'julia', now() - interval '1 hour')
+         RETURNING id",
+    )
+    .bind(e.ws)
+    .fetch_one(p)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE github_pr_approvals SET title = 'Fire triggers from writes' WHERE id = $1")
+        .bind(pr)
+        .execute(p)
+        .await
+        .unwrap();
+
+    assert_eq!(outbox_len(&e).await, 4);
+    assert_eq!(e.svc.drain_automation_outbox().await.unwrap(), 4);
+    assert_eq!(outbox_len(&e).await, 0);
+
+    let fired = fired_events(&e).await;
+    assert_eq!(fired.len(), 4, "{fired:#?}");
+    let by_kind = |kind: &str| {
+        fired
+            .iter()
+            .find(|l| l.event_kind == kind)
+            .unwrap_or_else(|| panic!("no {kind} event in {fired:#?}"))
+    };
+    let page_ev = by_kind(TRIGGER_KNOWLEDGE_UPDATED);
+    assert_eq!(page_ev.payload["path"], "Specs/Wisps");
+    assert_eq!(page_ev.payload["tags"], "wisps, design");
+    assert_eq!(page_ev.payload["note"], "tidy");
+    let mail_ev = by_kind(TRIGGER_MAIL_MATCHED);
+    assert_eq!(mail_ev.payload["target_folder"], "Receipts");
+    assert_eq!(mail_ev.payload["from_email"], "receipts@airline.test");
+    let rec_ev = by_kind(TRIGGER_RECORDING_FINISHED);
+    assert_eq!(rec_ev.dedup_key, format!("recording:{rec}"));
+    assert_eq!(rec_ev.payload["duration_sec"], 1800);
+    assert_eq!(rec_ev.payload["summary"], "Agreed on Wisps");
+    let pr_ev = by_kind(TRIGGER_PR_EVENT);
+    assert_eq!(pr_ev.payload["event_type"], "approved");
+    assert_eq!(pr_ev.payload["pr_number"], 1047);
+    assert_eq!(pr_ev.payload["approver"], "julia");
+
+    // A newer approving review on the same PR is a new event.
+    sqlx::query("UPDATE github_pr_approvals SET approved_at = now() WHERE id = $1")
+        .bind(pr)
+        .execute(p)
+        .await
+        .unwrap();
+    assert_eq!(e.svc.drain_automation_outbox().await.unwrap(), 1);
+    let fired = fired_events(&e).await;
+    assert_eq!(
+        fired
+            .iter()
+            .filter(|l| l.event_kind == TRIGGER_PR_EVENT)
+            .count(),
+        2,
+        "{fired:#?}"
+    );
+}
+
+#[tokio::test]
+async fn outbox_drops_gone_sources_and_never_fires_twice() {
+    let Some(e) = env().await else { return };
+    let p = &e.svc.pool;
+    let wf = e.published_workflow("React").await;
+    e.trigger(wf.id, "Meetings", TRIGGER_RECORDING_FINISHED, &[], 0)
+        .await;
+
+    let ready = |title: &'static str| async move {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO meeting_recordings (workspace_id, user_id, title, source_kind, status, started_at)
+             VALUES ($1, $2, $3, 'meeting', 'transcribing', now()) RETURNING id",
+        )
+        .bind(e.ws)
+        .bind(e.user)
+        .bind(title)
+        .fetch_one(p)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE meeting_recordings SET status = 'ready' WHERE id = $1")
+            .bind(id)
+            .execute(p)
+            .await
+            .unwrap();
+        id
+    };
+
+    // Deleted before the drain: handled and dropped, nothing fires.
+    let gone = ready("Deleted").await;
+    sqlx::query("DELETE FROM meeting_recordings WHERE id = $1")
+        .bind(gone)
+        .execute(p)
+        .await
+        .unwrap();
+    // A crash between emitting and deleting replays the row (simulated by
+    // queueing the same id twice); the dedup key keeps it to one run.
+    let kept = ready("Kept").await;
+    sqlx::query(
+        "INSERT INTO automation_outbox (kind, source_id) VALUES ('recording_finished', $1)",
+    )
+    .bind(kept)
+    .execute(p)
+    .await
+    .unwrap();
+
+    assert_eq!(e.svc.drain_automation_outbox().await.unwrap(), 3);
+    assert_eq!(outbox_len(&e).await, 0);
+    let fired = fired_events(&e).await;
+    assert_eq!(fired.len(), 1, "{fired:#?}");
+    assert_eq!(fired[0].payload["title"], "Kept");
+}
+
+#[tokio::test]
+async fn outbox_worker_stops_when_cancelled() {
+    let Some(e) = env().await else { return };
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(5), e.svc.run_automation_outbox(cancel))
+        .await
+        .expect("worker returns once cancelled");
+}

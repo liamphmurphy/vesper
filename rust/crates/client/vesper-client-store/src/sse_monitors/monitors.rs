@@ -463,6 +463,7 @@ fn kind_label(kind: &str) -> Option<&'static str> {
         "merged" => "PR merged",
         "pr_approved" => "PR approved",
         "budget_paused" => "Budget paused",
+        "goal_paused" => "Goal paused",
         "space_memory_proposal" => "Space memory",
         "skill_proposal" => "Learned skill",
         _ => return None,

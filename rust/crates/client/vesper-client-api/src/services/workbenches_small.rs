@@ -1,10 +1,18 @@
 //! Rust domain API services for WarRoom, Evals, and LocalModels.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::generated::domain_schemas::{
+    CaptureEvalChatBody, CommitWarRoomDecisionRequest, CreateEvalSuiteBody,
+    CreateWarRoomSessionRequest, EvalCaptureChatResponse, EvalRunComparison, EvalRunDetail,
+    EvalRunsResponse, EvalSuite, EvalSuitesResponse, ExecuteEvalRunBody,
+    RecordWarRoomOutcomeRequest, RunWarRoomDeliberationRequest, SuggestWarRoomPanelRequest,
+    SuggestWarRoomPanelResponse, UpdateEvalSuiteBody, WarRoomCalibrationStats,
+    WarRoomDecisionEntry, WarRoomDecisionListResponse, WarRoomSessionDetail,
+    WarRoomSessionListResponse,
+};
 use crate::transport::{ApiHttpTransport, ApiSessionConfig, ApiTransportClient, ApiTransportError};
 
 const DEFAULT_TIMEOUT_SECS: f64 = 15.0;
@@ -27,34 +35,6 @@ fn default_true() -> bool {
     true
 }
 
-fn default_one_f64() -> f64 {
-    1.0
-}
-
-fn default_war_room_status() -> String {
-    "draft".to_string()
-}
-
-fn default_war_room_decision_status() -> String {
-    "open".to_string()
-}
-
-fn default_war_room_phase() -> String {
-    "blind".to_string()
-}
-
-fn default_war_room_review_days() -> i64 {
-    90
-}
-
-fn default_war_room_suggest_source() -> String {
-    "heuristic".to_string()
-}
-
-fn default_eval_case_comparison_status() -> String {
-    "unchanged".to_string()
-}
-
 fn default_local_model_kind() -> String {
     "ollama".to_string()
 }
@@ -63,399 +43,11 @@ fn default_local_model_kind() -> String {
 // WarRoom Types & Endpoints
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomPersonaProfile {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub color: String,
-    #[serde(default)]
-    pub role: String,
-    #[serde(default)]
-    pub instructions: String,
-    #[serde(default)]
-    pub model: String,
-    #[serde(default)]
-    pub ephemeral: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomEphemeralPersonaInput {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub role: String,
-    #[serde(default)]
-    pub instructions: String,
-    #[serde(default)]
-    pub color: String,
-    #[serde(default)]
-    pub model: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomTradeoffRow {
-    #[serde(default)]
-    pub option: String,
-    #[serde(default)]
-    pub upside: String,
-    #[serde(default)]
-    pub downside: String,
-    #[serde(default)]
-    pub reversible: bool,
-    #[serde(default)]
-    pub time_to_signal: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomDissentItem {
-    #[serde(default)]
-    pub persona_id: Option<String>,
-    #[serde(default)]
-    pub persona_name: String,
-    #[serde(default)]
-    pub persona_color: String,
-    #[serde(default)]
-    pub stance: String,
-    #[serde(default)]
-    pub confidence_pct: i64,
-    #[serde(default)]
-    pub objection: String,
-    #[serde(default)]
-    pub key_risk: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomSynthesis {
-    #[serde(default)]
-    pub recommended_bet: String,
-    #[serde(default)]
-    pub recommended_confidence_pct: i64,
-    #[serde(default)]
-    pub consensus_points: Vec<String>,
-    #[serde(default)]
-    pub tradeoff_matrix: Vec<ApiWarRoomTradeoffRow>,
-    #[serde(default)]
-    pub dissent_register: Vec<ApiWarRoomDissentItem>,
-    #[serde(default)]
-    pub suggested_kill_criteria: Vec<String>,
-    #[serde(default)]
-    pub summary_markdown: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomSession {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub workspace_id: String,
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub space_id: Option<String>,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub prompt: String,
-    #[serde(default)]
-    pub context_summary: String,
-    #[serde(default)]
-    pub linked_paths: Vec<String>,
-    #[serde(default)]
-    pub repo_url: String,
-    #[serde(default = "default_war_room_status")]
-    pub status: String,
-    #[serde(default)]
-    pub default_model: String,
-    #[serde(default)]
-    pub persona_models: HashMap<String, String>,
-    #[serde(default)]
-    pub persona_ids: Vec<String>,
-    #[serde(default)]
-    pub personas: Vec<ApiWarRoomPersonaProfile>,
-    #[serde(default)]
-    pub synthesis: Option<ApiWarRoomSynthesis>,
-    #[serde(default)]
-    pub error_message: String,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomEntry {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub session_id: String,
-    #[serde(default)]
-    pub workspace_id: String,
-    #[serde(default)]
-    pub persona_id: Option<String>,
-    #[serde(default)]
-    pub persona_name: String,
-    #[serde(default)]
-    pub persona_color: String,
-    #[serde(default)]
-    pub persona_role: String,
-    #[serde(default = "default_war_room_phase")]
-    pub phase: String,
-    #[serde(default)]
-    pub target_entry_id: Option<String>,
-    #[serde(default)]
-    pub target_persona: String,
-    #[serde(default)]
-    pub stance: String,
-    #[serde(default)]
-    pub confidence_pct: i64,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub body_markdown: String,
-    #[serde(default)]
-    pub assumptions: Vec<String>,
-    #[serde(default)]
-    pub risks: Vec<String>,
-    #[serde(default)]
-    pub model_used: String,
-    #[serde(default)]
-    pub latency_ms: i64,
-    #[serde(default)]
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomDecisionAlternative {
-    #[serde(default)]
-    pub option: String,
-    #[serde(default)]
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomDecisionEntry {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub workspace_id: String,
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub war_room_session_id: Option<String>,
-    #[serde(default)]
-    pub space_id: Option<String>,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub decision_summary: String,
-    #[serde(default)]
-    pub chosen_option: String,
-    #[serde(default)]
-    pub alternatives: Vec<ApiWarRoomDecisionAlternative>,
-    #[serde(default)]
-    pub confidence_pct: i64,
-    #[serde(default)]
-    pub kill_criteria: String,
-    #[serde(default)]
-    pub dissent_summary: String,
-    #[serde(default)]
-    pub knowledge_artifact_id: Option<String>,
-    #[serde(default)]
-    pub knowledge_path: String,
-    #[serde(default)]
-    pub reminder_id: Option<String>,
-    #[serde(default = "default_war_room_review_days")]
-    pub review_interval_days: i64,
-    #[serde(default)]
-    pub review_due_at: String,
-    #[serde(default = "default_war_room_decision_status")]
-    pub status: String,
-    #[serde(default)]
-    pub outcome: String,
-    #[serde(default)]
-    pub outcome_score: Option<f64>,
-    #[serde(default)]
-    pub outcome_notes: String,
-    #[serde(default)]
-    pub prescient_persona_ids: Vec<String>,
-    #[serde(default)]
-    pub reviewed_at: Option<String>,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomSessionDetail {
-    pub session: ApiWarRoomSession,
-    #[serde(default)]
-    pub personas: Vec<ApiWarRoomPersonaProfile>,
-    #[serde(default)]
-    pub blind_entries: Vec<ApiWarRoomEntry>,
-    #[serde(default)]
-    pub red_team_entries: Vec<ApiWarRoomEntry>,
-    #[serde(default)]
-    pub linked_decisions: Vec<ApiWarRoomDecisionEntry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomSessionListResponse {
-    #[serde(default)]
-    pub sessions: Vec<ApiWarRoomSession>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomDecisionListResponse {
-    #[serde(default)]
-    pub decisions: Vec<ApiWarRoomDecisionEntry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomCalibrationBucket {
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub min_pct: i64,
-    #[serde(default)]
-    pub max_pct: i64,
-    #[serde(default)]
-    pub count: i64,
-    #[serde(default)]
-    pub avg_confidence_pct: f64,
-    #[serde(default)]
-    pub actual_success_pct: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomPersonaPrescienceStat {
-    #[serde(default)]
-    pub persona_id: String,
-    #[serde(default)]
-    pub persona_name: String,
-    #[serde(default)]
-    pub persona_color: String,
-    #[serde(default)]
-    pub prescient_count: i64,
-    #[serde(default)]
-    pub participated_count: i64,
-    #[serde(default)]
-    pub prescience_rate: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiWarRoomCalibrationStats {
-    #[serde(default)]
-    pub total_decisions: i64,
-    #[serde(default)]
-    pub reviewed_count: i64,
-    #[serde(default)]
-    pub due_count: i64,
-    #[serde(default)]
-    pub open_count: i64,
-    #[serde(default)]
-    pub avg_confidence_pct: f64,
-    #[serde(default)]
-    pub avg_outcome_rate: f64,
-    #[serde(default)]
-    pub brier_score: Option<f64>,
-    #[serde(default)]
-    pub calibration_grade: String,
-    #[serde(default)]
-    pub buckets: Vec<ApiWarRoomCalibrationBucket>,
-    #[serde(default)]
-    pub persona_prescience: Vec<ApiWarRoomPersonaPrescienceStat>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiCreateWarRoomSessionRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub space_id: Option<String>,
-    pub title: String,
-    pub prompt: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_summary: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub linked_paths: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repo_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub default_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub persona_models: Option<HashMap<String, String>>,
-    pub persona_ids: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ephemeral_personas: Option<Vec<ApiWarRoomEphemeralPersonaInput>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auto_run: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiRunWarRoomDeliberationRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub phase: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiCommitWarRoomDecisionRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub space_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub war_room_session_id: Option<String>,
-    pub title: String,
-    pub decision_summary: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub chosen_option: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub alternatives: Option<Vec<ApiWarRoomDecisionAlternative>>,
-    pub confidence_pct: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kill_criteria: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dissent_summary: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub review_interval_days: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiRecordWarRoomOutcomeRequest {
-    pub outcome: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub outcome_notes: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prescient_persona_ids: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSuggestWarRoomPanelRequest {
-    pub title: String,
-    pub prompt: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub context_summary: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub count: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiSuggestWarRoomPanelResponse {
-    #[serde(default)]
-    pub personas: Vec<ApiWarRoomPersonaProfile>,
-    #[serde(default = "default_war_room_suggest_source")]
-    pub source: String,
-}
-
 #[uniffi::export]
 pub async fn api_war_room_list_sessions(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiWarRoomSessionListResponse, ApiTransportError> {
+) -> Result<WarRoomSessionListResponse, ApiTransportError> {
     ApiTransportClient::from_config(config, transport)
         .get_json("/api/v1/war-room/sessions", DEFAULT_TIMEOUT_SECS)
         .await
@@ -465,8 +57,8 @@ pub async fn api_war_room_list_sessions(
 pub async fn api_war_room_create_session(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
-    body: ApiCreateWarRoomSessionRequest,
-) -> Result<ApiWarRoomSessionDetail, ApiTransportError> {
+    body: CreateWarRoomSessionRequest,
+) -> Result<WarRoomSessionDetail, ApiTransportError> {
     ApiTransportClient::from_config(config, transport)
         .send_json(
             "POST",
@@ -482,7 +74,7 @@ pub async fn api_war_room_get_session(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     id: String,
-) -> Result<ApiWarRoomSessionDetail, ApiTransportError> {
+) -> Result<WarRoomSessionDetail, ApiTransportError> {
     let path = format!(
         "/api/v1/war-room/sessions/{}",
         percent_encode_component(&id)
@@ -513,12 +105,12 @@ pub async fn api_war_room_run_session(
     transport: Arc<dyn ApiHttpTransport>,
     id: String,
     phase: Option<String>,
-) -> Result<ApiWarRoomSessionDetail, ApiTransportError> {
+) -> Result<WarRoomSessionDetail, ApiTransportError> {
     let path = format!(
         "/api/v1/war-room/sessions/{}/run",
         percent_encode_component(&id)
     );
-    let body = ApiRunWarRoomDeliberationRequest { phase };
+    let body = RunWarRoomDeliberationRequest { phase };
     ApiTransportClient::from_config(config, transport)
         .send_json("POST", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
         .await
@@ -529,8 +121,8 @@ pub async fn api_war_room_commit_decision(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     session_id: String,
-    body: ApiCommitWarRoomDecisionRequest,
-) -> Result<ApiWarRoomDecisionEntry, ApiTransportError> {
+    body: CommitWarRoomDecisionRequest,
+) -> Result<WarRoomDecisionEntry, ApiTransportError> {
     let path = format!(
         "/api/v1/war-room/sessions/{}/commit",
         percent_encode_component(&session_id)
@@ -545,7 +137,7 @@ pub async fn api_war_room_list_decisions(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     status: Option<String>,
-) -> Result<ApiWarRoomDecisionListResponse, ApiTransportError> {
+) -> Result<WarRoomDecisionListResponse, ApiTransportError> {
     let trimmed = status
         .as_deref()
         .map(str::trim)
@@ -566,8 +158,8 @@ pub async fn api_war_room_list_decisions(
 pub async fn api_war_room_create_standalone_decision(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
-    body: ApiCommitWarRoomDecisionRequest,
-) -> Result<ApiWarRoomDecisionEntry, ApiTransportError> {
+    body: CommitWarRoomDecisionRequest,
+) -> Result<WarRoomDecisionEntry, ApiTransportError> {
     ApiTransportClient::from_config(config, transport)
         .send_json(
             "POST",
@@ -582,7 +174,7 @@ pub async fn api_war_room_create_standalone_decision(
 pub async fn api_war_room_list_due_decisions(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiWarRoomDecisionListResponse, ApiTransportError> {
+) -> Result<WarRoomDecisionListResponse, ApiTransportError> {
     ApiTransportClient::from_config(config, transport)
         .get_json("/api/v1/war-room/decisions/due", DEFAULT_TIMEOUT_SECS)
         .await
@@ -593,8 +185,8 @@ pub async fn api_war_room_record_outcome(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     decision_id: String,
-    body: ApiRecordWarRoomOutcomeRequest,
-) -> Result<ApiWarRoomDecisionEntry, ApiTransportError> {
+    body: RecordWarRoomOutcomeRequest,
+) -> Result<WarRoomDecisionEntry, ApiTransportError> {
     let path = format!(
         "/api/v1/war-room/decisions/{}/outcome",
         percent_encode_component(&decision_id)
@@ -608,7 +200,7 @@ pub async fn api_war_room_record_outcome(
 pub async fn api_war_room_get_calibration(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiWarRoomCalibrationStats, ApiTransportError> {
+) -> Result<WarRoomCalibrationStats, ApiTransportError> {
     ApiTransportClient::from_config(config, transport)
         .get_json("/api/v1/war-room/calibration", DEFAULT_TIMEOUT_SECS)
         .await
@@ -618,8 +210,8 @@ pub async fn api_war_room_get_calibration(
 pub async fn api_war_room_suggest_panel(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
-    body: ApiSuggestWarRoomPanelRequest,
-) -> Result<ApiSuggestWarRoomPanelResponse, ApiTransportError> {
+    body: SuggestWarRoomPanelRequest,
+) -> Result<SuggestWarRoomPanelResponse, ApiTransportError> {
     ApiTransportClient::from_config(config, transport)
         .send_json(
             "POST",
@@ -634,303 +226,11 @@ pub async fn api_war_room_suggest_panel(
 // Evals Types & Endpoints
 // ============================================================================
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalAssertion {
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub value: String,
-    #[serde(default)]
-    pub min: f64,
-    #[serde(default)]
-    pub max: f64,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub weight: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalAssertionResult {
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub passed: bool,
-    #[serde(default)]
-    pub score: f64,
-    #[serde(default)]
-    pub detail: String,
-    #[serde(default = "default_one_f64")]
-    pub weight: f64,
-    #[serde(default)]
-    pub skipped: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalCase {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub prompt: String,
-    #[serde(default)]
-    pub system_prompt: String,
-    #[serde(default)]
-    pub source_chat_id: Option<String>,
-    #[serde(default)]
-    pub source_message_seq: i64,
-    #[serde(default)]
-    pub expected_output: String,
-    #[serde(default)]
-    pub assertions: Vec<ApiEvalAssertion>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalSuite {
-    pub id: String,
-    #[serde(default)]
-    pub workspace_id: String,
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub cases: Vec<ApiEvalCase>,
-    #[serde(default)]
-    pub created_at: String,
-    #[serde(default)]
-    pub updated_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalSuitesResponse {
-    #[serde(default)]
-    pub suites: Vec<ApiEvalSuite>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalCaptureChatResponse {
-    pub suite: ApiEvalSuite,
-    #[serde(rename = "case")]
-    pub eval_case: ApiEvalCase,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalRunSummary {
-    #[serde(default)]
-    pub total_cases: i64,
-    #[serde(default)]
-    pub passed_cases: i64,
-    #[serde(default)]
-    pub failed_cases: i64,
-    #[serde(default)]
-    pub pass_rate: f64,
-    #[serde(default)]
-    pub avg_score: f64,
-    #[serde(default)]
-    pub avg_latency_ms: f64,
-    #[serde(default)]
-    pub total_latency_ms: i64,
-    #[serde(default)]
-    pub total_input_tokens: i64,
-    #[serde(default)]
-    pub total_output_tokens: i64,
-    #[serde(default)]
-    pub total_cache_read_tokens: i64,
-    #[serde(default)]
-    pub total_tokens: i64,
-    #[serde(default)]
-    pub cache_hit_rate: f64,
-    #[serde(default)]
-    pub total_est_cost_usd: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalRun {
-    pub id: String,
-    #[serde(default)]
-    pub workspace_id: String,
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub suite_id: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub harness: String,
-    #[serde(default)]
-    pub model: String,
-    #[serde(default)]
-    pub effort: String,
-    #[serde(default)]
-    pub persona_id: Option<String>,
-    #[serde(default)]
-    pub code_mode: Option<bool>,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub summary: ApiEvalRunSummary,
-    #[serde(default)]
-    pub error_text: String,
-    #[serde(default)]
-    pub started_at: Option<String>,
-    #[serde(default)]
-    pub completed_at: Option<String>,
-    #[serde(default)]
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalRunsResponse {
-    #[serde(default)]
-    pub runs: Vec<ApiEvalRun>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalCaseResult {
-    pub id: String,
-    #[serde(default)]
-    pub run_id: String,
-    #[serde(default)]
-    pub case_id: String,
-    #[serde(default)]
-    pub case_name: String,
-    #[serde(default)]
-    pub output_text: String,
-    #[serde(default)]
-    pub passed: bool,
-    #[serde(default)]
-    pub score: f64,
-    #[serde(default)]
-    pub assertion_results: Vec<ApiEvalAssertionResult>,
-    #[serde(default)]
-    pub latency_ms: i64,
-    #[serde(default)]
-    pub input_tokens: i64,
-    #[serde(default)]
-    pub output_tokens: i64,
-    #[serde(default)]
-    pub cache_read_tokens: i64,
-    #[serde(default)]
-    pub est_cost_usd: f64,
-    #[serde(default)]
-    pub error_text: String,
-    #[serde(default)]
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalRunDetail {
-    pub run: ApiEvalRun,
-    #[serde(default)]
-    pub case_results: Vec<ApiEvalCaseResult>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalCaseComparison {
-    #[serde(default)]
-    pub case_id: String,
-    #[serde(default)]
-    pub case_name: String,
-    #[serde(default = "default_eval_case_comparison_status")]
-    pub status: String,
-    #[serde(default)]
-    pub baseline_passed: Option<bool>,
-    #[serde(default)]
-    pub candidate_passed: Option<bool>,
-    #[serde(default)]
-    pub baseline_score: f64,
-    #[serde(default)]
-    pub candidate_score: f64,
-    #[serde(default)]
-    pub score_delta: f64,
-    #[serde(default)]
-    pub latency_delta_ms: i64,
-    #[serde(default)]
-    pub tokens_delta: i64,
-    #[serde(default)]
-    pub est_cost_delta_usd: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiEvalRunComparison {
-    pub baseline_run: ApiEvalRun,
-    pub candidate_run: ApiEvalRun,
-    #[serde(default)]
-    pub baseline_summary: ApiEvalRunSummary,
-    #[serde(default)]
-    pub candidate_summary: ApiEvalRunSummary,
-    #[serde(default)]
-    pub pass_rate_delta: f64,
-    #[serde(default)]
-    pub avg_score_delta: f64,
-    #[serde(default)]
-    pub avg_latency_ms_delta: f64,
-    #[serde(default)]
-    pub total_tokens_delta: i64,
-    #[serde(default)]
-    pub cache_hit_rate_delta: f64,
-    #[serde(default)]
-    pub est_cost_usd_delta: f64,
-    #[serde(default)]
-    pub regressed_count: i64,
-    #[serde(default)]
-    pub improved_count: i64,
-    #[serde(default)]
-    pub unchanged_count: i64,
-    #[serde(default)]
-    pub new_case_count: i64,
-    #[serde(default)]
-    pub removed_case_count: i64,
-    #[serde(default)]
-    pub cases: Vec<ApiEvalCaseComparison>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiCreateEvalSuiteBody {
-    pub name: String,
-    pub description: String,
-    pub cases: Vec<ApiEvalCase>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiUpdateEvalSuiteBody {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cases: Option<Vec<ApiEvalCase>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiCaptureEvalChatBody {
-    pub chat_id: String,
-    pub message_seq: i64,
-    pub name: String,
-    pub assertions: Vec<ApiEvalAssertion>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct ApiExecuteEvalRunBody {
-    pub label: String,
-    pub harness: String,
-    pub model: String,
-    pub effort: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub persona_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub code_mode: Option<bool>,
-}
-
 #[uniffi::export]
 pub async fn api_evals_list_suites(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
-) -> Result<ApiEvalSuitesResponse, ApiTransportError> {
+) -> Result<EvalSuitesResponse, ApiTransportError> {
     ApiTransportClient::from_config(config, transport)
         .get_json("/api/v1/evals/suites", DEFAULT_TIMEOUT_SECS)
         .await
@@ -940,8 +240,8 @@ pub async fn api_evals_list_suites(
 pub async fn api_evals_create_suite(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
-    body: ApiCreateEvalSuiteBody,
-) -> Result<ApiEvalSuite, ApiTransportError> {
+    body: CreateEvalSuiteBody,
+) -> Result<EvalSuite, ApiTransportError> {
     ApiTransportClient::from_config(config, transport)
         .send_json(
             "POST",
@@ -957,7 +257,7 @@ pub async fn api_evals_get_suite(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     id: String,
-) -> Result<ApiEvalSuite, ApiTransportError> {
+) -> Result<EvalSuite, ApiTransportError> {
     let path = format!("/api/v1/evals/suites/{}", percent_encode_component(&id));
     ApiTransportClient::from_config(config, transport)
         .get_json(&path, DEFAULT_TIMEOUT_SECS)
@@ -969,8 +269,8 @@ pub async fn api_evals_update_suite(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     id: String,
-    body: ApiUpdateEvalSuiteBody,
-) -> Result<ApiEvalSuite, ApiTransportError> {
+    body: UpdateEvalSuiteBody,
+) -> Result<EvalSuite, ApiTransportError> {
     let path = format!("/api/v1/evals/suites/{}", percent_encode_component(&id));
     ApiTransportClient::from_config(config, transport)
         .send_json("PATCH", &path, Some(&body), DEFAULT_TIMEOUT_SECS)
@@ -994,8 +294,8 @@ pub async fn api_evals_capture_from_chat(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     suite_id: String,
-    body: ApiCaptureEvalChatBody,
-) -> Result<ApiEvalCaptureChatResponse, ApiTransportError> {
+    body: CaptureEvalChatBody,
+) -> Result<EvalCaptureChatResponse, ApiTransportError> {
     let path = format!(
         "/api/v1/evals/suites/{}/capture-chat",
         percent_encode_component(&suite_id)
@@ -1010,7 +310,7 @@ pub async fn api_evals_list_runs(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     suite_id: String,
-) -> Result<ApiEvalRunsResponse, ApiTransportError> {
+) -> Result<EvalRunsResponse, ApiTransportError> {
     let path = format!(
         "/api/v1/evals/suites/{}/runs",
         percent_encode_component(&suite_id)
@@ -1025,9 +325,9 @@ pub async fn api_evals_execute_run(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     suite_id: String,
-    body: ApiExecuteEvalRunBody,
+    body: ExecuteEvalRunBody,
     timeout_secs: f64,
-) -> Result<ApiEvalRunDetail, ApiTransportError> {
+) -> Result<EvalRunDetail, ApiTransportError> {
     let path = format!(
         "/api/v1/evals/suites/{}/runs",
         percent_encode_component(&suite_id)
@@ -1042,7 +342,7 @@ pub async fn api_evals_get_run(
     config: ApiSessionConfig,
     transport: Arc<dyn ApiHttpTransport>,
     run_id: String,
-) -> Result<ApiEvalRunDetail, ApiTransportError> {
+) -> Result<EvalRunDetail, ApiTransportError> {
     let path = format!("/api/v1/evals/runs/{}", percent_encode_component(&run_id));
     ApiTransportClient::from_config(config, transport)
         .get_json(&path, DEFAULT_TIMEOUT_SECS)
@@ -1067,7 +367,7 @@ pub async fn api_evals_compare_runs(
     transport: Arc<dyn ApiHttpTransport>,
     baseline_id: String,
     candidate_id: String,
-) -> Result<ApiEvalRunComparison, ApiTransportError> {
+) -> Result<EvalRunComparison, ApiTransportError> {
     let path = format!(
         "/api/v1/evals/compare?baseline={}&candidate={}",
         percent_encode_component(&baseline_id),
@@ -1541,7 +841,7 @@ mod tests {
             test_config(),
             fake.clone(),
             "s-1".to_string(),
-            ApiExecuteEvalRunBody {
+            ExecuteEvalRunBody {
                 label: "nightly".to_string(),
                 harness: "codex".to_string(),
                 model: "gpt-5".to_string(),
@@ -1623,5 +923,82 @@ mod tests {
             fake_toggle.last_request().url,
             "http://127.0.0.1:8080/api/v1/spaces/sp-1/local-only"
         );
+    }
+
+    #[test]
+    fn war_room_records_decode_missing_keys_to_swift_fallbacks() {
+        let fake = FakeTransport::ok_json(
+            r#"{"session":{"id":"wr-1"},"blind_entries":[{"id":"e-1"}],"linked_decisions":[{"id":"d-1"}]}"#,
+        );
+        let detail = block_on_ready(api_war_room_get_session(
+            test_config(),
+            fake,
+            "wr-1".to_string(),
+        ))
+        .expect("get session");
+        assert_eq!(detail.session.status, "draft");
+        assert_eq!(detail.blind_entries[0].phase, "blind");
+        let decision = &detail.linked_decisions[0];
+        assert_eq!(decision.status, "open");
+        assert_eq!(decision.review_interval_days.0, 90);
+        assert_eq!(decision.confidence_pct.0, 0);
+
+        let fake_panel = FakeTransport::ok_json(r#"{"personas":[{"id":"p-1"}]}"#);
+        let panel = block_on_ready(api_war_room_suggest_panel(
+            test_config(),
+            fake_panel,
+            SuggestWarRoomPanelRequest {
+                title: "T".to_string(),
+                prompt: "P".to_string(),
+                ..Default::default()
+            },
+        ))
+        .expect("suggest panel");
+        assert_eq!(panel.source, "heuristic");
+    }
+
+    #[test]
+    fn war_room_request_bodies_omit_nil_optionals() {
+        let fake = FakeTransport::ok_json(r#"{"session":{"id":"wr-1"}}"#);
+        block_on_ready(api_war_room_create_session(
+            test_config(),
+            fake.clone(),
+            CreateWarRoomSessionRequest {
+                title: "T".to_string(),
+                prompt: "P".to_string(),
+                persona_ids: vec!["p-1".to_string()],
+                auto_run: Some(true),
+                ..Default::default()
+            },
+        ))
+        .expect("create session");
+        let body: serde_json::Value =
+            serde_json::from_slice(&fake.last_request().body.expect("body")).expect("json");
+        assert_eq!(
+            body,
+            serde_json::json!({"title":"T","prompt":"P","persona_ids":["p-1"],"auto_run":true})
+        );
+    }
+
+    #[test]
+    fn eval_records_decode_missing_keys_to_swift_fallbacks() {
+        let fake = FakeTransport::ok_json(
+            r#"{"run":{"id":"run-1"},"case_results":[{"id":"cr-1","assertion_results":[{"kind":"contains"}]}]}"#,
+        );
+        let detail = block_on_ready(api_evals_get_run(test_config(), fake, "run-1".to_string()))
+            .expect("get run");
+        assert_eq!(detail.case_results[0].assertion_results[0].weight, 1.0);
+
+        let fake_cmp = FakeTransport::ok_json(
+            r#"{"baseline_run":{"id":"r1"},"candidate_run":{"id":"r2"},"cases":[{"case_id":"c-1"}]}"#,
+        );
+        let cmp = block_on_ready(api_evals_compare_runs(
+            test_config(),
+            fake_cmp,
+            "r1".to_string(),
+            "r2".to_string(),
+        ))
+        .expect("compare runs");
+        assert_eq!(cmp.cases[0].status, "unchanged");
     }
 }

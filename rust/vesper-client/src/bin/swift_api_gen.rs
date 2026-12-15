@@ -4,6 +4,12 @@
 //! - `API+Schemas.swift`: one `Codable` struct per object schema, open `APIStringEnum` structs for
 //!   string enums, and typealiases for the rest.
 //! - `API+Operations.swift`: one static builder per operation returning an `APIRequest<Response>`.
+//!
+//! A schema marked `x-vesper-rust-owned: true` is declared once, as the UniFFI record or enum
+//! `Api<Schema>` that `vesper-client-api/build.rs` generates, so Rust client logic can take it
+//! directly. Here it gets only `public typealias <Schema> = Api<Schema>` inside `API` (so every
+//! `API.<Schema>` call site keeps compiling) and, outside it, the JSON coding and nested type
+//! aliases the struct had. Open string enums keep their wire values in an `unknown(String)` case.
 
 use serde_yaml::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -212,6 +218,12 @@ pub fn generate_from_str(yaml: &str) -> Result<GeneratedFiles, String> {
     g.collect()?;
 
     let mut schemas = String::from(HEADER);
+    let rust_owned: Vec<&Decl> = g.decls.iter().filter(|d| d.rust_owned.is_some()).collect();
+    if !rust_owned.is_empty() {
+        // Rust-owned schemas alias the UniFFI types; import them beside the runtime.
+        schemas.pop();
+        schemas.push_str("import VesperClient\n\n");
+    }
     schemas.push_str("extension API {\n");
     for (i, d) in g.decls.iter().enumerate() {
         if i > 0 {
@@ -220,6 +232,9 @@ pub fn generate_from_str(yaml: &str) -> Result<GeneratedFiles, String> {
         write_decl(&mut schemas, d, "    ");
     }
     schemas.push_str("}\n");
+    for d in rust_owned {
+        write_rust_owned_decl(&mut schemas, d);
+    }
 
     let mut operations = String::from(HEADER);
     operations.push_str("extension API {\n");
@@ -236,6 +251,9 @@ pub fn generate_from_str(yaml: &str) -> Result<GeneratedFiles, String> {
         operations,
     })
 }
+
+/// The vendor extension that opts a component schema into a UniFFI type (see the module docs).
+const RUST_OWNED_KEY: &str = "x-vesper-rust-owned";
 
 // MARK: IR
 
@@ -254,6 +272,11 @@ struct Decl {
     cases: Vec<String>,
     nested: Vec<Decl>,
     used: HashSet<String>,
+    /// The name this nested type was asked for before de-duplication; with its owner's UniFFI
+    /// name it gives the UniFFI name `build.rs` picks for an inline enum.
+    hint: String,
+    /// The UniFFI type this declaration aliases, for `x-vesper-rust-owned` schemas.
+    rust_owned: Option<String>,
 }
 
 impl Decl {
@@ -267,6 +290,8 @@ impl Decl {
             cases: Vec::new(),
             nested: Vec::new(),
             used: HashSet::new(),
+            hint: String::new(),
+            rust_owned: None,
         }
     }
 }
@@ -422,6 +447,8 @@ struct Generator<'a> {
     doc: &'a Value,
     top: HashSet<String>,
     schema_names: HashMap<String, String>,
+    /// Swift names of the `x-vesper-rust-owned` component schemas.
+    rust_owned: HashSet<String>,
     decls: Vec<Decl>,
     ops: Vec<Operation>,
 }
@@ -436,6 +463,7 @@ impl<'a> Generator<'a> {
             doc,
             top,
             schema_names: HashMap::new(),
+            rust_owned: HashSet::new(),
             decls: Vec::new(),
             ops: Vec::new(),
         }
@@ -470,8 +498,17 @@ impl<'a> Generator<'a> {
         let schema_entries = schemas_node.map(sorted_mapping_entries).unwrap_or_default();
 
         // Register every component name first, so nested types never shadow one.
-        for (name, _) in &schema_entries {
+        for (name, schema) in &schema_entries {
             let swift = self.unique_top(&pascal(name));
+            if get_bool(schema, RUST_OWNED_KEY) {
+                // build.rs names the UniFFI type after the raw key; both sides keep it verbatim.
+                if swift != *name {
+                    return Err(format!(
+                        "{name}: {RUST_OWNED_KEY} schemas need a PascalCase key (Swift names it {swift})"
+                    ));
+                }
+                self.rust_owned.insert(swift.clone());
+            }
             self.schema_names.insert(name.clone(), swift);
         }
 
@@ -484,7 +521,11 @@ impl<'a> Generator<'a> {
                 .get(&name)
                 .cloned()
                 .ok_or_else(|| format!("missing registered name for schema {name}"))?;
-            let d = self.top_decl(swift_name, resolved);
+            let mut d = self.top_decl(swift_name, resolved);
+            if self.rust_owned.contains(&d.name) {
+                check_rust_owned_decl(&d, &self.rust_owned)?;
+                d.rust_owned = Some(format!("Api{}", d.name));
+            }
             self.decls.push(d);
         }
 
@@ -651,7 +692,8 @@ impl<'a> Generator<'a> {
             let name = match owner {
                 Some(o) => {
                     let n = self.nested_name(Some(o), hint);
-                    let d = enum_decl(n.clone(), s);
+                    let mut d = enum_decl(n.clone(), s);
+                    d.hint = hint.to_string();
                     o.nested.push(d);
                     n
                 }
@@ -950,6 +992,10 @@ fn write_doc(b: &mut String, doc: &str, indent: &str) {
 
 fn write_decl(b: &mut String, d: &Decl, indent: &str) {
     write_doc(b, &d.doc, indent);
+    if let Some(foreign) = &d.rust_owned {
+        let _ = writeln!(b, "{indent}public typealias {} = {foreign}", d.name);
+        return;
+    }
     match d.kind {
         DeclKind::Alias => {
             let _ = writeln!(b, "{indent}public typealias {} = {}", d.name, d.alias);
@@ -1119,6 +1165,213 @@ fn write_struct(b: &mut String, d: &Decl, indent: &str) {
     }
     let _ = writeln!(b, "{inner}}}");
     let _ = writeln!(b, "{indent}}}");
+}
+
+// MARK: Rust-owned schemas
+
+/// `snake_case` with no empty segments, the names Rust's snake and Swift's camel case agree on.
+/// Mirrors `is_rust_owned_snake` in `vesper-client-api/build.rs`.
+fn is_rust_owned_snake(raw: &str) -> bool {
+    let mut segments = raw.split('_');
+    segments.next().is_some_and(|first| {
+        first.starts_with(|c: char| c.is_ascii_lowercase())
+            && first
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    }) && segments.all(|seg| {
+        !seg.is_empty()
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    })
+}
+
+/// Mirrors `check_rust_owned_enum` in `vesper-client-api/build.rs`: the raw values whose
+/// `camel` case is the case name UniFFI gives the Rust variant.
+fn check_rust_owned_enum(at: &str, d: &Decl) -> Result<(), String> {
+    for raw in &d.cases {
+        let one_letter_after_first = raw
+            .split('_')
+            .skip(1)
+            .any(|seg| seg.len() == 1 && seg.starts_with(|c: char| c.is_ascii_lowercase()));
+        if !is_rust_owned_snake(raw)
+            || one_letter_after_first
+            || matches!(raw.as_str(), "unknown" | "self" | "description" | "init")
+        {
+            return Err(format!(
+                "{at}: enum value {raw:?} can't be {RUST_OWNED_KEY}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a member type can cross into a rust-owned record: what `build.rs` can carry and
+/// still read and write the same JSON.
+fn rust_owned_type_ok(typ: &str, d: &Decl, rust_owned: &HashSet<String>) -> bool {
+    if let Some(inner) = typ.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        return !inner.contains(": ") && rust_owned_type_ok(inner, d, rust_owned);
+    }
+    matches!(
+        typ,
+        "Swift.String" | "Swift.Int" | "Swift.Double" | "Swift.Bool"
+    ) || rust_owned.contains(typ)
+        || d.nested
+            .iter()
+            .any(|n| n.name == typ && matches!(n.kind, DeclKind::Enum))
+}
+
+fn check_rust_owned_decl(d: &Decl, rust_owned: &HashSet<String>) -> Result<(), String> {
+    match d.kind {
+        DeclKind::Enum => return check_rust_owned_enum(&d.name, d),
+        DeclKind::Struct => {}
+        DeclKind::Alias => {
+            return Err(format!(
+                "{}: only objects and string enums can be {RUST_OWNED_KEY}",
+                d.name
+            ));
+        }
+    }
+    for f in &d.fields {
+        let at = format!("{}.{}", d.name, f.json);
+        if !is_rust_owned_snake(&f.json) || camel(&f.json) != f.swift {
+            return Err(format!(
+                "{at}: {RUST_OWNED_KEY} fields need snake_case names"
+            ));
+        }
+        if f.nullable {
+            return Err(format!("{at}: nullable fields can't be {RUST_OWNED_KEY}"));
+        }
+        if !rust_owned_type_ok(&f.typ, d, rust_owned) {
+            return Err(format!(
+                "{at}: {} can't be {RUST_OWNED_KEY} (refs must be rust-owned too)",
+                f.typ
+            ));
+        }
+    }
+    for n in &d.nested {
+        check_rust_owned_enum(&format!("{}.{}", d.name, n.name), n)?;
+    }
+    Ok(())
+}
+
+/// A member type as written outside `extension API`: component names need the `API.` prefix,
+/// nested aliases resolve inside the record's own extension.
+fn qualify_rust_owned_type(typ: &str, d: &Decl) -> String {
+    if let Some(inner) = typ.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        return format!("[{}]", qualify_rust_owned_type(inner, d));
+    }
+    if typ.starts_with("Swift.") || d.nested.iter().any(|n| n.name == typ) {
+        typ.to_string()
+    } else {
+        format!("API.{typ}")
+    }
+}
+
+/// What a rust-owned schema keeps in VesperAPI: its nested type names, its JSON coding with the
+/// keys and null handling `write_struct` would give it, and `APIStringEnum` for enums.
+fn write_rust_owned_decl(b: &mut String, d: &Decl) {
+    let Some(foreign) = &d.rust_owned else {
+        return;
+    };
+    b.push('\n');
+    if matches!(d.kind, DeclKind::Enum) {
+        write_rust_owned_string_enum(b, foreign, &d.cases);
+        return;
+    }
+    if !d.nested.is_empty() {
+        let _ = writeln!(b, "extension {foreign} {{");
+        for n in &d.nested {
+            let _ = writeln!(b, "    public typealias {} = {foreign}{}", n.name, n.hint);
+        }
+        b.push_str("}\n");
+        for n in &d.nested {
+            b.push('\n');
+            write_rust_owned_string_enum(b, &format!("{foreign}{}", n.hint), &n.cases);
+        }
+        b.push('\n');
+    }
+    let _ = writeln!(b, "extension {foreign}: Codable {{");
+    if d.fields.is_empty() {
+        b.push_str(
+            "    public init(from decoder: any Decoder) throws {\n        self.init()\n    }\n\n",
+        );
+        b.push_str("    public func encode(to encoder: any Encoder) throws {}\n}\n");
+        return;
+    }
+    b.push_str("    enum CodingKeys: Swift.String, CodingKey {\n");
+    for f in &d.fields {
+        if f.swift == f.json {
+            let _ = writeln!(b, "        case {}", ident(&f.swift));
+        } else {
+            let _ = writeln!(
+                b,
+                "        case {} = {}",
+                ident(&f.swift),
+                swift_string(&f.json)
+            );
+        }
+    }
+    b.push_str("    }\n\n");
+
+    // The record's init is in another module, so decode straight into its arguments.
+    b.push_str("    public init(from decoder: any Decoder) throws {\n");
+    b.push_str("        let c = try decoder.container(keyedBy: CodingKeys.self)\n");
+    b.push_str("        self.init(\n");
+    for (i, f) in d.fields.iter().enumerate() {
+        let id = ident(&f.swift);
+        let typ = qualify_rust_owned_type(&f.typ, d);
+        let expr = if f.required && !f.collection.is_empty() {
+            format!(
+                "try c.decodeIfPresent({typ}.self, forKey: .{id}) ?? {}",
+                f.collection
+            )
+        } else if f.required {
+            format!("try c.decode({typ}.self, forKey: .{id})")
+        } else {
+            format!("try c.decodeIfPresent({typ}.self, forKey: .{id})")
+        };
+        let comma = if i + 1 < d.fields.len() { "," } else { "" };
+        let _ = writeln!(b, "            {}: {expr}{comma}", f.swift);
+    }
+    b.push_str("        )\n    }\n\n");
+
+    b.push_str("    public func encode(to encoder: any Encoder) throws {\n");
+    b.push_str("        var c = encoder.container(keyedBy: CodingKeys.self)\n");
+    for f in &d.fields {
+        let id = ident(&f.swift);
+        let func_name = if f.required {
+            "encode"
+        } else {
+            "encodeIfPresent"
+        };
+        let _ = writeln!(b, "        try c.{func_name}(self.{id}, forKey: .{id})");
+    }
+    b.push_str("    }\n}\n");
+}
+
+/// A rust-owned open enum is a UniFFI enum with one case per known value and `unknown(String)`.
+/// This makes it the `APIStringEnum` the generated struct was, raw values included.
+fn write_rust_owned_string_enum(b: &mut String, name: &str, cases: &[String]) {
+    let case_names: Vec<String> = cases.iter().map(|raw| ident(&camel(raw))).collect();
+    let _ = writeln!(b, "extension {name}: APIStringEnum {{");
+    b.push_str("    public init(rawValue: Swift.String) {\n        switch rawValue {\n");
+    for (raw, case) in cases.iter().zip(&case_names) {
+        let _ = writeln!(b, "        case {}: self = .{case}", swift_string(raw));
+    }
+    b.push_str("        default: self = .unknown(rawValue)\n        }\n    }\n\n");
+    b.push_str("    public var rawValue: Swift.String {\n        switch self {\n");
+    for (raw, case) in cases.iter().zip(&case_names) {
+        let _ = writeln!(b, "        case .{case}: {}", swift_string(raw));
+    }
+    b.push_str("        case .unknown(let rawValue): rawValue\n        }\n    }\n\n");
+    let known: Vec<String> = case_names.iter().map(|c| format!(".{c}")).collect();
+    let _ = writeln!(
+        b,
+        "    public static let allKnown: [{name}] = [{}]",
+        known.join(", ")
+    );
+    b.push_str("}\n");
 }
 
 fn write_operation(b: &mut String, o: &Operation, indent: &str) {
@@ -1993,6 +2246,113 @@ components:
             "expected substantial operations output, got {} bytes",
             generated.operations.len()
         );
+    }
+
+    const RUST_OWNED_SPEC: &str = r##"
+openapi: 3.0.3
+info: { title: t, version: "1" }
+paths: {}
+components:
+  schemas:
+    Agent:
+      type: object
+      x-vesper-rust-owned: true
+      required: [id, color_index]
+      properties:
+        id: { type: string }
+        color_index: { type: integer }
+    Item:
+      type: object
+      description: An attention item.
+      x-vesper-rust-owned: true
+      required: [id, kind, tags, agent]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [pr_ci_failed, approval] }
+        tags: { type: array, items: { type: string } }
+        agent: { $ref: "#/components/schemas/Agent" }
+        note: { type: string }
+    Holder:
+      type: object
+      properties:
+        item: { $ref: "#/components/schemas/Item" }
+"##;
+
+    #[test]
+    fn test_rust_owned_openapi_schemas_alias_uniffi_types() {
+        let schemas = generate_from_str(RUST_OWNED_SPEC)
+            .expect("generate rust-owned spec")
+            .schemas;
+        assert!(
+            schemas.contains("import VesperAPIRuntime\nimport VesperClient\n\nextension API {")
+        );
+        for want in [
+            "    /// An attention item.\n    public typealias Item = ApiItem\n",
+            "    public typealias Agent = ApiAgent\n",
+            // Schemas that only refer to a rust-owned one stay Swift structs.
+            "public struct Holder: Codable, Sendable, Equatable {",
+            "public var item: Item?",
+            // Nested enums keep their `API.Item.Kind` name and stay open.
+            "extension ApiItem {\n    public typealias Kind = ApiItemKind\n}\n",
+            "extension ApiItemKind: APIStringEnum {",
+            "        case \"pr_ci_failed\": self = .prCiFailed\n",
+            "        default: self = .unknown(rawValue)\n",
+            "        case .unknown(let rawValue): rawValue\n",
+            "public static let allKnown: [ApiItemKind] = [.prCiFailed, .approval]",
+            // Coding matches `write_struct`: null arrays decode empty, optionals are left out.
+            "extension ApiAgent: Codable {",
+            "        case colorIndex = \"color_index\"\n",
+            "            agent: try c.decode(API.Agent.self, forKey: .agent),\n",
+            "            kind: try c.decode(Kind.self, forKey: .kind),\n",
+            "            note: try c.decodeIfPresent(Swift.String.self, forKey: .note),\n",
+            "            tags: try c.decodeIfPresent([Swift.String].self, forKey: .tags) ?? []\n",
+            "        try c.encodeIfPresent(self.note, forKey: .note)\n",
+            "        try c.encode(self.tags, forKey: .tags)\n",
+        ] {
+            assert!(
+                schemas.contains(want),
+                "schemas missing {want:?}\n{schemas}"
+            );
+        }
+        for unwanted in [
+            "public struct Item:",
+            "public struct Agent:",
+            "struct Kind: APIStringEnum",
+        ] {
+            assert!(
+                !schemas.contains(unwanted),
+                "schemas still declare {unwanted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_rust_owned_openapi_schemas_reject_lossy_shapes() {
+        for (field, why) in [
+            (
+                "extra: { type: object, additionalProperties: true }",
+                "JSONValue",
+            ),
+            ("gone: { type: string, nullable: true }", "nullable"),
+            (
+                "holder: { $ref: \"#/components/schemas/Holder\" }",
+                "refs must be rust-owned",
+            ),
+            ("size: { type: string, enum: [a_b] }", "enum value \"a_b\""),
+            (
+                "box: { type: object, properties: { x: { type: string } } }",
+                "Box",
+            ),
+            ("fileName: { type: string }", "snake_case"),
+        ] {
+            let spec = format!(
+                "openapi: 3.0.3\ninfo: {{ title: t, version: \"1\" }}\npaths: {{}}\ncomponents:\n  schemas:\n    Holder:\n      type: object\n      properties:\n        id: {{ type: string }}\n    Owned:\n      type: object\n      x-vesper-rust-owned: true\n      properties:\n        {field}\n"
+            );
+            let Err(err) = generate_from_str(&spec) else {
+                panic!("{field} should not be rust-owned");
+            };
+            assert!(err.contains("Owned") && err.contains(why), "{field}: {err}");
+        }
     }
 
     #[test]

@@ -1572,15 +1572,6 @@ structs:
         type: "[String]"
         init_default: "[]"
         decode_fallback: "[]"
-  - name: "ChatChartTable"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable"]
-    has_public_init: true
-    fields:
-      - name: "headers"
-        type: "[String]"
-      - name: "rows"
-        type: "[[String]]"
   - name: "ChatChecklistBlock"
     rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable"]
@@ -1602,30 +1593,6 @@ structs:
         init_default: "0"
       - name: "text"
         type: "String"
-  - name: "ChatCompareCriterion"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]
-    has_public_init: true
-    fields:
-      - name: "id"
-        type: "Int"
-      - name: "name"
-        type: "String"
-      - name: "weight"
-        type: "Double?"
-        init_default: "nil"
-      - name: "dealbreaker"
-        type: "Bool"
-        init_default: "false"
-      - name: "winner"
-        type: "String?"
-        init_default: "nil"
-      - name: "values"
-        type: "[String: String]"
-        init_default: "[:]"
-      - name: "scores"
-        type: "[String: Double]"
-        init_default: "[:]"
   - name: "ChatComposerPrefill"
     rust_owned: true
     conformances: ["Sendable", "Equatable"]
@@ -1637,42 +1604,6 @@ structs:
       - name: "text"
         type: "String"
         let_binding: true
-  - name: "ChatEstimateColumns"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Hashable"]
-    fields:
-      - name: "agentTime"
-        type: "Bool"
-      - name: "tokens"
-        type: "Bool"
-      - name: "cost"
-        type: "Bool"
-      - name: "risk"
-        type: "Bool"
-      - name: "review"
-        type: "Bool"
-  - name: "ChatGraphPosition"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable"]
-    has_public_init: true
-    fields:
-      - name: "x"
-        type: "Double"
-      - name: "y"
-        type: "Double"
-  - name: "ChatHistogramBin"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Hashable"]
-    has_public_init: true
-    fields:
-      - name: "lower"
-        type: "Double"
-      - name: "upper"
-        type: "Double"
-      - name: "count"
-        type: "Int"
-      - name: "label"
-        type: "String"
   - name: "ChatKVItem"
     conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]
     has_public_init: true
@@ -1808,15 +1739,6 @@ structs:
       - name: "shouldDismiss"
         type: "Bool"
         let_binding: true
-  - name: "ChatPalettePair"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Hashable"]
-    has_public_init: true
-    fields:
-      - name: "foreground"
-        type: "Int"
-      - name: "background"
-        type: "Int"
   - name: "ChatRolloverPreset"
     rust_owned: true
     conformances: ["Sendable", "Equatable", "Identifiable"]
@@ -1843,32 +1765,6 @@ structs:
       - name: "payload"
         type: "[String: JSONValue]"
         init_default: "[:]"
-  - name: "ChatScriptCall"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Identifiable"]
-    fields:
-      - name: "id"
-        type: "Int"
-      - name: "tool"
-        type: "String"
-      - name: "args"
-        type: "String?"
-        init_default: "nil"
-      - name: "startedMs"
-        type: "Int"
-        init_default: "0"
-      - name: "durationMs"
-        type: "Int?"
-        init_default: "nil"
-      - name: "done"
-        type: "Bool"
-        init_default: "false"
-      - name: "ok"
-        type: "Bool"
-        init_default: "false"
-      - name: "error"
-        type: "String?"
-        init_default: "nil"
   - name: "ChatStatTile"
     rust_owned: true
     conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]
@@ -1915,37 +1811,6 @@ structs:
         init_default: "nil"
       - name: "tabs"
         type: "[ChatMarkdownTab]"
-  - name: "ChatTimelineItem"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Hashable", "Identifiable"]
-    has_public_init: true
-    fields:
-      - name: "id"
-        type: "Int"
-      - name: "label"
-        type: "String"
-      - name: "lane"
-        type: "String"
-      - name: "start"
-        type: "Double"
-      - name: "end"
-        type: "Double?"
-        init_default: "nil"
-      - name: "annotation"
-        type: "String?"
-        init_default: "nil"
-      - name: "tone"
-        type: "String?"
-        init_default: "nil"
-  - name: "ChatTimelineTick"
-    rust_owned: true
-    conformances: ["Sendable", "Equatable", "Hashable"]
-    has_public_init: true
-    fields:
-      - name: "fraction"
-        type: "Double"
-      - name: "label"
-        type: "String"
   - name: "ChatToolCall"
     conformances: ["Sendable", "Equatable"]
     fields:

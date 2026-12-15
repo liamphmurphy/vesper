@@ -6,6 +6,6 @@ import VesperClient
 /// Thin Swift adapter over `rust/vesper-client` (`store::turn_activity::shell`).
 enum ShellCommandActivity {
     static func status(of command: String) -> ChatStatusInfo {
-        ChatStatusInfo(taShellCommandStatus(command: command))
+        taShellCommandStatus(command: command)
     }
 }

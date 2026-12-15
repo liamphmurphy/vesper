@@ -2896,6 +2896,12 @@ WITH items AS (
  FROM skill_proposals sp LEFT JOIN chat_sessions cs ON cs.id=sp.chat_id
  WHERE sp.workspace_id=$1 AND sp.status='pending'
    AND (sp.chat_id IS NULL OR cs.created_by=$2)
+ UNION ALL
+ SELECT ('goal_paused:'||gr.id)::text, 'goal_paused'::text,
+ coalesce(nullif(gr.pause_summary,''), 'Goal run paused and needs your input.')::text,
+ gr.updated_at, false::boolean
+ FROM goal_runs gr JOIN chat_sessions cs ON cs.id=gr.chat_id
+ WHERE gr.workspace_id=$1 AND gr.status='paused_needs_you' AND cs.created_by=$2
 )
 SELECT items.kind, items.summary, items.resolved,
  false::boolean AS read,
@@ -3178,6 +3184,15 @@ WITH items AS (
  FROM skill_proposals sp LEFT JOIN chat_sessions cs ON cs.id=sp.chat_id
  WHERE sp.workspace_id=$1 AND sp.status='pending'
    AND (sp.chat_id IS NULL OR cs.created_by=$2)
+ UNION ALL
+ SELECT 'goal_paused:'||gr.id, 'goal_paused'::text,
+  ('Goal paused: '||gr.title)::text,
+  coalesce(nullif(gr.pause_summary,''), 'Goal run paused and needs your input.')::text,
+  ('/chat/'||gr.chat_id)::text,
+  gr.updated_at,
+  false::boolean, cs.agent_id, cs.current_run_id, NULL::uuid, gr.chat_id::uuid, cs.space_id::uuid
+ FROM goal_runs gr JOIN chat_sessions cs ON cs.id=gr.chat_id
+ WHERE gr.workspace_id=$1 AND gr.status='paused_needs_you' AND cs.created_by=$2
 )
 SELECT items.id, items.kind, items.title, items.summary, items.href, items.created_at, items.resolved,
  items.run_id, items.artifact_id, items.chat_id, items.space_id, ag.id AS agent_id,

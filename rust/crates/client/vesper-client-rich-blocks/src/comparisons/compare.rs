@@ -161,6 +161,47 @@ pub fn parse_rb_compare(source: String) -> Result<RbCompareSpec, RbError> {
     })
 }
 
+#[uniffi::export]
+impl RbCompareSpec {
+    /// True when any criterion carries scores, so the card can show weights and totals.
+    pub fn has_weights_and_scores(&self) -> bool {
+        self.criteria.iter().any(|c| !c.scores.is_empty())
+    }
+
+    /// The first option the spec marks as recommended, which the card pins left.
+    pub fn recommended_option(&self) -> Option<RbCompareMatrixOption> {
+        self.options.iter().find(|o| o.recommended).cloned()
+    }
+
+    /// Weighted average score per option id. `weights` holds the person's slider overrides by
+    /// criterion id; a criterion without one uses its own weight, or 1. Negative weights count as 0.
+    pub fn weighted_totals(&self, weights: HashMap<u32, f64>) -> HashMap<String, f64> {
+        let mut totals: HashMap<String, f64> =
+            self.options.iter().map(|o| (o.id.clone(), 0.0)).collect();
+        let mut weight_sum = 0.0;
+        for c in self.criteria.iter().filter(|c| !c.scores.is_empty()) {
+            let w = weights
+                .get(&c.id)
+                .copied()
+                .or(c.weight)
+                .unwrap_or(1.0)
+                .max(0.0);
+            weight_sum += w;
+            for opt in &self.options {
+                if let Some(score) = c.scores.get(&opt.id) {
+                    *totals.entry(opt.id.clone()).or_default() += score * w;
+                }
+            }
+        }
+        if weight_sum > 0.0 {
+            for total in totals.values_mut() {
+                *total /= weight_sum;
+            }
+        }
+        totals
+    }
+}
+
 fn stringify_scalar(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -190,6 +231,30 @@ fn stringify_scalar(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weighted_totals_average_scores_with_overrides() {
+        let json = r#"{
+            "options": [{"id": "a", "name": "A", "recommended": true}, {"id": "b", "name": "B"}],
+            "criteria": [
+                {"name": "Cost", "weight": 3, "values": {"a": "1"}, "scores": {"a": 9, "b": 5}},
+                {"name": "Speed", "values": {"a": "1"}, "scores": {"a": 3, "b": 7}},
+                {"name": "Notes", "values": {"a": "x", "b": "y"}}
+            ]
+        }"#;
+        let spec = parse_rb_compare(json.into()).unwrap();
+        assert!(spec.has_weights_and_scores());
+        assert_eq!(spec.recommended_option().map(|o| o.id), Some("a".into()));
+
+        let totals = spec.weighted_totals(HashMap::new());
+        assert_eq!(totals["a"], (9.0 * 3.0 + 3.0) / 4.0);
+        assert_eq!(totals["b"], (5.0 * 3.0 + 7.0) / 4.0);
+
+        let cost_id = spec.criteria[0].id;
+        let totals = spec.weighted_totals(HashMap::from([(cost_id, -2.0)]));
+        assert_eq!(totals["a"], 3.0);
+        assert_eq!(totals["b"], 7.0);
+    }
 
     #[test]
     fn parses_weighted_compare_matrix() {
