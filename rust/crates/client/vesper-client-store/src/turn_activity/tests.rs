@@ -819,3 +819,59 @@ fn formatting_liveness_and_pr_gates_helpers() {
     ]);
     assert_eq!(breakdown.as_deref(), Some("Go server 8s · macOS Swift 48s"));
 }
+
+#[test]
+fn check_receipts_only_report_results_within_the_selected_turn() {
+    let events = [
+        ev(
+            1,
+            "tool_call",
+            &at_s(1),
+            json!({"id":"a","tool":"Bash","input":{"command":"cargo test"}}),
+        ),
+        ev(
+            2,
+            "tool_result",
+            &at_s(2),
+            json!({"id":"a","is_error":true,"output":"failure"}),
+        ),
+        ev(
+            3,
+            "tool_call",
+            &at_s(4),
+            json!({"id":"a","tool":"exec_command","input":{"cmd":"swift test"}}),
+        ),
+        ev(
+            4,
+            "tool_call",
+            &at_s(5),
+            json!({"id":"b","tool":"Bash","input":{"command":"pwd"}}),
+        ),
+        ev(
+            5,
+            "tool_result",
+            &at_s(7),
+            json!({"id":"a","output":"passed"}),
+        ),
+    ];
+    let checks = |start, end| {
+        fold::fold_finished_turn(
+            &events,
+            TaTurnOutcome::Done,
+            Some(&at_s(start)),
+            Some(&at_s(end)),
+            None,
+        )
+        .test_commands
+    };
+    let first = checks(0, 3);
+    assert!(first[0].failed);
+    assert_eq!(first[0].output.as_deref(), Some("failure"));
+    let pending = checks(3, 6);
+    assert_eq!(pending.len(), 1);
+    assert!(!pending[0].done);
+    assert!(pending[0].output.is_none());
+    let second = checks(3, 8);
+    assert!(second[0].done && !second[0].failed);
+    assert_eq!(second[0].output.as_deref(), Some("passed"));
+}
