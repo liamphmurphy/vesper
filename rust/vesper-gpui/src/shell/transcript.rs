@@ -3,7 +3,7 @@ use gpui_kit_assets::IconName as Glyph;
 use vesper_transport::Method;
 
 impl Workspace {
-    pub(super) fn chat_info(&self, i: usize, cx: &mut Context<Self>) -> Div {
+    pub(super) fn chat_info(&self, i: usize, narrow: bool, cx: &mut Context<Self>) -> Div {
         let d = &self.pages[i];
         div()
             .flex()
@@ -15,6 +15,20 @@ impl Workspace {
                 v.child(self.execution_menu(i, s, cx))
             })
             .when_some(d.extra["context_tokens"].as_u64(), |v, t| {
+                if narrow {
+                    return v.child(
+                        div()
+                            .size(px(14.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(rgb(BORDER))
+                            .id("compact-context")
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(format!("{t} context tokens"))
+                                    .build(w, cx)
+                            }),
+                    );
+                }
                 let label = |n: u64| {
                     if n >= 1000 {
                         format!("{}k", n / 1000)
@@ -51,7 +65,11 @@ impl Workspace {
                         .ghost()
                         .small()
                         .text_color(rgb(0x4197ff))
-                        .label(format!("Canvases · {}", d.canvases.len()))
+                        .icon(Glyph::Layers)
+                        .tooltip("Canvases")
+                        .when(!narrow, |v| {
+                            v.label(format!("Canvases · {}", d.canvases.len()))
+                        })
                         .disabled(d.existing.is_none())
                         .on_click(cx.listener(|this, _, w, cx| this.inspect_chat(false, w, cx))),
                 )
@@ -126,18 +144,20 @@ impl Workspace {
                 .when(
                     editable && n + 1 == d.items.len() && d.items[n].role == "assistant",
                     |v| {
-                        v.child(action("Retry turn").label("Retry").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.pages[i].prompt = Some(actions::Prompt::Retry);
-                                cx.notify();
-                            },
-                        )))
+                        v.child(
+                            action("Retry turn")
+                                .icon(Glyph::RotateCcw)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pages[i].prompt = Some(actions::Prompt::Retry);
+                                    cx.notify();
+                                })),
+                        )
                     },
                 );
         }
         let mut row = div()
             .group("chat-message")
-            .when(m.author == "You", |v| v.mb_1())
+            .when(m.author == "You", |v| v.mb(px(-7.)))
             .when(m.author != "You", |v| v.mb_4())
             .flex()
             .flex_col()
@@ -177,7 +197,8 @@ impl Workspace {
                             .w_full()
                             .flex()
                             .items_center()
-                            .p_3()
+                            .px_3()
+                            .py_2()
                             .gap_2()
                             .bg(rgb(SURFACE))
                             .border_1()
@@ -188,6 +209,15 @@ impl Workspace {
                             .child(
                                 div()
                                     .when(pr["state"] == "pushed", |v| v.text_color(rgb(0x51cd65)))
+                                    .flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .when(pr["state"] == "pushed", |v| {
+                                        v.child(
+                                            gpui_component::Icon::new(Glyph::CircleCheck)
+                                                .size(px(14.)),
+                                        )
+                                    })
                                     .child(
                                         match pr["state"].as_str() {
                                             Some("pushed") => "Pushed",
@@ -199,11 +229,12 @@ impl Workspace {
                             )
                             .child(div().text_color(rgb(0x69aafa)).child(label))
                             .when_some(pr["files"].as_array(), |v, f| {
-                                v.child(format!(
-                                    "{} file{}",
-                                    f.len(),
-                                    if f.len() == 1 { "" } else { "s" }
-                                ))
+                                v.child(gpui_component::Icon::new(Glyph::FileText).size(px(13.)))
+                                    .child(format!(
+                                        "{} file{}",
+                                        f.len(),
+                                        if f.len() == 1 { "" } else { "s" }
+                                    ))
                             })
                             .child(
                                 div()
@@ -328,7 +359,7 @@ impl Workspace {
         if d.existing.is_some() && !d.page.messages.is_empty() {
             bar = bar.child(
                 Button::new("latest")
-                    .mb_3()
+                    .mb(px(22.))
                     .rounded(px(14.))
                     .small()
                     .icon(IconName::ArrowDown)

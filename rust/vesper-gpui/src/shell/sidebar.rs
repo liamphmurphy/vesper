@@ -213,6 +213,7 @@ impl Workspace {
                     .when(spaces, |v| {
                         v.child(
                             Button::new("all-spaces")
+                                .justify_start()
                                 .small()
                                 .ghost()
                                 .icon(gpui_component::Icon::new(Glyph::LayoutGrid))

@@ -416,7 +416,7 @@ impl Render for Workspace {
                             .child(tab.page.title.clone()),
                     )
                     .when(!matches!(index, NOTE | SPACES) && !tab.deleted, |v| {
-                        v.when(!narrow, |v| v.child(self.chat_info(index, cx)))
+                        v.child(self.chat_info(index, narrow, cx))
                             .child(self.action_menu(index, cx))
                     })
                     .child(

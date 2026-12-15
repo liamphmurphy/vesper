@@ -228,19 +228,25 @@ impl Workspace {
                 .tooltip(id)
         };
         let abbreviated = |s: &str| {
-            s.chars()
-                .take(if small { 6 } else { 12 })
-                .collect::<String>()
+            let limit = if small { 9 } else { 12 };
+            let mut label = s.chars().take(limit).collect::<String>();
+            if s.chars().nth(limit).is_some() {
+                label.pop();
+                label.push('…');
+            }
+            label
         };
         let persona = button("Persona")
             .icon(Icon::new(Glyph::CircleUser).size(px(16.)))
-            .when(!small, |v| v.label(abbreviated(&speaker)));
+            .label(abbreviated(&speaker));
         let model = button("Model")
             .icon(Icon::new(Glyph::Bot))
-            .when(!small, |v| v.label(abbreviated(&selected)));
+            .label(abbreviated(&selected));
         let repo = button("Repository")
             .icon(Icon::new(Glyph::GitBranch))
-            .when(!small, |v| v.label(abbreviated(repository)));
+            .when(!small || repository.chars().count() <= 7, |v| {
+                v.label(abbreviated(repository))
+            });
         let effort = button("Effort").label(abbreviated(
             opts.effort
                 .as_deref()
