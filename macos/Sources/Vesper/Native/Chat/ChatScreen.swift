@@ -42,11 +42,14 @@ final class ChatScreenModel {
     @ObservationIgnored var prefillToken = 0
     var editLastUserMessageToken = 0
 
+    var changeTarget: ChatChangeTarget?
     var inspectorOpen = false {
         // A focus is a one-off request; reopening the Turn tab later should show the latest turn.
-        didSet { if !inspectorOpen { focusedScriptId = nil } }
+        didSet { if !inspectorOpen { focusedScriptId = nil; changeTarget = nil } }
     }
-    var inspectorTabId = ""
+    var inspectorTabId = "" {
+        didSet { if inspectorTabId != ChatInspectorLogic.turnTabId { changeTarget = nil } }
+    }
     /// The `run_script` call the Turn Inspector expands and scrolls to.
     var focusedScriptId: String?
     var activeDesignId: String?
@@ -105,6 +108,7 @@ final class ChatScreenModel {
     }
 
     func openScriptInspector(scriptId: String) {
+        changeTarget = nil
         focusedScriptId = scriptId
         inspectorTabId = ChatInspectorLogic.turnTabId
         inspectorOpen = true

@@ -672,6 +672,7 @@ extension ChatScreen {
                 return AnyView(
                     ChatTurnInspectorView(
                         chatId: currentChatId,
+                        reviewModel: model,
                         forceShowCode: model.forceShowCode,
                         initialMode: model.workbenchInitialMode,
                         onConsumeInitialMode: {
