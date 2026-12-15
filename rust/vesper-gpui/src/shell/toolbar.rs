@@ -114,7 +114,9 @@ impl Render for DragTab {
 }
 
 fn page_icon(page: usize) -> Icon {
-    Icon::new(if page == NOTE {
+    Icon::new(if page == SPACES {
+        gpui_kit_assets::IconName::Layers
+    } else if page == NOTE {
         gpui_kit_assets::IconName::BookOpen
     } else {
         gpui_kit_assets::IconName::MessageCircle
@@ -157,6 +159,7 @@ impl Workspace {
             }
             New => {
                 let page = Self::new_chat(&mut self.pages, w, cx);
+                self.pages[page].space_id = self.default_space();
                 self.attach_chat(page, w, cx);
                 self.nav.open(page);
             }
@@ -185,6 +188,7 @@ impl Workspace {
         self.nav
             .close(index, || Self::new_chat(&mut self.pages, w, cx));
         if page < self.pages.len() {
+            self.pages[page].space_id = self.default_space();
             self.attach_chat(page, w, cx);
         }
     }
@@ -265,7 +269,11 @@ impl Workspace {
             .child(
                 div()
                     .relative()
-                    .child(page_icon(page))
+                    .child(page_icon(if self.pages[page].space_id.is_some() {
+                        SPACES
+                    } else {
+                        page
+                    }))
                     .when_some(dot, |v, color| {
                         v.child(
                             div()

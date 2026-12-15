@@ -1,4 +1,5 @@
 //! The prototype keeps drafts, history and sample messages in memory.
+#[cfg(test)]
 use vesper_client_markdown::{MdBlock, parse_markdown};
 
 pub const NOTE: usize = 1;
@@ -42,6 +43,7 @@ impl Page {
         true
     }
 
+    #[cfg(test)]
     pub fn code_blocks(&self) -> usize {
         self.messages
             .iter()

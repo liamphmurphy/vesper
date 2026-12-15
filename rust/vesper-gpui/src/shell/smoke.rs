@@ -6,7 +6,7 @@ use std::time::Duration;
 impl Workspace {
     /// Match the two messages and title from ChatComposerLayoutTests.wholeWindow.
     /// Only the fixture data changes. Use production layout and controls.
-    pub fn reference(&mut self, narrow: bool) {
+    pub fn reference(&mut self, narrow: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
         let page = &mut self.pages[0].page;
         page.title = if narrow {
@@ -18,6 +18,38 @@ impl Workspace {
         page.messages[0].body =
             "Can we fix the header and move the model next to the microphone?".into();
         page.messages[1].body = "**Chat now has its own header.**\n\nThe model and effort sit beside the microphone. Attachments and persona selection stay on the left.".into();
+        let d = &mut self.pages[0];
+        use serde_json::json;
+        d.meta = vec![
+            json!({"id":"msg","role":"user","body_md":d.page.messages[0].body}),
+            json!({"id":"reply","created_at":"2026-11-28T18:00:00Z","role":"assistant","persona":{"name":"Judy","color":"#ff529c"},"body_md":d.page.messages[1].body,"suggested_prompts":(["Show the diff","Explain the tests","Compare layouts"].map(|s|json!({"label":s,"prompt":s})))}),
+        ];
+        d.pushes = vec![
+            json!({"message_id":"reply","pr_number":1052,"state":"pushed","title":"Keep Chat controls in the conversation","files":[{"path":"Header.swift","additions":25,"deletions":12}]}),
+        ];
+        d.execution = json!({"backend":"microVM"});
+        d.extra =
+            json!({"context_tokens":0,"effective_auto_rollover_tokens":500000,"effort":"high"});
+        d.items = d
+            .meta
+            .iter()
+            .filter_map(vesper_app_core::api::parse_chat_message)
+            .collect();
+        d.session = Some(Session::fixture());
+        d.existing = Some("fixture".into());
+        d.space_id = Some("space".into());
+        d.persona = Some("Judy".into());
+        d.current_model = Some("opus-5.5".into());
+        d.current_repo = Some("Vesper".into());
+        self.spaces.push(vesper_app_core::SpaceSummary {
+            id: "space".into(),
+            name: "Vesper".into(),
+        });
+        self.models = json!([{"available":true,"harness":"claude-code","models":[{"id":"opus-5.5","efforts":["low","medium","high"]}]}]);
+        d.editor.update(cx, |s, cx| {
+            s.set_placeholder("Message Judy… (/ for commands, @ for personas)", w, cx)
+        });
+        d.canvases = vec![json!({}), json!({})];
     }
 
     pub(super) fn smoke(&self, approve: bool, window: &Window, cx: &mut Context<Self>) {
@@ -108,28 +140,28 @@ impl Workspace {
             for _ in 0..400 {
                 cx.background_executor().timer(Duration::from_millis(80)).await;
                 let done = this.update_in(cx, |view,w,cx| {
-                    if view.pages.len() == 2 {
+                    if view.pages.len() == 3 {
                         view.open_chat(w,cx);
                         view.open_chat(w,cx); // This one stays a local draft.
                     }
                     if !sent {
-                        if [0,2,3].iter().any(|&i| !view.pages[i].session.as_ref().unwrap().ready()) {
+                        if [0,3,4].iter().any(|&i| !view.pages[i].session.as_ref().unwrap().ready()) {
                             return false;
                         }
-                        for (position, &index) in [0,2].iter().enumerate() {
-                            view.nav.select(index);
+                        for (position, &index) in [0,3].iter().enumerate() {
+                            view.nav.select(if index==0 {0} else {2});
                             view.pages[index].editor.update(cx,|s,cx| s.set_value(prompts[position],w,cx));
                             view.send(w,cx);
                         }
                         view.nav.reorder(2,0);
                         view.nav.numbered(9);
-                        view.pages[3].editor.update(cx,|s,cx| s.set_value("Unsent",w,cx));
+                        view.pages[4].editor.update(cx,|s,cx| s.set_value("Unsent",w,cx));
                         view.focus_document(w,cx);
                         sent = true;
                         return false;
                     }
                     let mut settled = true;
-                    for (position, &index) in [0,2].iter().enumerate() {
+                    for (position, &index) in [0,3].iter().enumerate() {
                         let doc = &view.pages[index];
                         let live = doc.session.as_ref().unwrap();
                         if let Some(text) = &live.partial {
@@ -143,10 +175,10 @@ impl Workspace {
                     }
                     if !settled {return false;}
                     assert_eq!(streamed,[true,true]);
-                    assert!(view.pages[0].unread && view.pages[2].unread);
-                    assert_eq!(view.pages[3].editor.read(cx).value().as_ref(),"Unsent");
-                    assert_eq!(view.nav.current(),3);
-                    assert!(view.pages[3].page.messages.is_empty());
+                    assert!(view.pages[0].unread && view.pages[3].unread);
+                    assert_eq!(view.pages[4].editor.read(cx).value().as_ref(),"Unsent");
+                    assert_eq!(view.nav.current(),4);
+                    assert!(view.pages[4].page.messages.is_empty());
                     println!("Concurrent replies stayed in their own chats after a reorder. Unsent draft preserved.");
                     cx.quit();
                     true
@@ -164,9 +196,9 @@ impl Workspace {
                 cx.background_executor().timer(Duration::from_millis(80)).await;
                 let done = this.update_in(cx, |view,w,cx| {
                     assert!(!view.history_failed);
-                    if view.pages.len() == 2 { return false; }
-                    assert_eq!(view.pages.len(),4);
-                    let index = 2 + checked;
+                    if view.pages.len() == 3 { return false; }
+                    assert_eq!(view.pages.len(),5);
+                    let index = 3 + checked;
                     if view.nav.current() != index {
                         view.navigate(index,w,cx);
                         return false;
@@ -184,6 +216,216 @@ impl Workspace {
                 if done { return; }
             }
             panic!("History restore timed out");
+        }).detach();
+    }
+}
+
+impl Workspace {
+    pub(super) fn workflows(&self, w: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |this, cx| {
+            let mut step = 0;
+            for _ in 0..400 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(110))
+                    .await;
+                let done = this
+                    .update_in(cx, |view, w, cx| {
+                        if view.nav.current() != SPACES {
+                            let d = &view.pages[view.nav.current()];
+                            let Some(session) = &d.session else {
+                                return false;
+                            };
+                            assert_eq!(session.error, None, "step {step}");
+                            assert_eq!(d.notice, None, "step {step}");
+                            if !session.ready() || d.mutating {
+                                return false;
+                            }
+                        }
+                        match step {
+                            0 => {
+                                view.pages[0].options.files.push("README.md".into());
+                                view.pages[0]
+                                    .editor
+                                    .update(cx, |s, cx| s.set_value("First draft", w, cx));
+                                view.send(w, cx);
+                            }
+                            1 => {
+                                assert_eq!(
+                                    view.pages[0].meta[0]["attachments"]
+                                        .as_array()
+                                        .unwrap()
+                                        .len(),
+                                    1
+                                );
+                                view.toggle_bookmark(0, 0, w, cx);
+                            }
+                            2 => {
+                                if view.pages[0].meta[0]["bookmarked"] != true {
+                                    return false;
+                                }
+                                view.edit_last(0, w, cx);
+                                assert_eq!(
+                                    view.pages[0].editor.read(cx).value().as_ref(),
+                                    "First draft"
+                                );
+                                view.pages[0]
+                                    .editor
+                                    .update(cx, |s, cx| s.set_value("Revised draft", w, cx));
+                                view.send(w, cx);
+                            }
+                            3 => {
+                                assert_eq!(view.pages[0].items[0].body_md, "Revised draft");
+                                if view.pages[0].extra["revision"].is_null() {
+                                    return false;
+                                }
+                                view.pages[0]
+                                    .name
+                                    .update(cx, |s, cx| s.set_value("Renamed", w, cx));
+                                view.pages[0].prompt = Some(actions::Prompt::Rename);
+                                view.confirm(0, w, cx);
+                            }
+                            4 => {
+                                assert_eq!(view.pages[0].page.title, "Renamed");
+                                view.fork_at(0, 1, w, cx);
+                            }
+                            5 => {
+                                assert_ne!(view.nav.current(), 0);
+                                if view.pages[view.nav.current()].items.len() < 2 {
+                                    return false;
+                                }
+                                println!(
+                                    "Uploaded, bookmarked, edited, renamed and forked the chat."
+                                );
+                            }
+                            6..=18 => {
+                                if !view.check_spaces_step(step - 6, w, cx) {
+                                    return false;
+                                }
+                            }
+                            19 => {
+                                let i = view.nav.current();
+                                assert_eq!(view.space(i), "Design review");
+                                view.pages[i]
+                                    .editor
+                                    .update(cx, |s, cx| s.set_value("Check my space", w, cx));
+                                view.send(w, cx);
+                            }
+                            20 => {
+                                let i = view.nav.current();
+                                assert_eq!(view.space(i), "Design review");
+                                assert!(view.pages[i].items.len() > 1);
+                                view.pages[i]
+                                    .editor
+                                    .update(cx, |s, cx| s.set_value("Keep this unsent", w, cx));
+                                view.pages[i].options.files.push("README.md".into());
+                                view.pages[i].prompt = Some(actions::Prompt::Retry);
+                                view.confirm(i, w, cx);
+                            }
+                            21 => {
+                                let i = view.nav.current();
+                                assert_eq!(
+                                    view.pages[i].editor.read(cx).value().as_ref(),
+                                    "Keep this unsent"
+                                );
+                                assert_eq!(view.pages[i].options.files.len(), 1);
+                                view.pages[i].options.files.clear();
+                            }
+                            22..=31 => {
+                                if !view.check_panels(step - 22, w, cx) {
+                                    return false;
+                                }
+                            }
+                            32 | 33 => {
+                                let i = view.nav.current();
+                                if view.pages[i].extra["revision"].is_null() {
+                                    return false;
+                                }
+                                assert_eq!(view.pages[i].archived, step == 33);
+                                view.pages[i].prompt = Some(actions::Prompt::Archive);
+                                view.confirm(i, w, cx);
+                            }
+                            34 => {
+                                let i = view.nav.current();
+                                assert!(!view.pages[i].archived);
+                                view.show_spaces(view.pages[i].space_id.clone(), w, cx);
+                            }
+                            35 => {
+                                crate::capture(w, "target/space-chats.png".into(), 25);
+                                return true;
+                            }
+                            _ => unreachable!(),
+                        }
+                        step += 1;
+                        println!("Completed workflow step {step}");
+                        false
+                    })
+                    .unwrap();
+                if done {
+                    return;
+                }
+            }
+            panic!("Workflow timeout at step {step}");
+        })
+        .detach();
+    }
+}
+
+impl Workspace {
+    pub(super) fn interrupt_check(&self, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window,async move|this,cx|{
+            let mut step=0;
+            for _ in 0..350{
+                cx.background_executor().timer(Duration::from_millis(80)).await;
+                if this.update_in(cx,|ws,w,cx|{
+                    let d=&mut ws.pages[0];
+                    let s=d.session.as_ref().unwrap();
+                    assert_eq!(s.error,None,"intervention step {step}");
+                    if d.mutating{return false;}
+                    match step{
+                        0=>{
+                            if !s.ready(){return false;}
+                            let prompt="Please check the release. ".repeat(48);
+                            d.editor.update(cx,|s,cx|s.set_value(prompt,w,cx));
+                            ws.send(w,cx);
+                        }
+                        1=>{
+                            if s.partial.is_none(){return false;}
+                            d.editor.update(cx,|s,cx|s.set_value("Queue this",w,cx));
+                            ws.intervene(0,"followups",w,cx);
+                        }
+                        2=>{
+                            assert_eq!(d.notice.as_deref(),Some("Follow-up queued"));
+                            let Some(id)=d.followups.first().and_then(|q|q["id"].as_str()).map(str::to_owned)else{return false;};
+                            d.notice=None;
+                            ws.remove_queued(0,&id,w,cx);
+                        }
+                        3=>{
+                            assert_eq!(d.notice,None);
+                            if !d.followups.is_empty(){return false;}
+                            d.editor.update(cx,|s,cx|s.set_value("Review the tests first",w,cx));
+                            ws.intervene(0,"steer",w,cx);
+                        }
+                        4=>{
+                            assert_eq!(d.notice.as_deref(),Some("Steer sent"));
+                            assert!(d.editor.read(cx).value().is_empty());
+                            d.editor.update(cx,|s,cx|s.set_value("Unsent while stopping",w,cx));
+                            ws.intervene(0,"cancel",w,cx);
+                        }
+                        5=>{
+                            assert_eq!(d.notice.as_deref(),Some("Stop requested"));
+                            if !s.ready(){return false;}
+                            assert_eq!(d.editor.read(cx).value().as_ref(),"Unsent while stopping");
+                            assert!(d.items.iter().all(|it|it.body_md!="Queue this"));
+                            println!("Queued and removed a follow-up, steered and stopped the turn. Draft preserved.");
+                            cx.quit();return true;
+                        }
+                        _=>unreachable!(),
+                    }
+                    step+=1;
+                    false
+                }).unwrap(){return;}
+            }
+            panic!("Timeout in intervention step {step}");
         }).detach();
     }
 }

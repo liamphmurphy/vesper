@@ -1,22 +1,53 @@
 use super::*;
-use crate::live::{self, Intent, Proposal, Update};
+use crate::live::{Intent, Proposal, Update};
 use crate::model::Message;
+impl Document {
+    pub(super) fn rebuild(&mut self) {
+        self.page.messages = self
+            .items
+            .iter()
+            .map(|m| Message {
+                author: match m.role.as_str() {
+                    "user" => "You".into(),
+                    "assistant" => m.persona_name.clone().unwrap_or_else(|| "Assistant".into()),
+                    _ => "Vesper".into(),
+                },
+                body: m.body_md.clone(),
+            })
+            .collect();
+    }
+}
 
 pub(super) struct Session {
     commands: async_channel::Sender<Intent>,
     online: bool,
-    busy: bool,
-    error: Option<&'static str>,
+    syncing: bool,
+    pub(super) busy: bool,
+    pub(super) error: Option<&'static str>,
     pub(super) proposal: Option<Proposal>,
     pub(super) partial: Option<String>,
 }
 
 impl Session {
+    #[cfg(feature = "snapshots")]
+    pub(super) fn fixture() -> Self {
+        Self {
+            commands: async_channel::bounded(1).0,
+            online: true,
+            syncing: false,
+            busy: false,
+            error: None,
+            proposal: None,
+            partial: None,
+        }
+    }
     pub(super) fn status(&self) -> &'static str {
         if let Some(error) = self.error {
             error
         } else if !self.online {
             "Connecting…"
+        } else if self.syncing {
+            "Refreshing…"
         } else if self.busy {
             "Working…"
         } else if self.proposal.is_some() {
@@ -36,19 +67,52 @@ impl Session {
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.online && !self.busy
+        self.online && !self.busy && !self.syncing
     }
 
-    fn submit(&mut self, command: Intent) {
+    pub(super) fn submit(&mut self, command: Intent) {
         if !self.ready() {
             return;
         }
-        self.busy = self.commands.try_send(command).is_ok();
-        self.error = (!self.busy).then_some("Session closed");
+        let syncing = matches!(command, Intent::Refresh);
+        let queued = self.commands.try_send(command).is_ok();
+        self.busy = queued && !syncing;
+        self.syncing = queued && syncing;
+        self.error = (!queued).then_some("Session closed");
     }
 }
 
 impl Workspace {
+    pub(super) fn mark_read(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let d = &mut self.pages[i];
+        let (Some(id), Some(seq)) = (
+            d.existing.clone(),
+            d.meta.last().and_then(|m| m["seq"].as_u64()),
+        ) else {
+            return;
+        };
+        if self.nav.current() != i
+            || seq <= d.read_seq
+            || d.archived
+            || d.deleted
+            || d.scroll.max_offset().y + d.scroll.offset().y > px(4.)
+        {
+            return;
+        }
+        d.read_seq = seq;
+        self.request(
+            vesper_transport::Method::POST,
+            format!("/api/v1/chats/{id}/read"),
+            Some(serde_json::json!({"seq":seq})),
+            w,
+            cx,
+            move |this, result, _, _| {
+                if result.is_err() && this.pages[i].read_seq == seq {
+                    this.pages[i].read_seq = 0;
+                }
+            },
+        );
+    }
     pub fn connect(
         &mut self,
         port: u16,
@@ -56,31 +120,29 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (client, recent) = live::Client::start(port, token);
-        self.client = Some(client);
-        cx.spawn_in(window, async move |this, cx| {
-            let result = recent.recv().await;
-            let _ = this.update_in(cx, |view, w, cx| {
-                match result {
-                    Ok(chats) => {
-                        for chat in chats.into_iter().rev() {
-                            let mut doc = Document::new(Page::chat(&chat.title), false, w, cx);
-                            doc.existing = Some(chat.id);
-                            view.pages.push(doc);
-                        }
-                    }
-                    Err(_) => view.history_failed = true,
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        self.pages[0].page = Page::chat("Live chat");
-        self.attach_chat(0, window, cx);
-        #[cfg(feature = "snapshots")]
+        use vesper_transport::{AuthConfig, Profile};
+        self.begin(
+            Profile {
+                url: format!("http://127.0.0.1:{port}"),
+                auth: AuthConfig::Cookie {
+                    cookie_name: "vesper_session".into(),
+                    token,
+                },
+                ..Default::default()
+            },
+            true,
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(feature = "snapshots")]
+    pub(super) fn check_demo(&self, window: &Window, cx: &mut Context<Self>) {
         match std::env::args().nth(3).as_deref() {
             Some(mode @ ("--smoke" | "--decline")) => self.smoke(mode == "--smoke", window, cx),
             Some("--multi") => self.multi_check(window, cx),
+            Some("--interrupt") => self.interrupt_check(window, cx),
+            Some("--workflows") => self.workflows(window, cx),
             Some("--resume") => self.resume_check(window, cx),
             _ => {}
         }
@@ -92,15 +154,27 @@ impl Workspace {
         };
         let (commands, updates) = client.conversation(self.pages[page].existing.clone());
         let tab = &mut self.pages[page];
+        if self.account.demo && tab.existing.is_none() {
+            tab.options.harness = Some("claude-code".into());
+        }
+        let placeholder = format!(
+            "Message {}… (/ for commands, @ for personas)",
+            tab.persona.as_deref().unwrap_or(if self.account.demo {
+                "Nova"
+            } else {
+                "Assistant"
+            })
+        );
         tab.editor = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(2)
-                .placeholder("Message Nova…")
+                .placeholder(placeholder)
         });
         cx.observe(&tab.editor, |_, _, cx| cx.notify()).detach();
         tab.session = Some(Session {
             commands,
             online: false,
+            syncing: false,
             busy: false,
             error: None,
             proposal: None,
@@ -129,18 +203,51 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let tab = &mut self.pages[page];
+        if tab.deleted {
+            return;
+        }
+        if let Update::Opened(chat) = update {
+            tab.adopt(chat);
+            self.refresh_context(page, window, cx);
+            cx.notify();
+            return;
+        }
         let Some(session) = tab.session.as_mut() else {
             return;
         };
 
         let mut follow = tab.scroll.max_offset().y + tab.scroll.offset().y <= px(4.);
+        let sync = matches!(
+            update,
+            Update::Running | Update::Accepted(..) | Update::Settled(..) | Update::Failed(..)
+        );
+        let settled = matches!(update, Update::Settled(..));
         match update {
             Update::Connection(connected) => session.online = connected,
-            Update::Accepted(text) => {
-                if tab.editor.read(cx).value().as_ref() == text {
+            Update::Opened(_) => unreachable!(),
+            Update::Invalidated => {
+                if !tab.deleted && !tab.mutating {
+                    session.submit(Intent::Refresh);
+                }
+            }
+            Update::Running => session.busy = true,
+            Update::Accepted(text, edit) => {
+                if edit && let Some(i) = tab.page.messages.iter().rposition(|m| m.author == "You") {
+                    tab.page.messages.truncate(i);
+                    tab.items.truncate(i);
+                    tab.meta.truncate(i);
+                }
+                let retry = edit && !tab.editing;
+                tab.editing = false;
+                if !retry {
+                    tab.options.files.clear();
+                    tab.options.research = false;
+                }
+                tab.dismissed = false;
+                if !retry && tab.editor.read(cx).value().as_ref() == text {
                     tab.editor.update(cx, |s, cx| s.set_value("", window, cx));
                 }
-                if tab.page.messages.is_empty() {
+                if tab.existing.is_none() && tab.page.messages.is_empty() {
                     tab.page.title = text
                         .trim()
                         .lines()
@@ -158,29 +265,54 @@ impl Workspace {
             }
             Update::Partial(text) => session.partial = Some(text),
             Update::Settled(messages, proposal) => {
-                tab.unread = session.busy && self.nav.current() != page;
+                tab.unread = self.nav.current() != page
+                    && (tab.unread
+                        || session.busy
+                        || (!tab.items.is_empty()
+                            && tab.items.last().map(|m| &m.id)
+                                != messages.items.last().map(|m| &m.id)));
+                session.syncing = false;
                 session.busy = false;
                 session.proposal = proposal;
                 session.partial = None;
-                tab.page.messages = messages
-                    .into_iter()
-                    .map(|m| Message {
-                        author: match m.role.as_str() {
-                            "user" => "You".into(),
-                            "assistant" => m.persona_name.unwrap_or_else(|| "Assistant".into()),
-                            _ => "Vesper".into(),
-                        },
-                        body: m.body_md,
-                    })
-                    .collect();
+                // Preserve earlier pages only when the fresh window overlaps them.
+                let keep = if messages.more {
+                    messages
+                        .items
+                        .first()
+                        .and_then(|first| tab.items.iter().position(|m| m.id == first.id))
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                if keep == 0 {
+                    tab.more = messages.more;
+                }
+                tab.meta.truncate(keep);
+                tab.items.truncate(keep);
+                tab.meta.extend(messages.meta);
+                tab.items.extend(messages.items);
+                tab.rebuild();
             }
             Update::Failed(error) => {
                 session.error = Some(error);
+                session.syncing = false;
                 session.busy = false;
             }
         }
         if follow {
             tab.scroll.scroll_to_bottom();
+        }
+        if sync {
+            self.sync_activity(page, window, cx);
+            self.sync_permissions(page, window, cx);
+        }
+        if settled {
+            self.preview_recent(page, window, cx);
+            self.refresh_context(page, window, cx);
+            if follow {
+                self.mark_read(page, window, cx);
+            }
         }
         cx.notify();
     }
@@ -196,7 +328,16 @@ impl Workspace {
             if session.proposal.is_some() {
                 return;
             }
-            session.submit(Intent::Send(text));
+            if tab.deleted || tab.archived || !session.ready() {
+                return;
+            }
+            let mut options = tab.options.clone();
+            options.space = tab.space_id.clone();
+            session.submit(Intent::Send {
+                text,
+                options: Box::new(options),
+                edit: tab.editing,
+            });
         } else if tab.page.post(&text) {
             tab.editor.update(cx, |s, cx| {
                 s.set_value("", window, cx);
@@ -243,7 +384,7 @@ impl Workspace {
                         div()
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .child("Creates a persona with all capabilities off."),
+                            .child(p.detail.clone()),
                     ),
             )
             .child(
@@ -278,6 +419,7 @@ mod interaction_tests {
                 view.pages[0].session = Some(Session {
                     commands: async_channel::bounded(1).0,
                     online: true,
+                    syncing: false,
                     busy: true,
                     error: None,
                     proposal: None,

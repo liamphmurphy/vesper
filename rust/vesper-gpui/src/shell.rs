@@ -1,4 +1,20 @@
+#[cfg(test)]
+use core::prelude::v1::test;
+mod account;
+mod actions;
+mod activity;
 mod character;
+mod composer;
+mod inspector;
+mod media;
+mod permissions;
+mod research;
+mod rich;
+mod spaces;
+mod transcript;
+mod voice;
+const SPACES: usize = 2;
+use serde_json::Value;
 mod toolbar;
 use crate::navigation::Navigation;
 pub use toolbar::install_menu;
@@ -33,8 +49,36 @@ struct Document {
     scroll: ScrollHandle,
     saved: bool,
     unread: bool,
+    read_seq: u64,
     session: Option<Session>,
     existing: Option<String>,
+    space_id: Option<String>,
+    persona: Option<String>,
+    current_model: Option<String>,
+    current_repo: Option<String>,
+    options: crate::live::Choices,
+    editing: bool,
+    items: Vec<vesper_app_core::ChatMessageItem>,
+    meta: Vec<Value>,
+    more: bool,
+    review: inspector::Review,
+    activity: activity::Activity,
+    permissions: permissions::Permissions,
+    notice: Option<String>,
+    archived: bool,
+    deleted: bool,
+    extra: Value,
+    pushes: Vec<Value>,
+    jobs: Vec<Value>,
+    canvases: Vec<Value>,
+    execution: Value,
+    followups: Vec<Value>,
+    dismissed: bool,
+    loading_more: bool,
+    name: Entity<InputState>,
+    generation: u64,
+    mutating: bool,
+    prompt: Option<actions::Prompt>,
 }
 
 impl Document {
@@ -56,8 +100,36 @@ impl Document {
             scroll: ScrollHandle::new(),
             saved: false,
             unread: false,
+            read_seq: 0,
             session: None,
             existing: None,
+            space_id: None,
+            persona: None,
+            current_model: None,
+            current_repo: None,
+            options: Default::default(),
+            editing: false,
+            items: vec![],
+            meta: vec![],
+            more: false,
+            review: Default::default(),
+            activity: Default::default(),
+            permissions: Default::default(),
+            notice: None,
+            archived: false,
+            deleted: false,
+            extra: Value::Null,
+            pushes: vec![],
+            jobs: vec![],
+            canvases: vec![],
+            execution: Value::Null,
+            followups: vec![],
+            dismissed: false,
+            loading_more: false,
+            name: cx.new(|cx| InputState::new(window, cx)),
+            generation: 0,
+            mutating: false,
+            prompt: None,
         }
     }
 }
@@ -67,6 +139,18 @@ pub struct Workspace {
     embed: Option<embed::Embed>,
     client: Option<crate::live::Client>,
     history_failed: bool,
+    account: account::Account,
+    voice: voice::Voice,
+    media: media::Media,
+    space_view: spaces::Spaces,
+    spaces: Vec<vesper_app_core::SpaceSummary>,
+    personas: Vec<vesper_app_core::PersonaSummary>,
+    repos: Vec<vesper_app_core::RepositorySummary>,
+    models: Value,
+    paging: bool,
+    archive_view: bool,
+    archive_offset: usize,
+    offset: usize,
     nav: Navigation,
     pages: Vec<Document>,
     strip: ScrollHandle,
@@ -95,6 +179,7 @@ impl Workspace {
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let pages = model::samples()
             .into_iter()
+            .chain([Page::chat("Spaces")])
             .enumerate()
             .map(|(i, page)| Document::new(page, i == NOTE, window, cx))
             .collect();
@@ -104,6 +189,18 @@ impl Workspace {
             pages,
             client: None,
             history_failed: false,
+            account: account::Account::new(window, cx),
+            voice: Default::default(),
+            media: Default::default(),
+            space_view: spaces::Spaces::new(window, cx),
+            spaces: vec![],
+            personas: vec![],
+            repos: vec![],
+            models: Value::Null,
+            paging: false,
+            archive_view: false,
+            archive_offset: 0,
+            offset: 0,
             #[cfg(target_os = "macos")]
             embed: None,
             nav: Navigation::new(),
@@ -127,6 +224,15 @@ impl Workspace {
         self.strip.scroll_to_item(self.nav.active());
         let index = self.nav.current();
         self.pages[index].unread = false;
+        self.mark_read(index, window, cx);
+        if index == SPACES {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        if self.inspector && index != NOTE {
+            self.refresh_inspector(index, window, cx);
+        }
         if self.pages[index].existing.is_some() && self.pages[index].session.is_none() {
             self.attach_chat(index, window, cx);
         }
@@ -136,7 +242,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn chat(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn chat(&self, index: usize, small: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = &self.pages[index];
         let session = tab.session.as_ref();
         let transcript = div()
@@ -146,31 +252,55 @@ impl Workspace {
             .overflow_y_scroll()
             .track_scroll(&tab.scroll)
             .px_6()
-            .pt(px(60.))
+            .pt(px(32.))
             .pb_4()
+            .when(tab.more, |v| {
+                v.child(
+                    Button::new("older")
+                        .ghost()
+                        .label("Load earlier messages")
+                        .disabled(tab.loading_more)
+                        .on_click(cx.listener(move |this, _, w, cx| this.older(index, w, cx))),
+                )
+            })
+            .when(tab.deleted, |v| {
+                v.child("This conversation has been deleted.")
+            })
             .children(
                 tab.page
                     .messages
                     .iter()
                     .enumerate()
-                    .map(|(i, m)| row::message(i, &m.author, &m.body, false)),
+                    .map(|(i, m)| self.message_row(index, i, m, cx)),
             )
             .when_some(session, |v, live| {
+                let speaker = tab.speaker(self.account.demo);
                 let intro = div()
                     .mt_5()
                     .child(
                         div()
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Chat with Nova"),
+                            .child(format!("Chat with {speaker}")),
                     )
-                    .child(div().mt_2().text_color(rgb(MUTED)).child(
-                        "Try persona: Atlas to review a new persona in this temporary space.",
-                    ));
-                let author = live.proposal.as_ref().map_or("Nova", |p| p.name.as_str());
+                    .when(self.account.demo, |v| {
+                        v.child(div().mt_2().text_color(rgb(MUTED)).child(
+                            "Try persona: Atlas to review a new persona in this temporary space.",
+                        ))
+                    });
+                let author = live
+                    .proposal
+                    .as_ref()
+                    .map_or(speaker.as_str(), |p| p.name.as_str());
                 v.when(tab.page.messages.is_empty(), |v| v.child(intro))
                     .when_some(live.partial.as_ref(), |v, text| {
-                        v.child(row::message(tab.page.messages.len(), author, text, true))
+                        v.child(row::message(
+                            tab.page.messages.len(),
+                            author,
+                            text,
+                            true,
+                            &tab.extra,
+                        ))
                     })
             });
         #[cfg(target_os = "macos")]
@@ -178,86 +308,20 @@ impl Workspace {
             .when_some(self.embed.as_ref().filter(|_| index == 0), |v, app| {
                 v.child(div().mb_4().w_full().h(px(280.)).child(app.view.clone()))
             });
-        let controls = div().flex().items_center().gap_2();
-        #[cfg(target_os = "macos")]
-        let controls = controls.when(index == 0, |row| row.child(self.app_toggle(cx)));
-        let editor = tab.editor.clone();
-        let composer = div()
-            .debug_selector(|| "composer".into())
-            .on_drop(move |paths: &ExternalPaths, w, cx| {
-                // Names only. A dropped file is never opened or uploaded.
-                let names = paths
-                    .paths()
-                    .iter()
-                    .filter_map(|p| p.file_name())
-                    .map(|n| n.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if !names.is_empty() {
-                    editor.update(cx, |s, cx| {
-                        s.insert(names, w, cx);
-                        s.focus(w, cx);
-                    });
-                }
-            })
-            .w_full()
-            .max_w(px(768.))
-            .mb_5()
-            .p_3()
-            .rounded(px(16.))
-            .shadow_md()
-            .bg(rgb(0x2c2c2c))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .child(
-                Textarea::new(&tab.editor)
-                    .aria_label(if session.is_some() {
-                        "Message Nova"
-                    } else {
-                        "Message Judy"
-                    })
-                    .appearance(false)
-                    .h(px(50.)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(
-                        session.map_or("Local draft · no server connected", Session::status),
-                    ))
-                    .child(
-                        controls.child(
-                            Button::new("send")
-                                .rounded(px(18.))
-                                .with_size(px(36.))
-                                .primary()
-                                .icon(IconName::ArrowUp)
-                                .accessibility_label(if session.is_some() {
-                                    "Send message"
-                                } else {
-                                    "Add local message"
-                                })
-                                .disabled(
-                                    tab.editor.read(cx).value().trim().is_empty()
-                                        || session
-                                            .is_some_and(|s| !s.ready() || s.proposal.is_some()),
-                                )
-                                .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
-                        ),
-                    ),
-            );
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(transcript)
+            .child(self.activity_strip(index, cx))
             .when_some(session, |v, s| {
                 v.when_some(s.proposal.as_ref(), |v, p| v.child(self.approval(s, p, cx)))
             })
-            .child(div().flex().justify_center().px_6().child(composer))
+            .when_some(tab.prompt, |v, p| v.child(self.confirmation(index, p, cx)))
+            .child(self.permission_cards(index, cx))
+            .child(self.rail(index, cx))
+            .when(!tab.deleted, |v| v.child(self.composer(index, small, cx)))
     }
 }
 
@@ -297,9 +361,9 @@ impl Render for Workspace {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(div().size(px(7.)).rounded_full().bg(rgb(0x589efa)))
                                 .child(if tab.session.is_some() || index == 0 {
-                                    self.space()
+                                    self.space(index)
                                 } else {
-                                    "Local"
+                                    "Local".to_string()
                                 }),
                         )
                         .child(gpui_component::Icon::new(IconName::ChevronRight).size(px(12.)))
@@ -318,6 +382,10 @@ impl Render for Workspace {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tab.page.title.clone()),
                     )
+                    .when(!matches!(index, NOTE | SPACES) && !tab.deleted, |v| {
+                        v.when(!narrow, |v| v.child(self.chat_info(index, cx)))
+                            .child(self.action_menu(index, cx))
+                    })
                     .child(
                         tool(
                             if tab.saved {
@@ -343,7 +411,7 @@ impl Render for Workspace {
                     ),
                 )
             })
-            .when(index != NOTE, |v| v.child(self.chat(index, cx)));
+            .when(index != NOTE, |v| v.child(self.chat(index, narrow, cx)));
         self.commands(div().track_focus(&self.focus), cx)
             .size_full()
             .flex()
@@ -352,30 +420,29 @@ impl Render for Workspace {
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .child(self.navbar(cx))
+            .when(self.account.showing, |v| v.child(self.account_panel(cx)))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.sidebar_open, |v| v.child(self.sidebar(cx)))
-                    .child(main)
-                    .when(self.inspector, |v| {
-                        v.child(
-                            div()
-                                .w(px(180.))
-                                .bg(rgb(SIDE))
-                                .p_4()
-                                .child(div().mb_3().child("Inspector"))
-                                .child(if index == NOTE {
-                                    "In-memory note".to_string()
-                                } else {
-                                    format!(
-                                        "{} messages · {} code blocks",
-                                        tab.page.messages.len(),
-                                        tab.page.code_blocks()
-                                    )
-                                }),
-                        )
+                    .when(
+                        self.sidebar_open
+                            && !(self.inspector
+                                && !matches!(index, NOTE | SPACES)
+                                && window.viewport_size().width < px(1030.)),
+                        |v| v.child(self.sidebar(cx)),
+                    )
+                    .when(index == SPACES, |v| v.child(self.spaces_screen(cx)))
+                    .when(
+                        index != SPACES
+                            && !(self.inspector
+                                && index != NOTE
+                                && window.viewport_size().width < px(800.)),
+                        |v| v.child(main),
+                    )
+                    .when(self.inspector && !matches!(index, NOTE | SPACES), |v| {
+                        v.child(self.inspector_pane(cx))
                     }),
             )
     }
@@ -477,6 +544,16 @@ mod tests {
         visit(0, cx);
         cx.simulate_keystrokes(handle.into(), "s");
         assert_eq!(text(0, cx), "drafts");
+        cx.simulate_keystrokes(handle.into(), "shift-enter a");
+        assert_eq!(text(0, cx), "drafts\na");
+        cx.simulate_keystrokes(handle.into(), "enter");
+        assert_eq!(text(0, cx), "");
+        cx.read(|cx| {
+            assert_eq!(
+                view.read(cx).pages[0].page.messages.last().unwrap().body,
+                "drafts\na"
+            )
+        });
     }
 
     #[gpui::test]
@@ -497,21 +574,21 @@ mod tests {
             })
         };
         cx.simulate_keystrokes(handle.into(), "secondary-t");
-        assert_eq!(state(cx), (3, 2, 2));
+        assert_eq!(state(cx), (3, 2, 3));
         cx.simulate_keystrokes(handle.into(), "a b secondary-1");
         assert_eq!(state(cx), (3, 0, 0));
         cx.simulate_keystrokes(handle.into(), "secondary-9 secondary-w");
         assert_eq!(state(cx), (2, 1, 1));
         cx.simulate_keystrokes(handle.into(), "secondary-alt-t c");
-        assert_eq!(state(cx), (3, 2, 2));
+        assert_eq!(state(cx), (3, 2, 3));
         cx.read(|cx| {
             assert_eq!(
-                view.read(cx).pages[2].editor.read(cx).value().as_ref(),
+                view.read(cx).pages[3].editor.read(cx).value().as_ref(),
                 "abc"
             )
         });
         cx.simulate_keystrokes(handle.into(), "secondary-shift-t");
-        assert_eq!(state(cx), (4, 3, 2));
+        assert_eq!(state(cx), (4, 3, 3));
     }
 
     #[gpui::test]

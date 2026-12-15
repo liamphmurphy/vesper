@@ -20,11 +20,20 @@ const SECTIONS: [(Area, &str, Glyph); 5] = [
 ];
 
 impl Workspace {
-    pub(super) fn space(&self) -> &'static str {
-        if self.client.is_some() {
-            "Desktop Lab"
+    pub(super) fn space(&self, index: usize) -> String {
+        let doc = &self.pages[index];
+        if let Some(id) = &doc.space_id {
+            return self
+                .spaces
+                .iter()
+                .find(|s| &s.id == id)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "Space".into());
+        }
+        if index == 0 && doc.session.is_none() {
+            "Vesper".into()
         } else {
-            "Vesper"
+            "Chats".into()
         }
     }
 
@@ -35,16 +44,19 @@ impl Workspace {
                 let page = &self.pages[index];
                 let relevant = self.searching
                     || match self.area {
-                        Area::Chats | Area::Spaces => index != NOTE,
+                        Area::Chats | Area::Spaces => !matches!(index, NOTE | SPACES),
                         Area::Knowledge => index == NOTE,
                         Area::Saved => page.saved,
                         Area::Home => true,
                     };
                 relevant
+                    && !page.deleted
+                    && page.archived
+                        == (self.archive_view && self.area == Area::Chats && !self.searching)
                     && (page.page.title.to_lowercase().contains(&query)
                         || (self.area == Area::Spaces
                             && !self.searching
-                            && self.space().to_lowercase().contains(&query)))
+                            && self.space(index).to_lowercase().contains(&query)))
             })
             .collect::<Vec<_>>();
         results.reverse();
@@ -63,8 +75,12 @@ impl Workspace {
                 .when(selected, |v| v.bg(rgb(0x192d46)).text_color(rgb(0x4197ff)))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.area = area;
+                    this.archive_view = false;
                     this.searching = false;
                     this.search.update(cx, |s, cx| s.set_value("", w, cx));
+                    if area == Area::Spaces {
+                        this.show_spaces(None, w, cx);
+                    }
                     if area == Area::Knowledge {
                         this.navigate(NOTE, w, cx);
                     }
@@ -150,34 +166,79 @@ impl Workspace {
                         )
                     })
                     .when(spaces, |v| {
-                        v.child(section("Your spaces"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .px_1()
-                                    .h(px(30.))
-                                    .child(
-                                        div()
-                                            .size(px(22.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded_full()
-                                            .bg(rgb(0x589efa))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(if self.client.is_some() { "D" } else { "V" }),
-                                    )
-                                    .child(div().flex_1().child(self.space()))
-                                    .child(
-                                        div()
-                                            .text_color(rgb(MUTED))
-                                            .child((self.pages.len() - 1).to_string()),
-                                    ),
-                            )
-                            .child(section("Recent chats"))
+                        v.child(
+                            Button::new("all-spaces")
+                                .small()
+                                .ghost()
+                                .icon(gpui_component::Icon::new(Glyph::LayoutGrid))
+                                .label("All spaces")
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.show_spaces(None, w, cx)),
+                                ),
+                        )
+                        .child(section("Your spaces"))
+                        .children(self.spaces.iter().enumerate().map(|(i, space)| {
+                            let id = space.id.clone();
+                            let count = self
+                                .pages
+                                .iter()
+                                .filter(|p| {
+                                    p.space_id.as_ref() == Some(&id) && !p.archived && !p.deleted
+                                })
+                                .count();
+                            div()
+                                .id(("space", i))
+                                .flex()
+                                .cursor_pointer()
+                                .rounded_md()
+                                .hover(|v| v.bg(rgb(BORDER)))
+                                .gap_2()
+                                .items_center()
+                                .px_1()
+                                .h(px(30.))
+                                .tab_index(0)
+                                .role(Role::Button)
+                                .aria_label(space.name.clone())
+                                .child(
+                                    div()
+                                        .size(px(22.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .bg(rgb(0x589efa))
+                                        .child(space.name.chars().take(1).collect::<String>()),
+                                )
+                                .child(div().flex_1().truncate().child(space.name.clone()))
+                                .child(div().text_color(rgb(MUTED)).child(count.to_string()))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.show_spaces(Some(id.clone()), w, cx)
+                                }))
+                        }))
+                        .child(section("Recent chats"))
                     })
+                    .when(
+                        self.area == Area::Chats && !self.searching && self.client.is_some(),
+                        |v| {
+                            v.child(
+                                Button::new("toggle-archive")
+                                    .small()
+                                    .ghost()
+                                    .label(if self.archive_view {
+                                        "‹ Recent chats"
+                                    } else {
+                                        "Archived chats"
+                                    })
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.archive_view = !this.archive_view;
+                                        if this.archive_view {
+                                            this.load_archived(0, w, cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                    )
                     .when(results.is_empty(), |v| {
                         v.child(
                             div()
@@ -187,6 +248,31 @@ impl Workspace {
                         )
                     })
                     .children(results.into_iter().map(|i| self.sidebar_item(i, cx)))
+                    .when(
+                        self.archive_view && self.area == Area::Chats && self.archive_offset > 0,
+                        |v| {
+                            v.child(
+                                Button::new("older-archive")
+                                    .small()
+                                    .ghost()
+                                    .label("Older archived chats")
+                                    .disabled(self.paging)
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.load_archived(this.archive_offset, w, cx)
+                                    })),
+                            )
+                        },
+                    )
+                    .when(chats && !self.archive_view && self.offset > 0, |v| {
+                        v.child(
+                            Button::new("more-chats")
+                                .small()
+                                .ghost()
+                                .label("Older chats")
+                                .disabled(self.paging)
+                                .on_click(cx.listener(|this, _, w, cx| this.more_chats(w, cx))),
+                        )
+                    })
                     .when(chats, |v| {
                         v.child(
                             Button::new("new-chat")
@@ -198,5 +284,27 @@ impl Workspace {
                         )
                     }),
             )
+            .when(self.client.is_none(), |v| {
+                v.child(
+                    Button::new("connect")
+                        .small()
+                        .ghost()
+                        .label("Connect to Vesper")
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.account.showing = true;
+                            this.account.url.update(cx, |s, cx| s.focus(w, cx));
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(self.client.is_some(), |v| {
+                v.child(div().text_xs().text_color(rgb(MUTED)).truncate().child(
+                    if self.account.demo {
+                        "Local test server".to_owned()
+                    } else {
+                        self.account.server.clone()
+                    },
+                ))
+            })
     }
 }

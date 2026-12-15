@@ -15,7 +15,14 @@ fn main() {
     if std::env::args().any(|a| {
         matches!(
             a.as_str(),
-            "--smoke" | "--decline" | "--multi" | "--resume" | "--web-check"
+            "--smoke"
+                | "--decline"
+                | "--multi"
+                | "--resume"
+                | "--workflows"
+                | "--interrupt"
+                | "--auth-check"
+                | "--web-check"
         )
     }) {
         eprintln!("Rebuild with --features snapshots to run UI checks.");
@@ -82,8 +89,16 @@ fn main() {
                     let view = cx.new(|cx| {
                         let mut workspace = Workspace::new(window, cx);
                         #[cfg(feature = "snapshots")]
+                        if std::env::args().nth(1).as_deref() == Some("--auth-check") {
+                            workspace.auth_check(
+                                std::env::args().nth(2).unwrap().parse().unwrap(),
+                                window,
+                                cx,
+                            );
+                        }
+                        #[cfg(feature = "snapshots")]
                         if reference.is_some() {
-                            workspace.reference(width == 760.);
+                            workspace.reference(width == 760., window, cx);
                         }
                         if let Some((port, token)) = demo {
                             workspace.connect(port, token, window, cx);

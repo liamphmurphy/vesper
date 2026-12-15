@@ -66,6 +66,30 @@ class Demo:
             raise RuntimeError(f"{path.split('?')[0]} failed with HTTP {status}")
         return json.loads(body)
 
+    def verify_login(self):
+        # Drive the browser half using only this disposable server's cookie.
+        with sp.Popen([HERE / "target/debug/vesper-gpui", "--auth-check", str(self.port)],
+                      cwd=HERE, stdout=sp.PIPE, text=True) as app:
+            try:
+                code = next(line.split()[1] for line in app.stdout if line.startswith("test-verification "))
+                assert code.replace("-", "").replace("_", "").isalnum()
+                path = "/auth/cli/" + code
+                conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+                headers = {"Cookie": "vesper_session=" + self.cookie}
+                conn.request("GET", path, headers=headers)
+                page = conn.getresponse().read().decode()
+                csrf = page.split('name="csrf" value="')[1].split('"')[0]
+                headers["Content-Type"] = "application/x-www-form-urlencoded"
+                conn.request("POST", path + "/approve", urlencode({"csrf": csrf}), headers)
+                assert b"Approved" in conn.getresponse().read()
+                conn.close()
+                if app.wait(timeout=28):
+                    raise RuntimeError("GPUI sign-in failed")
+                print("Browser-link approval, device authentication and draft isolation passed.")
+            finally:
+                if app.poll() is None:
+                    app.kill()
+
     def login(self, env, root):
         for _ in range(200):
             try:
@@ -129,9 +153,13 @@ if __name__ == "__main__":
     mode.add_argument("--smoke", action="store_true", help="check approval in a capture build")
     mode.add_argument("--decline", action="store_true", help="check decline in a capture build")
     mode.add_argument("--multi", action="store_true", help="check concurrent chat isolation")
+    mode.add_argument("--workflows", action="store_true", help="chat mutations and Spaces lifecycle")
+    mode.add_argument("--interrupt", action="store_true", help="exercise queue, steer and stop")
     args = parser.parse_args()
-    extra = ["--smoke"] if args.smoke else ["--decline"] if args.decline else ["--multi"] if args.multi else []
+    extra = ["--" + key for key, enabled in vars(args).items() if enabled]
     with server() as demo:
+        if args.workflows:
+            demo.verify_login()
         sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), *extra],
                input=demo.cookie, text=True, cwd=HERE, check=True, timeout=60 if extra else None)
 
