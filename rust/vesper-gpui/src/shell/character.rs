@@ -109,6 +109,33 @@ use vesper_client_scenes::character::{
     ScSvgNode, resolve_persona_character_node_style, sanitize_persona_character_svg,
 };
 
+pub(super) fn badge(author: &str, persona: &Value) -> AnyElement {
+    let tint = persona["color"]
+        .as_str()
+        .and_then(|s| s.strip_prefix('#'))
+        .filter(|s| s.len() == 6)
+        .and_then(|s| u32::from_str_radix(s, 16).ok())
+        .unwrap_or(0x426199);
+    if let Some(svg) = persona["character_svg"]
+        .as_str()
+        .filter(|s| s.len() <= 32768)
+        && let Some(rig) = Rig::cached(svg, State::Idle, tint)
+    {
+        return img(rig.still.clone()).size(px(19.)).into_any_element();
+    }
+    div()
+        .size(px(17.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(rgb(tint))
+        .text_color(rgb(0xffffff))
+        .text_size(px(10.))
+        .child(author.chars().next().unwrap_or('?').to_string())
+        .into_any_element()
+}
+
 /// Historical avatars are still. Only the active turn runs a frame clock.
 pub(super) fn avatar(id: usize, author: &str, meta: &Value, streaming: bool) -> AnyElement {
     let persona = &meta["persona"];

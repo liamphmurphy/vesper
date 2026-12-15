@@ -1,5 +1,6 @@
 use super::*;
 mod context;
+mod models;
 pub(super) use context::ContextPicker;
 use gpui_component::input::{Escape, IndentInline, MoveDown, MoveUp};
 use gpui_component::{
@@ -12,8 +13,6 @@ use std::path::PathBuf;
 #[derive(Clone)]
 enum Choice {
     Persona(Option<String>, String),
-    Model(String, String),
-    Effort(String),
     Repo(Option<String>),
     Research,
     Temporary,
@@ -60,12 +59,6 @@ impl Workspace {
                 d.editor.update(cx, |s, cx| s.set_placeholder(label, w, cx));
             }
             Choice::Repo(repo) if d.existing.is_none() => d.options.repo = repo.clone(),
-            Choice::Model(harness, model) => {
-                d.options.harness = Some(harness.clone());
-                d.options.model = Some(model.clone());
-                d.options.effort = None;
-            }
-            Choice::Effort(effort) => d.options.effort = Some(effort.clone()),
             Choice::Research => d.options.research = !d.options.research,
             Choice::Temporary if d.existing.is_none() => d.options.temporary = !d.options.temporary,
             Choice::Attach => {
@@ -99,9 +92,11 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
-        button.disabled(items.is_empty()).dropdown_menu_with_anchor(
-            Anchor::BottomLeft,
-            move |mut menu, _, _| {
+        if items.is_empty() {
+            return button.disabled(true).opacity(1.).into_any_element();
+        }
+        button
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                 for (title, choice) in items.clone() {
                     let view = view.clone();
                     menu = menu.item(PopupMenuItem::new(title).on_click(move |_, w, cx| {
@@ -109,8 +104,8 @@ impl Workspace {
                     }));
                 }
                 menu.scrollable(true)
-            },
-        )
+            })
+            .into_any_element()
     }
 
     fn composer_bar(
@@ -166,44 +161,6 @@ impl Workspace {
                 )
             }));
         }
-        let selected = opts
-            .model
-            .as_ref()
-            .or(doc.current_model.as_ref())
-            .cloned()
-            .unwrap_or_else(|| "Default".into());
-        let mut models = vec![];
-        let mut efforts = vec![("Default effort".into(), Choice::Effort("default".into()))];
-        for harness in self
-            .models
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|h| h["available"] == true)
-        {
-            let Some(h) = harness["harness"].as_str() else {
-                continue;
-            };
-            for m in harness["models"].as_array().into_iter().flatten() {
-                let Some(id) = m["id"].as_str() else {
-                    continue;
-                };
-                models.push((
-                    format!("{} · {}", h, m["label"].as_str().unwrap_or(id)),
-                    Choice::Model(h.into(), id.into()),
-                ));
-                if id == selected && opts.harness.as_deref().is_none_or(|v| v == h) {
-                    efforts.extend(
-                        m["efforts"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|e| e.as_str())
-                            .map(|e| (e.to_string(), Choice::Effort(e.into()))),
-                    );
-                }
-            }
-        }
         let mut repos = vec![];
         if doc.existing.is_none() && chat.is_some() {
             repos.push(("Default repository".into(), Choice::Repo(None)));
@@ -236,42 +193,62 @@ impl Workspace {
             }
             label
         };
+        let portrait = doc
+            .meta
+            .iter()
+            .rev()
+            .map(|m| &m["persona"])
+            .find(|p| {
+                p["name"] == speaker
+                    && (p["character_svg"].is_string() || doc.extra["persona"].is_null())
+            })
+            .unwrap_or(&doc.extra["persona"]);
+        let text = |label: String| {
+            div()
+                .text_color(rgb(MUTED))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(13.))
+                .child(label)
+        };
+        let chevron = || {
+            Icon::new(IconName::ChevronDown)
+                .size(px(12.))
+                .text_color(rgb(MUTED))
+        };
         let persona = button("Persona")
-            .icon(Icon::new(Glyph::CircleUser).size(px(16.)))
-            .label(abbreviated(&speaker));
-        let model = button("Model")
-            .icon(Icon::new(Glyph::Bot))
-            .label(abbreviated(&selected));
+            .child(character::badge(&speaker, portrait))
+            .child(text(abbreviated(&speaker)))
+            .when(!people.is_empty(), |b| b.child(chevron()));
         let repo = button("Repository")
-            .icon(Icon::new(Glyph::GitBranch))
-            .when(!small || repository.chars().count() <= 7, |v| {
-                v.label(abbreviated(repository))
-            });
-        let effort = button("Effort").label(abbreviated(
-            opts.effort
-                .as_deref()
-                .or(doc.extra["effort"].as_str())
-                .unwrap_or("Effort"),
-        ));
+            .child(
+                Icon::new(Glyph::GitBranch)
+                    .text_color(rgb(MUTED))
+                    .size(px(14.)),
+            )
+            .when(!small || repository.chars().count() <= 7, |b| {
+                b.child(text(abbreviated(repository)))
+            })
+            .when(!repos.is_empty(), |b| b.child(chevron()));
         div()
             .flex()
             .items_center()
             .gap_1()
             .flex_wrap()
             .w_full()
-            .child(self.picker(
-                i,
-                button("Attach or configure").icon(IconName::Plus),
-                add,
-                cx,
-            ))
+            .child(
+                self.picker(
+                    i,
+                    button("Attach or configure")
+                        .disabled(add.is_empty())
+                        .icon(IconName::Plus),
+                    add,
+                    cx,
+                ),
+            )
             .child(self.picker(i, persona, people, cx))
             .child(div().flex_1())
             .when(!busy, |v| {
-                v.child(self.picker(i, model, models, cx))
-                    .when(efforts.len() > 1, |v| {
-                        v.child(self.picker(i, effort, efforts, cx))
-                    })
+                v.child(self.model_button(i, small, cx))
                     .child(self.picker(i, repo, repos, cx))
                     .when(!self.is_inline_draft(i), |v| {
                         v.child(self.voice_button(i, cx))
@@ -345,12 +322,15 @@ impl Workspace {
                 .w_full()
                 .max_w(px(768.))
                 .mb_5()
-                .p_3()
-                .rounded(px(16.))
+                .px_3()
+                .py_2()
+                .rounded(px(17.))
                 .shadow_md()
                 .bg(rgb(0x2c2c2c))
                 .border_1()
                 .border_color(rgb(BORDER))
+                .id(("composer-panel", i))
+                .in_focus(|v| v.border_color(rgb(0x2863a7)).shadow_lg())
                 .on_drop(cx.listener(move |this, paths: &ExternalPaths, w, cx| {
                     let doc = &mut this.pages[i];
                     if doc.session.is_some() {
@@ -371,7 +351,7 @@ impl Workspace {
                     cx.notify();
                 }))
                 .when(!doc.options.files.is_empty(), |v| {
-                    v.child(div().flex().flex_wrap().children(
+                    v.child(div().flex().flex_wrap().gap_1().children(
                         doc.options.files.iter().enumerate().map(|(n, path)| {
                             let name = path
                                 .file_name()
@@ -382,8 +362,26 @@ impl Workspace {
                                 .collect::<String>();
                             Button::new(("remove", n))
                                 .small()
-                                .label(name)
-                                .icon(IconName::Close)
+                                .h(px(34.))
+                                .accessibility_label(format!("Remove {name}"))
+                                .when(
+                                    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                                        matches!(
+                                            e.to_ascii_lowercase().as_str(),
+                                            "png" | "jpg" | "jpeg" | "webp"
+                                        )
+                                    }),
+                                    |b| {
+                                        b.child(
+                                            img(path.clone())
+                                                .size(px(26.))
+                                                .object_fit(ObjectFit::Cover)
+                                                .rounded_md(),
+                                        )
+                                    },
+                                )
+                                .child(div().text_xs().child(name))
+                                .child(Icon::new(IconName::Close).size(px(12.)))
                                 .disabled(locked)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.pages[i].options.files.remove(n);
@@ -436,7 +434,7 @@ impl Workspace {
                             Textarea::new(&doc.editor)
                                 .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
                                 .appearance(false)
-                                .h(px(50.)),
+                                .h(px(54.)),
                         ),
                 )
                 .child(self.composer_bar(i, small, cx));

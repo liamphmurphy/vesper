@@ -21,6 +21,17 @@ impl Workspace {
         page.messages[0].body =
             "Can we fix the header and move the model next to the microphone?".into();
         page.messages[1].body = "**Chat now has its own header.**\n\nThe model and effort sit beside the microphone. Attachments and persona selection stay on the left.".into();
+        if let Ok(name) = std::env::var("VESPER_GPUI_CARD") {
+            let fixture = include_str!("../../../../protocol/rich_blocks_skill.md");
+            page.messages[1].body = if name == "table" {
+                "| Page | What's implemented |\n|---|---|\n| **Home** | Dashboard, composer and agenda |\n| **Library** | Media previews, uploads and PDF highlighting |".into()
+            } else {
+                let marker = format!("```{name}\n");
+                let (_, rest) = fixture.split_once(&marker).expect("card fixture");
+                let body = rest.split_once("\n```").unwrap().0;
+                format!("{marker}{body}\n```")
+            };
+        }
         let d = &mut self.pages[0];
         use serde_json::json;
         d.meta = vec![
@@ -42,13 +53,20 @@ impl Workspace {
         d.existing = Some("fixture".into());
         d.space_id = Some("space".into());
         d.persona = Some("Judy".into());
-        d.current_model = Some("opus-5.5".into());
+        d.current_model = Some("gpt-astra".into());
         d.current_repo = Some("Vesper".into());
         self.spaces.push(vesper_app_core::SpaceSummary {
             id: "space".into(),
             name: "Vesper".into(),
         });
-        self.models = json!([{"available":true,"harness":"claude-code","models":[{"id":"opus-5.5","efforts":["low","medium","high"]}]}]);
+        self.models = json!([
+            {"available":true,"harness":"claude-code","label":"Claude Code","models":[{"id":"default","label":"Default (recommended)","efforts":[]},{"id":"opus","label":"Opus 5.5","efforts":["low","medium","high"]}]},
+            {"available":true,"harness":"codex","label":"Codex","models":[{"id":"gpt-astra","label":"GPT-6.3-Astra","default_effort":"medium","efforts":["low","medium","high","xhigh"]},{"id":"gpt-sol","label":"GPT-6.2-Sol","efforts":["low","medium","high"]}]},
+            {"available":true,"harness":"antigravity","label":"Antigravity","models":[{"id":"neon","label":"Gemini 4 Neon","efforts":["low","medium","high"]}]}
+        ]);
+        if std::env::var_os("VESPER_GPUI_PICKER").is_some() {
+            self.model_picker = Some(0);
+        }
         d.editor.update(cx, |s, cx| {
             s.set_placeholder("Message Judy… (/ for commands, @ for personas)", w, cx)
         });

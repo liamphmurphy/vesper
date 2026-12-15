@@ -363,6 +363,7 @@ impl Document {
         self.space_id = chat.space_id;
         self.persona = chat.persona_name;
         self.options.persona = chat.persona_id;
+        self.current_harness = chat.harness;
         self.current_model = chat.model;
         self.current_repo = chat.repository_url;
         self.page.title = chat.title;

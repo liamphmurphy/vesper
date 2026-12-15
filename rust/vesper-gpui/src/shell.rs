@@ -63,6 +63,7 @@ struct Document {
     existing: Option<String>,
     space_id: Option<String>,
     persona: Option<String>,
+    current_harness: Option<String>,
     current_model: Option<String>,
     current_repo: Option<String>,
     options: crate::live::Choices,
@@ -117,6 +118,7 @@ impl Document {
             existing: None,
             space_id: None,
             persona: None,
+            current_harness: None,
             current_model: None,
             current_repo: None,
             options: Default::default(),
@@ -176,6 +178,7 @@ pub struct Workspace {
     compact: bool,
     focus: FocusHandle,
     inspector: bool,
+    model_picker: Option<usize>,
     searching: bool,
     search: Entity<InputState>,
     matches: search::Search,
@@ -249,6 +252,7 @@ impl Workspace {
             search,
             matches: Default::default(),
             inspector: false,
+            model_picker: None,
             searching: false,
         }
     }
@@ -259,6 +263,7 @@ impl Workspace {
     }
 
     fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.model_picker = None;
         self.strip.scroll_to_item(self.nav.active());
         let index = self.nav.current();
         if let Some(route) = self.pages[index].route {
