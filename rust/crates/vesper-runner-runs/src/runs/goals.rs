@@ -1308,6 +1308,7 @@ impl Service {
                     .unwrap_or(DEFAULT_AUTO_CONTINUE_SEC)
                     .clamp(0, 3600),
                 start_commit_sha: &start_commit_sha,
+                shape: Default::default(),
             },
         )
         .await
@@ -1438,6 +1439,7 @@ impl Service {
                     brief_hash: "",
                     verifier_tokens: 0,
                     verifier_cost_usd: 0.0,
+                    verdict: "",
                 },
             )
             .await
@@ -1491,6 +1493,7 @@ impl Service {
                 brief_hash: &brief_hash,
                 verifier_tokens: 0,
                 verifier_cost_usd: 0.0,
+                verdict: "",
             },
         )
         .await

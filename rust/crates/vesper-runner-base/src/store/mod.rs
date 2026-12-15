@@ -24,6 +24,7 @@ pub mod connectors;
 pub mod coordinator;
 pub mod custom_apps;
 pub mod execution;
+pub mod goal_wakes;
 pub mod goals;
 pub mod learning;
 pub mod library;

@@ -403,6 +403,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: &summary,
                 pause_options_json: &opts_json,
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -460,6 +461,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: &summary,
                 pause_options_json: &opts_json,
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -498,6 +500,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: "",
                 pause_options_json: &json!([]),
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -545,6 +548,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: &summary,
                 pause_options_json: &opts_json,
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -591,6 +595,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: &summary,
                 pause_options_json: &opts_json,
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -617,6 +622,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: "Waiting for your approval to start the next iteration.",
                 pause_options_json: &json!([]),
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -643,6 +649,7 @@ async fn handle_verifier_turn_settled(
             pause_summary: "",
             pause_options_json: &json!([]),
             countdown_until: deadline,
+            add_quiet_wakes: 0,
         },
     )
     .await
@@ -746,6 +753,7 @@ mod tests {
                 stall_threshold: 2,
                 auto_continue_sec: 30,
                 start_commit_sha: "",
+                shape: Default::default(),
             },
         )
         .await
