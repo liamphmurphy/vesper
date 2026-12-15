@@ -62,6 +62,15 @@ pub(super) fn enter(
         )
         .into_any_element()
 }
+pub(super) fn sliding_pane(width: f32, progress: f32) -> Div {
+    div()
+        .flex_none()
+        .h_full()
+        .overflow_hidden()
+        .w(px(progress * width))
+        .opacity(progress.sqrt())
+}
+
 #[derive(Default)]
 pub(super) struct Slide {
     to: bool,

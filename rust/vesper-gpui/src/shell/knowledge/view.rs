@@ -4,6 +4,7 @@ use gpui_kit_assets::IconName as Glyph;
 
 impl Workspace {
     pub(in crate::shell) fn toggle_note_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.overlay_sidebar = false;
         self.knowledge.panel = !self.knowledge.panel;
         if self.knowledge.panel {
             self.refresh_note_panels(w, cx)
@@ -165,10 +166,15 @@ impl Workspace {
         .detach()
     }
 
-    pub(in crate::shell) fn knowledge_screen(&self, _width: Pixels, cx: &mut Context<Self>) -> Div {
+    pub(in crate::shell) fn note_panel_visible(&self) -> bool {
+        let k = &self.knowledge;
+        k.panel && k.id.is_some() && !k.graph_open && !k.loading
+    }
+
+    pub(in crate::shell) fn knowledge_screen(&self, cx: &mut Context<Self>) -> Div {
         let k = &self.knowledge;
 
-        let panel = k.panel && k.id.is_some() && !k.graph_open && !k.loading;
+        let panel = self.note_progress;
         let mut main = div()
             .flex()
             .flex_col()
@@ -239,19 +245,31 @@ impl Workspace {
                         )),
                 );
         }
-        let mut screen = div().flex().flex_1().min_w_0().min_h_0().overflow_hidden();
+        let mut screen = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden();
         if k.editable() && !k.graph_open && !k.loading {
             screen = screen.on_drop(cx.listener(|ws, paths: &ExternalPaths, w, cx| {
                 ws.drop_note_files(paths.paths().to_vec(), w, cx)
             }));
         }
-        screen.child(main).when(panel, |v| {
+        screen.child(main).when(panel > 0., |v| {
             v.child(
-                div()
-                    .w(px(320.))
-                    .flex_shrink_0()
-                    .h_full()
-                    .child(self.knowledge_panels(cx)),
+                style::sliding_pane(320., panel)
+                    .when(self.pane_width <= 720., |p| {
+                        p.absolute().right_0().top_0().occlude().shadow_xl()
+                    })
+                    .child(
+                        div()
+                            .w(px(320.))
+                            .flex_shrink_0()
+                            .h_full()
+                            .child(self.knowledge_panels(cx)),
+                    ),
             )
         })
     }

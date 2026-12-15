@@ -610,13 +610,8 @@ impl Workspace {
             )
         })
     }
-    pub(super) fn hub_screen(&self, r: Route, w: &Window, cx: &mut Cx) -> Div {
-        let width = f32::from(w.viewport_size().width)
-            - if self.sidebar_open {
-                toolbar::SIDEBAR
-            } else {
-                0.
-            };
+    pub(super) fn hub_screen(&self, r: Route, cx: &mut Cx) -> Div {
+        let width = self.pane_width;
         let mut root = stack().flex_1().overflow_hidden();
         if let Some(c) = &self.hub.confirmation {
             root =

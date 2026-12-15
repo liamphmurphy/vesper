@@ -227,6 +227,31 @@ fn divider() -> Div {
 }
 
 impl Workspace {
+    // Use the same compact decision for rendering and every toggle entry point.
+    pub(super) fn sidebar_overlays(&self, width: f32) -> bool {
+        let index = self.nav.current();
+        (width <= 1060.
+            && self.inspector
+            && self.route().is_none()
+            && !matches!(index, NOTE | SPACES))
+            || (width < 950. && index == NOTE && self.client.is_some() && self.note_panel_visible())
+            || ((900. ..1160.).contains(&width)
+                && self.split.is_some_and(|s| !s.zoom && !s.vertical))
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_overlays(f32::from(w.viewport_size().width)) {
+            self.overlay_sidebar ^= true;
+        } else {
+            self.sidebar_open ^= true;
+        }
+        self.searching = false;
+        if self.search.focus_handle(cx).is_focused(w) {
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
         root.on_action(cx.listener(|this, command: &Command, w, cx| this.command(*command, w, cx)))
     }
@@ -299,21 +324,17 @@ impl Workspace {
                 return;
             }
             Quit => return cx.quit(),
-            Sidebar
-                if w.viewport_size().width <= px(1060.)
-                    && self.inspector
-                    && self.pages[self.nav.current()].route.is_none()
-                    && !matches!(self.nav.current(), NOTE | SPACES) =>
-            {
-                self.overlay_sidebar = !self.overlay_sidebar;
+            Sidebar => return self.toggle_sidebar(w, cx),
+            Inspector => {
+                self.inspector ^= true;
+                self.overlay_sidebar = false;
+                let i = self.nav.current();
+                if self.inspector && self.route().is_none() && !matches!(i, NOTE | SPACES) {
+                    self.refresh_inspector(i, w, cx);
+                }
                 cx.notify();
                 return;
             }
-            Sidebar => {
-                self.sidebar_open = !self.sidebar_open;
-                self.searching = false;
-            }
-            Inspector => self.inspector = !self.inspector,
             Compact => self.compact = !self.compact,
             Search => return self.show_palette(palette::Mode::All, w, cx),
             Scoped => return self.show_palette(palette::Mode::Scoped, w, cx),

@@ -354,12 +354,7 @@ impl Workspace {
         }
     }
     pub(in crate::shell) fn library_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
-        let width = f32::from(w.viewport_size().width)
-            - if self.sidebar_open {
-                toolbar::SIDEBAR
-            } else {
-                0.
-            };
+        let width = self.pane_width;
         if self.searching || self.account.showing {
             return;
         }

@@ -183,6 +183,9 @@ pub struct Workspace {
     overlay_sidebar: bool,
     side_slide: style::Slide,
     inspector_slide: style::Slide,
+    note_slide: style::Slide,
+    pane_width: f32,
+    note_progress: f32,
     compact: bool,
     focus: FocusHandle,
     inspector: bool,
@@ -267,6 +270,9 @@ impl Workspace {
             palette: None,
             side_slide: Default::default(),
             inspector_slide: Default::default(),
+            note_slide: Default::default(),
+            pane_width: 0.,
+            note_progress: 0.,
             searching: false,
         }
     }
@@ -377,28 +383,32 @@ impl Render for Workspace {
         } else {
             toolbar::SIDEBAR
         };
-        let show_right = route.is_none() && self.inspector && !matches!(index, NOTE | SPACES);
+        let chat = route.is_none() && !matches!(index, NOTE | SPACES);
         let right_width = if width <= 1250. { 386. } else { 416. };
         let floating = width <= 874.;
-        let overlay = width <= 1060. && show_right;
-        let show_side = (if overlay {
+        let overlay = self.sidebar_overlays(width);
+        let show_side = if overlay {
             self.overlay_sidebar
         } else {
             self.sidebar_open
-        }) && !(side_by_side && width < 1160.)
-            && !(knowledge
-                && self.knowledge.panel
-                && self.knowledge.id.is_some()
-                && !self.knowledge.graph_open
-                && width < 950.);
+        };
         let still = self.hub.appearance.still || cx.reduce_motion();
         let side = self.side_slide.frame(show_side, still, window);
-        let right = self.inspector_slide.frame(show_right, still, window);
-        let narrow = width
+        let right = self
+            .inspector_slide
+            .frame(chat && self.inspector, still || !chat, window);
+        let note_visible =
+            knowledge || (self.client.is_some() && split.is_some_and(|s| s.other == NOTE));
+        self.note_progress = self.note_slide.frame(
+            note_visible && self.note_panel_visible(),
+            still || !note_visible,
+            window,
+        );
+        self.pane_width = (width
             - (if overlay { 0. } else { side_width * side })
-            - (if floating { 0. } else { right_width * right })
-            < 580.
-            || side_by_side;
+            - (if floating { 0. } else { right_width * right }))
+            / if side_by_side { 2. } else { 1. };
+        let narrow = self.pane_width < 580. || side_by_side;
         let main = div()
             .flex()
             .flex_col()
@@ -498,16 +508,14 @@ impl Render for Workspace {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .when_some(route, |v, r| v.child(self.hub_screen(r, window, cx)))
+            .when_some(route, |v, r| v.child(self.hub_screen(r, cx)))
             .when(index == SPACES, |v| v.child(self.spaces_screen(narrow, cx)))
-            .when(knowledge, |v| {
-                v.child(self.knowledge_screen(window.viewport_size().width, cx))
-            })
+            .when(knowledge, |v| v.child(self.knowledge_screen(cx)))
             .when(route.is_none() && index != SPACES && !knowledge, |v| {
                 v.child(main)
             });
         let workspace = if let Some(split) = split {
-            let secondary = self.secondary_pane(split, window, cx);
+            let secondary = self.secondary_pane(split, cx);
             let root = div()
                 .flex()
                 .min_w_0()
@@ -562,42 +570,28 @@ impl Render for Workspace {
                     .relative()
                     .when(!overlay && side > 0., |v| {
                         v.child(
-                            div()
-                                .flex_none()
-                                .h_full()
-                                .overflow_hidden()
-                                .w(px(side * side_width))
-                                .opacity(side.sqrt())
+                            style::sliding_pane(side_width, side)
                                 .child(self.sidebar(side_width, cx)),
                         )
                     })
                     .child(workspace)
                     .when(right > 0., |v| {
                         v.child(
-                            div()
-                                .flex_none()
-                                .h_full()
-                                .overflow_hidden()
-                                .w(px(right * right_width))
+                            style::sliding_pane(right_width, right)
                                 .when(floating, |v| {
                                     v.absolute().right_0().top_0().occlude().shadow_xl()
                                 })
-                                .opacity(right.sqrt())
                                 .child(self.inspector_pane(right_width, cx)),
                         )
                     })
-                    .when(overlay && side > 0., |d| {
-                        d.child(
-                            div()
+                    .when(overlay && side > 0., |v| {
+                        v.child(
+                            style::sliding_pane(side_width, side)
                                 .absolute()
                                 .top_0()
                                 .left_0()
-                                .h_full()
-                                .w(px(side * side_width))
                                 .shadow_xl()
                                 .occlude()
-                                .overflow_hidden()
-                                .opacity(side.sqrt())
                                 .child(self.sidebar(side_width, cx)),
                         )
                     }),

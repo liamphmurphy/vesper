@@ -60,17 +60,16 @@ impl Workspace {
             self.focus_document(w, cx);
         }
     }
-    pub(super) fn secondary_pane(&self, split: Split, w: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn secondary_pane(&self, split: Split, cx: &mut Context<Self>) -> Div {
         let i = split.other;
         let doc = &self.pages[i];
         let title = doc.page.title.clone();
         let contents = if let Some(r) = doc.route {
-            self.hub_screen(r, w, cx).into_any_element()
+            self.hub_screen(r, cx).into_any_element()
         } else if i == SPACES {
             self.spaces_screen(true, cx).into_any_element()
         } else if i == NOTE && self.client.is_some() {
-            self.knowledge_screen(w.viewport_size().width * 0.5, cx)
-                .into_any_element()
+            self.knowledge_screen(cx).into_any_element()
         } else if i == NOTE {
             div()
                 .p_4()

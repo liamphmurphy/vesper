@@ -39,6 +39,7 @@ impl Workspace {
         self.resume_desktop(Ok((store, Some(initial))), w, cx);
         let mut step = if again { 29 } else { 0 };
         let mut checked_search = false;
+        let mut sidebar_step = 0;
         let mut since = 0;
         let mut original = String::new();
         let mut advance = move |ws: &mut Workspace,
@@ -146,7 +147,23 @@ impl Workspace {
                     if ticks < 4 {
                         return false;
                     }
-                    capture("inspector", w);
+                    assert_eq!(ws.note_progress, 1.);
+                    if sidebar_step < 2 {
+                        if sidebar_step == 0 {
+                            capture("inspector", w);
+                        } else {
+                            capture("sidebar-toggled", w);
+                        }
+                        let generation = k.generation;
+                        let width = ws.pane_width;
+                        ws.toggle_sidebar(w, cx);
+                        assert_eq!(ws.knowledge.generation, generation);
+                        assert!(!ws.knowledge.loading);
+                        assert_eq!(ws.pane_width, width);
+                        sidebar_step += 1;
+                        since = tick;
+                        return false;
+                    }
                     ws.toggle_note_panel(w, cx);
                     ws.hub_open("/knowledge/graph", w, cx);
                     assert!(ws.knowledge.graph_open);
