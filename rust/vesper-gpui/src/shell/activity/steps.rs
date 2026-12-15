@@ -14,6 +14,7 @@ pub(super) struct Step {
     id: String,
     tool: String,
     target: String,
+    command: Option<String>,
     summary: String,
     pub scene: (&'static str, &'static str, State),
     pub done: Option<bool>,
@@ -79,7 +80,17 @@ impl Step {
             .unwrap_or(&tool)
             .to_string();
         let input = &p["input"];
+        let command = is_shell(&tool.to_ascii_lowercase())
+            .then(|| {
+                ["command", "cmd"]
+                    .into_iter()
+                    .find_map(|key| input[key].as_str().filter(|s| !s.trim().is_empty()))
+            })
+            .flatten()
+            .filter(|s| s.len() <= 16384)
+            .map(str::to_owned);
         Self {
+            command,
             id: call_id(p).to_owned(),
             scene: classify(&tool, input),
             tool,
@@ -117,11 +128,24 @@ impl Step {
             None => ("•", MUTED),
         };
         let mut text = div().flex_1().min_w_0().flex().flex_col().child(
-            div()
-                .truncate()
-                .text_color(rgb(TEXT))
-                .child(self.description()),
+            div().truncate().text_color(rgb(TEXT)).child(
+                if self
+                    .command
+                    .as_ref()
+                    .is_some_and(|cmd| cmd.trim_start().starts_with(&self.target))
+                {
+                    self.tool.clone()
+                } else {
+                    self.description()
+                },
+            ),
         );
+        if let Some(command) = &self.command {
+            text = text.child(rich::shell_command(
+                SharedString::from(format!("shell-step-{}", self.id)),
+                command,
+            ));
+        }
         if !self.summary.is_empty() && self.summary != self.target {
             text = text.child(div().truncate().child(self.summary.clone()));
         }
@@ -228,12 +252,26 @@ impl Run {
     }
 }
 
+fn is_shell(tool: &str) -> bool {
+    matches!(
+        tool,
+        "bash"
+            | "sh"
+            | "zsh"
+            | "shell"
+            | "exec_command"
+            | "run_command"
+            | "terminal"
+            | "shell_command"
+    )
+}
+
 fn classify(tool: &str, input: &Value) -> (&'static str, &'static str, State) {
     use State::*;
     let lower = tool.to_ascii_lowercase();
     let has = |s: &str| lower.contains(s);
     match lower.as_str() {
-        "bash" | "shell" | "exec_command" | "run_command" | "terminal" | "shell_command" => {
+        name if is_shell(name) => {
             let cmd = short(input, &["command", "cmd"]);
             let words = cmd.split_whitespace().collect::<Vec<_>>();
             if words
@@ -297,8 +335,23 @@ fn classify(tool: &str, input: &Value) -> (&'static str, &'static str, State) {
 
 #[cfg(test)]
 mod tests {
-    use super::Run;
+    use super::{Run, Step};
     use serde_json::json;
+
+    #[test]
+    fn shell_copy_keeps_multiline_commands_intact() {
+        let command = "git status\necho `date`";
+        let step = Step::new(
+            &serde_json::json!({"tool":"Bash","input":{"command":command,"description":"Status"}}),
+        );
+        assert_eq!(step.command.as_deref(), Some(command));
+        assert_eq!(step.target, "Status");
+        assert!(
+            Step::new(&serde_json::json!({"tool":"read_file","input":{"cmd":"test"}}))
+                .command
+                .is_none()
+        );
+    }
 
     #[test]
     fn parallel_calls_are_paired_within_their_turn_and_replays_ignored() {

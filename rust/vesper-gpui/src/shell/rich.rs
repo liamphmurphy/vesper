@@ -29,6 +29,7 @@ static BASIC: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     MarkdownExtensions::default()
         .raw_html(false)
         .plugin(ImageLabel)
+        .plugin(ShellAlias)
 });
 static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     BASIC
@@ -54,6 +55,40 @@ static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
         })
         .block_renderer("silent", |_, _, _| div())
 });
+
+// Let the Markdown parser distinguish real code blocks from literal nested
+// fences. Preserve the original Markdown when selecting or copying the reply.
+struct ShellAlias;
+impl MarkdownPlugin for ShellAlias {
+    fn name(&self) -> &str {
+        "shell-alias"
+    }
+    fn is_block(&self) -> bool {
+        true
+    }
+    fn parse(&self, node: &Node, context: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Code(code) = node else { return None };
+        let lang = code.lang.as_deref()?.to_ascii_lowercase();
+        matches!(
+            lang.as_str(),
+            "shell" | "shellscript" | "console" | "zsh" | "terminal"
+        )
+        .then(|| {
+            MarkdownNode::new(self.name(), ())
+                .text(code.value.clone())
+                .markdown(context.node_source(node).unwrap_or(&code.value).to_owned())
+        })
+    }
+    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        shell_command(
+            ("shell-alias", node.source_range().map_or(0, |r| r.start)),
+            node.as_text(),
+        )
+    }
+}
+pub(super) fn shell_command(id: impl Into<ElementId>, command: &str) -> TextView {
+    markdown_view(id, controls::fenced(command, Some("bash")), BASIC.clone())
+}
 
 struct ImageLabel;
 impl MarkdownPlugin for ImageLabel {
