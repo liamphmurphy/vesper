@@ -472,4 +472,91 @@ extension ChatComposerLayoutTests {
         }
         #expect(collectSubviews(of: MarkdownTextView.self, in: host).contains { $0.string.contains("Bookmarks") })
     }
+
+    @Test("An active conversation leaves the native tab strip and navigation toolbar intact",
+          arguments: [false, true])
+    func wholeWindow(compact: Bool) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppModel(dataDirectory: dir, stack: nil, devConnection: nil)
+        app.openWindowsAutomatically = false
+        let store = app.system.store
+        let f = makeFixture(state: .idle)
+        var session = f.session
+        session.title = "Chat redesign mockups"
+        session.effort = .high
+        session.space = API.ChatSpaceRef(color: .init(rawValue: "blue"), hasInstructions: true,
+                                         id: "space", name: "Vesper", sourceCount: 3, spaceMemory: true)
+        session.effectiveAutoRolloverTokens = 500_000
+        let exec = API.ChatExecution(approvalMode: .prompt, backend: .microvm, containedRunIds: [],
+                                     hostNodes: [], hostRunIds: [], hostToolAllows: [], locked: false,
+                                     spaceDefault: .microvm, waitingForHost: false)
+        store.setData(exec, for: API.getChatExecution(id: session.id))
+        store.setData(session, for: API.getChat(id: session.id))
+        store.setData(API.PersonaList(personas: [f.persona]), for: API.listPersonas())
+        store.setData(f.harnessModels, for: API.listChatModels())
+        store.setData(f.repositories, for: API.searchRepositories())
+        let message = API.ChatMessage(bodyMd: "How would you redesign Chat?", createdAt: session.createdAt,
+                                      id: "msg", role: .user, seq: 1)
+        store.setData(API.ListChatMessagesResponse(hasMore: false, messages: [message]),
+                      for: API.listChatMessages(id: session.id, limit: 200))
+        let tab = app.makeTab(kind: .vesper, path: "/chat/\(session.id)")
+        tab.state.pageMode = .dark
+        tab.state.theme = ThemeTokens(mode: .dark, colors: [
+            "bg": "#1E1E1E", "surface": "#262626", "surface-raised": "#2C2C2C",
+            "text": "#F1F1F3", "text-secondary": "#B0B0B2", "text-tertiary": "#98989B",
+            "accent": "#4197FF", "border": "#424242"
+        ])
+        let tabs = compact ? [tab, app.makeTab(kind: .vesper, path: "/")] : [tab]
+        let controller = MainWindowController(app: app, compact: compact, tabs: tabs)
+        let window = try #require(controller.window)
+        defer {
+            window.close()
+            for item in tabs { item.teardown() }
+        }
+        window.appearance = NSAppearance(named: .darkAqua)
+        let root = try #require(window.contentView?.superview)
+        let toolbar = try #require(window.toolbar)
+        // The test store is populated locally, with no server connection.
+        collectSubviews(of: NSHostingView<OfflineView>.self, in: tab.view).forEach { $0.isHidden = true }
+        window.orderFront(nil)
+        let sibling = compact ? nil : NSWindow(contentRect: window.frame, styleMask: window.styleMask,
+                                                backing: .buffered, defer: true)
+        if let sibling {
+            sibling.isReleasedWhenClosed = false
+            sibling.tabbingIdentifier = window.tabbingIdentifier
+            sibling.title = "Home"
+            window.addTabbedWindow(sibling, ordered: .below)
+        }
+        defer { sibling?.close() }
+        for width: CGFloat in [1280, 860, 760] {
+            if width == 760 {
+                session.title = "Chat redesign mockups with a very long title in a narrow window"
+                store.setData(session, for: API.getChat(id: session.id))
+            }
+            window.setContentSize(NSSize(width: width, height: 720))
+            root.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(300))
+            root.layoutSubtreeIfNeeded()
+            let visible = try #require(toolbar.visibleItems).map { $0.itemIdentifier.rawValue }
+            #expect(visible.contains("vesper.tabs") == compact)
+            #expect(visible.contains("vesper.nav"))
+            #expect(visible.contains("vesper.search"))
+            #expect(!toolbar.items.contains { $0.itemIdentifier.rawValue == "vesper.chat" })
+            #expect(window.titleVisibility == .hidden)
+            if !compact { #expect(window.tabbedWindows?.count == 2) }
+            #expect(tab.displayTitle == session.title)
+            #expect(collectSubviews(of: ComposerNSTextView.self, in: root).count == 1)
+            if let destination = ProcessInfo.processInfo.environment["VESPER_UI_SNAPSHOT_DIR"], !destination.isEmpty {
+                let url = URL(fileURLWithPath: destination, isDirectory: true)
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                let rep = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+                root.cacheDisplay(in: root.bounds, to: rep)
+                let png = try #require(rep.representation(using: .png, properties: [:]))
+                let layout = compact ? "compact" : "separate"
+                try png.write(to: url.appendingPathComponent("chat-\(layout)-\(Int(width)).png"))
+            }
+        }
+    }
 }

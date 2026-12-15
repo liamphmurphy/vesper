@@ -12,6 +12,11 @@ struct ChatComposerPresentation {
     var minHeight: CGFloat? { standalone ? 113 : nil }
     var showsLiveBars: Bool { !standalone && hasLivePlan }
 
+    // Only the action group preserves source order and right alignment across wrapped rows.
+    var contextControlGroup: ChatComposerControlsLayoutLogic.ControlGroup {
+        standalone ? .trailingAction : .leadingPicker
+    }
+
     func showsStop(isRunning: Bool, hasContent: Bool) -> Bool {
         isRunning && !hasContent && !standalone
     }

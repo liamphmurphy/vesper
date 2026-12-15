@@ -28,7 +28,6 @@ final class ShellState {
     }
     /// Custom native sidebar content (e.g., Knowledge's compact NSOutlineView explorer), replacing NavModel list when set.
     var nativeSidebar: AnyView?
-    let chatToolbar = ChatToolbarSlot()
     /// Custom native inspector body builder keyed by tab id, used by `.native` inspector tabs when non-nil.
     var nativeInspectorView: ((String) -> AnyView?)?
 

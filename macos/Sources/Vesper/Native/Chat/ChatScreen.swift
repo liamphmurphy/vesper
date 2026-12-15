@@ -138,6 +138,7 @@ struct ChatScreen: View {
     @State private var watched: [QueryKey] = []
     /// Live Voice: the persona takes over the chat while the person talks with it out loud.
     @State var liveVoiceOpen = false
+    @State var narrowHeader = false
     @State private var messageReader = ChatMessageReader()
     @State private var lastDockFetch = Date()
     @State var keyMonitor: Any? = nil

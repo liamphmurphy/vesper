@@ -547,14 +547,14 @@ struct ChatComposerView: View {
 
             if presentation.standalone {
                 harnessUsage
-                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: presentation.contextControlGroup)
                 modelAndEffortMenu
-                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: presentation.contextControlGroup)
             }
 
             if canCode {
                 repositoryPickerMenu
-                    .layoutValue(key: ChatComposerControlGroupKey.self, value: .leadingPicker)
+                    .layoutValue(key: ChatComposerControlGroupKey.self, value: presentation.contextControlGroup)
             }
 
             if !presentation.standalone {
@@ -999,9 +999,6 @@ struct ChatComposerView: View {
         )
 
         let offlineSummary = ChatHarnessCapabilityLogic.offlineTierBadgeSummary(activeHarnessCapabilities)
-        let harness = harnessModels.first { $0.harness.rawValue == activeHarnessId }?.label ?? activeHarnessId
-        let effort = (selectedEffort ?? session?.effort).map(ChatModelEffortPickerLogic.effortLabel)
-        let shortLabel = [harness, effort].compactMap { $0 }.joined(separator: " · ")
         return Button {
             showingModelPicker.toggle()
         } label: {
@@ -1010,7 +1007,7 @@ struct ChatComposerView: View {
                     Image(systemName: offlineSummary != nil ? "desktopcomputer" : "slider.horizontal.3")
                         .imageScale(.small)
                 }
-                Text(presentation.standalone ? shortLabel : state.pillLabel)
+                Text(state.pillLabel)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if offlineSummary != nil {
