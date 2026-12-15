@@ -1,4 +1,79 @@
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 compile_error!("Vesper GPUI supports macOS and Linux only");
 
-fn main() {}
+mod model;
+mod shell;
+
+use gpui::{prelude::*, *};
+use gpui_component::{Root, Theme, ThemeMode};
+use shell::Workspace;
+
+fn main() {
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::Assets)
+        .run(|cx| {
+            gpui_component::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            Theme::update(cx, |theme| {
+                theme.colors.primary = rgb(0x0a84ff).into();
+                theme.colors.button_primary = theme.colors.primary;
+                theme.colors.button_primary_hover = rgb(0x379aff).into();
+                theme.colors.button_primary_active = rgb(0x0066cc).into();
+                theme.colors.button_primary_foreground = rgb(0xffffff).into();
+            });
+            let width = 1160.;
+            #[cfg(feature = "snapshots")]
+            let width = if std::env::var_os("VESPER_GPUI_NARROW").is_some() {
+                760.
+            } else {
+                width
+            };
+            let bounds = Bounds::centered(None, size(px(width), px(760.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(700.), px(480.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Vesper · GPUI prototype".into()),
+                        appears_transparent: true,
+                        traffic_light_position: Some(point(px(14.), px(15.))),
+                    }),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let view = cx.new(|cx| Workspace::new(window, cx));
+                    #[cfg(feature = "snapshots")]
+                    if let Some(path) = std::env::var_os("VESPER_GPUI_SNAPSHOT") {
+                        capture(window, path, 8);
+                    }
+                    cx.new(|cx| Root::new(view, window, cx))
+                },
+            )
+            .detach_and_log_err(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+}
+
+// Render our own Metal scene only, without screen recording permission.
+#[cfg(feature = "snapshots")]
+fn capture(window: &mut Window, path: std::ffi::OsString, frames: usize) {
+    window.on_next_frame(move |window, cx| {
+        if frames > 0 {
+            capture(window, path, frames - 1);
+            window.refresh();
+        } else {
+            window
+                .render_to_image()
+                .expect("render GPUI scene")
+                .save(path)
+                .expect("save PNG");
+            cx.quit();
+        }
+    });
+}
