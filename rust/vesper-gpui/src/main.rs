@@ -10,6 +10,11 @@ use gpui_component::{Root, Theme, ThemeMode};
 use shell::Workspace;
 
 fn main() {
+    #[cfg(not(feature = "snapshots"))]
+    if std::env::args().any(|a| matches!(a.as_str(), "--smoke" | "--decline" | "--web-check")) {
+        eprintln!("Rebuild with --features snapshots to run UI checks.");
+        std::process::exit(2);
+    }
     let demo = std::env::args()
         .nth(1)
         .filter(|arg| arg == "--demo")

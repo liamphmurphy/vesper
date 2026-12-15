@@ -11,7 +11,7 @@ import secrets
 import socket
 import subprocess as sp
 import time
-import sys
+import argparse
 
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "target/debug"
@@ -124,6 +124,12 @@ def server():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--smoke", action="store_true", help="check approval in a capture build")
+    mode.add_argument("--decline", action="store_true", help="check decline in a capture build")
+    args = parser.parse_args()
+    extra = ["--smoke"] if args.smoke else ["--decline"] if args.decline else []
     with server() as demo:
-        sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), *sys.argv[1:]],
-               input=demo.cookie, text=True, cwd=HERE, check=True)
+        sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), *extra],
+               input=demo.cookie, text=True, cwd=HERE, check=True, timeout=60 if extra else None)
