@@ -100,6 +100,9 @@ impl Navigation {
     pub fn note_slot(&self, index: usize) -> u64 {
         self.note_slots[index]
     }
+    pub fn keeps_note(&self, slot: u64) -> bool {
+        self.note_slots.contains(&slot) || self.closed_slots.contains(&slot)
+    }
     pub fn open(&mut self, page: usize) {
         let key = self.next_slot;
         self.next_slot += 1;
@@ -166,6 +169,27 @@ impl Navigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_note_tabs_get_unique_editors_and_expire_with_reopen_history() {
+        let note = crate::model::NOTE;
+        let mut nav = Navigation::single(note);
+        nav.open(note);
+        let mut saved = nav.snapshot();
+        saved.note_slots.clear();
+        let mut nav = Navigation::restore(saved, &[(note, note)].into()).unwrap();
+        assert_eq!(nav.note_slot(nav.active()), 0);
+        let first = nav.note_slot(0);
+        assert_ne!(first, 0);
+        nav.close(0, || unreachable!());
+        assert!(nav.keeps_note(first));
+        for _ in 0..25 {
+            nav.open(note);
+            nav.close(nav.active(), || unreachable!());
+        }
+        assert!(!nav.keeps_note(first));
+        assert!(nav.keeps_note(0));
+    }
 
     #[test]
     fn separate_note_editors_survive_move_close_restore_and_reopen() {
@@ -261,6 +285,26 @@ impl Navigation {
         saved: SavedTabs,
         pages: &std::collections::HashMap<usize, usize>,
     ) -> Option<Self> {
+        // Older workspaces shared a single note. Give its editor (slot 0)
+        // to the selected Knowledge tab and allocate distinct slots for the rest.
+        let legacy = saved.note_slots.is_empty();
+        let owner = saved
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, (entries, at))| {
+                entries.get(*at).and_then(|p| pages.get(p)) == Some(&crate::model::NOTE)
+            })
+            .map(|(i, _)| i)
+            .min_by_key(|i| i.abs_diff(saved.active))
+            .unwrap_or(saved.active);
+        let tab_count = saved.tabs.len();
+        if !legacy
+            && (saved.note_slots.len() != tab_count
+                || saved.closed_slots.len() != saved.closed.len())
+        {
+            return None;
+        }
         let mut tabs = Vec::new();
         let mut note_slots = Vec::new();
         let mut active = 0;
@@ -284,7 +328,11 @@ impl Navigation {
                 tab.entries = history;
                 tab.index = at as u32;
             }
-            note_slots.push(saved.note_slots.get(i).copied().unwrap_or_default());
+            note_slots.push(if legacy {
+                if i == owner { 0 } else { i as u64 + 1 }
+            } else {
+                saved.note_slots[i]
+            });
             tabs.push(tab);
         }
         let (closed, closed_slots): (Vec<_>, Vec<_>) = saved
@@ -294,7 +342,11 @@ impl Navigation {
             .filter_map(|(i, e)| {
                 Some((
                     path(*pages.get(&e)?),
-                    saved.closed_slots.get(i).copied().unwrap_or_default(),
+                    if legacy {
+                        (tab_count + i + 1) as u64
+                    } else {
+                        saved.closed_slots[i]
+                    },
                 ))
             })
             .unzip();

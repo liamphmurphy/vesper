@@ -48,6 +48,12 @@ impl Workspace {
         self.parked_notes
             .insert(self.note_slot, std::mem::replace(&mut self.knowledge, next));
         self.note_slot = slot;
+        // Bound media and editor retention to open and recently closed tabs.
+        // Never evict an unsaved draft or an outstanding save.
+        self.parked_notes
+            .retain(|key, k| self.nav.keeps_note(*key) || k.dirty || k.saving);
+        self.restored_notes
+            .retain(|key, k| self.nav.keeps_note(*key) || k.draft.is_some());
         if let Some(saved) = self.restored_notes.remove(&slot) {
             self.restore_note(saved, w, cx);
         }

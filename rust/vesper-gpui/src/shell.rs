@@ -953,9 +953,10 @@ mod tests {
         let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
         visual.run_until_parked();
         let target = visual.debug_bounds("side-0").unwrap().center();
+        let mac = cx.read(|cx| cx.platform_info().is_mac());
         let mods = gpui::Modifiers {
-            platform: true,
-            control: true,
+            platform: mac,
+            control: !mac,
             ..Default::default()
         };
         visual.simulate_click(target, mods);
