@@ -47,12 +47,12 @@ impl Session {
             error
         } else if !self.online {
             "Connecting…"
-        } else if self.syncing {
-            "Refreshing…"
-        } else if self.busy {
-            "Working…"
         } else if self.proposal.is_some() {
             "Waiting for your decision"
+        } else if self.busy {
+            ""
+        } else if self.syncing {
+            "Refreshing…"
         } else {
             "Connected · scripted replies"
         }
@@ -586,4 +586,14 @@ mod interaction_tests {
         let tail = state.bounds_for_item(state.item_count() - 1).unwrap();
         assert!((tail.bottom() - state.viewport_bounds().bottom()).abs() <= px(1.));
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[test]
+fn activity_dock_owns_running_status_but_errors_stay_visible() {
+    let mut s = Session::fixture();
+    s.busy = true;
+    assert_eq!(s.status(), "");
+    s.error = Some("Connection lost");
+    assert_eq!(s.status(), "Connection lost");
 }

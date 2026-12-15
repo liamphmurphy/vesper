@@ -104,6 +104,14 @@ fn markdown_view(
     extensions: MarkdownExtensions,
 ) -> TextView {
     TextView::markdown(id, text)
+        .style(
+            gpui_component::text::TextViewStyle::default().table_head(
+                StyleRefinement::default()
+                    .bg(rgb(0x343436))
+                    .text_color(rgb(TEXT))
+                    .font_weight(FontWeight::SEMIBOLD),
+            ),
+        )
         .selectable(true)
         .markdown_extensions(extensions)
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))

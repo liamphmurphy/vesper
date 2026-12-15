@@ -15,14 +15,15 @@ pub(super) struct Permissions {
     remaining: usize,
     dirty: bool,
     deciding: bool,
-    failed: bool,
+    failures: [Option<&'static str>; KINDS.len()],
+    retried: bool,
     error: Option<String>,
 }
 
 impl Permissions {
     #[cfg(target_os = "macos")]
     pub(super) fn needs_attention(&self) -> bool {
-        self.failed
+        self.failures.iter().any(Option::is_some)
             || self.error.is_some()
             || self.deciding
             || self.rows.iter().any(|r| !r.is_empty())
@@ -67,7 +68,7 @@ impl Workspace {
         }
         p.epoch = Rc::new(());
         p.dirty = false;
-        p.failed = false;
+        // Retain failures until their replacement reads complete, including while voice is paused.
         p.remaining = KINDS.len();
         let epoch = p.epoch.clone();
         for kind in KINDS {
@@ -86,18 +87,34 @@ impl Workspace {
                     let p = &mut d.permissions;
                     p.remaining -= 1;
                     if !p.dirty {
-                        let rows = result.ok().and_then(|v| kind.pending(&p.chat, v));
-                        p.failed |= rows.is_none();
+                        let rows = result
+                            .and_then(|v| kind.pending(&p.chat, v).ok_or("Unexpected response"));
+                        p.failures[kind as usize] = rows.as_ref().err().copied();
                         p.rows[kind as usize] = rows.unwrap_or_default();
                     }
                     if p.remaining != 0 {
                         return;
                     }
+                    let failed = p.failures.iter().any(Option::is_some);
                     if p.dirty {
                         this.sync_permissions(i, w, cx);
-                    } else if d.session.as_ref().is_some_and(|s| s.busy) {
-                        let slow = p.failed || p.rows.iter().any(|r| !r.is_empty());
-                        this.wait_for_permissions(i, epoch, slow, w, cx);
+                    } else if failed && !p.retried {
+                        // Retry reads once even when a turn has finished. Never replay decisions.
+                        p.retried = true;
+                        this.wait_for_permissions(i, epoch, 1, true, w, cx);
+                    } else {
+                        p.retried = failed;
+                        if d.session.as_ref().is_some_and(|s| s.busy) {
+                            let slow = failed || p.rows.iter().any(|r| !r.is_empty());
+                            this.wait_for_permissions(
+                                i,
+                                epoch,
+                                if slow { 8 } else { 3 },
+                                false,
+                                w,
+                                cx,
+                            );
+                        }
                     }
                 },
             );
@@ -108,23 +125,23 @@ impl Workspace {
         &self,
         i: usize,
         epoch: Rc<()>,
-        slow: bool,
+        mut seconds: u64,
+        retry: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         cx.spawn_in(w, async move |this, cx| {
-            let mut seconds = if slow { 8 } else { 3 };
             loop {
                 cx.background_executor()
                     .timer(Duration::from_secs(seconds))
                     .await;
                 let again = this.update_in(cx, |this, w, cx| {
                     if !this.permission_current(i, &epoch)
-                        || !this.pages[i].session.as_ref().is_some_and(|s| s.busy)
+                        || (!retry && !this.pages[i].session.as_ref().is_some_and(|s| s.busy))
                     {
                         return false;
                     }
-                    if this.nav.current() != i || !w.is_window_active() {
+                    if !retry && (this.nav.current() != i || !w.is_window_active()) {
                         return true;
                     }
                     this.sync_permissions(i, w, cx);

@@ -178,6 +178,39 @@ impl Card {
 }
 
 impl Workspace {
+    pub(in crate::shell) fn permission_warning(
+        &self,
+        i: usize,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        let p = &self.pages[i].permissions;
+        let issues = [
+            "Tool approvals",
+            "Execution proposals",
+            "Connector approvals",
+            "Secret approvals",
+        ]
+        .into_iter()
+        .zip(p.failures)
+        .filter_map(|(name, failure)| failure.map(|e| format!("{name} · {e}")))
+        .collect::<Vec<_>>();
+        if issues.is_empty() || p.error.is_some() {
+            return None;
+        }
+        let title = format!("{}\nClick to retry permission checks", issues.join("\n"));
+        Some(
+            Button::new(("permission-status", i))
+                .small()
+                .ghost()
+                .icon(IconName::Info)
+                .text_color(rgb(0xffbc61))
+                .accessibility_label(title.clone())
+                .tooltip(title)
+                .disabled(p.remaining != 0 || p.deciding)
+                .on_click(cx.listener(move |s, _, w, cx| s.sync_permissions(i, w, cx))),
+        )
+    }
+
     pub(in crate::shell) fn permission_cards(
         &self,
         i: usize,
@@ -195,29 +228,26 @@ impl Workspace {
         if d.deleted || self.client.is_none() || d.existing.as_ref() != Some(&p.chat) {
             return stack;
         }
-        if p.failed || p.error.is_some() {
-            stack =
-                stack.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .p_2()
-                        .child(p.error.clone().unwrap_or_else(|| {
-                            "Some permission requests could not be loaded.".into()
-                        }))
-                        .child(
-                            Button::new(("refresh-permissions", i))
-                                .small()
-                                .label("Refresh")
-                                .disabled(p.deciding || p.remaining != 0)
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.pages[i].permissions.error = None;
-                                    this.sync_permissions(i, w, cx);
-                                    cx.notify();
-                                })),
-                        ),
-                );
+        if let Some(error) = &p.error {
+            stack = stack.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .child(error.clone())
+                    .child(
+                        Button::new(("refresh-permissions", i))
+                            .small()
+                            .label("Refresh")
+                            .disabled(p.deciding || p.remaining != 0)
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.pages[i].permissions.error = None;
+                                this.sync_permissions(i, w, cx);
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
         for kind in KINDS {
             for data in &p.rows[kind as usize] {
