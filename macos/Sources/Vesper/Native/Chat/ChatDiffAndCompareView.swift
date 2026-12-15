@@ -10,8 +10,8 @@ struct ChatDiffCardView: View {
     let spec: ChatDiffSpec
 
     @State private var layout: DiffLayout = .unified
-    @State private var expandedCollapses: Set<Int> = []
-    @State private var highlights: [Int: [CodeToken]] = [:]
+    @State private var expandedCollapses: Set<UInt32> = []
+    @State private var highlights: [UInt32: [CodeToken]] = [:]
     @State private var showLightbox = false
 
     private enum DiffLayout: String, CaseIterable {
@@ -96,7 +96,7 @@ struct ChatDiffCardView: View {
                             sideRow(left: line.kind == .added ? nil : line, right: line.kind == .removed ? nil : line)
                         case .collapsed(let cid, let hidden):
                             if expandedCollapses.contains(cid) {
-                                ForEach(ChatDiffSpec.sideBySidePairs(from: hidden)) { pair in
+                                ForEach(rbDiffSideBySidePairs(lines: hidden)) { pair in
                                     sideRow(left: pair.left, right: pair.right)
                                 }
                             } else {
@@ -111,7 +111,7 @@ struct ChatDiffCardView: View {
         }
     }
 
-    private func collapsedBanner(id: Int, count: Int) -> some View {
+    private func collapsedBanner(id: UInt32, count: Int) -> some View {
         let p = theme.palette
         return Button {
             expandedCollapses.insert(id)
@@ -264,7 +264,7 @@ struct ChatDiffCardView: View {
         let joined = codeLines.map(\.text).joined(separator: "\n")
         guard let tokenized = await CodeHighlighter.shared.highlight(joined, language: lang),
               !Task.isCancelled else { return }
-        var map: [Int: [CodeToken]] = [:]
+        var map: [UInt32: [CodeToken]] = [:]
         for (idx, line) in codeLines.enumerated() where idx < tokenized.count {
             map[line.id] = tokenized[idx]
         }
@@ -279,7 +279,7 @@ struct ChatCompareCardView: View {
 
     let spec: ChatCompareSpec
 
-    @State private var weightOverrides: [Int: Double] = [:]
+    @State private var weightOverrides: [UInt32: Double] = [:]
     @State private var sortByScore = false
     @State private var showWeights = false
     @State private var showLightbox = false
@@ -289,12 +289,12 @@ struct ChatCompareCardView: View {
     }
 
     private var pinnedOption: ChatCompareMatrixOption? {
-        spec.recommendedOption
+        spec.recommendedOption()
     }
 
     private var scrollableOptions: [ChatCompareMatrixOption] {
         let rest = spec.options.filter { $0.id != pinnedOption?.id }
-        if sortByScore && spec.hasWeightsAndScores {
+        if sortByScore && spec.hasWeightsAndScores() {
             let t = totals
             return rest.sorted { (t[$0.id] ?? 0) > (t[$1.id] ?? 0) }
         }
@@ -310,7 +310,7 @@ struct ChatCompareCardView: View {
             isLightboxPresented: $showLightbox
         ) {
             HStack(spacing: 8) {
-                if spec.hasWeightsAndScores {
+                if spec.hasWeightsAndScores() {
                     Button {
                         withAnimation(.easeInOut(duration: 0.15)) { showWeights.toggle() }
                     } label: {
@@ -347,14 +347,14 @@ struct ChatCompareCardView: View {
         let bestTotal = currentTotals.values.max()
 
         VStack(alignment: .leading, spacing: 0) {
-            if showWeights && spec.hasWeightsAndScores {
+            if showWeights && spec.hasWeightsAndScores() {
                 weightsEditor
                 Rectangle().fill(p.rowBorder).frame(height: 1)
             }
 
             // Sticky left columns (Criteria + pinned Recommended option) alongside horizontally scrollable options.
             HStack(alignment: .top, spacing: 0) {
-                criteriaColumn(showTotal: spec.hasWeightsAndScores)
+                criteriaColumn(showTotal: spec.hasWeightsAndScores())
                     .frame(width: 170)
 
                 if let pinned = pinnedOption {
@@ -526,7 +526,7 @@ struct ChatCompareCardView: View {
                 )
             }
 
-            if spec.hasWeightsAndScores {
+            if spec.hasWeightsAndScores() {
                 Rectangle().fill(p.rowBorder).frame(height: 1)
                 HStack(spacing: 4) {
                     Text(total.map { String(format: "%.2f", $0) } ?? "—")

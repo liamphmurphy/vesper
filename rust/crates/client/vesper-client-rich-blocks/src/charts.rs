@@ -10,7 +10,8 @@ mod stats;
 pub use chart::{
     RbChartAxis, RbChartCalendarDay, RbChartHeatmapData, RbChartHistogramBin, RbChartPoint,
     RbChartSankeyData, RbChartSankeyLink, RbChartSankeyNode, RbChartSeries, RbChartSpec,
-    RbChartType, RbChartWaterfallItem, RbChartWaterfallKind, parse_rb_chart,
+    RbChartTable, RbChartType, RbChartWaterfallItem, RbChartWaterfallKind, parse_rb_chart,
+    rb_chart_format_value, rb_compact_number, rb_nice_ticks, rb_with_unit,
 };
 pub use map::{
     RbMapCanvasOverlayPin, RbMapCanvasOverlayRoute, RbMapCanvasOverlaySpec,

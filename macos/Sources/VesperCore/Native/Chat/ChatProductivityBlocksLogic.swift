@@ -201,7 +201,7 @@ public struct ChatCodeGroupSpec: Sendable, Equatable, Hashable {
         for entry in arr {
             if case .int(let n) = entry, n > 0 {
                 out.insert(n)
-            } else if let str = entry.trimmedString {
+            } else if let str = entry.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
                 let parts = str.split(separator: "-")
                 if parts.count == 2, let lo = Int(parts[0]), let hi = Int(parts[1]), lo > 0, hi >= lo, hi - lo <= 200 {
                     for line in lo...hi { out.insert(line) }
