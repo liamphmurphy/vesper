@@ -228,7 +228,9 @@ public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifia
         self.anchor = anchor
         self.agent = agent
         self.pinned = pinned
-        self.key = [kind.rawValue, refId ?? refKey ?? label, anchor ?? ""].joined(separator: ":")
+        self.key = ccChatContextChipKey(
+            kind: kind.rawValue, label: label, refId: refId, refKey: refKey, anchor: anchor
+        )
     }
 
     public var asAPIContextRef: API.ChatContextRef? {
@@ -246,20 +248,7 @@ public struct ChatContextChip: Codable, Sendable, Equatable, Hashable, Identifia
         }
     }
 
-    public var sfSymbol: String {
-        switch kind {
-        case .page, .knowledgePage: return "doc.text"
-        case .knowledgeFolder: return "folder"
-        case .recording: return "waveform"
-        case .mail: return "envelope"
-        case .calendar: return "calendar"
-        case .annotation: return "highlighter"
-        case .sheet: return "tablecells"
-        case .canvas: return "rectangle.on.rectangle"
-        case .section: return "number"
-        case .artifact: return "doc.richtext"
-        }
-    }
+    public var sfSymbol: String { ccChatContextChipSymbol(kind: kind.rawValue) }
 }
 
 /// Active `[[query` inline context-pinning trigger detected at the composer caret.
@@ -287,26 +276,18 @@ public enum ChatComposerContextLogic {
     /// Maps a `SemanticRelatedItem` from workspace search into an attachable `ChatContextChip`.
     public static func chip(from item: SemanticRelatedItem) -> ChatContextChip? {
         let label = item.title.isEmpty ? peSrchKindDisplayName(kind: item.kind) : item.title
-        switch item.kind {
-        case "page":
-            return ChatContextChip(kind: .page, label: label, refId: item.id, refKey: item.subtitle)
-        case "recording":
-            return ChatContextChip(kind: .recording, label: label, refId: item.id)
-        case "mail":
-            return ChatContextChip(kind: .mail, label: label, refId: item.id)
-        case "calendar":
-            return ChatContextChip(kind: .calendar, label: label, refId: item.id)
-        case "annotation":
-            return ChatContextChip(kind: .annotation, label: label, refId: item.id)
-        case "sheet":
-            return ChatContextChip(kind: .sheet, label: label, refId: item.id)
-        default:
-            return nil
-        }
+        guard let raw = ccChatContextChipKindForSearch(searchKind: item.kind),
+              let kind = ChatContextChip.Kind(rawValue: raw) else { return nil }
+        return ChatContextChip(
+            kind: kind,
+            label: label,
+            refId: item.id,
+            refKey: kind == .page ? item.subtitle : nil
+        )
     }
 
     public static func addChip(_ chip: ChatContextChip, to chips: [ChatContextChip]) -> [ChatContextChip] {
-        guard chips.count < maxContextRefs, !chips.contains(where: { $0.key == chip.key }) else { return chips }
+        guard ccChatContextCanAddChip(existingKeys: chips.map(\.key), key: chip.key) else { return chips }
         return chips + [chip]
     }
 

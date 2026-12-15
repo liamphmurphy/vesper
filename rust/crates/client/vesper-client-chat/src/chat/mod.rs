@@ -7,6 +7,7 @@ pub mod companion_actions;
 pub mod companion_filter;
 pub mod companion_live;
 pub mod composer_commands;
+pub mod composer_context;
 pub mod composer_modes;
 pub mod context_meter;
 pub mod debug_export;
