@@ -11,6 +11,7 @@ struct ChatRecalledContextPillsView: View {
 
     let chatId: String
     let recalled: ChatRecalledContext
+    var initiallyExpanded = false
 
     @State private var expandedOverride: Bool?
     @State private var inspectedItem: ChatRecalledContextItem?
@@ -20,7 +21,7 @@ struct ChatRecalledContextPillsView: View {
     var body: some View {
         let p = theme.palette
         let count = recalled.items.count
-        let isExpanded = expandedOverride ?? (count <= 3)
+        let isExpanded = expandedOverride ?? (initiallyExpanded || count <= 3)
 
         VStack(alignment: .leading, spacing: 6) {
             Button {

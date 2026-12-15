@@ -272,6 +272,9 @@ struct ChatTranscriptView: View {
         let effectiveLiveRunId = liveReconcile.effectiveLiveRunId
         let effectiveLiveSince = liveReconcile.effectiveLiveSince
         let showLiveTurn = liveReconcile.showLiveTurn
+        // Pending requests are chat-scoped. Only nest them in the reply when it
+        // really ends the conversation. During live work they must stay below it.
+        let inlineThreadResults = !isDocked && !showLiveTurn && !isRunning && messages.last?.role == .assistant
         let queuedFollowups = store.entry(API.listChatFollowups(id: chatId)).data?.followups ?? []
         let suggestedClickAction = ChatSuggestedPromptsPreference.ClickAction(rawValue: suggestedPromptClickActionRaw) ?? .send
         let activeSuggestions = ChatSuggestedPromptsLogic.active(
@@ -306,7 +309,7 @@ struct ChatTranscriptView: View {
                         // Regular VStack over the bounded tail window (initialLimit = 30):
                         // gives .defaultScrollAnchor(.bottom) exact MarkdownTextView heights on
                         // pass 1 so switching to an active running chat cannot blank the viewport.
-                        VStack(alignment: .leading, spacing: dockActions == nil ? 18 : 32) {
+                        VStack(alignment: .leading, spacing: dockActions == nil ? 14 : 20) {
                             if hiddenCount > 0 {
                                 earlierMessagesButton(hiddenCount: hiddenCount) {
                                     let anchorId = visibleMessages.first?.message.id
@@ -381,6 +384,8 @@ struct ChatTranscriptView: View {
                                     turnWindow: turnWindows[message.id],
                                     endedTurn: endedTurns[message.id],
                                     workflowRuns: parsed.hasWorkflowRunSegment ? workflowRuns : [],
+                                    pushes: pushes.byMessage[message.id] ?? [],
+                                    showsThreadResults: isLastMessage && inlineThreadResults,
                                     canvases: parsed.hasCanvasSegment ? canvases : [],
                                     audios: audiosByMessage[message.id] ?? [],
                                     videos: videosByMessage[message.id] ?? [],
@@ -417,7 +422,7 @@ struct ChatTranscriptView: View {
                                 if let asked = asidesByReply[message.id] {
                                     ChatReplyAsidesView(parentChatId: chatId, asides: asked, speakerName: speakerName)
                                 }
-                                if let placed = pushes.byMessage[message.id] {
+                                if message.role != .assistant, let placed = pushes.byMessage[message.id] {
                                     ChatPushRequestStackView(
                                         requests: placed,
                                         avatarSize: chatAvatarSize,
@@ -555,60 +560,62 @@ struct ChatTranscriptView: View {
                                 failedBanner(sessionError)
                             }
 
-                            ChatGoalThreadSlot(chatId: chatId, personas: personas, harnessModels: harnessModels)
-
-                            ChatTranscriptProposalsSlot(chatId: chatId, canvases: canvases)
-
-                            if let suggestedPromptError {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "exclamationmark.triangle.fill")
-                                        .imageScale(.small)
-                                    Text(suggestedPromptError)
-                                        .lineLimit(2)
-                                    Spacer(minLength: 4)
-                                    Button("Dismiss") {
-                                        self.suggestedPromptError = nil
-                                    }
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(theme.palette.secondaryText)
+                            VStack(alignment: .leading, spacing: 8) {
+                                if !inlineThreadResults {
+                                    ChatGoalThreadSlot(chatId: chatId, personas: personas, harnessModels: harnessModels)
+                                    ChatTranscriptProposalsSlot(chatId: chatId, canvases: isDocked ? canvases : [])
                                 }
-                                .font(.system(size: theme.pointSize(.small)))
-                                .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(
-                                    theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.12)),
-                                    in: RoundedRectangle(cornerRadius: 8)
-                                )
-                            }
 
-                            Group {
-                                if let activeSuggestions {
-                                    ChatSuggestedPromptsRailView(
-                                        items: activeSuggestions.items,
-                                        clickAction: suggestedClickAction,
-                                        docked: isDocked,
-                                        disabled: isSendingMessage || sendingSuggestedPrompt,
-                                        onSend: { item in
-                                            sendSuggestedPrompt(item, messageId: activeSuggestions.messageId)
-                                        },
-                                        onPrefill: { item in
-                                            onPrefillComposer?(item.prompt)
-                                        },
-                                        onDismiss: {
-                                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                                                dismissedSuggestedMessageId = activeSuggestions.messageId
-                                            }
+                                if let suggestedPromptError {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "exclamationmark.triangle.fill")
+                                            .imageScale(.small)
+                                        Text(suggestedPromptError)
+                                            .lineLimit(2)
+                                        Spacer(minLength: 4)
+                                        Button("Dismiss") {
+                                            self.suggestedPromptError = nil
                                         }
+                                        .buttonStyle(.plain)
+                                        .foregroundStyle(theme.palette.secondaryText)
+                                    }
+                                    .font(.system(size: theme.pointSize(.small)))
+                                    .foregroundStyle(theme.swiftUIColor("pill-blocked-fg", fallback: .red))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        theme.swiftUIColor("pill-blocked-bg", fallback: Color.red.opacity(0.12)),
+                                        in: RoundedRectangle(cornerRadius: 8)
                                     )
-                                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
                                 }
-                            }
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: activeSuggestions?.messageId)
 
-                            Color.clear
-                                .frame(height: 1)
-                                .id("transcript-bottom")
+                                Group {
+                                    if let activeSuggestions {
+                                        ChatSuggestedPromptsRailView(
+                                            items: activeSuggestions.items,
+                                            clickAction: suggestedClickAction,
+                                            docked: isDocked,
+                                            disabled: isSendingMessage || sendingSuggestedPrompt,
+                                            onSend: { item in
+                                                sendSuggestedPrompt(item, messageId: activeSuggestions.messageId)
+                                            },
+                                            onPrefill: { item in
+                                                onPrefillComposer?(item.prompt)
+                                            },
+                                            onDismiss: {
+                                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                                                    dismissedSuggestedMessageId = activeSuggestions.messageId
+                                                }
+                                            }
+                                        )
+                                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+                                    }
+                                }
+                                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: activeSuggestions?.messageId)
+
+                                Color.clear.frame(height: 1).id("transcript-bottom")
+                            }
+                            .padding(.leading, isDocked ? 0 : chatAvatarSize.bodyLeadingInset)
                         }
                         .padding(.vertical, dockActions == nil ? 20 : 30)
                         .frame(maxWidth: dockActions == nil ? 812 : 768, alignment: .leading)
@@ -1165,6 +1172,8 @@ private struct ChatMessageRowView: View, Equatable {
     let turnWindow: ChatTurnWindow?
     let endedTurn: ChatEndedTurn?
     let workflowRuns: [API.WorkflowRun]
+    var pushes: [API.PushRequest] = []
+    var showsThreadResults = false
     let canvases: [API.ChatCanvasSummary]
     let audios: [API.ChatAudio]
     let videos: [API.ChatVideo]
@@ -1212,6 +1221,8 @@ private struct ChatMessageRowView: View, Equatable {
             && lhs.turnWindow == rhs.turnWindow
             && lhs.endedTurn == rhs.endedTurn
             && lhs.workflowRuns == rhs.workflowRuns
+            && lhs.pushes == rhs.pushes
+            && lhs.showsThreadResults == rhs.showsThreadResults
             && lhs.canvases == rhs.canvases
             && lhs.audios == rhs.audios
             && lhs.videos == rhs.videos
@@ -1705,9 +1716,7 @@ private struct ChatMessageRowView: View, Equatable {
                         }
 
                         if let attachments = message.attachments, !attachments.isEmpty {
-                            ForEach(attachments, id: \.id) { att in
-                                ChatAttachmentCardView(attachment: att)
-                            }
+                            ChatAttachmentResultsView(attachments: attachments)
                         }
                         ForEach(audios, id: \.id) { audio in
                             ChatAudioCardView(chatId: chatId, audio: audio)
@@ -1716,7 +1725,11 @@ private struct ChatMessageRowView: View, Equatable {
                             ChatVideoCardView(chatId: chatId, video: video)
                         }
 
-                        // Chips for what the turn recalled and remembered stay under the reply.
+                        ChatSourcesChipsView(sources: parsed.sources, citations: message.citations ?? [], messageId: message.id)
+                        if showsThreadResults {
+                            ChatGoalThreadSlot(chatId: chatId, personas: personas, harnessModels: harnessModels)
+                        }
+                        // Memory edits stay with the reply. Recall provenance lives in its work log.
                         if let turnWindow, let runId = message.runId, !runId.isEmpty {
                             ChatTurnStepsCardView(
                                 chatId: chatId,
@@ -1737,12 +1750,13 @@ private struct ChatMessageRowView: View, Equatable {
                             )
                         }
 
-                        ChatSourcesChipsView(sources: parsed.sources, citations: message.citations ?? [], messageId: message.id)
-                        if actionsPresent.contains(.changes), let model = actions.reviewModel, let logRunId {
-                            ChatChangeReceipt(
-                                target: ChatChangeTarget(runId: logRunId, message: message, window: turnWindow),
-                                model: model
-                            )
+                        ChatReplyResults(
+                            target: logRunId.map { ChatChangeTarget(runId: $0, message: message, window: turnWindow) },
+                            model: actionsPresent.contains(.changes) ? actions.reviewModel : nil,
+                            pushes: pushes
+                        )
+                        if showsThreadResults {
+                            ChatTranscriptProposalsSlot(chatId: chatId, canvases: [])
                         }
                         ChatHoverRevealSlot(
                             hoverState: hoverState,

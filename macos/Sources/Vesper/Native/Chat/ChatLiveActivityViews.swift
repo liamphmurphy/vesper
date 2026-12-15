@@ -528,6 +528,7 @@ struct ChatTurnStepsCardView: View {
             let card = ChatFinishedTurnCardView(
                 turn: turn,
                 outcome: outcome,
+                chatId: chatId,
                 notes: notes.map { ChatWorkLogLogic.storedNote(id: $0.message.id, bodyMd: $0.message.bodyMd, createdAt: $0.message.createdAt) },
                 noteFindRows: Dictionary(notes.map { ($0.message.id, $0.findRow) }, uniquingKeysWith: { first, _ in first }),
                 showsThinking: showLiveThinking
@@ -538,16 +539,8 @@ struct ChatTurnStepsCardView: View {
                 card
             }
         case .footer:
-            let hasRecalled = turn.recalledContext.map { !$0.items.isEmpty } ?? false
-            if hasRecalled || !turn.memoryDiffs.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let recalled = turn.recalledContext, !recalled.items.isEmpty {
-                        ChatRecalledContextPillsView(chatId: chatId, recalled: recalled)
-                    }
-                    if !turn.memoryDiffs.isEmpty {
-                        ChatMemoryDiffPillsView(diffs: turn.memoryDiffs, personaId: personaId)
-                    }
-                }
+            if !turn.memoryDiffs.isEmpty {
+                ChatMemoryDiffPillsView(diffs: turn.memoryDiffs, personaId: personaId)
             }
         }
     }
@@ -613,6 +606,7 @@ struct ChatFinishedTurnCardView: View {
 
     let turn: ChatFinishedTurn
     let outcome: ChatTurnOutcome
+    var chatId: String?
     var notes: [ChatWorkLogNote] = []
     var noteFindRows: [String: Int] = [:]
     /// Include the turn's reasoning blocks (the "show live thinking" preference).
@@ -632,7 +626,8 @@ struct ChatFinishedTurnCardView: View {
         let shownNotes = notes.filter { cutoff == nil || ($0.at ?? .infinity) >= cutoff! - ChatWorkLogLogic.noteLead }
         let entries = taWorkLogEntries(thoughts: thoughts, notes: shownNotes, steps: fold.shown)
 
-        if !entries.isEmpty {
+        let recalled = chatId == nil ? nil : turn.recalledContext
+        if !entries.isEmpty || recalled?.items.isEmpty == false {
             VStack(alignment: .leading, spacing: 6) {
                 ChatWorkLogView(
                     entries: entries,
@@ -644,6 +639,8 @@ struct ChatFinishedTurnCardView: View {
                     subagents: turn.subagents,
                     noteFindRows: noteFindRows,
                     accessory: rollbackButton,
+                    recallChatId: chatId,
+                    recalled: recalled,
                     maxBodyHeight: 420
                 )
 

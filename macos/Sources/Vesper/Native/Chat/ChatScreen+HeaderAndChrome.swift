@@ -76,6 +76,40 @@ extension ChatScreen {
                 onCompact: { focus in await compactChat(focus: focus) }
             )
             .fixedSize()
+            let canvases = currentCanvases()
+            if !canvases.isEmpty {
+                Menu {
+                    ForEach(canvases, id: \.id) { canvas in
+                        let title = canvas.title.isEmpty ? "Untitled" : canvas.title
+                        Button {
+                            applyInspectorQuery(["canvas": canvas.id], canvases: canvases)
+                        } label: {
+                            Label(title, systemImage: canvas.kind == .design ? "square.on.square" : "doc.richtext")
+                        }
+                    }
+                    Divider()
+                    Menu("Open in New Tab") {
+                        ForEach(canvases, id: \.id) { canvas in
+                            Button(canvas.title.isEmpty ? "Untitled" : canvas.title) {
+                                context.openInNewTab("/chat/\(session.id)?canvas=\(canvas.id)")
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.3.layers.3d")
+                        if !narrowHeader { Text("Canvases · \(canvases.count)") }
+                    }
+                    .font(.system(size: theme.pointSize(.small)))
+                    .foregroundStyle(p.secondaryText)
+                    .frame(minWidth: 24, minHeight: 26)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Canvases, \(canvases.count)")
+                .help("Open a canvas")
+            }
             ChatHeaderMore {
                 if narrowHeader { headerStatus(session).padding(.horizontal, 12) }
                 headerActions(session: session, personas: personas, activePersona: activePersona, messages: messages)

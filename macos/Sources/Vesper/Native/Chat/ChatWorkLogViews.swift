@@ -44,6 +44,8 @@ struct ChatWorkLogView: View {
     var noteFindRows: [String: Int] = [:]
     /// Extras at the trailing edge of the header (e.g. Roll back).
     var accessory: AnyView?
+    var recallChatId: String?
+    var recalled: ChatRecalledContext?
     var maxBodyHeight: CGFloat = 360
 
     @State private var userExpanded: Bool?
@@ -66,6 +68,11 @@ struct ChatWorkLogView: View {
                     HStack(spacing: 9) {
                         leadingIcon(palette: p)
                         Text(title).fixedSize()
+                        if let count = recalled?.items.count, count > 0 {
+                            Text("· \(count) local \(count == 1 ? "source" : "sources")")
+                                .foregroundStyle(p.tertiaryText)
+                                .lineLimit(1)
+                        }
                         Image(systemName: "chevron.right").imageScale(.small)
                         if let accessory { accessory }
                     }
@@ -83,7 +90,11 @@ struct ChatWorkLogView: View {
 
             if isExpanded {
                 Divider()
-                logBody(palette: p)
+                if let recallChatId, let recalled, !recalled.items.isEmpty {
+                    ChatRecalledContextPillsView(chatId: recallChatId, recalled: recalled, initiallyExpanded: true)
+                        .padding(8)
+                }
+                if !entries.isEmpty { logBody(palette: p) }
             }
         }
         .background(compact ? Color.clear : theme.swiftUIColor("surface-sunken", fallback: p.surface), in: RoundedRectangle(cornerRadius: 12))
@@ -118,7 +129,9 @@ struct ChatWorkLogView: View {
 
     private var accessibilityTitle: String {
         let summary = taWorkLogSummary(counts: taWorkLogCounts(entries: entries))
-        return summary.isEmpty ? title : "\(title), \(summary)"
+        let base = summary.isEmpty ? title : "\(title), \(summary)"
+        guard let count = recalled?.items.count, count > 0 else { return base }
+        return "\(base), \(count) local sources"
     }
 
     private func borderColor(palette p: NativePalette, working: Bool) -> Color {
