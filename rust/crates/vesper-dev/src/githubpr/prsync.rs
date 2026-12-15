@@ -8,7 +8,7 @@
 //!
 //! The rows it writes are what the inbox's CI-failed and review-comment items,
 //! the fix-CI follow-up prompt and the `pr_event` automations read; the
-//! automation outbox's triggers (migration 00279) turn its transitions into
+//! automation outbox's triggers (migration 00280) turn its transitions into
 //! events, so nothing here calls into automations.
 
 use std::sync::Arc;

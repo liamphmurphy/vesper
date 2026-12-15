@@ -3,7 +3,7 @@
 //! Knowledge page, Mail Butler records a triage decision, a recording reaches
 //! 'ready', the approval poller sees a fresh PR approval or the PR sync poller
 //! sees a pushed PR merge, close, fail or pass CI, or gain a review comment
-//! (migration 00279); this worker loads
+//! (migration 00280); this worker loads
 //! each row, builds the event its trigger kind expects and hands it to
 //! [`Service::emit_event`].
 //!
