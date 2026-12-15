@@ -40,17 +40,6 @@ public enum LearnLogic {
         klLearnCourseBuilding(state: state.rawValue)
     }
 
-    public static let courseStateLabels: [BuildState: String] = [
-        .scoping: "Drafting outline",
-        .outlineReady: "Outline ready",
-        .researching: "Researching",
-        .authoring: "Writing",
-        .verifying: "Reviewing",
-        .ready: "Ready",
-        .stopped: "Stopped",
-        .failed: "Failed",
-    ]
-
     public static func stateLabel(_ state: API.CourseState) -> String {
         klLearnStateLabel(state: state.rawValue)
     }
@@ -216,9 +205,4 @@ public enum LearnLogic {
     public typealias ChartSeries = KlLearnChartSeries
     public typealias ChartSpec = KlLearnChartSpec
     public typealias ChartParseResult = KlLearnChartParseResult
-
-    public static let chartMaxSeries = 8
-    public static let chartMaxScatterSeries = 3
-    public static let chartMaxCategories = 60
-    public static let chartMaxPoints = 500
 }
