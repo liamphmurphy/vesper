@@ -7,6 +7,7 @@ pub(super) struct Console {
     input: async_channel::Sender<Vec<u8>>,
     focus: FocusHandle,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    pressed: Cell<bool>,
     terminal: bool,
     frame: Option<(Arc<RenderImage>, u32, u32)>,
     text: Vec<String>,
@@ -201,6 +202,7 @@ impl Console {
                     if let Some(c) = s.console() {
                         w.focus(&c.focus, cx);
                         if c.pointer(e.position) {
+                            c.pressed.set(true);
                             c.send(dt::dt_encode_pointer_button(272, true))
                         }
                     }
@@ -265,6 +267,7 @@ impl Console {
 }
 impl Workspace {
     pub(in crate::shell) fn detach_console(&mut self) {
+        self.release_pointer();
         self.hub.tools.pages.console = None;
     }
     fn console(&self) -> Option<&Console> {
@@ -272,7 +275,7 @@ impl Workspace {
     }
     fn release_pointer(&self) {
         if let Some(c) = self.console()
-            && c.frame.is_some()
+            && c.pressed.replace(false)
         {
             c.send(dt::dt_encode_pointer_button(272, false))
         }
@@ -319,6 +322,7 @@ impl Workspace {
             input,
             focus,
             bounds: Default::default(),
+            pressed: Cell::new(false),
             terminal,
             frame: None,
             text: vec![],
