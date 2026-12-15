@@ -60,12 +60,6 @@ extension CcChatRichBlock {
         case .gauge(let gauge): return gauge.markdownFallback()
         case .estimate(let s): return s.markdownFallback()
         case .palette(let s): return s.markdownFallback()
-        case .ask(let s): return s.markdownFallback
-        case .quiz(let s): return s.markdownFallback
-        case .workout(let s): return s.markdownFallback
-        case .recipe(let s): return s.markdownFallback
-        case .itinerary(let s): return s.markdownFallback
-        case .briefing(let s): return s.markdownFallback
         default: return ""
         }
     }

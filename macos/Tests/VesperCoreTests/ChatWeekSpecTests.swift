@@ -19,13 +19,13 @@ struct ChatWeekSpecTests {
 
         let offsite = try #require(spec.items.firstIndex { $0.title == "Offsite" })
         #expect(spec.items[offsite].allDay)
-        #expect(spec.allDayBars.map(\.itemIndex) == [offsite])
+        #expect(spec.allDayBars.map(\.itemIndex) == [Int64(offsite)])
         #expect(spec.allDayBars.first?.firstDay == 1)
         #expect(spec.allDayBars.first?.lastDay == 1)
-        #expect(!spec.dayBlocks.joined().contains { $0.itemIndex == offsite })
+        #expect(!spec.dayBlocks.joined().contains { Int($0.itemIndex) == offsite })
 
         let standup = try #require(spec.items.firstIndex { $0.title == "Standup" })
         #expect(!spec.items[standup].allDay)
-        #expect(spec.dayBlocks[1].map(\.itemIndex) == [standup])
+        #expect(spec.dayBlocks[1].map(\.itemIndex) == [Int64(standup)])
     }
 }

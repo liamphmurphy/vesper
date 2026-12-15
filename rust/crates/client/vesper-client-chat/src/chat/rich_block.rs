@@ -94,6 +94,34 @@ pub fn cc_chat_rich_block_classify(info: Option<String>) -> Option<CcChatRichBlo
     }
 }
 
+/// Every kind, in declaration order: the fence tags the outline treats as rich blocks.
+pub(crate) const ALL_KINDS: [CcChatRichBlockKind; 24] = [
+    CcChatRichBlockKind::Run,
+    CcChatRichBlockKind::Stacktrace,
+    CcChatRichBlockKind::Changeset,
+    CcChatRichBlockKind::Flame,
+    CcChatRichBlockKind::Logs,
+    CcChatRichBlockKind::Cron,
+    CcChatRichBlockKind::CodeTour,
+    CcChatRichBlockKind::Estimate,
+    CcChatRichBlockKind::Decision,
+    CcChatRichBlockKind::Positions,
+    CcChatRichBlockKind::Palette,
+    CcChatRichBlockKind::Gauge,
+    CcChatRichBlockKind::Annotate,
+    CcChatRichBlockKind::Ask,
+    CcChatRichBlockKind::Quiz,
+    CcChatRichBlockKind::Week,
+    CcChatRichBlockKind::Workout,
+    CcChatRichBlockKind::Recipe,
+    CcChatRichBlockKind::Itinerary,
+    CcChatRichBlockKind::Briefing,
+    CcChatRichBlockKind::Statblock,
+    CcChatRichBlockKind::Initiative,
+    CcChatRichBlockKind::Handout,
+    CcChatRichBlockKind::Scene,
+];
+
 #[uniffi::export]
 impl CcChatRichBlockKind {
     /// The fence tag that opens the block: what `cc_chat_rich_block_classify` reads back (it also
@@ -466,6 +494,12 @@ impl CcChatRichBlock {
             CcChatRichBlock::Initiative(s) => s.markdown_fallback(),
             CcChatRichBlock::Handout(s) => s.markdown_fallback(),
             CcChatRichBlock::Scene(s) => s.markdown_fallback(),
+            CcChatRichBlock::Ask(s) => s.markdown_fallback(),
+            CcChatRichBlock::Quiz(s) => s.markdown_fallback(),
+            CcChatRichBlock::Workout(s) => s.markdown_fallback(),
+            CcChatRichBlock::Recipe(s) => s.markdown_fallback(),
+            CcChatRichBlock::Itinerary(s) => s.markdown_fallback(),
+            CcChatRichBlock::Briefing(s) => s.markdown_fallback(),
             _ => return None,
         })
     }
@@ -543,33 +577,6 @@ pub fn cc_chat_rich_block_looks_like_json(code: String) -> bool {
 mod tests {
     use super::*;
 
-    const ALL_KINDS: [CcChatRichBlockKind; 24] = [
-        CcChatRichBlockKind::Run,
-        CcChatRichBlockKind::Stacktrace,
-        CcChatRichBlockKind::Changeset,
-        CcChatRichBlockKind::Flame,
-        CcChatRichBlockKind::Logs,
-        CcChatRichBlockKind::Cron,
-        CcChatRichBlockKind::CodeTour,
-        CcChatRichBlockKind::Estimate,
-        CcChatRichBlockKind::Decision,
-        CcChatRichBlockKind::Positions,
-        CcChatRichBlockKind::Palette,
-        CcChatRichBlockKind::Gauge,
-        CcChatRichBlockKind::Annotate,
-        CcChatRichBlockKind::Ask,
-        CcChatRichBlockKind::Quiz,
-        CcChatRichBlockKind::Week,
-        CcChatRichBlockKind::Workout,
-        CcChatRichBlockKind::Recipe,
-        CcChatRichBlockKind::Itinerary,
-        CcChatRichBlockKind::Briefing,
-        CcChatRichBlockKind::Statblock,
-        CcChatRichBlockKind::Initiative,
-        CcChatRichBlockKind::Handout,
-        CcChatRichBlockKind::Scene,
-    ];
-
     #[test]
     fn parses_blocks_with_their_kind_title_and_fallback() {
         let run = cc_chat_rich_block_parse(
@@ -597,6 +604,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(week.portable_markdown_fallback(), None);
+
+        let quiz = cc_chat_rich_block_parse(
+            CcChatRichBlockKind::Quiz,
+            r#"{"cards":[{"front":"Q","back":"A"}]}"#.into(),
+        )
+        .unwrap();
+        assert_eq!(
+            quiz.portable_markdown_fallback().as_deref(),
+            Some("**1. Q**\n\nA")
+        );
 
         let error = cc_chat_rich_block_parse(CcChatRichBlockKind::Estimate, "nope".into());
         assert!(matches!(error, Err(RbError::Invalid { .. })));

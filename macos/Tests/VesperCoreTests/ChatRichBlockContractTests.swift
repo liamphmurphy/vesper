@@ -30,7 +30,7 @@ final class ChatRichBlockContractTests: XCTestCase {
         }
         XCTAssertEqual(spec.items.count, 1)
         XCTAssertEqual(spec.items[0].headline, "Lead story")
-        XCTAssertEqual(spec.items[0].sourceLabel, "example.com")
+        XCTAssertEqual(spec.items[0].sourceLabel(), "example.com")
         XCTAssertTrue(block.markdownFallback.contains("Lead story"))
     }
 

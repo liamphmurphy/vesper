@@ -29,11 +29,11 @@ struct ChatBriefingCardView: View {
     }
 
     private var layoutChoice: Binding<String> {
-        ChatRichBlockStateStore.shared.string(env, "briefing.layout", default: spec.layout.rawValue)
+        ChatRichBlockStateStore.shared.string(env, "briefing.layout", default: spec.layout.wireName())
     }
 
     private var activeLayout: ChatBriefingLayout {
-        layoutChoice.wrappedValue == ChatBriefingLayout.grid.rawValue ? .grid : .hero
+        layoutChoice.wrappedValue == ChatBriefingLayout.grid.wireName() ? .grid : .hero
     }
 
     private var clampedIndex: Int {
@@ -62,8 +62,8 @@ struct ChatBriefingCardView: View {
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) {
                         layoutChoice.wrappedValue = activeLayout == .hero
-                            ? ChatBriefingLayout.grid.rawValue
-                            : ChatBriefingLayout.hero.rawValue
+                            ? ChatBriefingLayout.grid.wireName()
+                            : ChatBriefingLayout.hero.wireName()
                     }
                 } label: {
                     Image(systemName: activeLayout == .hero ? "square.grid.2x2" : "rectangle.topthird.inset.filled")
@@ -133,10 +133,10 @@ struct ChatBriefingCardView: View {
     ) -> some View {
         let p = theme.palette
         let accent = resolveAccent(item.accent, index: index)
-        let imgPreview = item.externalImageURL.flatMap { previews[$0] }
+        let imgPreview = item.externalImageUrl().flatMap { previews[$0] }
         let pagePreview = item.url.flatMap { previews[$0] }
         let proxyImageURL = imgPreview?.imageUrl ?? pagePreview?.imageUrl
-        let resolvedSource = item.sourceLabel ?? (pagePreview?.site.isEmpty == false ? pagePreview?.site : nil)
+        let resolvedSource = item.sourceLabel() ?? (pagePreview?.site.isEmpty == false ? pagePreview?.site : nil)
         let isSaved = (pagePreview?.saved == true || imgPreview?.saved == true)
             || (item.url.map { savedURLs.contains($0) } ?? false)
 
@@ -323,10 +323,10 @@ struct ChatBriefingCardView: View {
     ) -> some View {
         let p = theme.palette
         let accent = resolveAccent(item.accent, index: index)
-        let imgPreview = item.externalImageURL.flatMap { previews[$0] }
+        let imgPreview = item.externalImageUrl().flatMap { previews[$0] }
         let pagePreview = item.url.flatMap { previews[$0] }
         let proxyImageURL = imgPreview?.imageUrl ?? pagePreview?.imageUrl
-        let resolvedSource = item.sourceLabel ?? (pagePreview?.site.isEmpty == false ? pagePreview?.site : nil)
+        let resolvedSource = item.sourceLabel() ?? (pagePreview?.site.isEmpty == false ? pagePreview?.site : nil)
 
         return Button {
             withAnimation(.easeOut(duration: 0.16)) {
@@ -403,10 +403,10 @@ struct ChatBriefingCardView: View {
     ) -> some View {
         let p = theme.palette
         let accent = resolveAccent(item.accent, index: index)
-        let imgPreview = item.externalImageURL.flatMap { previews[$0] }
+        let imgPreview = item.externalImageUrl().flatMap { previews[$0] }
         let pagePreview = item.url.flatMap { previews[$0] }
         let proxyImageURL = imgPreview?.imageUrl ?? pagePreview?.imageUrl
-        let resolvedSource = item.sourceLabel ?? (pagePreview?.site.isEmpty == false ? pagePreview?.site : nil)
+        let resolvedSource = item.sourceLabel() ?? (pagePreview?.site.isEmpty == false ? pagePreview?.site : nil)
         let isSaved = (pagePreview?.saved == true || imgPreview?.saved == true)
             || (item.url.map { savedURLs.contains($0) } ?? false)
 
@@ -426,7 +426,7 @@ struct ChatBriefingCardView: View {
                     } else {
                         withAnimation(.easeOut(duration: 0.16)) {
                             selectedIndex.wrappedValue = index
-                            layoutChoice.wrappedValue = ChatBriefingLayout.hero.rawValue
+                            layoutChoice.wrappedValue = ChatBriefingLayout.hero.wireName()
                         }
                     }
                 }
@@ -612,7 +612,7 @@ private struct BriefingHeroMedia: View {
         if let proxyImageURL, !proxyImageURL.isEmpty {
             return proxyImageURL
         }
-        return item.externalImageURL
+        return item.externalImageUrl()
     }
 
     var body: some View {

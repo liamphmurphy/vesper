@@ -126,7 +126,7 @@ fn swift_max(a: f64, b: f64) -> f64 {
 
 /// The slider's range as `ChatAskSpec.Field.sliderRange` computes it: the block's bounds, else
 /// 0–100, and never empty.
-fn slider_range(field: &RbAskField) -> (f64, f64) {
+pub(super) fn slider_range(field: &RbAskField) -> (f64, f64) {
     let lo = field.min.unwrap_or(0.0);
     let hi = field.max.unwrap_or_else(|| swift_max(lo + 1.0, 100.0));
     if hi > lo { (lo, hi) } else { (lo, lo + 1.0) }
