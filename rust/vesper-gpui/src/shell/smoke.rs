@@ -64,6 +64,10 @@ impl Workspace {
             s.set_placeholder("Message Judy… (/ for commands, @ for personas)", w, cx)
         });
         d.canvases = vec![json!({}), json!({})];
+        if let Ok(name) = std::env::var("VESPER_GPUI_MOCK") {
+            self.mockup(&name, w, cx);
+            return;
+        }
         if std::env::var_os("VESPER_GPUI_PALETTE").is_some() {
             self.show_palette(toolbar::palette::Mode::All, w, cx);
         }
@@ -492,5 +496,93 @@ impl Workspace {
             }
             panic!("Timeout in intervention step {step}");
         }).detach();
+    }
+}
+
+impl Workspace {
+    fn mockup(&mut self, mode: &str, w: &mut Window, cx: &mut Context<Self>) {
+        use serde_json::json;
+        self.compact = false;
+        self.area = sidebar::Area::Chats;
+        self.account.name = "Liam Murphy".into();
+        self.search
+            .update(cx, |e, cx| e.set_placeholder("Search chats", w, cx));
+        let now = jiff::Zoned::now();
+        let d = &mut self.pages[0];
+        d.page.title = "Roadmap review".into();
+        d.saved = true;
+        d.last_activity = Some(now.timestamp());
+        d.space_id = None;
+        d.pushes.clear();
+        d.canvases.clear();
+        d.extra["context_tokens"] = json!(44000);
+        d.current_repo = Some("vesper".into());
+        d.page.messages[0].body =
+            "Can you check the v1.0 roadmap against what’s shipped and flag anything still open?"
+                .into();
+        d.page.messages[1].body="I checked the [v1.0 roadmap](https://example.org/roadmap) against the latest build. Chat streaming and Knowledge sync both passed.\n\n| Release checks | Status |\n|---|---|\n| Chat streaming | Passed |\n| Knowledge sync | Passed |\n| Global search | Needs review |\n\n**Global search** is the one to revisit. The request timed out before results came back, so I can’t confirm it’s working across apps.".into();
+        d.meta[0]["body_md"] = json!(d.page.messages[0].body);
+        d.meta[1] = json!({"id":"reply","created_at":now.timestamp().to_string(),"role":"assistant","persona":{"name":"Judy"},"body_md":d.page.messages[1].body});
+        d.meta[1]["run_id"] = json!("test");
+        d.meta[1]["turn_seq"] = json!(1);
+        d.activity.sample_turn();
+        d.items = d
+            .meta
+            .iter()
+            .filter_map(vesper_app_core::api::parse_chat_message)
+            .collect();
+        d.editor
+            .update(cx, |s, cx| s.set_placeholder("Message Judy…", w, cx));
+        self.inspector = matches!(mode, "branch" | "workbench");
+        if self.inspector {
+            d.existing = Some("mock-review".into());
+            d.review.mockup(mode == "branch");
+        }
+        self.pages[NOTE].page.title = "Knowledge".into();
+        for (i, t) in [
+            "GPUI migration",
+            "Command palette search",
+            "Chat redesign mockups",
+            "Calendar sync",
+            "Model picker polish",
+            "Desktop performance",
+            "Knowledge graph",
+            "Library uploads",
+            "Workflow editor",
+            "Release checklist",
+        ]
+        .iter()
+        .enumerate()
+        .rev()
+        {
+            let mut page = Document::new(Page::chat(t), false, w, cx);
+            page.last_activity = Some(if i < 5 {
+                now.timestamp()
+                    .checked_sub(jiff::SignedDuration::from_millis((i + 1) as i64))
+                    .unwrap()
+            } else {
+                now.yesterday().unwrap().timestamp()
+            });
+            page.saved = i == 0;
+            page.unread = i == 0;
+            self.pages.push(page);
+        }
+        self.models.as_array_mut().unwrap().swap(0, 1);
+        self.models[0]["models"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"terra","label":"GPT-6.1-Terra"}));
+        self.models[1]["models"][0] = json!({"id":"opus","label":"Opus 5.5"});
+        self.models[1]["models"][1] = json!({"id":"sonnet","label":"Sonnet 5.5"});
+        self.models[2]["models"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"carbon","label":"Gemini 4 Carbon"}));
+        if mode == "model" {
+            self.model_picker = Some(0);
+        }
+        if mode == "palette" {
+            self.mock_palette(w, cx);
+        }
     }
 }

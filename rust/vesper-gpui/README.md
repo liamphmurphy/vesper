@@ -9,8 +9,9 @@ Use the [SwiftUI comparison](PARITY.md) to see what you can try, remaining
 differences and verification limits. The [feasibility report](FEASIBILITY.md)
 records the initial prototype.
 
-Open the command palette with ⌘K, find a loaded message or list item with
-⌘F and use ⌥⌘F for server message search. Split right with ⌘D or down with
+Open global search with ⌘K from any app, including Knowledge. Use ⇧⌘K for
+the current view, ⌘F for loaded text or list items and ⌥⌘F for chat message
+search. In Knowledge, ⌘O opens the note switcher. Split right with ⌘D or down with
 ⇧⌘D. Use Control-Command and H, J, K or L to focus a pane. ⌘P opens a
 text preview for chats, Knowledge pages and artifacts in the Mac bundle.
 
@@ -350,9 +351,12 @@ the Mac test target only for the run and cleans it up on exit. Compare
 `target/comparison/knowledge-compact-1280.png` with `target/kn-page.png` and
 `target/kn-preview.png` from the wide check.
 
-The Chats sidebar filters in-memory pages. Command-K searches those pages, Return
-opens the first match in the current tab and Escape dismisses search. The
-bookmark button keeps a page in Saved pages. Command-T opens
+The Chats sidebar filters loaded titles and groups saved chats above local
+calendar days. Use the bookmark in the header to pin a chat. Command-K combines
+server results, loaded pages and commands. Filter by source or type `>` for
+commands. Use the arrow keys to preview a result, Return to open it and Escape
+to return focus to the previous editor. Offline search covers loaded pages and
+commands. Command-T opens
 a new tab, Command-Shift-T duplicates the current page, Command-W closes a
 tab and Command-Option-T reopens it. Tabs have independent history. Two tabs
 on the same page share a draft and scroll position.

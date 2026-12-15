@@ -31,6 +31,36 @@ Run `python3 scripts/check-parity.py` in this directory after changes to Swift n
 | `/print/knowledge/:id` `/print/artifacts/:id` | Preview formatted text in the Mac reader. Printing requires another click. | Basic headings and inline Markdown. Complex attachments, pagination and printed output need comparison. |
 | `/native-debug` `/native-debug/:id` `/native-debug/markdown` `/native-debug/scenes` `/native-debug/embeds` | Swift development fixtures only. | No equivalent debug routes in the GPUI app. Use the snapshots build for diagnostics. |
 
+## Desktop design checks
+
+Compare the native window with the approved Workbench, Palette, Model and
+Branch references at 1440 × 900. Repeat at 760 × 720 to check the overlay,
+scrolling, clipping and dismissal. The following capture uses a disposable
+fixture, the normal GPUI views and the separate snapshot bundle.
+
+```sh
+cd rust/vesper-gpui
+./scripts/build-macos.sh --features snapshots
+for view in workbench palette model branch; do
+  for width in 1440 760; do
+    VESPER_GPUI_MOCK="$view" VESPER_GPUI_REFERENCE="$width" \
+    VESPER_GPUI_SNAPSHOT="target/ui-$view-$width.png" \
+    "target/snapshots/Vesper GPUI.app/Contents/MacOS/Vesper GPUI"
+  done
+done
+```
+
+- Check ⌘K from Knowledge, switch to ⇧⌘K, then use Escape to return to the draft.
+  The authenticated Knowledge test looks for a server Space from Knowledge.
+- Reverse the sidebar while it is moving. Repeat with Reduce Motion enabled.
+  Verify both panels, the picker, the palette and tool details.
+- In Live, check that parallel tool calls keep their own arguments, timing
+  and outcomes. Trace retains the original events. Retry opens the existing
+  last-turn confirmation. Branch opens the first file with colored changes.
+- Captures exclude macOS window controls. The fixture uses the initial avatar
+  fallback. Server data determines actual artwork, durations, model options
+  and snippets. The palette dims its backdrop without the HTML blur.
+
 ## Outside the route registry
 
 - Compare MainMenu.swift, ToolbarController.swift, TabStripView.swift and WindowRootController.swift. Try ⌘K, ⌘F, ⌘D, ⇧⌘D, swap and zoom, new windows and draft recovery. Find covers loaded messages and selected lists. Check tab transfer between windows, full command coverage and global shortcuts separately.
