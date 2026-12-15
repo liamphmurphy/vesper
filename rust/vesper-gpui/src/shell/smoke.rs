@@ -143,6 +143,7 @@ impl Workspace {
                     }
                     if !settled {return false;}
                     assert_eq!(streamed,[true,true]);
+                    assert!(view.pages[0].unread && view.pages[2].unread);
                     assert_eq!(view.pages[3].editor.read(cx).value().as_ref(),"Unsent");
                     assert_eq!(view.nav.current(),3);
                     assert!(view.pages[3].page.messages.is_empty());

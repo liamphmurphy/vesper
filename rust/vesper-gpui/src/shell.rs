@@ -32,6 +32,7 @@ struct Document {
     editor: Entity<TextareaState>,
     scroll: ScrollHandle,
     saved: bool,
+    unread: bool,
     session: Option<Session>,
     existing: Option<String>,
 }
@@ -54,6 +55,7 @@ impl Document {
             editor,
             scroll: ScrollHandle::new(),
             saved: false,
+            unread: false,
             session: None,
             existing: None,
         }
@@ -81,7 +83,8 @@ fn tool(id: &'static str, icon: impl Into<gpui_component::Icon>) -> Button {
     Button::new(id)
         .icon(icon)
         .ghost()
-        .with_size(px(32.))
+        .w(px(32.))
+        .h(px(32.))
         .accessibility_label(id)
         .tooltip(id)
 }
@@ -123,6 +126,7 @@ impl Workspace {
     fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.strip.scroll_to_item(self.nav.active());
         let index = self.nav.current();
+        self.pages[index].unread = false;
         if self.pages[index].existing.is_some() && self.pages[index].session.is_none() {
             self.attach_chat(index, window, cx);
         }
@@ -535,5 +539,38 @@ mod tests {
         assert_eq!(current(cx), (0, NOTE));
         cx.simulate_keystrokes(handle.into(), "secondary-k escape");
         assert!(!cx.read(|cx| view.read(cx).searching));
+    }
+
+    #[gpui::test]
+    fn tab_mouse_actions_and_overflow_keep_the_selected_tab_visible(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, VisualTestContext};
+        cx.update(gpui_component::init);
+        cx.update(super::install_menu);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let target = visual.debug_bounds("tab-1").unwrap().center();
+        visual.simulate_click(target, Default::default());
+        visual.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).nav.current()), NOTE);
+        visual.simulate_mouse_down(target, MouseButton::Middle, Default::default());
+        visual.simulate_mouse_up(target, MouseButton::Middle, Default::default());
+        visual.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).nav.len()), 1);
+        for _ in 0..8 {
+            visual.simulate_keystrokes("secondary-t");
+            visual.run_until_parked();
+        }
+        let last = visual.debug_bounds("tab-8").unwrap();
+        assert!(last.right() < px(700.), "last tab was clipped: {last:?}");
+        visual.simulate_keystrokes("secondary-1");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("tab-0").unwrap().left() >= px(240.));
     }
 }

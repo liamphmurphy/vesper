@@ -218,6 +218,22 @@ impl Workspace {
         let page = self.nav.page(index);
         let active = self.nav.active() == index;
         let title = self.pages[page].page.title.clone();
+        let doc = &self.pages[page];
+        let activity = doc
+            .session
+            .as_ref()
+            .and_then(|s| s.activity(doc.unread, active));
+        let label = vesper_client_shell::nav::tab_list::sh_nav_tab_strip_tooltip(
+            title.clone(),
+            activity.clone(),
+            active,
+        );
+        let dot = match activity.as_deref() {
+            Some("running") => Some(0x4197ff),
+            Some("needsAttention") => Some(0xff9f0a),
+            Some("unread") => Some(0xbf5af2),
+            _ => None,
+        };
         let workspace = cx.weak_entity();
         let can_reopen = self.nav.can_reopen();
         let count = self.nav.len();
@@ -225,7 +241,8 @@ impl Workspace {
             .id(("tab", index))
             .group("tab")
             .role(Role::Tab)
-            .aria_label(title.clone())
+            .aria_label(label.clone())
+            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label.clone()).build(w, cx))
             .aria_selected(active)
             .tab_index(0)
             .debug_selector(move || format!("tab-{index}"))
@@ -245,7 +262,22 @@ impl Workspace {
             })
             .hover(|v| v.bg(rgb(0x383838)))
             .cursor_pointer()
-            .child(page_icon(page))
+            .child(
+                div()
+                    .relative()
+                    .child(page_icon(page))
+                    .when_some(dot, |v, color| {
+                        v.child(
+                            div()
+                                .absolute()
+                                .top(px(-2.))
+                                .right(px(-3.))
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(rgb(color)),
+                        )
+                    }),
+            )
             .child(div().flex_1().min_w_0().truncate().child(title.clone()))
             .child(
                 div()
@@ -271,10 +303,11 @@ impl Workspace {
                         this.tab_action(index, TabAction::Close, w, cx);
                     })),
             )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, w, cx| this.tab_action(index, TabAction::Close, w, cx)),
-            )
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if event.is_middle_click() {
+                    this.tab_action(index, TabAction::Close, w, cx);
+                }
+            }))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.nav.select(index);
                 this.focus_document(w, cx);

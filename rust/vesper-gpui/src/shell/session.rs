@@ -26,6 +26,15 @@ impl Session {
         }
     }
 
+    pub(super) fn activity(&self, unread: bool, active: bool) -> Option<String> {
+        vesper_client_shell::nav::tab_list::sh_nav_chat_tab_activity(
+            self.busy.then(|| "running".into()),
+            i64::from(unread),
+            self.proposal.is_some() || self.error.is_some(),
+            active,
+        )
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.online && !self.busy
     }
@@ -149,6 +158,7 @@ impl Workspace {
             }
             Update::Partial(text) => session.partial = Some(text),
             Update::Settled(messages, proposal) => {
+                tab.unread = session.busy && self.nav.current() != page;
                 session.busy = false;
                 session.proposal = proposal;
                 session.partial = None;
