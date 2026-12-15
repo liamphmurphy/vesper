@@ -31,29 +31,6 @@ pub const CONTACTS_SYNC_INTERVAL_SECS: i64 = 15 * 60;
 pub const MAX_POLL_BATCH: i32 = 30;
 pub const MAX_APPLY_BATCH: i32 = 50;
 
-/// Emitted after Mail Butler records a triage decision.
-#[derive(Debug, Clone)]
-pub struct MailTriagedEvent {
-    pub workspace_id: Uuid,
-    pub user_id: Uuid,
-    pub account_id: Uuid,
-    pub log_id: Uuid,
-    pub uid: u32,
-    pub from_email: String,
-    pub from_name: String,
-    pub subject: String,
-    pub source_folder: String,
-    pub target_folder: String,
-    pub action: String,
-    pub tier: String,
-    pub reason: String,
-    pub dry_run: bool,
-}
-
-/// Callback invoked (spawned, fire-and-forget) for each triage decision.
-pub type OnMailTriagedFn =
-    Arc<dyn Fn(MailTriagedEvent) -> futures_util::future::BoxFuture<'static, ()> + Send + Sync>;
-
 /// Manages Mail Butler accounts, contacts, rules, IMAP operations, and
 /// background polling.
 #[derive(Clone)]
@@ -67,7 +44,6 @@ pub struct Service {
     pub new_carddav: Option<Arc<dyn ContactsFetcher>>,
     /// Sender factory; `None` uses the real SMTP sender.
     pub new_sender: Option<Arc<dyn Sender>>,
-    pub on_mail_triaged: Option<OnMailTriagedFn>,
 }
 
 /// Encryption scope for a user's mail credentials.
@@ -83,7 +59,6 @@ impl Service {
             new_imap: None,
             new_carddav: None,
             new_sender: None,
-            on_mail_triaged: None,
         }
     }
 
@@ -964,7 +939,7 @@ impl Service {
             ensure_mailbox_exists(ic, target_folder).await?;
             ic.move_by_uid("INBOX", &[msg.uid], target_folder).await?;
         }
-        let row = queries::create_mail_triage_log(
+        queries::create_mail_triage_log(
             &self.pool,
             &CreateMailTriageLogParams {
                 account_id: acct.id,
@@ -984,25 +959,6 @@ impl Service {
         )
         .await
         .map_err(db)?;
-        if let Some(cb) = &self.on_mail_triaged {
-            let ev = MailTriagedEvent {
-                workspace_id: acct.workspace_id,
-                user_id: acct.user_id,
-                account_id: acct.id,
-                log_id: row.id,
-                uid: msg.uid,
-                from_email: msg.from_email.clone(),
-                from_name: msg.from_name.clone(),
-                subject: msg.subject.clone(),
-                source_folder: "INBOX".into(),
-                target_folder: target_folder.to_string(),
-                action: action.to_string(),
-                tier: tier.to_string(),
-                reason: reason.to_string(),
-                dry_run: acct.dry_run,
-            };
-            tokio::spawn(cb(ev));
-        }
         Ok(())
     }
 
