@@ -501,8 +501,23 @@ fn transcript_turn_ref(key: &str) -> Option<Option<Uuid>> {
     };
     Some(
         name.strip_suffix(".jsonl")
+            .or_else(|| image_slot_turn(name))
             .and_then(|id| Uuid::parse_str(id).ok()),
     )
+}
+
+/// The turn id of a generated-image slot name (`{turn}.image-{slot}`, see
+/// `vesper_proto::runner_node::image_slot_key`). These slots carry a turn's
+/// outbox images to settlement, so they're scoped to the turn like its
+/// transcript.
+fn image_slot_turn(name: &str) -> Option<&str> {
+    let (turn, slot) = name.rsplit_once(".image-")?;
+    let in_range = !slot.is_empty()
+        && slot.bytes().all(|b| b.is_ascii_digit())
+        && slot
+            .parse::<usize>()
+            .is_ok_and(|s| s < vesper_proto::runner_node::IMAGE_SLOTS);
+    in_range.then_some(turn)
 }
 
 /// Puts a freshly uploaded `sha` in `caller`'s read scope.
@@ -2183,6 +2198,28 @@ mod tests {
         assert_eq!(transcript_turn_ref("runs/r/turns/a/b.jsonl"), Some(None));
         assert_eq!(transcript_turn_ref("runs/r/turn-003.jsonl"), None);
         assert_eq!(transcript_turn_ref("runs/r/notes.txt"), None);
+    }
+
+    #[test]
+    fn image_slots_are_scoped_to_their_turn() {
+        let id = Uuid::new_v4();
+        let max = vesper_proto::runner_node::IMAGE_SLOTS;
+        assert_eq!(
+            transcript_turn_ref(&format!("runs/r/turns/{id}.image-0")),
+            Some(Some(id))
+        );
+        assert_eq!(
+            transcript_turn_ref(&format!("runs/r/turns/{id}.image-{}", max - 1)),
+            Some(Some(id))
+        );
+        // Out-of-range, signed or empty slots name no turn, so they're refused.
+        for slot in [max.to_string(), "+1".into(), String::new()] {
+            assert_eq!(
+                transcript_turn_ref(&format!("runs/r/turns/{id}.image-{slot}")),
+                Some(None),
+                "slot {slot:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -365,6 +365,10 @@ pub struct ShWsSpacesNavChat {
     pub space_id: Option<String>,
     /// Compact cadence of a persistent scheduled thread; `None` for ordinary chats.
     pub persistent_cadence: Option<String>,
+    /// Whether the chat is pursuing an active goal: the row gets a target icon and, when it has
+    /// nothing unread, a "Goal" badge.
+    #[uniffi(default = false)]
+    pub has_active_goal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -456,10 +460,19 @@ pub fn sh_ws_spaces_nav(
                                 chat.title.clone()
                             },
                             subtitle: chat.persistent_cadence.clone(),
-                            icon: (!is_running && chat.persistent_cadence.is_some())
-                                .then(|| "clock".to_string()),
-                            badge_text: unseen.then(|| chat.sort.unread.to_string()),
-                            badge_tone: unseen.then(|| "human".to_string()),
+                            icon: if chat.has_active_goal {
+                                Some("target".to_string())
+                            } else {
+                                (!is_running && chat.persistent_cadence.is_some())
+                                    .then(|| "clock".to_string())
+                            },
+                            badge_text: if unseen {
+                                Some(chat.sort.unread.to_string())
+                            } else {
+                                chat.has_active_goal.then(|| "Goal".to_string())
+                            },
+                            badge_tone: (unseen || chat.has_active_goal)
+                                .then(|| "human".to_string()),
                             status_tone: is_running.then(|| "done".to_string()),
                             href: Some(format!("/chat/{}", chat.sort.id)),
                             open_in_new_tab: true,
@@ -796,6 +809,7 @@ mod tests {
             title: format!("Chat {id}"),
             space_id: Some(space.into()),
             persistent_cadence: None,
+            has_active_goal: false,
         }
     }
 
@@ -841,6 +855,29 @@ mod tests {
         assert_eq!(s2.trailing, None);
         assert!(s2.children.is_none());
         assert_eq!(s2.avatar.as_ref().unwrap().initials, "S");
+    }
+
+    #[test]
+    fn nav_marks_active_goal_chats() {
+        let mut goal = nav_chat("g", "s1", "running", 0, "2026-11-02T10:00:00Z");
+        goal.has_active_goal = true;
+        let mut unread_goal = nav_chat("u", "s1", "idle", 4, "2026-11-01T10:00:00Z");
+        unread_goal.has_active_goal = true;
+        let chats = vec![goal, unread_goal];
+        let nav = sh_ws_spaces_nav(
+            vec![nav_space("s1", 2)],
+            Some("s1".into()),
+            chats.clone(),
+            chats,
+            None,
+        );
+        let kids = nav.items[0].children.as_ref().unwrap();
+        assert_eq!(kids[0].icon.as_deref(), Some("target"));
+        assert_eq!(kids[0].badge_text.as_deref(), Some("Goal"));
+        assert_eq!(kids[0].badge_tone.as_deref(), Some("human"));
+        // Unread wins the badge; the target icon still marks the goal.
+        assert_eq!(kids[1].icon.as_deref(), Some("target"));
+        assert_eq!(kids[1].badge_text.as_deref(), Some("4"));
     }
 
     #[test]

@@ -231,7 +231,8 @@ public enum SpacesLogic {
         allSpaceChats: [API.ChatSession] = [],
         viewedChatId: String? = nil,
         personas: [API.Persona] = [],
-        origin: URL? = nil
+        origin: URL? = nil,
+        activeGoalChatIds: Set<String> = []
     ) -> NavModel {
         let personaById = Dictionary(personas.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let navSpaces = spaces.map { sp -> ShWsSpacesNavSpace in
@@ -252,8 +253,8 @@ public enum SpacesLogic {
         let built = shWsSpacesNav(
             spaces: navSpaces,
             activeSpaceId: activeSpaceId,
-            chats: chats.map(projectNavChat),
-            allSpaceChats: allSpaceChats.map(projectNavChat),
+            chats: chats.map { projectNavChat($0, activeGoalChatIds: activeGoalChatIds) },
+            allSpaceChats: allSpaceChats.map { projectNavChat($0, activeGoalChatIds: activeGoalChatIds) },
             viewedChatId: viewedChatId
         )
         return NavModel(
@@ -275,13 +276,14 @@ public enum SpacesLogic {
         )
     }
 
-    private static func projectNavChat(_ chat: API.ChatSession) -> ShWsSpacesNavChat {
+    private static func projectNavChat(_ chat: API.ChatSession, activeGoalChatIds: Set<String>) -> ShWsSpacesNavChat {
         let persistent = chat.scheduledTask?.isPersistentThread == true ? chat.scheduledTask : nil
         return ShWsSpacesNavChat(
             sort: projectChatSort(chat),
             title: chat.title,
             spaceId: chat.space?.id,
-            persistentCadence: persistent.map { ScheduledLogic.compactCadence($0) }
+            persistentCadence: persistent.map { ScheduledLogic.compactCadence($0) },
+            hasActiveGoal: activeGoalChatIds.contains(chat.id)
         )
     }
 

@@ -1511,6 +1511,18 @@ mod nix_fields_tests {
     }
 }
 
+/// How many generated images a node may stage for one turn, and how large
+/// each may be (the legacy outbox's limits).
+pub const IMAGE_SLOTS: usize = 8;
+pub const IMAGE_BYTES: usize = 20 << 20;
+
+/// Where a node stages a turn's generated image `slot` in the transcript
+/// bucket, beside the turn's transcript and under the same lease. Each object
+/// is a UTF-8 basename, a NUL byte, then the image bytes.
+pub fn image_slot_key(run: &str, turn: &str, slot: usize) -> String {
+    format!("runs/{run}/turns/{turn}.image-{slot}")
+}
+
 #[cfg(test)]
 mod lease_protocol_tests {
     use super::*;

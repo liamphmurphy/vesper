@@ -892,7 +892,7 @@ fn turn(inv: Inv) {
     }
 
     // A chat can answer successfully without connecting to MCP or calling tools.
-    if mode == "chat" {
+    if mode == "chat" && !prompt.contains("Goal Mode —") {
         if prompt == "slow" && resume.is_empty() {
             if proto() != Proto::Legacy {
                 if EV.wait(Some(Duration::from_secs(60)), |e| e.interrupted) {
@@ -1343,6 +1343,74 @@ fn scripted(
                 obj([("name", name.into()), ("avatar_prompt", avatar.into())]),
             );
             reply = format!("Proposed {name} (error={})", fmt_v(&out.at("error")));
+        }
+        text(&reply);
+        result(false, &reply);
+        return;
+    }
+    if mode == "chat" {
+        let mut reply = format!("Chat reply: {prompt}");
+        if prompt.contains("Goal Mode — Worker Iteration") {
+            let _ = call(
+                "report_progress",
+                obj([
+                    ("completed", J::Arr(vec!["Advanced goal work".into()])),
+                    ("remaining", J::Arr(vec![])),
+                    ("commands_run", J::Arr(vec!["cargo test".into()])),
+                    ("checkpoint_note", "Iteration checkpoint".into()),
+                ]),
+            );
+            reply = format!("Worker finished iteration (session={session}).");
+        } else if prompt.contains("Goal Mode — Independent Verifier Pass (After Iteration 1") {
+            let _ = call(
+                "submit_goal_verdict",
+                obj([
+                    (
+                        "criteria_results",
+                        J::Arr(vec![
+                            obj([
+                                ("id", "c1".into()),
+                                ("status", "met".into()),
+                                ("evidence", "Verified criterion 1".into()),
+                            ]),
+                            obj([
+                                ("id", "c2".into()),
+                                ("status", "unmet".into()),
+                                ("evidence", "Still needs criterion 2".into()),
+                            ]),
+                        ]),
+                    ),
+                    ("integrity_assessment", "Clean diff.".into()),
+                    ("done", J::Bool(false)),
+                    ("next_brief", "Finish criterion 2 cleanly.".into()),
+                ]),
+            );
+            reply = "Verifier: 1 of 2 met.".into();
+        } else if prompt.contains("Goal Mode — Independent Verifier Pass (After Iteration 2") {
+            let _ = call(
+                "submit_goal_verdict",
+                obj([
+                    (
+                        "criteria_results",
+                        J::Arr(vec![
+                            obj([
+                                ("id", "c1".into()),
+                                ("status", "met".into()),
+                                ("evidence", "Verified criterion 1".into()),
+                            ]),
+                            obj([
+                                ("id", "c2".into()),
+                                ("status", "met".into()),
+                                ("evidence", "Verified criterion 2".into()),
+                            ]),
+                        ]),
+                    ),
+                    ("integrity_assessment", "Clean diff.".into()),
+                    ("done", J::Bool(true)),
+                    ("next_brief", "".into()),
+                ]),
+            );
+            reply = "Verifier: 2 of 2 met, signing off.".into();
         }
         text(&reply);
         result(false, &reply);

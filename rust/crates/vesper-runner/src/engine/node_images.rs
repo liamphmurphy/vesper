@@ -1,0 +1,159 @@
+//! Generated images a Node Link node staged for a chat turn. The node uploads
+//! each outbox image to a lease-scoped slot beside the turn's transcript
+//! (`vesper_proto::runner_node::image_slot_key`); settlement promotes them to
+//! chat attachments only after checking that each one really is an image and
+//! that its owner's generated-image quota has room. The caller checks the
+//! frozen run allows image generation before calling [`collect`].
+use serde_json::json;
+use sqlx::PgPool;
+use tokio::io::AsyncReadExt;
+use uuid::Uuid;
+use vesper_core::blob::{BlobError, Store};
+use vesper_proto::runner_node::{IMAGE_BYTES, IMAGE_SLOTS, image_slot_key};
+
+use super::chat::GeneratedImage;
+use crate::runs::attachments::{
+    MAX_GENERATED_IMAGE_STORAGE_BYTES, chat_attachment_key, chat_attachment_name,
+    generated_image_type,
+};
+use crate::store::{chat as qc, runs as qs};
+
+/// Where nodes upload the slots: the one bucket node callers may write
+/// (`vesper_node`'s transcript bucket).
+const SLOT_BUCKET: &str = "run-logs";
+
+/// A slot holds a basename of at most 255 bytes, a NUL, then the image.
+const MAX_SLOT_BYTES: u64 = (IMAGE_BYTES + 256) as u64;
+
+/// Moves the turn's staged images into `bucket` as the chat owner's
+/// generated images, deleting every slot it reads. A slot that isn't a
+/// supported image, is too large or would go over the quota is dropped and
+/// named in a `chat_images_skipped` lifecycle event, as the legacy harvest did.
+pub(super) async fn collect(
+    pool: &PgPool,
+    blobs: &Store,
+    bucket: &str,
+    run: Uuid,
+    turn: Uuid,
+    owner: (Uuid, Uuid),
+) -> Vec<GeneratedImage> {
+    let (workspace, user) = owner;
+    let mut images = Vec::new();
+    let mut skipped = Vec::new();
+    let mut used = None;
+    for index in 0..IMAGE_SLOTS {
+        let slot = image_slot_key(&run.to_string(), &turn.to_string(), index);
+        // Nodes fill slots in order, so the first missing one ends the list.
+        let Some(data) = read_slot(blobs, &slot).await else {
+            break;
+        };
+        if let Err(err) = blobs.delete(SLOT_BUCKET, &slot).await {
+            tracing::warn!(%run, %turn, %err, "remove staged image");
+        }
+        let Some(raw) = data
+            .iter()
+            .position(|b| *b == 0)
+            .filter(|n| *n <= 255)
+            .and_then(|end| std::str::from_utf8(&data[..end]).ok())
+        else {
+            skipped.push(format!("image {}: unreadable", index + 1));
+            continue;
+        };
+        let end = raw.len();
+        let name = chat_attachment_name(raw);
+        let bytes = &data[end + 1..];
+        let Some(content_type) = generated_image_type(bytes)
+            .filter(|_| !name.is_empty() && !bytes.is_empty() && bytes.len() <= IMAGE_BYTES)
+        else {
+            skipped.push(format!("{raw}: not a png, jpeg, webp or gif image"));
+            continue;
+        };
+        let size = bytes.len() as i64;
+        let stored = match used {
+            Some(n) => n,
+            None => match qc::chat_generated_image_bytes(pool, workspace, user).await {
+                Ok(n) => n.unwrap_or_default(),
+                Err(err) => {
+                    tracing::warn!(%run, %err, "generated image usage");
+                    break;
+                }
+            },
+        };
+        if stored.saturating_add(size) > MAX_GENERATED_IMAGE_STORAGE_BYTES {
+            skipped.push(format!("{raw}: quota"));
+            used = Some(stored);
+            continue;
+        }
+        let key = chat_attachment_key(workspace, user);
+        if let Err(err) = blobs
+            .put(bucket, &key, bytes, size as u64, content_type)
+            .await
+        {
+            tracing::warn!(%run, %err, "store generated image");
+            skipped.push(format!("{raw}: couldn't be stored"));
+            used = Some(stored);
+            continue;
+        }
+        used = Some(stored + size);
+        images.push(GeneratedImage {
+            outbox: raw.to_owned(),
+            name,
+            content_type: content_type.into(),
+            size,
+            key,
+        });
+    }
+    // Anything after an early stop must not linger in the run's quota.
+    clear_slots(blobs, run, turn).await;
+    if !skipped.is_empty() {
+        let event = json!({"state": "chat_images_skipped", "detail": skipped});
+        if let Err(err) = qs::add_run_event(pool, run, "lifecycle", &event).await {
+            tracing::warn!(%run, %err, "record skipped images");
+        }
+    }
+    images
+}
+
+/// Deletes the turn's staged slots without reading them: the turn failed or
+/// isn't allowed to generate images.
+pub(super) async fn clear_slots(blobs: &Store, run: Uuid, turn: Uuid) {
+    for index in 0..IMAGE_SLOTS {
+        let slot = image_slot_key(&run.to_string(), &turn.to_string(), index);
+        match blobs.delete(SLOT_BUCKET, &slot).await {
+            Ok(()) | Err(BlobError::NotFound) => {}
+            Err(err) => tracing::warn!(%run, %turn, %err, "remove staged image"),
+        }
+    }
+}
+
+/// Removes promoted images whose turn never committed a row for them.
+pub(super) async fn discard(blobs: &Store, bucket: &str, images: &[GeneratedImage]) {
+    for image in images {
+        if let Err(err) = blobs.delete(bucket, &image.key).await {
+            tracing::warn!(key = %image.key, %err, "remove unbound generated image");
+        }
+    }
+}
+
+/// The slot's bytes, or `None` when it is missing, unreadable or larger than
+/// any slot a node may stage.
+async fn read_slot(blobs: &Store, slot: &str) -> Option<Vec<u8>> {
+    let mut object = match blobs.get(SLOT_BUCKET, slot).await {
+        Ok(object) => object,
+        Err(BlobError::NotFound) => return None,
+        Err(err) => {
+            tracing::warn!(%slot, %err, "read staged image");
+            return None;
+        }
+    };
+    // An empty body still counts as a slot, so the caller deletes it.
+    if object.content_length > MAX_SLOT_BYTES {
+        return Some(Vec::new());
+    }
+    let mut data = Vec::with_capacity(object.content_length as usize);
+    if let Err(err) = object.body.read_to_end(&mut data).await {
+        tracing::warn!(%slot, %err, "read staged image");
+        return Some(Vec::new());
+    }
+    Some(data)
+}

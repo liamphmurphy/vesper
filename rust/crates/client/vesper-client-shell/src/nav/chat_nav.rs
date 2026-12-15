@@ -63,6 +63,10 @@ pub struct ShNavChatRow {
     pub participant_names: Vec<String>,
     pub schedule: Option<ShNavChatSchedule>,
     pub runs_on_host: bool,
+    /// The chat is pursuing an active goal: its day-grouped row gets a target icon and, when
+    /// nothing is unread, a "Goal" badge.
+    #[uniffi(default = false)]
+    pub has_active_goal: bool,
 }
 
 /// A message hit from `GET /chats/search`.
@@ -406,6 +410,7 @@ fn chat_item(row: &ShNavChatRow, viewed: Option<&str>, archived: bool) -> ShNavC
     let is_open = viewed == Some(row.id.as_str());
     let mark = sh_nav_chat_row_mark(row.state.clone(), row.unread, is_open);
     let unread = mark.as_deref() == Some("unread");
+    let goal = row.has_active_goal && !archived;
     let mut sub: Vec<String> = Vec::new();
     if row.pinned {
         sub.push("Pinned".into());
@@ -423,8 +428,12 @@ fn chat_item(row: &ShNavChatRow, viewed: Option<&str>, archived: bool) -> ShNavC
         id: row.id.clone(),
         title: sh_nav_chat_title(row.title.clone()),
         subtitle: (!sub.is_empty()).then(|| sub.join(" · ")),
-        icon: None,
-        badge: unread.then(|| badge(row.unread.to_string(), Some("human"))),
+        icon: goal.then(|| "target".to_string()),
+        badge: if unread {
+            Some(badge(row.unread.to_string(), Some("human")))
+        } else {
+            goal.then(|| badge("Goal".into(), Some("human")))
+        },
         status: (mark.as_deref() == Some("running")).then(|| "done".to_string()),
         trailing: (!unread).then(|| row.ago.clone()),
         href: Some(if archived {
@@ -954,6 +963,7 @@ mod tests {
             participant_names: vec![],
             schedule: None,
             runs_on_host: false,
+            has_active_goal: false,
         }
     }
 
@@ -977,6 +987,32 @@ mod tests {
             start_yesterday_epoch: 1_767_916_800.0,
             start_7_days_epoch: 1_767_398_400.0,
         }
+    }
+
+    #[test]
+    fn active_goal_rows_get_target_icon_and_goal_badge_unless_archived() {
+        let mut goal = row("g", "2026-01-10T05:00:00Z");
+        goal.has_active_goal = true;
+        let mut unread_goal = row("u", "2026-01-10T04:00:00Z");
+        unread_goal.has_active_goal = true;
+        unread_goal.unread = 2;
+        let m = sh_nav_chat_model(input(vec![goal.clone(), unread_goal]));
+        let today = &m.sections[0].items;
+        assert_eq!(today[0].icon.as_deref(), Some("target"));
+        assert_eq!(
+            today[0].badge.as_ref().map(|b| b.text.as_str()),
+            Some("Goal")
+        );
+        // Unread wins the badge; the target icon still marks the goal.
+        assert_eq!(today[1].icon.as_deref(), Some("target"));
+        assert_eq!(today[1].badge.as_ref().map(|b| b.text.as_str()), Some("2"));
+
+        let mut archived = input(vec![goal]);
+        archived.view = ShNavChatViewMode::Archived;
+        let m = sh_nav_chat_model(archived);
+        let row = &m.sections[0].items[0];
+        assert_eq!(row.icon, None);
+        assert_eq!(row.badge, None);
     }
 
     #[test]

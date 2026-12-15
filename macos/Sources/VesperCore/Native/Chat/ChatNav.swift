@@ -138,6 +138,7 @@ public enum ChatNav {
         public var scheduledChats: [ChatRow] = []
         /// Total enabled scheduled tasks (including workflows/custom apps), shown on the `All Schedules` footer item.
         public var activeScheduledTaskCount: Int = 0
+        public var activeGoalChatIds: Set<String> = []
         public var viewedChatId: String?
         public var selectedSpaceId: String = ""
         public var selectedPersonaId: String = ""
@@ -170,7 +171,7 @@ public enum ChatNav {
     }
 
     /// Rust row with the strings that need the person's calendar and locale filled in.
-    private static func rustRow(_ chat: ChatRow, now: Date, calendar: Calendar) -> ShNavChatRow {
+    private static func rustRow(_ chat: ChatRow, now: Date, calendar: Calendar, goalChatIds: Set<String>) -> ShNavChatRow {
         let schedule = chat.scheduledTask.map { task -> ShNavChatSchedule in
             let running = task.lastRunState == .running
             return ShNavChatSchedule(
@@ -201,7 +202,8 @@ public enum ChatNav {
             personaName: chat.personaName,
             participantNames: chat.participantNames,
             schedule: schedule,
-            runsOnHost: chat.runsOnHost
+            runsOnHost: chat.runsOnHost,
+            hasActiveGoal: goalChatIds.contains(chat.id)
         )
     }
 
@@ -220,8 +222,10 @@ public enum ChatNav {
 
     public static func model(_ input: Input) -> NavModel {
         let built = shNavChatModel(input: ShNavChatInput(
-            chats: input.chats.map { rustRow($0, now: input.now, calendar: input.calendar) },
-            scheduledChats: input.scheduledChats.map { rustRow($0, now: input.now, calendar: input.calendar) },
+            chats: input.chats.map {
+                rustRow($0, now: input.now, calendar: input.calendar, goalChatIds: input.activeGoalChatIds)
+            },
+            scheduledChats: input.scheduledChats.map { rustRow($0, now: input.now, calendar: input.calendar, goalChatIds: []) },
             activeScheduledTaskCount: Int64(input.activeScheduledTaskCount),
             viewedChatId: input.viewedChatId,
             selectedSpaceId: input.selectedSpaceId,

@@ -32,6 +32,7 @@ pub mod coordinator;
 pub mod coordinator_spec;
 pub mod execution;
 pub mod files;
+pub mod goals;
 pub mod handoff;
 pub mod handoff_artifacts;
 pub mod image_engine;

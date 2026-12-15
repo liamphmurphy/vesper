@@ -6387,6 +6387,277 @@ paths:
                   nodes: { type: array, items: { $ref: "#/components/schemas/HostNode" } }
         default: { $ref: "#/components/responses/Error" }
 
+  /chats/{id}/goal:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    get:
+      operationId: getChatGoalState
+      summary: Get active or latest Goal run, iterations, pending proposals, and default verifier for a chat
+      tags: [chats]
+      responses:
+        "200":
+          description: Goal state bundle
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalStateBundle" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/goals:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    post:
+      operationId: createChatGoal
+      summary: Create and start a Goal mode run on this chat
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoalRunCreateRequest" }
+      responses:
+        "201":
+          description: Started Goal state bundle
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalStateBundle" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/goals/draft:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    post:
+      operationId: draftChatGoal
+      summary: Draft editable Goal criteria and defaults from a composer message
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoalDraftRequest" }
+      responses:
+        "200":
+          description: Drafted Goal contract
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalDraftResult" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chats/{id}/goal-settings:
+    parameters:
+      - { $ref: "#/components/parameters/ChatId" }
+    put:
+      operationId: updateChatGoalSettings
+      summary: Mute or unmute persona Goal mode suggestions for this chat
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoalSettingsUpdate" }
+      responses:
+        "200":
+          description: Updated Goal chat settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalSettingsUpdate" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goals/active-chats:
+    get:
+      operationId: listActiveGoalChats
+      summary: List chat IDs that currently have an active Goal run
+      tags: [chats]
+      responses:
+        "200":
+          description: Active Goal chat IDs
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalActiveChatsResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goals/{goal_id}/pause:
+    parameters:
+      - name: goal_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: pauseGoal
+      summary: Pause an active Goal run
+      tags: [chats]
+      responses:
+        "200":
+          description: Paused Goal run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goals/{goal_id}/continue:
+    parameters:
+      - name: goal_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: continueGoal
+      summary: Continue a countdown or paused Goal run into the next iteration
+      tags: [chats]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoalContinueRequest" }
+      responses:
+        "200":
+          description: Resumed Goal run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goals/{goal_id}/stop:
+    parameters:
+      - name: goal_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: stopGoal
+      summary: Stop a Goal run permanently
+      tags: [chats]
+      responses:
+        "200":
+          description: Stopped Goal run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goals/{goal_id}/accept-done:
+    parameters:
+      - name: goal_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: acceptGoalDone
+      summary: Accept the current Goal run state as done
+      tags: [chats]
+      responses:
+        "200":
+          description: Completed Goal run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goals/{goal_id}/steer:
+    parameters:
+      - name: goal_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: steerGoal
+      summary: Queue a steering note for the active Goal run
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoalSteerRequest" }
+      responses:
+        "200":
+          description: Updated Goal run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goals/{goal_id}/resolve-pause:
+    parameters:
+      - name: goal_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: resolveGoalPause
+      summary: Resolve a Needs You pause (allow protected edit, extend budget, edit criteria, stop, or reply)
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoalResolvePauseRequest" }
+      responses:
+        "200":
+          description: Updated Goal run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goals/{goal_id}/rewind:
+    parameters:
+      - name: goal_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: rewindGoal
+      summary: Rewind Goal iteration tracking back to a prior iteration checkpoint
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoalRewindRequest" }
+      responses:
+        "200":
+          description: Rewound Goal run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goal-proposals/{proposal_id}/dismiss:
+    parameters:
+      - name: proposal_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: dismissGoalProposal
+      summary: Dismiss a persona Goal suggestion or draft contract card
+      tags: [chats]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoalProposalDismissRequest" }
+      responses:
+        "200":
+          description: Dismissed Goal proposal
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalProposal" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
   /pr-gates/catalog:
     get:
       operationId: getPRGatesCatalog
@@ -9131,7 +9402,7 @@ components:
         kind:
           type: string
           description: "question is a run waiting on await_human (summary is the question); blocked is a failed or blocked run; stalled is a running run with no event for 30 minutes; pr_ci_failed is an open Vesper-tracked PR with failing CI check runs; pr_review_comments is an open Vesper-tracked PR with unresolved review threads; merged is a pull request merged in the last 14 days; pr_approved is a pull request you authored on GitHub that a reviewer approved in the last 14 days (href is the pull request's GitHub URL)"
-          enum: [approval, question, blocked, stalled, pr_ci_failed, pr_review_comments, mockup, planning, review, dispatch, mention, suggestion, workflow_gate, scheduled, connector_approval, secret_approval, vm_dep_approval, secret_expiring, merged, pr_approved, budget_paused, space_memory_proposal, skill_proposal]
+          enum: [approval, question, blocked, stalled, pr_ci_failed, pr_review_comments, mockup, planning, review, dispatch, mention, suggestion, workflow_gate, scheduled, connector_approval, secret_approval, vm_dep_approval, secret_expiring, merged, pr_approved, budget_paused, goal_paused, space_memory_proposal, skill_proposal]
         title: { type: string }
         summary: { type: string }
         href: { type: string }
@@ -12096,3 +12367,284 @@ components:
       type: object
       properties:
         pin_sender: { type: boolean }
+    GoalCriterion:
+      type: object
+      required: [id, text, source, status, evidence]
+      properties:
+        id: { type: string }
+        text: { type: string }
+        source: { type: string }
+        status: { type: string }
+        evidence: { type: string }
+    GoalIntegrityFlag:
+      type: object
+      required: [kind, path, detail, approved]
+      properties:
+        kind: { type: string }
+        path: { type: string }
+        detail: { type: string }
+        approved: { type: boolean }
+    GoalPauseOption:
+      type: object
+      required: [id, action, label, detail, recommended]
+      properties:
+        id: { type: string }
+        action: { type: string }
+        label: { type: string }
+        detail: { type: string }
+        recommended: { type: boolean }
+        path: { type: string, nullable: true }
+    GoalProgressReport:
+      type: object
+      required: [completed, remaining, commands_run, checkpoint_note]
+      properties:
+        completed: { type: array, items: { type: string } }
+        remaining: { type: array, items: { type: string } }
+        commands_run: { type: array, items: { type: string } }
+        checkpoint_note: { type: string }
+    GoalCriterionVerdict:
+      type: object
+      required: [id, status, evidence]
+      properties:
+        id: { type: string }
+        status: { type: string }
+        evidence: { type: string }
+    GoalVerdictSubmission:
+      type: object
+      required: [criteria_results, integrity_assessment, done, next_brief, pause_options]
+      properties:
+        criteria_results: { type: array, items: { $ref: "#/components/schemas/GoalCriterionVerdict" } }
+        integrity_assessment: { type: string }
+        done: { type: boolean }
+        next_brief: { type: string }
+        pause_options: { type: array, items: { $ref: "#/components/schemas/GoalPauseOption" } }
+    GoalVerifierChoice:
+      type: object
+      required: [persona_name, harness, model, effort, cross_harness]
+      properties:
+        persona_id: { type: string, format: uuid, nullable: true }
+        persona_name: { type: string }
+        harness: { type: string }
+        model: { type: string }
+        effort: { type: string }
+        cross_harness: { type: boolean }
+    GoalRun:
+      type: object
+      required:
+        - id
+        - chat_id
+        - status
+        - title
+        - original_prompt
+        - verifier_harness
+        - verifier_model
+        - verifier_effort
+        - criteria
+        - protected_paths
+        - approved_protected_exceptions
+        - max_iterations
+        - max_tokens
+        - max_spend_usd
+        - max_wall_clock_sec
+        - stall_threshold
+        - auto_continue_sec
+        - current_iteration
+        - consecutive_no_progress
+        - start_commit_sha
+        - tokens_used_worker
+        - tokens_used_verifier
+        - spend_usd_worker
+        - spend_usd_verifier
+        - elapsed_wall_sec
+        - pause_reason
+        - pause_summary
+        - pause_options
+        - pending_steer_note
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        chat_id: { type: string, format: uuid }
+        status: { type: string }
+        title: { type: string }
+        original_prompt: { type: string }
+        worker_persona_id: { type: string, format: uuid, nullable: true }
+        verifier_persona_id: { type: string, format: uuid, nullable: true }
+        verifier_harness: { type: string }
+        verifier_model: { type: string }
+        verifier_effort: { type: string }
+        criteria: { type: array, items: { $ref: "#/components/schemas/GoalCriterion" } }
+        protected_paths: { type: array, items: { type: string } }
+        approved_protected_exceptions: { type: array, items: { type: string } }
+        max_iterations: { type: integer }
+        max_tokens: { type: integer, format: int64 }
+        max_spend_usd: { type: number }
+        max_wall_clock_sec: { type: integer }
+        stall_threshold: { type: integer }
+        auto_continue_sec: { type: integer }
+        current_iteration: { type: integer }
+        consecutive_no_progress: { type: integer }
+        start_commit_sha: { type: string }
+        tokens_used_worker: { type: integer, format: int64 }
+        tokens_used_verifier: { type: integer, format: int64 }
+        spend_usd_worker: { type: number }
+        spend_usd_verifier: { type: number }
+        elapsed_wall_sec: { type: integer }
+        pause_reason: { type: string }
+        pause_summary: { type: string }
+        pause_options: { type: array, items: { $ref: "#/components/schemas/GoalPauseOption" } }
+        pending_steer_note: { type: string }
+        countdown_until: { type: string, format: date-time, nullable: true }
+        started_at: { type: string, format: date-time, nullable: true }
+        completed_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    GoalIteration:
+      type: object
+      required:
+        - id
+        - goal_run_id
+        - iteration_num
+        - brief_in
+        - progress
+        - checkpoint_sha
+        - files_changed_count
+        - criteria_met_count
+        - criteria_total_count
+        - verdict_status
+        - verdict
+        - integrity_flags
+        - next_brief
+        - worker_tokens
+        - verifier_tokens
+        - worker_cost_usd
+        - verifier_cost_usd
+        - duration_sec
+        - created_at
+      properties:
+        id: { type: string, format: uuid }
+        goal_run_id: { type: string, format: uuid }
+        iteration_num: { type: integer }
+        worker_turn_id: { type: string, format: uuid, nullable: true }
+        verifier_turn_id: { type: string, format: uuid, nullable: true }
+        brief_in: { type: string }
+        progress: { $ref: "#/components/schemas/GoalProgressReport" }
+        checkpoint_sha: { type: string }
+        checkpoint_id: { type: string, format: uuid, nullable: true }
+        files_changed_count: { type: integer }
+        criteria_met_count: { type: integer }
+        criteria_total_count: { type: integer }
+        verdict_status: { type: string }
+        verdict: { $ref: "#/components/schemas/GoalVerdictSubmission" }
+        integrity_flags: { type: array, items: { $ref: "#/components/schemas/GoalIntegrityFlag" } }
+        next_brief: { type: string }
+        worker_tokens: { type: integer, format: int64 }
+        verifier_tokens: { type: integer, format: int64 }
+        worker_cost_usd: { type: number }
+        verifier_cost_usd: { type: number }
+        duration_sec: { type: integer }
+        rewound_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time, nullable: true }
+    GoalProposal:
+      type: object
+      required: [id, chat_id, mode, rationale_bullets, estimate, draft_contract, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        chat_id: { type: string, format: uuid }
+        turn_id: { type: string, format: uuid, nullable: true }
+        proposed_by_persona_id: { type: string, format: uuid, nullable: true }
+        mode: { type: string }
+        rationale_bullets: { type: array, items: { type: string } }
+        estimate: { type: object, additionalProperties: true }
+        draft_contract: { type: object, additionalProperties: true }
+        status: { type: string }
+        created_at: { type: string, format: date-time }
+        decided_at: { type: string, format: date-time, nullable: true }
+    GoalStateBundle:
+      type: object
+      required: [iterations, proposals, suppress_goal_suggestions, default_verifier]
+      properties:
+        goal: { $ref: "#/components/schemas/GoalRun", nullable: true }
+        iterations: { type: array, items: { $ref: "#/components/schemas/GoalIteration" } }
+        proposals: { type: array, items: { $ref: "#/components/schemas/GoalProposal" } }
+        suppress_goal_suggestions: { type: boolean }
+        default_verifier: { $ref: "#/components/schemas/GoalVerifierChoice" }
+    GoalDraftRequest:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+    GoalDraftResult:
+      type: object
+      required: [title, criteria, protected_paths, max_iterations, max_tokens, max_spend_usd, max_wall_clock_sec, auto_continue_sec, estimate_summary, default_verifier]
+      properties:
+        title: { type: string }
+        criteria: { type: array, items: { $ref: "#/components/schemas/GoalCriterion" } }
+        protected_paths: { type: array, items: { type: string } }
+        max_iterations: { type: integer }
+        max_tokens: { type: integer, format: int64 }
+        max_spend_usd: { type: number }
+        max_wall_clock_sec: { type: integer }
+        auto_continue_sec: { type: integer }
+        estimate_summary: { type: string }
+        default_verifier: { $ref: "#/components/schemas/GoalVerifierChoice" }
+    GoalRunCreateRequest:
+      type: object
+      required: [title, original_prompt]
+      properties:
+        title: { type: string }
+        original_prompt: { type: string }
+        criteria: { type: array, items: { $ref: "#/components/schemas/GoalCriterion" } }
+        verifier_persona_id: { type: string, format: uuid, nullable: true }
+        verifier_harness: { type: string, nullable: true }
+        verifier_model: { type: string, nullable: true }
+        verifier_effort: { type: string, nullable: true }
+        protected_paths: { type: array, items: { type: string }, nullable: true }
+        max_iterations: { type: integer, nullable: true }
+        max_tokens: { type: integer, format: int64, nullable: true }
+        max_spend_usd: { type: number, nullable: true }
+        max_wall_clock_sec: { type: integer, nullable: true }
+        stall_threshold: { type: integer, nullable: true }
+        auto_continue_sec: { type: integer, nullable: true }
+        proposal_id: { type: string, format: uuid, nullable: true }
+    GoalSettingsUpdate:
+      type: object
+      required: [suppress_goal_suggestions]
+      properties:
+        suppress_goal_suggestions: { type: boolean }
+    GoalActiveChatsResponse:
+      type: object
+      required: [chat_ids]
+      properties:
+        chat_ids: { type: array, items: { type: string, format: uuid } }
+    GoalContinueRequest:
+      type: object
+      properties:
+        edited_brief: { type: string, nullable: true }
+    GoalSteerRequest:
+      type: object
+      required: [note]
+      properties:
+        note: { type: string }
+    GoalResolvePauseRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string }
+        path: { type: string, nullable: true }
+        add_iterations: { type: integer, nullable: true }
+        add_tokens: { type: integer, format: int64, nullable: true }
+        add_spend_usd: { type: number, nullable: true }
+        add_wall_clock_sec: { type: integer, nullable: true }
+        criteria: { type: array, items: { $ref: "#/components/schemas/GoalCriterion" }, nullable: true }
+        message: { type: string, nullable: true }
+    GoalRewindRequest:
+      type: object
+      required: [iteration_num]
+      properties:
+        iteration_num: { type: integer }
+    GoalProposalDismissRequest:
+      type: object
+      properties:
+        suppress_future: { type: boolean }
