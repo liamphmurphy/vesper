@@ -375,7 +375,8 @@ impl Workspace {
             .w_full()
             .max_w(px(768.))
             .pl(px(46.))
-            .py_2()
+            .pt_6()
+            .pb_2()
             .children(prompts.into_iter().enumerate().map(|(k, item)| {
                 let subtitle = cc_chat_suggested_prompts_subtitle_preview(item.clone());
                 div()
@@ -385,6 +386,7 @@ impl Workspace {
                     .child(
                         reply.bind(
                             Button::new(("reply-suggestion", k))
+                                .rounded(px(14.))
                                 .small()
                                 .label(item.label),
                             item.prompt,

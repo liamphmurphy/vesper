@@ -136,6 +136,10 @@ impl Workspace {
         assert!(v.failures.is_empty(), "{:?}", v.failures);
         v.loading.is_empty() && !v.rows("chats").is_empty()
     }
+    pub(super) fn create_space(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_spaces(None, w, cx);
+        self.edit_space(w, cx);
+    }
     pub(super) fn show_spaces(
         &mut self,
         id: Option<String>,

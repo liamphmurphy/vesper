@@ -50,6 +50,11 @@ impl Workspace {
             Choice::Persona(id, name) if d.existing.is_none() => {
                 d.options.persona = id.clone();
                 d.persona = id.as_ref().map(|_| name.clone());
+                let label = format!(
+                    "Message {}… (/ for commands, @ for personas)",
+                    d.speaker(self.account.demo)
+                );
+                d.editor.update(cx, |s, cx| s.set_placeholder(label, w, cx));
             }
             Choice::Repo(repo) if d.existing.is_none() => d.options.repo = repo.clone(),
             Choice::Model(harness, model) => {
@@ -497,7 +502,7 @@ impl Workspace {
             .items_center()
             .w_full()
             .px_6()
-            .child(controls)
+            .when(!status.is_empty(), |v| v.child(controls))
             .child(panel)
     }
 }

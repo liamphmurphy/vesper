@@ -152,7 +152,10 @@ impl Workspace {
                 self.searching = !self.searching;
                 if self.searching {
                     self.sidebar_open = true;
-                    self.search.update(cx, |s, cx| s.focus(w, cx));
+                    self.search.update(cx, |s, cx| {
+                        s.set_placeholder("Find a page", w, cx);
+                        s.focus(w, cx);
+                    });
                     cx.notify();
                     return;
                 }

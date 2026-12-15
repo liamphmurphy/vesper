@@ -136,7 +136,9 @@ impl Workspace {
                 );
         }
         let mut row = div()
-            .mb_4()
+            .group("chat-message")
+            .when(m.author == "You", |v| v.mb_1())
+            .when(m.author != "You", |v| v.mb_4())
             .flex()
             .flex_col()
             .items_center()
@@ -230,7 +232,15 @@ impl Workspace {
         }
         row.child(self.turn_steps(i, n, cx))
             .child(self.research_controls(i, n, cx))
-            .child(actions.child(self.media_actions(i, n, cx)))
+            .child(
+                actions
+                    .child(self.media_actions(i, n, cx))
+                    .when(m.author == "You", |v| {
+                        v.opacity(0.)
+                            .group_hover("chat-message", |v| v.opacity(1.))
+                            .in_focus(|v| v.opacity(1.))
+                    }),
+            )
             .child(self.reply_controls(i, n, cx))
     }
     pub(super) fn edit_last(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {

@@ -77,7 +77,18 @@ impl Workspace {
                     this.area = area;
                     this.archive_view = false;
                     this.searching = false;
-                    this.search.update(cx, |s, cx| s.set_value("", w, cx));
+                    this.search.update(cx, |s, cx| {
+                        s.set_value("", w, cx);
+                        s.set_placeholder(
+                            if area == Area::Spaces {
+                                "Search spaces"
+                            } else {
+                                "Find a page"
+                            },
+                            w,
+                            cx,
+                        );
+                    });
                     if area == Area::Spaces {
                         this.show_spaces(None, w, cx);
                     }
@@ -128,7 +139,23 @@ impl Workspace {
                     .mb_1()
                     .text_size(px(20.))
                     .font_weight(FontWeight::BOLD)
-                    .child(title),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(title)
+                    .when(spaces, |v| {
+                        v.child(tool("New space", IconName::Plus).on_click(cx.listener(
+                            |this, _, w, cx| {
+                                if this.client.is_some() {
+                                    this.create_space(w, cx);
+                                } else {
+                                    this.account.showing = true;
+                                    this.account.url.update(cx, |s, cx| s.focus(w, cx));
+                                    cx.notify();
+                                }
+                            },
+                        )))
+                    }),
             )
             .child(
                 div()
@@ -289,19 +316,22 @@ impl Workspace {
                         )
                     }),
             )
-            .when(self.client.is_none(), |v| {
-                v.child(
-                    Button::new("connect")
-                        .small()
-                        .ghost()
-                        .label("Connect to Vesper")
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.account.showing = true;
-                            this.account.url.update(cx, |s, cx| s.focus(w, cx));
-                            cx.notify();
-                        })),
-                )
-            })
+            .when(
+                self.client.is_none() && self.pages[0].session.is_none(),
+                |v| {
+                    v.child(
+                        Button::new("connect")
+                            .small()
+                            .ghost()
+                            .label("Connect to Vesper")
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.account.showing = true;
+                                this.account.url.update(cx, |s, cx| s.focus(w, cx));
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
             .when(self.client.is_some(), |v| {
                 v.child(div().text_xs().text_color(rgb(MUTED)).truncate().child(
                     if self.account.demo {

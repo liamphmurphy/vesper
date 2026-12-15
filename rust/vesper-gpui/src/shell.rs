@@ -179,7 +179,7 @@ fn tool(id: &'static str, icon: impl Into<gpui_component::Icon>) -> Button {
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a page"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search spaces"));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let pages = model::samples()
             .into_iter()
@@ -257,7 +257,7 @@ impl Workspace {
             .overflow_y_scroll()
             .track_scroll(&tab.scroll)
             .px_6()
-            .pt(px(32.))
+            .pt(px(60.))
             .pb_4()
             .when(tab.more, |v| {
                 v.child(
@@ -353,6 +353,7 @@ impl Render for Workspace {
                     .when(!narrow, |v| {
                         v.child(
                             div()
+                                .id("chat-breadcrumb")
                                 .flex()
                                 .items_center()
                                 .gap_1()
@@ -365,6 +366,13 @@ impl Render for Workspace {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(div().size(px(7.)).rounded_full().bg(rgb(0x589efa)))
+                                .when_some(tab.space_id.clone(), |v, id| {
+                                    v.cursor_pointer().on_click(cx.listener(
+                                        move |this, _, w, cx| {
+                                            this.show_spaces(Some(id.clone()), w, cx)
+                                        },
+                                    ))
+                                })
                                 .child(if tab.session.is_some() || index == 0 {
                                     self.space(index)
                                 } else {
