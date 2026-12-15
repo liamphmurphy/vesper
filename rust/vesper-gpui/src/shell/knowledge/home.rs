@@ -163,7 +163,7 @@ impl Workspace {
 
     fn home_fetch(&self, feed: Feed, offset: usize, w: &mut Window, cx: &mut Cx) {
         let refresh = self.knowledge.home.refresh;
-        self.request(
+        self.note_request(
             Method::GET,
             feed.path(offset),
             None,
@@ -250,7 +250,7 @@ impl Workspace {
         let capture = route == "capture";
         let filing = route.ends_with("/file");
         let document = route == "pages";
-        self.request(
+        self.note_request(
             Method::POST,
             format!("{API}/{route}"),
             Some(body),

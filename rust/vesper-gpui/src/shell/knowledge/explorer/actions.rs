@@ -283,7 +283,7 @@ impl Workspace {
                 self.knowledge.tree.busy = true;
                 // DELETE has no base_version_id. Compare again after confirmation,
                 // including path since moving a folder need not create a revision.
-                self.request(
+                self.note_request(
                     Method::GET,
                     path.clone(),
                     None,
@@ -357,7 +357,7 @@ impl Workspace {
             .as_ref()
             .and_then(|b| b["to"].as_str())
             .map(str::to_string);
-        self.request(method, path, body, w, cx, move |ws, res, w, cx| {
+        self.note_request(method, path, body, w, cx, move |ws, res, w, cx| {
             let note = &mut ws.knowledge;
             let tree = &mut note.tree;
             tree.busy = false;

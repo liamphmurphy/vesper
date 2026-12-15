@@ -99,7 +99,7 @@ impl Workspace {
         let agent = self.knowledge.page["audience"] == "agent";
         let stamp = self.panel_stamp();
         let target = id.clone();
-        self.request(
+        self.note_request(
             Method::GET,
             format!("/api/v1/knowledge/network?include_agent={agent}"),
             None,
@@ -112,7 +112,7 @@ impl Workspace {
                 }
             },
         );
-        self.request(
+        self.note_request(
             Method::GET,
             format!("/api/v1/knowledge/backlinks?ref={id}&include_agent={agent}"),
             None,
@@ -157,7 +157,7 @@ impl Workspace {
         let stamp = self.panel_stamp();
         self.knowledge.panels.links.linking = Some(source.to_owned());
         self.knowledge.panels.error = None;
-        self.request(
+        self.note_request(
             Method::POST,
             "/api/v1/knowledge/link-mention".into(),
             Some(mention_body(&id, source)),

@@ -528,6 +528,7 @@ impl Workspace {
                 }
                 let id = id.to_owned();
                 let from = self.nav.current();
+                let new_tab = w.modifiers().secondary(cx);
                 self.request(
                     Method::GET,
                     format!("/api/v1/chats/{id}"),
@@ -543,7 +544,8 @@ impl Workspace {
                             .and_then(vesper_app_core::api::parse_chat_summary)
                             .filter(|c| c.id == id)
                         {
-                            ws.open_server_chat(chat, w, cx)
+                            let i = ws.register_chat(chat, w, cx);
+                            ws.navigate_to(i, new_tab, w, cx)
                         } else {
                             ws.hub.notice = Some("Could not open this chat.".into());
                         }

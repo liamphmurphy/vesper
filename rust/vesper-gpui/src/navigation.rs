@@ -4,6 +4,9 @@ use vesper_client_shell::nav::{history::*, routing::sh_nav_closed_tab_push, tab_
 
 pub struct Navigation {
     tabs: Vec<ShNavHistoryState>,
+    note_slots: Vec<u64>,
+    closed_slots: Vec<u64>,
+    next_slot: u64,
     active: u32,
     closed: Vec<String>,
 }
@@ -16,12 +19,18 @@ impl Navigation {
     pub fn single(page: usize) -> Self {
         Self {
             tabs: vec![sh_nav_history_new(path(page), 100)],
+            note_slots: vec![0],
+            closed_slots: vec![],
+            next_slot: 1,
             active: 0,
             closed: vec![],
         }
     }
     pub fn new() -> Self {
         Self {
+            note_slots: vec![0, 1],
+            closed_slots: vec![],
+            next_slot: 2,
             tabs: vec![
                 sh_nav_history_new(path(0), 100),
                 sh_nav_history_new(path(crate::model::NOTE), 100),
@@ -88,11 +97,17 @@ impl Navigation {
         };
         self.active = select(self.len() as u32, self.active);
     }
-    pub fn open(&mut self, page: usize) {
-        self.insert(path(page));
+    pub fn note_slot(&self, index: usize) -> u64 {
+        self.note_slots[index]
     }
-    fn insert(&mut self, route: String) {
+    pub fn open(&mut self, page: usize) {
+        let key = self.next_slot;
+        self.next_slot += 1;
+        self.insert(path(page), key);
+    }
+    fn insert(&mut self, route: String, slot: u64) {
         let change = sh_nav_tab_insert(self.len() as u32, self.active, None, true);
+        self.note_slots.insert(change.target_index as usize, slot);
         self.tabs
             .insert(change.target_index as usize, sh_nav_history_new(route, 100));
         self.active = change.active_index;
@@ -100,6 +115,8 @@ impl Navigation {
     pub fn reorder(&mut self, from: usize, to: usize) {
         let change = sh_nav_tab_move(self.len() as u32, self.active, from as i64, to as i64);
         if change.changed {
+            let slot = self.note_slots.remove(from);
+            self.note_slots.insert(change.target_index as usize, slot);
             let tab = self.tabs.remove(from);
             self.tabs.insert(change.target_index as usize, tab);
             self.active = change.active_index;
@@ -111,8 +128,24 @@ impl Navigation {
             return;
         }
         let outcome = sh_nav_tab_close_outcome(self.len() as i64, 0);
-        self.closed =
-            sh_nav_closed_tab_push(std::mem::take(&mut self.closed), path(self.page(index)), 25);
+        let route = path(self.page(index));
+        // The history helper deduplicates adjacent URLs. Different Knowledge
+        // tabs share the same route, so retain their individual editor slots.
+        if self.page(index) == crate::model::NOTE {
+            self.closed.push(route);
+            if self.closed.len() > 25 {
+                self.closed.remove(0);
+            }
+        } else {
+            if self.closed.last() == Some(&route) {
+                self.closed_slots.pop();
+            }
+            self.closed = sh_nav_closed_tab_push(std::mem::take(&mut self.closed), route, 25);
+        }
+        self.closed_slots.push(self.note_slots.remove(index));
+        if self.closed_slots.len() > self.closed.len() {
+            self.closed_slots.remove(0);
+        }
         self.tabs.remove(index);
         self.active = change.active_index;
         if outcome == ShNavTabCloseOutcome::OpenNewChat {
@@ -124,7 +157,8 @@ impl Navigation {
     }
     pub fn reopen(&mut self) {
         if let Some(route) = self.closed.pop() {
-            self.insert(route);
+            let slot = self.closed_slots.pop().unwrap_or_default();
+            self.insert(route, slot);
         }
     }
 }
@@ -132,6 +166,22 @@ impl Navigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separate_note_editors_survive_move_close_restore_and_reopen() {
+        let mut nav = Navigation::single(1);
+        nav.open(1);
+        let slot = nav.note_slot(nav.active());
+        assert_ne!(slot, nav.note_slot(0));
+        nav.reorder(1, 0);
+        assert_eq!(slot, nav.note_slot(0));
+        nav.close(0, || unreachable!());
+        let mut nav = Navigation::restore(nav.snapshot(), &[(1, 1)].into()).unwrap();
+        nav.reopen();
+        assert_eq!(slot, nav.note_slot(nav.active()));
+        nav.open(1);
+        assert_ne!(slot, nav.note_slot(nav.active()));
+    }
 
     #[test]
     fn history_is_per_tab_and_new_navigation_replaces_forward_path() {
@@ -175,6 +225,10 @@ mod tests {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct SavedTabs {
+    #[serde(default)]
+    note_slots: Vec<u64>,
+    #[serde(default)]
+    closed_slots: Vec<u64>,
     tabs: Vec<(Vec<usize>, usize)>,
     active: usize,
     closed: Vec<usize>,
@@ -187,6 +241,8 @@ fn number(route: &str) -> Option<usize> {
 impl Navigation {
     pub fn snapshot(&self) -> SavedTabs {
         SavedTabs {
+            note_slots: self.note_slots.clone(),
+            closed_slots: self.closed_slots.clone(),
             tabs: self
                 .tabs
                 .iter()
@@ -206,6 +262,7 @@ impl Navigation {
         pages: &std::collections::HashMap<usize, usize>,
     ) -> Option<Self> {
         let mut tabs = Vec::new();
+        let mut note_slots = Vec::new();
         let mut active = 0;
         for (i, (entries, index)) in saved.tabs.into_iter().enumerate() {
             let Some(current) = entries.get(index).and_then(|e| pages.get(e)) else {
@@ -227,14 +284,31 @@ impl Navigation {
                 tab.entries = history;
                 tab.index = at as u32;
             }
+            note_slots.push(saved.note_slots.get(i).copied().unwrap_or_default());
             tabs.push(tab);
         }
-        let closed = saved
+        let (closed, closed_slots): (Vec<_>, Vec<_>) = saved
             .closed
             .into_iter()
-            .filter_map(|e| pages.get(&e).map(|id| path(*id)))
-            .collect();
+            .enumerate()
+            .filter_map(|(i, e)| {
+                Some((
+                    path(*pages.get(&e)?),
+                    saved.closed_slots.get(i).copied().unwrap_or_default(),
+                ))
+            })
+            .unzip();
+        let next_slot = note_slots
+            .iter()
+            .chain(&closed_slots)
+            .max()
+            .copied()
+            .unwrap_or_default()
+            .checked_add(1)?;
         (!tabs.is_empty()).then_some(Self {
+            note_slots,
+            closed_slots,
+            next_slot,
             tabs,
             active,
             closed,

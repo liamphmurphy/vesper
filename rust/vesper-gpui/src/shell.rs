@@ -163,6 +163,9 @@ pub struct Workspace {
     desktop: restore::Desktop,
     hub: hub::Hub,
     knowledge: knowledge::Knowledge,
+    note_slot: u64,
+    parked_notes: std::collections::HashMap<u64, knowledge::Knowledge>,
+    restored_notes: std::collections::HashMap<u64, knowledge::Recovery>,
     voice: voice::Voice,
     media: media::Media,
     space_view: spaces::Spaces,
@@ -242,6 +245,9 @@ impl Workspace {
             desktop: Default::default(),
             hub: hub::Hub::new(window, cx),
             knowledge: knowledge::Knowledge::new(window, cx),
+            note_slot: 0,
+            parked_notes: Default::default(),
+            restored_notes: Default::default(),
             voice: Default::default(),
             media: Default::default(),
             space_view: spaces::Spaces::new(window, cx),
@@ -278,7 +284,20 @@ impl Workspace {
     }
 
     fn navigate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.nav.visit(index);
+        self.navigate_to(index, window.modifiers().secondary(cx), window, cx)
+    }
+    fn navigate_to(
+        &mut self,
+        index: usize,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if new_tab {
+            self.nav.open(index);
+        } else {
+            self.nav.visit(index);
+        }
         self.focus_document(window, cx);
     }
 
@@ -317,6 +336,7 @@ impl Workspace {
         self.pages[index].unread = false;
         self.mark_read(index, window, cx);
         if index == NOTE && self.client.is_some() {
+            self.switch_note_tab(window, cx);
             self.enter_knowledge(window, cx);
             return;
         }

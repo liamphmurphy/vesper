@@ -42,6 +42,10 @@ struct Snapshot {
     space: Option<String>,
     knowledge: knowledge::Recovery,
     #[serde(default)]
+    note_slot: u64,
+    #[serde(default)]
+    parked_notes: HashMap<u64, knowledge::Recovery>,
+    #[serde(default)]
     destinations: (String, bool, String),
 }
 #[derive(Serialize, Deserialize)]
@@ -195,6 +199,17 @@ impl Workspace {
             inspector: self.inspector,
             space: self.space_view.id.clone(),
             knowledge: self.note_recovery(cx),
+            note_slot: self.note_slot,
+            parked_notes: self
+                .restored_notes
+                .iter()
+                .map(|(key, v)| (*key, v.clone()))
+                .chain(
+                    self.parked_notes
+                        .iter()
+                        .map(|(key, k)| (*key, Self::recover_editor(k, cx))),
+                )
+                .collect(),
             destinations: self.hub.preferences(),
         }
     }
@@ -320,6 +335,9 @@ impl Workspace {
         self.compact = saved.compact;
         self.hub.appearance = saved.appearance;
         self.inspector = saved.inspector;
+        self.note_slot = saved.note_slot;
+        self.restored_notes = saved.parked_notes;
+        self.parked_notes.clear();
         self.restore_note(saved.knowledge, w, cx);
         let Some(nav) = Navigation::restore(saved.tabs, &ids) else {
             return false;

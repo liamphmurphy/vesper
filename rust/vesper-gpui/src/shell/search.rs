@@ -88,6 +88,7 @@ impl Workspace {
         self.matches.generation = generation;
         self.matches.status = Some("Opening…");
         let from = self.nav.current();
+        let new_tab = w.modifiers().secondary(cx);
         self.request(
             Method::GET,
             format!("/api/v1/chats/{id}"),
@@ -119,7 +120,7 @@ impl Workspace {
                 this.pages[i].archived = archived;
                 this.pages[i].jump = Some(message);
                 let loaded = this.pages[i].session.is_some();
-                this.navigate(i, w, cx);
+                this.navigate_to(i, new_tab, w, cx);
                 if loaded {
                     this.reveal_match(i, w, cx);
                 }

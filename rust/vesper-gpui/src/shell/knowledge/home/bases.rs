@@ -218,7 +218,7 @@ impl Workspace {
         b.table = None;
         b.ticket += 1;
         let ticket = b.ticket;
-        self.request(method, path, body, w, cx, move |ws, result, _, _| {
+        self.note_request(method, path, body, w, cx, move |ws, result, _, _| {
             let h = &mut ws.knowledge.home;
             let b = &mut h.bases;
             if ticket != b.ticket {
@@ -252,7 +252,7 @@ impl Workspace {
         h.writing = true;
         h.error = None;
         let ticket = b.ticket;
-        self.request(
+        self.note_request(
             Method::POST,
             format!("{API}/bases"),
             Some(body),
@@ -299,7 +299,7 @@ impl Workspace {
         h.error = None;
         let ticket = b.ticket;
         let id = record.id.clone();
-        self.request(
+        self.note_request(
             Method::PUT,
             format!("{API}/pages/{id}"),
             Some(body),

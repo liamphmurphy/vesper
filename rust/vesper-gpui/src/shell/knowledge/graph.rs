@@ -174,7 +174,7 @@ impl Workspace {
         let agent = g.filter.include_agent;
         g.network = None;
         g.rebuild(cx);
-        self.request(
+        self.note_request(
             Method::GET,
             format!("/api/v1/knowledge/network?include_agent={agent}"),
             None,

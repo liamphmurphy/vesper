@@ -177,7 +177,12 @@ impl Workspace {
                     ws.hub_open("/knowledge/connect", w, cx);
                     assert!(ws.knowledge.graph_open);
                     ws.leave_graph(w, cx);
-                    ws.follow_wiki("Release checklist#Release checklist|Test".into(), w, cx);
+                    ws.resolve_wiki(
+                        "Release checklist#Release checklist|Test".into(),
+                        true,
+                        w,
+                        cx,
+                    );
                 }
                 10 => {
                     if k.page["title"] != "Release checklist" {
@@ -188,7 +193,9 @@ impl Workspace {
                         &editor.value()[editor.selected_range()],
                         "Release checklist"
                     );
-                    ws.open_note(original.clone(), w, cx);
+                    ws.nav.close(ws.nav.active(), || unreachable!());
+                    ws.focus_document(w, cx);
+                    assert_eq!(ws.knowledge.id.as_ref(), Some(&original));
                 }
                 11 => {
                     assert_eq!(k.id.as_ref(), Some(&original));

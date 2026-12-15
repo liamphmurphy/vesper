@@ -262,7 +262,7 @@ impl Workspace {
         let Some(next) = queue.next() else { return };
         let stamp = self.panel_stamp();
         let draft = self.knowledge.editor.read(cx).value();
-        self.request(
+        self.note_request(
             next.method,
             next.path,
             next.body,

@@ -212,8 +212,12 @@ impl Workspace {
                 self.knowledge.edit.mode = Mode::Edit;
                 self.knowledge.edit.preview = None;
             }
+            let active = self.nav.current() == NOTE
+                && self.nav.note_slot(self.nav.active()) == self.note_slot;
             self.knowledge.editor.update(cx, |state, cx| {
-                state.focus(w, cx);
+                if active {
+                    state.focus(w, cx);
+                }
                 state.set_selected_range(range, cx);
             });
         } else {

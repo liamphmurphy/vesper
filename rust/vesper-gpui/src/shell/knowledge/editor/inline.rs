@@ -15,6 +15,7 @@ use vesper_client_knowledge::core::api_helpers::{EmbedClassifyInput, classify_em
 struct Slot {
     line: usize,
     offset: usize,
+    bytes: Range<usize>,
     path: String,
     title: String,
     pdf: bool,
@@ -47,6 +48,7 @@ enum Frame {
 #[derive(Default)]
 pub(super) struct Pictures {
     rows: Rc<Rows>,
+    concealed: RefCell<Option<gpui_component::input::TextDecorationCollection>>,
     frames: HashMap<String, Frame>,
     recent: RefCell<VecDeque<String>>,
     // Keep just the last PDF for paging. The authenticated transport caps it at 64 MiB.
@@ -98,6 +100,11 @@ fn layout(text: &str, page: &Value) -> Rows {
             rows.0.push(Slot {
                 line,
                 offset: p.token_range.location,
+                bytes: {
+                    let begin =
+                        byte + utf16::utf16_to_byte(&text[byte..], p.token_range.location - unit);
+                    begin..begin + p.target.raw.len()
+                },
                 path: (*path).into(),
                 pdf: *pdf,
                 title: title
@@ -118,6 +125,34 @@ impl Pictures {
 }
 
 impl Workspace {
+    pub(in crate::shell::knowledge) fn update_media_references(&self, cx: &mut Context<Self>) {
+        let k = &self.knowledge;
+        let pictures = &k.edit.pictures;
+        let spans: Vec<_> = pictures
+            .rows
+            .0
+            .iter()
+            .filter(|s| matches!(pictures.frames.get(&s.path), Some(Frame::Ready(..))))
+            .map(|s| {
+                gpui_component::input::TextDecoration::new(
+                    s.bytes.clone(),
+                    HighlightStyle {
+                        color: Some(rgb(BG).into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let mut concealed = pictures.concealed.borrow_mut();
+        if let Some(ranges) = concealed.as_ref() {
+            ranges.set(spans, cx);
+        } else if !spans.is_empty() {
+            *concealed = Some(
+                k.editor
+                    .update(cx, |s, cx| s.create_decorations_collection(spans, cx)),
+            );
+        }
+    }
     pub(in crate::shell::knowledge) fn sync_note_media(&mut self, cx: &mut Context<Self>) {
         let k = &mut self.knowledge;
         let pictures = &mut k.edit.pictures;
@@ -144,6 +179,7 @@ impl Workspace {
             (!pictures.rows.0.is_empty()).then(|| pictures.rows.clone() as Rc<dyn SpacerProvider>);
         k.editor
             .update(cx, |s, cx| s.set_spacer_provider(provider, cx));
+        self.update_media_references(cx);
     }
 
     fn load_inline(&mut self, slot: Slot, page: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -222,7 +258,12 @@ impl Workspace {
             }
             .await;
             let _ = this.update_in(cx, |ws, _, cx| {
-                let k = &mut ws.knowledge;
+                let Some(k) = std::iter::once(&mut ws.knowledge)
+                    .chain(ws.parked_notes.values_mut())
+                    .find(|k| k.editor.entity_id() == editor)
+                else {
+                    return;
+                };
                 if ws.account.epoch != epoch
                     || k.editor.entity_id() != editor
                     || k.generation != generation
@@ -245,6 +286,7 @@ impl Workspace {
                     ),
                     Err(msg) => Frame::Failed(msg),
                 };
+                ws.update_media_references(cx);
                 cx.notify();
             });
         })

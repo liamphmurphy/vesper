@@ -191,6 +191,18 @@ impl Workspace {
         if !self.knowledge.editor.focus_handle(cx).is_focused(w) {
             return;
         }
+        if mods.secondary(cx) && stroke.key == "enter" && !mods.alt && !mods.shift {
+            let editor = self.knowledge.editor.read(cx);
+            let text = editor.value();
+            let cursor = utf16::byte_to_utf16(&text, editor.selected_range().start);
+            if let Some(target) = syntax::hit_test_link(cursor, &text, None).filter(|t| !t.is_embed)
+            {
+                w.prevent_default();
+                cx.stop_propagation();
+                self.resolve_wiki(target.ref_str, true, w, cx);
+            }
+            return;
+        }
         if mods.secondary(cx) {
             let tool = match (stroke.key.as_str(), mods.shift, mods.alt) {
                 ("b", false, false) => Tool::Wrap("**"),
@@ -299,7 +311,7 @@ impl Workspace {
                         {
                             w.prevent_default();
                             cx.stop_propagation();
-                            this.note_follow_target(target, w, cx);
+                            this.resolve_wiki(target.ref_str, true, w, cx);
                         }
                     }))
                     .child(input)

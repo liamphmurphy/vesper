@@ -84,7 +84,7 @@ impl Workspace {
                 None,
             )
         };
-        self.request(method, path, body, w, cx, move |ws, result, _, _| {
+        self.note_request(method, path, body, w, cx, move |ws, result, _, _| {
             if stamp != ws.panel_stamp() {
                 return;
             }

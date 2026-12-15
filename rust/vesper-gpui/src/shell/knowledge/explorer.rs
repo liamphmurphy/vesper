@@ -331,7 +331,7 @@ impl Workspace {
         tree.loading = true;
         tree.error = None;
         if !tree.agent {
-            self.request(
+            self.note_request(
                 Method::GET,
                 format!("{API}/attachments"),
                 None,
@@ -371,7 +371,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let path = list_path(self.knowledge.tree.agent, notes.len(), "");
-        self.request(Method::GET, path, None, w, cx, move |ws, res, w, cx| {
+        self.note_request(Method::GET, path, None, w, cx, move |ws, res, w, cx| {
             let tree = &mut ws.knowledge.tree;
             if tree.epoch != epoch {
                 return;

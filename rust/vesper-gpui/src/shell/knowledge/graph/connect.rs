@@ -117,7 +117,7 @@ impl Workspace {
         if !g.librarian.busy {
             g.librarian.task = None;
             g.librarian.status = None;
-            self.request(
+            self.note_request(
                 Method::GET,
                 TASKS.into(),
                 None,
@@ -159,7 +159,7 @@ impl Workspace {
         if let Some(id) = g.filter.focus_page_id.clone().filter(|id| valid(id)) {
             c.loading_related = true;
             c.related = None;
-            self.request(
+            self.note_request(
                 Method::GET,
                 format!("/api/v1/search/related?kind=page&id={id}&limit=30"),
                 None,
@@ -193,7 +193,7 @@ impl Workspace {
         let path = format!(
             "/api/v1/knowledge/pages?orphans=true&limit={PAGE}&offset={offset}&include_agent={agent}"
         );
-        self.request(Method::GET, path, None, w, cx, move |ws, result, _, _| {
+        self.note_request(Method::GET, path, None, w, cx, move |ws, result, _, _| {
             let g = &mut ws.knowledge.graph;
             if g.connection_id != ticket {
                 return;
@@ -228,7 +228,7 @@ impl Workspace {
         };
         l.busy = true;
         l.status = None;
-        self.request(Method::POST, path, body, w, cx, move |ws, result, _, _| {
+        self.note_request(Method::POST, path, body, w, cx, move |ws, result, _, _| {
             let l = &mut ws.knowledge.graph.librarian;
             l.busy = false;
             match result.and_then(task_info) {

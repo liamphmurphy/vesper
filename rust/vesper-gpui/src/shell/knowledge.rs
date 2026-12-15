@@ -6,6 +6,7 @@ use vesper_client_knowledge::core::shell::join_path;
 use vesper_transport::Method;
 
 mod assets;
+mod tabs;
 pub(super) use assets::download::{suggested_name, write_copy};
 mod documents;
 mod editor;
@@ -19,7 +20,7 @@ use gpui_component::input::EditorState;
 #[cfg(feature = "snapshots")]
 mod check;
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Recovery {
     id: Option<String>,
     page: Value,
@@ -122,7 +123,9 @@ fn write_body(page: &Value, text: &str) -> Option<Value> {
 
 impl Workspace {
     pub(super) fn note_recovery(&self, cx: &App) -> Recovery {
-        let k = &self.knowledge;
+        Self::recover_editor(&self.knowledge, cx)
+    }
+    pub(super) fn recover_editor(k: &Knowledge, cx: &App) -> Recovery {
         let text = k.editor.read(cx).value();
         let dirty = k.editable() && (k.saving || text.as_ref() != body(&k.page));
         Recovery {
@@ -192,7 +195,7 @@ impl Workspace {
         if !valid(&id) {
             return;
         }
-        self.go_note(Destination::Page(id, None), w, cx);
+        self.open_linked_note(id, None, w.modifiers().secondary(cx), w, cx);
     }
     pub(super) fn new_note(
         &mut self,
@@ -231,7 +234,7 @@ impl Workspace {
         }
         self.knowledge.restoring = None;
         if self.nav.current() != NOTE {
-            self.navigate(NOTE, w, cx)
+            self.navigate_to(NOTE, false, w, cx)
         }
         self.area = sidebar::Area::Knowledge;
         self.knowledge.error = None;
@@ -290,7 +293,7 @@ impl Workspace {
         if let Some(text) = copy {
             data["body_md"] = json!(text);
         }
-        self.request(
+        self.note_request(
             Method::POST,
             "/api/v1/wiki/pages".into(),
             Some(data),
@@ -335,7 +338,7 @@ impl Workspace {
         k.reading += 1;
         let ticket = k.reading;
         k.loading = k.id.as_ref() != Some(&id);
-        self.request(
+        self.note_request(
             Method::GET,
             format!("/api/v1/knowledge/pages/{id}"),
             None,
@@ -439,7 +442,11 @@ impl Workspace {
         .detach();
         self.reset_note_editor(w, cx);
         self.update_note_chrome(w, cx);
-        if self.nav.current() == NOTE && !self.knowledge.graph_open && self.knowledge.editable() {
+        if self.nav.current() == NOTE
+            && self.nav.note_slot(self.nav.active()) == self.note_slot
+            && !self.knowledge.graph_open
+            && self.knowledge.editable()
+        {
             self.knowledge.editor.update(cx, |s, cx| s.focus(w, cx));
         }
     }
@@ -454,6 +461,7 @@ impl Workspace {
         let k = &mut self.knowledge;
         k.changes += 1;
         let epoch = k.changes;
+        let slot = self.note_slot;
         if !k.dirty || k.conflict.is_some() || k.saving || self.desktop.offline {
             return;
         }
@@ -462,7 +470,7 @@ impl Workspace {
                 .timer(std::time::Duration::from_millis(850))
                 .await;
             let _ = this.update_in(cx, |ws, w, cx| {
-                if ws.knowledge.changes == epoch {
+                if ws.note_slot == slot && ws.knowledge.changes == epoch {
                     use gpui::EntityInputHandler;
                     if ws
                         .knowledge
@@ -518,7 +526,7 @@ impl Workspace {
         k.reading += 1;
         k.error = None;
         let generation = k.generation;
-        self.request(
+        self.note_request(
             Method::PUT,
             format!("/api/v1/wiki/pages/{id}"),
             Some(payload),
@@ -556,6 +564,15 @@ impl Workspace {
         cx.notify()
     }
     fn follow_wiki(&mut self, target: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.resolve_wiki(target, w.modifiers().secondary(cx), w, cx)
+    }
+    fn resolve_wiki(
+        &mut self,
+        target: String,
+        new_tab: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let epoch = (self.knowledge.generation, self.knowledge.reading);
         let parsed =
             vesper_client_knowledge::editor::syntax::parse_wiki_target(&format!("[[{target}]]"));
@@ -563,10 +580,17 @@ impl Workspace {
         let path = parsed
             .as_ref()
             .map_or(target.as_str(), |p| p.target.as_str());
+        if path.is_empty()
+            && anchor.is_some()
+            && let Some(id) = self.knowledge.id.clone()
+        {
+            self.open_linked_note(id, anchor, new_tab, w, cx);
+            return;
+        }
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("ref", path)
             .finish();
-        self.request(
+        self.note_request(
             Method::GET,
             format!("/api/v1/knowledge/resolve?{query}"),
             None,
@@ -575,6 +599,7 @@ impl Workspace {
             move |ws, res, w, cx| {
                 if epoch != (ws.knowledge.generation, ws.knowledge.reading)
                     || ws.nav.current() != NOTE
+                    || ws.nav.note_slot(ws.nav.active()) != ws.note_slot
                 {
                     return;
                 }
@@ -585,7 +610,7 @@ impl Workspace {
                             && let Some(id) = link["id"].as_str()
                         {
                             if valid(id) {
-                                ws.go_note(Destination::Page(id.to_string(), anchor), w, cx)
+                                ws.open_linked_note(id.to_string(), anchor, new_tab, w, cx)
                             }
                         } else {
                             ws.knowledge.error =

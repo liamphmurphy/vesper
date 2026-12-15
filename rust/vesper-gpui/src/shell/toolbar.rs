@@ -420,7 +420,7 @@ impl Workspace {
     fn tab(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let page = self.nav.page(index);
         let active = self.nav.active() == index;
-        let title = self.pages[page].page.title.clone();
+        let title = self.document_title(index);
         let doc = &self.pages[page];
         let activity = doc
             .session
@@ -708,9 +708,9 @@ impl Workspace {
             .when(self.pages[index].unread && !active, |d| {
                 d.child(div().size(px(6.)).rounded_full().bg(rgb(style::BLUE)))
             })
-            .on_click(cx.listener(move |this, _, w, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 this.searching = false;
-                this.navigate(index, w, cx);
+                this.navigate_to(index, event.modifiers().secondary(cx), w, cx);
             }))
     }
 }

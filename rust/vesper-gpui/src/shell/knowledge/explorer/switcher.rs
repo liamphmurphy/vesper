@@ -127,7 +127,7 @@ impl Workspace {
         let epoch = tree.picker.epoch;
         let path = format!("{API}/headings?include_agent={}", tree.agent);
         self.explorer_prompt(Action::Switch, w, cx);
-        self.request(Method::GET, path, None, w, cx, move |ws, res, _, _| {
+        self.note_request(Method::GET, path, None, w, cx, move |ws, res, _, _| {
             let tree = &mut ws.knowledge.tree;
             if tree.picker.epoch != epoch {
                 return;
@@ -176,7 +176,7 @@ impl Workspace {
                 if ws.knowledge.tree.picker.epoch != epoch {
                     return;
                 }
-                ws.request(Method::GET, path, None, w, cx, move |ws, res, _, _| {
+                ws.note_request(Method::GET, path, None, w, cx, move |ws, res, _, _| {
                     let tree = &mut ws.knowledge.tree;
                     if tree.picker.epoch != epoch {
                         return;

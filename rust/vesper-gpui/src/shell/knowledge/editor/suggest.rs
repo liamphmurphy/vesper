@@ -184,7 +184,7 @@ impl Workspace {
             .collect();
         menu.loading.extend(requests.iter().copied());
         for path in requests {
-            self.request(
+            self.note_request(
                 Method::GET,
                 path.to_owned(),
                 None,
