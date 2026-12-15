@@ -561,7 +561,9 @@ pub struct KeCompletionCandidate {
     pub kind: KeCompletionCandidateKind,
     pub title: String,
     pub insert_ref: String,
+    #[uniffi(default = "")]
     pub detail: String,
+    #[uniffi(default = None)]
     pub symbol_name: Option<String>,
 }
 

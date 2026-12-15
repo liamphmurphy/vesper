@@ -1093,7 +1093,7 @@ struct KnowledgeEditorView: View {
             candidates = remoteCandidates
         case .embed:
             candidates = liveEmbedCandidates()
-        case .heading, .blockID:
+        case .heading, .blockId:
             candidates = currentDocumentCandidates()
         }
         completionSession.update(trigger: trigger, allCandidates: candidates, limit: 24)
@@ -1193,9 +1193,9 @@ struct KnowledgeEditorView: View {
 
     private func applyCompletionInsertion(_ insertion: KnowledgeCompletionInsertion) {
         guard let segIdx = completionSegmentIndex else { return }
-        let newCaret = NSRange(location: insertion.newCaretUTF16, length: 0)
-        let newSel = DocumentSelection(collapsedAt: .prose(segmentIndex: segIdx, utf16Offset: insertion.newCaretUTF16))
-        if document.replaceProse(in: segIdx, range: insertion.replacementRange, with: insertion.insertedText, newSelection: newSel) {
+        let newCaret = NSRange(location: Int(insertion.newCaretUtf16), length: 0)
+        let newSel = DocumentSelection(collapsedAt: .prose(segmentIndex: segIdx, utf16Offset: Int(insertion.newCaretUtf16)))
+        if document.replaceProse(in: segIdx, range: insertion.replacementRange.nsRange, with: insertion.insertedText, newSelection: newSel) {
             noteDocumentEdited()
             selectionToken += 1
             selectionRequest = KnowledgeTextSelectionRequest(token: selectionToken, segmentIndex: segIdx, range: newCaret)
@@ -1218,7 +1218,7 @@ struct KnowledgeEditorView: View {
                 }
             case .blockID(let id):
                 if !id.isEmpty, seenBlocks.insert(id.lowercased()).inserted {
-                    out.append(KnowledgeCompletionCandidate(kind: .blockID, title: "^\(id)", insertRef: id, detail: "Block ID"))
+                    out.append(KnowledgeCompletionCandidate(kind: .blockId, title: "^\(id)", insertRef: id, detail: "Block ID"))
                 }
             default:
                 continue

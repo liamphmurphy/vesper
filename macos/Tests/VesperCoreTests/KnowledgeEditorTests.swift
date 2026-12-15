@@ -646,48 +646,23 @@ final class KnowledgeEditorTests: XCTestCase {
 
     // MARK: - 3. Table Grid Editing & Tiptap Padded Serialization
 
-    func testTableGridEditingTabNavigationResizeAndTiptapSerialization() {
+    /// The grid's mutating wrappers over the Rust table core (cases live in `editor/table.rs`).
+    func testTableGridEditingRoundTripsThroughRust() {
         let md = """
         | Name | Status |
         | --- | --- |
         | Alpha | Done |
         """
-        let tables = MarkdownTableModel.parseTables(in: md)
-        XCTAssertEqual(tables.count, 1)
-        var table = tables[0]
-        XCTAssertFalse(table.isDirty)
+        var table = keTableParseTables(markdown: md)[0]
         XCTAssertEqual(table.serialize(), md)
 
-        // Cell edit + Tab navigation + Tab at last cell adds a row.
         table.setCellText("Beta Release", at: TableCellCoordinate(row: 1, column: 0))
         XCTAssertTrue(table.isDirty)
-        let next1 = table.navigateTab(from: TableCellCoordinate(row: 0, column: 0))
-        XCTAssertEqual(next1, TableCellCoordinate(row: 0, column: 1))
-        let back = table.navigateTab(from: next1, backwards: true)
-        XCTAssertEqual(back, TableCellCoordinate(row: 0, column: 0))
+        XCTAssertEqual(table.navigateTab(from: TableCellCoordinate(row: 1, column: 1)), TableCellCoordinate(row: 2, column: 0))
+        XCTAssertEqual(table.totalRowCount, 3)
+        XCTAssertTrue(table.serialize().contains("| Beta Release | Done   |"))
 
-        let lastCell = TableCellCoordinate(row: 1, column: 1)
-        let appended = table.navigateTab(from: lastCell)
-        XCTAssertEqual(appended, TableCellCoordinate(row: 2, column: 0))
-        XCTAssertEqual(table.rows.count, 2)
-
-        // Add/remove columns & resize.
-        table.addColumn(header: "Owner")
-        XCTAssertEqual(table.columnCount, 3)
-        table.resizeColumn(at: 0, width: 240)
-        XCTAssertEqual(table.columnWidths[0], 240)
-        XCTAssertTrue(table.removeColumn(at: 2))
-        XCTAssertEqual(table.columnCount, 2)
-
-        // Tiptap-compatible column-padded serialization.
-        let serialized = table.serializeTiptapFormatted()
-        XCTAssertTrue(serialized.contains("| Beta Release | Done   |"))
-        XCTAssertTrue(serialized.contains("| ------------ | ------ |"))
-
-        // Edit as Markdown round-trip.
-        let editedRaw = "| Key | Val |\n| --- | --- |\n| k1  | v1  |"
-        XCTAssertTrue(table.applyRawMarkdown(editedRaw))
-        XCTAssertEqual(table.headers, ["Key", "Val"])
+        XCTAssertTrue(table.applyRawMarkdown("| Key | Val |\n| --- | --- |\n| k1  | v1  |"))
         XCTAssertEqual(table.cellText(at: TableCellCoordinate(row: 1, column: 1)), "v1")
     }
 
