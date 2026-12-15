@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::{Fallback, HARNESS_LOCAL, Resolved};
+use vesper_harness::agentdef::{Fallback, Resolved};
 use vesper_harness::core::{TurnResult, limit_reset};
 
 use super::execution::{Ctx, db, one};
@@ -14,7 +14,6 @@ use super::prepare::harness_key;
 use super::runner_lifecycle::{RunCtx, Runner};
 use super::runner_start::has_secret;
 use crate::runs::brief::run_brief;
-use crate::store::models::RunTurn;
 use crate::store::{runner as qr, runs as qs};
 use crate::usage::{Service as UsageService, from_claude_event};
 
@@ -234,67 +233,6 @@ impl Runner {
             ));
         }
         Ok(prompt)
-    }
-
-    /// Moves a run onto the most preferred usable target in its chain before
-    /// the turn starts: off a harness whose limit is active, or back up to
-    /// the primary once its limit has lifted. It returns the handoff prompt
-    /// to use instead of the turn's input when the run already had a session,
-    /// and "" otherwise. With no usable target the run is left alone: the
-    /// limit may have lifted early, and if not the normal failure path
-    /// applies.
-    pub async fn select_harness(
-        &self,
-        ctx: &Ctx,
-        c: &mut RunCtx,
-        _turn: &RunTurn,
-    ) -> Result<String, AppError> {
-        if c.spec.harness == HARNESS_LOCAL || chain_of(&c.spec).is_empty() {
-            return Ok(String::new());
-        }
-        let limited = self.active_limits(c).await?;
-        let pick = self.preferred_target(ctx, c, &limited, false).await?;
-        let next = pick.next;
-        if !pick.found || (next.harness == c.spec.harness && next.model == c.spec.model) {
-            return Ok(String::new());
-        }
-        let (previous_harness, previous_model) = (c.spec.harness.clone(), c.spec.model.clone());
-        let (mut reason, mut why) = (
-            "primary_available",
-            "was replaced by a more preferred harness that is available again",
-        );
-        let mut payload = json!({
-            "state": "harness_fallback",
-            "from_harness": previous_harness,
-            "from_model": previous_model,
-            "harness": next.harness,
-            "model": next.model,
-        });
-        if let Some(until) = limited.get(&previous_harness) {
-            (reason, why) = ("provider_limited", "exhausted its provider usage");
-            payload["until"] = Value::String(until.to_rfc3339_opts(SecondsFormat::Secs, true));
-        }
-        payload["reason"] = Value::String(reason.into());
-        let mut handoff = String::new();
-        if c.run.harness_session_id.is_some() {
-            // The current turn's input is already in the run's turns, so the
-            // helper includes it once.
-            handoff = self
-                .handoff_prompt(c, &previous_harness, &previous_model, why)
-                .await?;
-        }
-        let spec = serde_json::to_value(&next).map_err(AppError::internal)?;
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        reset_session(&mut tx, c.run.id, &spec, &next).await?;
-        qs::add_run_event(&mut *tx, c.run.id, "lifecycle", &payload)
-            .await
-            .map_err(db)?;
-        tx.commit().await.map_err(db)?;
-        c.run.harness.clone_from(&next.harness);
-        c.run.model.clone_from(&next.model);
-        c.run.harness_session_id = None;
-        c.spec = next;
-        Ok(handoff)
     }
 
     /// Records that the workspace's account for this harness is exhausted so

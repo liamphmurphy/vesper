@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use serde_json::json;
 use vesper_harness::agentdef::Service;
 
-use super::backend::{Process, shell_quote};
+use super::backend::shell_quote;
 use super::execution::{Ctx, cancellable, db};
 use super::runner_lifecycle::{RunCtx, Runner};
 use super::runner_start::allowed_scope;
@@ -174,11 +174,8 @@ impl Runner {
 
     /// Adds the packages the turn's Nix profile holds to the repository's recipe, so the next run
     /// starts with them installed. A process that can't say what its profile holds teaches nothing.
-    pub(crate) async fn learn_test_env(&self, ctx: &Ctx, c: &RunCtx, proc: &dyn Process) {
-        let Some(manifest) = proc.nix_manifest() else {
-            return;
-        };
-        let pkgs = parse_nix_manifest(&manifest);
+    pub(crate) async fn learn_test_env(&self, ctx: &Ctx, c: &RunCtx, manifest: &[u8]) {
+        let pkgs = parse_nix_manifest(manifest);
         let repo = self.test_env_repo(ctx, c).await;
         if pkgs.is_empty() || repo.is_empty() {
             return;

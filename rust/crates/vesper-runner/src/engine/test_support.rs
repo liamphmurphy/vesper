@@ -87,6 +87,27 @@ fn fake_harness() -> &'static Path {
     })
 }
 
+/// Runs `f` on a thread with a 16 MiB stack: unoptimized poll frames of the
+/// chat sweeps' deep async call chains overflow a default 2 MiB test stack.
+pub(crate) fn big_stack<F>(f: impl FnOnce() -> F + Send + 'static)
+where
+    F: std::future::Future<Output = ()>,
+{
+    let t = std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(f());
+        })
+        .unwrap();
+    if let Err(p) = t.join() {
+        std::panic::resume_unwind(p);
+    }
+}
+
 /// Sets up a test's environment; `None` when no test database is
 /// configured outside CI (`vesper_db::testdb`).
 pub async fn setup() -> Option<Env> {

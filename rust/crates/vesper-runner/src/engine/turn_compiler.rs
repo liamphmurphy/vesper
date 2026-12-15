@@ -38,7 +38,7 @@ use super::prepare::{
 };
 use super::runner_lifecycle::{AttachmentStore, PURPOSE_WORKFLOW, short_id};
 use super::vm_deps::load_chat_vm_deps;
-use super::workflow_images::WORKFLOW_IMAGE_DIR;
+use super::workflow_images::{WORKFLOW_IMAGE_DIR, WorkflowGemini};
 use crate::agents::tokens::{TOKEN_KIND_RUN, issue_token};
 pub use crate::chatmodels::SecretReader;
 use crate::execution::{HOST_APPROVAL_HOOK_SECS, is_host_class, run_host_node, run_isolation};
@@ -628,6 +628,8 @@ pub struct TurnCompiler {
     chat_sources: Option<Arc<dyn ChatContextSources>>,
     /// Auto-RAG for chat turns; off without one.
     recall: Option<Arc<dyn TurnRecall>>,
+    /// Draws Gemini-engine workflow image steps, which never go to a node.
+    workflow_gemini: Option<Arc<WorkflowGemini>>,
 }
 
 fn match_local_provider_for_model<'a>(
@@ -691,6 +693,7 @@ impl TurnCompiler {
             chat_refs: ChatRefs::default(),
             chat_sources: None,
             recall: None,
+            workflow_gemini: None,
         }
     }
 
@@ -729,6 +732,19 @@ impl TurnCompiler {
     pub fn with_chat_sources(mut self, sources: Arc<dyn ChatContextSources>) -> Self {
         self.chat_sources = Some(sources);
         self
+    }
+
+    /// Lets the control plane draw Gemini-engine workflow image steps itself.
+    #[must_use]
+    pub fn with_workflow_gemini(mut self, gemini: Arc<WorkflowGemini>) -> Self {
+        self.workflow_gemini = Some(gemini);
+        self
+    }
+
+    /// The control-plane runner of Gemini workflow image steps, if configured.
+    #[must_use]
+    pub fn workflow_gemini(&self) -> Option<&Arc<WorkflowGemini>> {
+        self.workflow_gemini.as_ref()
     }
 
     /// Turns on Auto-RAG for chat turns.

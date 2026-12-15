@@ -270,18 +270,8 @@ pub(crate) enum GenerateFailure {
     Failed(MediaError),
 }
 
-/// Calls the generator within `timeout`, or until `ctx` is cancelled.
-pub(crate) async fn generate_bounded(
-    ctx: &Ctx,
-    generator: &dyn ImageGenerator,
-    req: MediaImageRequest,
-    timeout: Duration,
-) -> Result<MediaImage, GenerateFailure> {
-    generate_bounded_until(&ctx.cancel, generator, req, timeout).await
-}
-
 /// Calls the generator within `timeout`, or until `cancel` fires.
-async fn generate_bounded_until(
+pub(crate) async fn generate_bounded_until(
     cancel: &CancellationToken,
     generator: &dyn ImageGenerator,
     req: MediaImageRequest,

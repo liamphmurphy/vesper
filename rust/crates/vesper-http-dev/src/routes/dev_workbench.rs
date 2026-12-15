@@ -72,12 +72,22 @@ const CLIPPINGS_FOLDER: &str = "Clippings";
 
 type Handled = Result<Response, ApiError>;
 
+mod workloads;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         // GitHub PR review (OpenAPI)
         .route(
             "/api/v1/github/review-requests",
             get(list_github_review_requests),
+        )
+        .route(
+            "/api/v1/chats/{id}/workloads/{kind}/{action}",
+            post(workloads::manage),
+        )
+        .route(
+            "/api/v1/chats/{id}/workloads/dev/terminal",
+            get(workloads::terminal),
         )
         // Playgrounds (OpenAPI)
         .route("/api/v1/chats/{id}/playground", get(get_chat_playground))
@@ -485,10 +495,9 @@ async fn list_github_review_requests(
 // ---------------------------------------------------------------------------
 
 fn playground_row_to_json(row: &sqlx::postgres::PgRow) -> Value {
-    let spec_bytes: Option<Vec<u8>> = row.try_get("spec").ok();
+    let spec_bytes: Option<Value> = row.try_get("spec").ok();
     let spec: PlaygroundSpec = spec_bytes
-        .as_deref()
-        .and_then(|b| serde_json::from_slice(b).ok())
+        .and_then(|b| serde_json::from_value(b).ok())
         .unwrap_or_default();
 
     let processes: Vec<Value> = spec
@@ -595,122 +604,16 @@ async fn chat_playground_action(
         ));
     }
 
-    let row = sqlx::query(
-        "UPDATE playgrounds SET action = $3, updated_at = now() \
-         WHERE chat_id = $1 AND workspace_id = $2 \
-         RETURNING id, chat_id, run_id, runner_id, state, step, branch, action, error, error_log, \
-                   stop_reason, port, idle_ttl_s, started_at, data_reset_at, last_used_at, \
-                   updated_at, spec",
-    )
-    .bind(chat_id)
-    .bind(user.workspace_id)
-    .bind(&action)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|e| ApiError::internal("playground action", e))?
-    .ok_or_else(|| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::NotFound,
-            "playground not found",
-        )
-    })?;
-
-    // Dispatch `ManageWorkload` directly over the Node Link when a workspace node is connected.
-    let existing_runner: Option<String> = row.try_get("runner_id").ok().flatten();
-    let run_id: Option<Uuid> = row.try_get("run_id").ok().flatten();
-    let spec_val: serde_json::Value = row
-        .try_get("spec")
-        .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()));
-    let branch: Option<String> = row.try_get("branch").ok().flatten();
-    let target_node_id = existing_runner
-        .as_deref()
-        .map(str::trim)
-        .filter(|rid| !rid.is_empty())
-        .filter(|rid| {
-            state
-                .node_leases
-                .connected_node(rid)
-                .is_some_and(|n| n.workspace_id == user.workspace_id)
-        })
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            state
-                .node_leases
-                .connected_nodes(user.workspace_id)
-                .into_iter()
-                .find(|n| {
-                    n.pinned_chat_id.is_none()
-                        && n.admin_state == vesper_proto::runner_node::NodeAdminState::Active
-                })
-                .map(|n| n.node_id)
-        });
-
-    if let Some(node_id) = target_node_id {
-        let wl_action = match action.as_str() {
-            "start" => vesper_proto::runner_node::WorkloadAction::Start,
-            "reset" => vesper_proto::runner_node::WorkloadAction::Restart,
-            _ => vesper_proto::runner_node::WorkloadAction::Stop,
-        };
-        let wl_spec = vesper_proto::runner_node::WorkloadSpec {
-            workload_id: format!("playground:{chat_id}"),
-            workspace_id: user.workspace_id.to_string(),
-            kind: vesper_proto::runner_node::WorkloadKind::Playground,
-            run_id: run_id.map(|r| r.to_string()),
-            config: json!({
-                "chat_id": chat_id.to_string(),
-                "action": action,
-                "branch": branch,
-                "spec": spec_val,
-            }),
-            env: std::collections::BTreeMap::new(),
-            exposed_ports: Vec::new(),
-        };
-        if let Ok(tracked) = state
-            .node_workloads
-            .manage_and_wait(
-                &state.node_leases,
-                &node_id,
-                wl_action,
-                wl_spec,
-                Duration::from_secs(30),
-            )
-            .await
-        {
-            let new_state = match tracked.state {
-                vesper_proto::runner_node::WorkloadState::Starting => "starting",
-                vesper_proto::runner_node::WorkloadState::Running => "running",
-                vesper_proto::runner_node::WorkloadState::Stopping => "stopping",
-                vesper_proto::runner_node::WorkloadState::Stopped => "stopped",
-                vesper_proto::runner_node::WorkloadState::Failed => "failed",
-            };
-            let new_port = tracked.primary_port().map(i32::from);
-            if let Ok(Some(updated)) = sqlx::query(
-                "UPDATE playgrounds \
-                 SET runner_id = $3, port = COALESCE($4, port), state = $5, \
-                     error = $6, action = NULL, updated_at = now() \
-                 WHERE chat_id = $1 AND workspace_id = $2 \
-                 RETURNING id, chat_id, state, step, branch, action, error, error_log, \
-                           stop_reason, port, idle_ttl_s, started_at, data_reset_at, \
-                           last_used_at, updated_at, spec",
-            )
-            .bind(chat_id)
-            .bind(user.workspace_id)
-            .bind(&tracked.node_id)
-            .bind(new_port)
-            .bind(new_state)
-            .bind(tracked.message.as_deref())
-            .fetch_optional(&state.pool)
-            .await
-            {
-                return Ok(json_response(
-                    StatusCode::OK,
-                    &playground_row_to_json(&updated),
-                ));
-            }
-        }
-    }
-
+    state
+        .runs
+        .playground_action(user.workspace_id, chat_id, &action)
+        .await?;
+    let row = sqlx::query("SELECT * FROM playgrounds WHERE chat_id=$1 AND workspace_id=$2")
+        .bind(chat_id)
+        .bind(user.workspace_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("read queued playground", e))?;
     Ok(json_response(StatusCode::OK, &playground_row_to_json(&row)))
 }
 
@@ -993,6 +896,11 @@ async fn proxy_chat_playground_inner(
         }
     }
 
+    let capability = remote_node_id.as_deref().and_then(|node| {
+        state
+            .node_workloads
+            .scoped_handle(&tunnel_workload_id, user.workspace_id, run_id?, node)
+    });
     if let Ok(ws_upgrade) = ws {
         let ws_url = format!("ws://127.0.0.1:{port}{path_and_query}");
         let mut upstream_req = ws_url.into_client_request().map_err(|e| {
@@ -1009,6 +917,13 @@ async fn proxy_chat_playground_inner(
         }
 
         if let Some(node_id) = remote_node_id {
+            if let Some(token) = capability {
+                upstream_req.headers_mut().insert(
+                    "x-vesper-playground-token",
+                    HeaderValue::from_str(&token.to_string())
+                        .map_err(|e| ApiError::internal("gateway token", e))?,
+                );
+            }
             let open = TunnelOpen {
                 tunnel_id: format!("pg-ws-{}", Uuid::now_v7()),
                 workload_id: Some(tunnel_workload_id.clone()),
@@ -1117,7 +1032,8 @@ async fn proxy_chat_playground_inner(
         fwd_headers.push(("Host".to_owned(), format!("127.0.0.1:{port}")));
         for (name, val) in &headers {
             let n = name.as_str();
-            if is_hop_by_hop_proxy_header(n) {
+            if n.eq_ignore_ascii_case("x-vesper-playground-token") || is_hop_by_hop_proxy_header(n)
+            {
                 continue;
             }
             if let Ok(v) = val.to_str()
@@ -1125,6 +1041,9 @@ async fn proxy_chat_playground_inner(
             {
                 fwd_headers.push((n.to_owned(), v));
             }
+        }
+        if let Some(token) = capability {
+            fwd_headers.push(("X-Vesper-Playground-Token".into(), token.to_string()));
         }
         let tunnel_req = TunnelHttpRequest {
             method: method.as_str().to_owned(),
@@ -2944,17 +2863,10 @@ async fn create_folder_sync(State(state): State<AppState>, ext: Extensions, body
     let uid = user.id;
     let req: FolderSyncCreateInput = read_json(body, MAX_JSON_BODY).await?;
     let svc = folder_sync_service(&state);
-    let mut created = svc.create_sync(ws, uid, req).await?;
-    let mut report = None;
-    if created.enabled
-        && let Ok((synced, rep)) = svc.sync_now(ws, uid, created.id).await
-    {
-        created = synced;
-        report = Some(rep);
-    }
+    let created = svc.create_sync(ws, uid, req).await?;
     Ok(json_response(
         StatusCode::CREATED,
-        &json!({ "sync": created, "report": report }),
+        &json!({ "sync": created, "report": null }),
     ))
 }
 

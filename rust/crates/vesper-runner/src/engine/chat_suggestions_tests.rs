@@ -2,7 +2,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -10,8 +9,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::engine::runner_sweep::TEMPORARY_CHAT_TTL;
-use crate::engine::test_support::{Env, setup};
-use crate::engine::warm_session::tests::big_stack;
+use crate::engine::test_support::{Env, big_stack, setup};
 use crate::runs::chat::{ChatInput, ChatMessageInput};
 use crate::store::chat as qc;
 use crate::store::chat_suggestions as qcs;
@@ -68,24 +66,30 @@ async fn chat_state(e: &Env, id: Uuid) -> String {
         .state
 }
 
-async fn drive_chats_idle(e: &Env, ids: &[Uuid]) {
-    for _ in 0..20 {
-        e.runner.tick(&e.ctx).await;
-        e.runner.claim_and_run_for_tests(&e.ctx).await;
-        e.runner.wait().await;
-        let mut all_idle = true;
-        for &id in ids {
-            if chat_state(e, id).await != "idle" {
-                all_idle = false;
-                break;
-            }
-        }
-        if all_idle {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+/// Settles each chat's queued turn the way a finished Node Link turn leaves
+/// it: turns done, run waiting on the person, chat idle. The suggestions
+/// worker only cares that the conversation is idle, not how the turn ran.
+async fn settle_chats_idle(e: &Env, ids: &[Uuid]) {
+    for &id in ids {
+        let chat = qc::get_chat_session(&e.pool, id, e.ws)
+            .await
+            .expect("get chat")
+            .expect("chat exists");
+        let run_id = chat.current_run_id.expect("chat has a run");
+        let run = crate::store::runs::get_run(&e.pool, run_id, e.ws)
+            .await
+            .expect("get run")
+            .expect("run exists");
+        let mut tx = e.pool.begin().await.expect("begin");
+        qc::finish_unfinished_chat_turns(&mut *tx, run_id)
+            .await
+            .expect("finish turns");
+        crate::engine::chat::idle_chat(&mut tx, &chat, &run, "idle")
+            .await
+            .expect("idle chat");
+        tx.commit().await.expect("commit");
+        assert_eq!(chat_state(e, id).await, "idle");
     }
-    panic!("chats did not reach idle state");
 }
 
 fn harness_calls(path: &Path) -> Vec<Value> {
@@ -175,7 +179,7 @@ fn chat_suggestions_generated_once_from_safe_context() {
         e.setenv("FAKE_HARNESS_MODE", "chat");
 
         let chat_id = start_chat(&e, "Planning a dungeon crawl").await;
-        drive_chats_idle(&e, &[chat_id]).await;
+        settle_chats_idle(&e, &[chat_id]).await;
         remember(
             &e,
             "project",
@@ -261,7 +265,7 @@ fn chat_suggestions_bad_answer_keeps_nothing_and_backs_off() {
         e.setenv("FAKE_HARNESS_MODE", "chat");
 
         let chat_id = start_chat(&e, "Hello there").await;
-        drive_chats_idle(&e, &[chat_id]).await;
+        settle_chats_idle(&e, &[chat_id]).await;
         let before = harness_calls(&log).len();
         backdate_chats(&e).await; // "chat" mode answers with prose, not suggestions
 
@@ -311,7 +315,7 @@ fn clearing_suggestions_regenerates_on_next_sweep() {
         e.setenv("FAKE_HARNESS_MODE", "chat");
         let keep = start_chat(&e, "Keep working on the renderer").await;
         let gone = start_chat(&e, "Throwaway question").await;
-        drive_chats_idle(&e, &[keep, gone]).await;
+        settle_chats_idle(&e, &[keep, gone]).await;
 
         e.setenv("FAKE_HARNESS_MODE", "suggestions");
         backdate_chats(&e).await;
@@ -402,7 +406,7 @@ fn deleting_temporary_or_hidden_chat_keeps_suggestions() {
             .expect("hidden")
             .id;
 
-        drive_chats_idle(&e, &[keep, temp_manual, temp_expired, hidden]).await;
+        settle_chats_idle(&e, &[keep, temp_manual, temp_expired, hidden]).await;
 
         e.setenv("FAKE_HARNESS_MODE", "suggestions");
         backdate_chats(&e).await;

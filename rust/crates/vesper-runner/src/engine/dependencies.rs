@@ -1,14 +1,10 @@
-//! Dependency setup script, shared caches and environment-report parsing.
+//! Dependency setup script and shared caches.
 //!
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value, json};
-
 use super::backend::{Fake, abs_path, shell_quote};
-use super::execution::Ctx;
-use super::runner_lifecycle::{RunCtx, Runner};
 
 /// The setup program, embedded from `assets/dependencies.py`.
 pub const DEPENDENCY_SETUP: &str = include_str!("../../assets/dependencies.py");
@@ -61,72 +57,11 @@ pub fn dependency_env(cache: &str, _workspace: &str) -> HashMap<String, String> 
     ])
 }
 
-/// Strips machine-readable setup metadata from the human log: returns the log
-/// without those lines and the reports they carried. With `failed`, a report
-/// that isn't already failed is marked failed. Lines that aren't valid JSON
-/// objects are dropped.
-pub fn extract_environment_reports(
-    output: &str,
-    failed: bool,
-) -> (String, Vec<Map<String, Value>>) {
-    const PREFIX: &str = "VESPER_ENVIRONMENT=";
-    const LEGACY_PREFIX: &str = "LAZYAGENTS_ENVIRONMENT=";
-    let mut log: Vec<&str> = Vec::new();
-    let mut reports = Vec::new();
-    for line in output.split('\n') {
-        let raw = if let Some(r) = line.strip_prefix(PREFIX) {
-            r
-        } else if let Some(r) = line.strip_prefix(LEGACY_PREFIX) {
-            r
-        } else {
-            log.push(line);
-            continue;
-        };
-        let Ok(Value::Object(mut report)) = serde_json::from_str::<Value>(raw) else {
-            continue;
-        };
-        if failed && report.get("status") != Some(&Value::String("failed".into())) {
-            report.insert("status".into(), "failed".into());
-            report.insert(
-                "error".into(),
-                "Workspace setup failed after dependency preparation. Open the run log for details."
-                    .into(),
-            );
-        }
-        reports.push(report);
-    }
-    (log.join("\n"), reports)
-}
-
-impl Runner {
-    /// Records each environment report setup printed as a lifecycle event and returns the log
-    /// without them.
-    pub async fn record_environment(
-        &self,
-        ctx: &Ctx,
-        c: &RunCtx,
-        output: &str,
-        failed: bool,
-    ) -> String {
-        let (log, reports) = extract_environment_reports(output, failed);
-        for report in reports {
-            self.event(
-                ctx,
-                c.run.id,
-                "lifecycle",
-                json!({"state": "environment_snapshot", "runner_id": self.cfg.id,
-                    "backend": self.backend.name(), "report": report}),
-            )
-            .await;
-        }
-        log
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::backend::{Backend, ExecSpec};
+    use serde_json::Value;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
     use tokio::io::AsyncReadExt;
@@ -368,21 +303,6 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&browser_log).expect("log"),
             "install chromium\n"
-        );
-    }
-
-    #[test]
-    fn environment_reports_are_stripped_from_the_log() {
-        let out = "a\nVESPER_ENVIRONMENT={\"status\":\"ready\"}\nLAZYAGENTS_ENVIRONMENT=null\nVESPER_ENVIRONMENT=nope\nb";
-        let (log, reports) = extract_environment_reports(out, true);
-        assert_eq!(log, "a\nb");
-        assert_eq!(reports.len(), 1);
-        assert_eq!(reports[0]["status"], "failed");
-        assert!(
-            reports[0]["error"]
-                .as_str()
-                .expect("error")
-                .starts_with("Workspace setup failed")
         );
     }
 }

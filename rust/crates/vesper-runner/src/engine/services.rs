@@ -17,13 +17,10 @@ use super::execution::Ctx;
 use super::mac_backend::MACOS_ENV;
 use super::microvm_backend::{HOST_ALLOW_MAC_SANDBOX_ENV, HOST_REPO_KEY_ENV};
 use super::microvm_docker::{ServiceNotice, ServiceNoticeFn};
-use super::process::CONTROL_TIMEOUT;
 use super::runner::StopFn;
 use super::runner_lifecycle::{RunCtx, Runner};
 use super::runner_start::ws_id;
 use super::sandbox_shared::ERR_PROXY_OFF;
-use crate::runs::PURPOSE_CHAT;
-use crate::store::models::RunTurn;
 use crate::vmdeps::{CAP_DOCKER, CAP_MAC, CAP_UNFREE};
 
 /// What a turn's environment produced once it was up.
@@ -115,12 +112,6 @@ impl TurnEnvironment {
             stop.stop().await;
         }
         self.cancel.cancel();
-    }
-
-    /// The deferred [`TurnEnvironment::stop`].
-    pub fn stopper(self: &Arc<Self>) -> StopFn {
-        let te = Arc::clone(self);
-        StopFn::new(move || Box::pin(async move { te.stop().await }))
     }
 }
 
@@ -345,82 +336,6 @@ impl Runner {
             env.done.cancel();
         });
         te
-    }
-
-    /// Lets a chat turn's harness start before its environment is up, when
-    /// the backend can gate the turn's shell commands instead (see
-    /// [`TurnGateBackend`](super::turngate::TurnGateBackend)). Returns the
-    /// env that installs the gate and a close to defer, or `None` when the
-    /// turn should wait for the environment.
-    ///
-    /// A gated turn whose services fail keeps running: its shell commands say
-    /// why, which beats failing a turn that may never have needed them.
-    pub async fn gate_turn(
-        self: &Arc<Self>,
-        ctx: &Ctx,
-        c: &RunCtx,
-        turn: &RunTurn,
-        environment: &Arc<TurnEnvironment>,
-    ) -> Option<(HashMap<String, String>, StopFn)> {
-        let gb = self.caps.turn_gate.clone()?;
-        if c.run.purpose != PURPOSE_CHAT {
-            return None;
-        }
-        if self.caps.services.is_none() && self.caps.docker_proxy.is_none() {
-            return None; // the environment is always empty: nothing to wait for
-        }
-        let (ws, key) = (ws_id(&c.run), format!("{}-{}", c.run.id, turn.seq));
-        let env = match gb.open_turn_gate(&ctx.cancel, &ws, &key).await {
-            Ok(env) => env,
-            Err(err) => {
-                tracing::warn!(run = %c.run.id, %err, "turn gate; waiting for the environment instead");
-                return None;
-            }
-        };
-        let released = {
-            let (r, ctx, c, gb, te) = (
-                Arc::clone(self),
-                ctx.clone(),
-                c.clone(),
-                Arc::clone(&gb),
-                Arc::clone(environment),
-            );
-            let (ws, key) = (ws.clone(), key.clone());
-            tokio::spawn(async move {
-                let mut exposed = HashMap::new();
-                let (_, failure) = te.wait(&mut exposed).await;
-                if te.abandoned.load(Ordering::SeqCst) {
-                    return; // the turn ended first: nobody is waiting
-                }
-                if !failure.is_empty() {
-                    r.emit_lifecycle(
-                        &ctx,
-                        &c,
-                        json!({"state": "services_failed", "reason": failure}),
-                    )
-                    .await;
-                }
-                if let Err(err) = gb
-                    .release_turn_gate(&ctx.cancel, &ws, &key, &exposed, &failure)
-                    .await
-                {
-                    tracing::warn!(run = %c.run.id, %err, "release turn gate");
-                }
-            })
-        };
-        let te = Arc::clone(environment);
-        let close_gate = StopFn::new(move || {
-            Box::pin(async move {
-                // Abandon a start still in progress, so a quick reply doesn't
-                // wait for services it never used.
-                te.stop().await;
-                let _ = released.await;
-                let cctx = CancellationToken::new();
-                let _ = tokio::time::timeout(CONTROL_TIMEOUT, gb.close_turn_gate(&cctx, &ws, &key))
-                    .await;
-            })
-        });
-        Some((env, close_gate))
     }
 }
 

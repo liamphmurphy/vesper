@@ -11,11 +11,10 @@ use std::collections::HashMap;
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::{OPTION_IMAGE_GENERATION, caps_of};
 use vesper_harness::gocompat::go_quote;
 
-use super::execution::{Ctx, db};
-use super::runner_lifecycle::{AttachmentStore, RunCtx, Runner};
+use super::execution::db;
+use super::runner_lifecycle::{AttachmentStore, Runner};
 use crate::runs::attachments::MAX_CHAT_ATTACHMENT_BYTES;
 use crate::runs::chat_images::{
     REFERENCE_PERSON, REFERENCE_PERSONA, chat_images_on, chat_references,
@@ -251,29 +250,6 @@ impl Runner {
             roles,
         )
         .await
-    }
-
-    /// What a chat turn gets of the reference images when its persona can
-    /// make images: a Codex chat has them delivered, with a note naming the
-    /// files; any other chat is told which references generate_image can
-    /// use. Failures only leave the references out (`None` is no files
-    /// and an empty prompt).
-    pub async fn chat_turn_references(
-        &self,
-        _ctx: &Ctx,
-        c: &RunCtx,
-    ) -> Option<(HashMap<String, Vec<u8>>, String)> {
-        if caps_of(&c.spec.harness).chat_inline_image_gen {
-            if c.spec.option(OPTION_IMAGE_GENERATION) != "true" {
-                return None;
-            }
-            let refs = self.load_chat_references(&c.run, None).await;
-            let prompt = codex_chat_reference_prompt(&refs);
-            return Some((refs.files, prompt));
-        }
-        engine_reference_hint(&self.pool, c.run.id)
-            .await
-            .map(|hint| (HashMap::new(), hint))
     }
 }
 

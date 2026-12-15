@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-use vesper_harness::agentdef::{HARNESS_CODEX, OPTION_IMAGE_GENERATION};
-
 use super::*;
 use crate::engine::chat_images::tests::{MemStore, running_chat, with_store};
 use crate::engine::test_support::{Env, setup};
@@ -153,58 +151,6 @@ async fn a_job_gets_only_the_references_it_asked_for() {
 
 // The asking chat is told which references exist; a Codex chat that makes its own images gets them
 // delivered with a note; a cleared reference is blanked.
-#[tokio::test]
-async fn a_chat_turn_is_told_about_its_references() {
-    let Some(e) = setup().await else { return };
-    let persona = artist(&e).await;
-    let store = Arc::new(MemStore::default());
-    reference(
-        &e,
-        &store,
-        "persona",
-        Some(persona),
-        "image/webp",
-        "persona-likeness",
-    )
-    .await;
-    reference(&e, &store, "self", None, "image/png", "person-likeness").await;
-    let r = with_store(&e, Arc::clone(&store));
-    let (mut c, _, _) = running_chat(&e, "claude-code").await;
-
-    let (files, prompt) = r.chat_turn_references(&e.ctx, &c).await.unwrap();
-    assert!(files.is_empty());
-    assert!(
-        prompt.contains(r#"references "persona" and "person""#),
-        "{prompt}"
-    );
-
-    c.spec.harness = HARNESS_CODEX.into();
-    assert!(
-        r.chat_turn_references(&e.ctx, &c).await.is_none(),
-        "image generation is off"
-    );
-    c.spec
-        .harness_options
-        .insert(OPTION_IMAGE_GENERATION.into(), "true".into());
-    let (files, prompt) = r.chat_turn_references(&e.ctx, &c).await.unwrap();
-    assert_eq!(
-        files[".vesper-run/references/persona.webp"],
-        b"persona-likeness"
-    );
-    assert!(
-        prompt.contains(".vesper-run/references/persona.webp shows you; .vesper-run/references/person.png shows the person"),
-        "{prompt}"
-    );
-
-    sqlx::query("UPDATE library_items SET reference = NULL WHERE reference = 'self'")
-        .execute(&e.pool)
-        .await
-        .unwrap();
-    let (files, prompt) = r.chat_turn_references(&e.ctx, &c).await.unwrap();
-    assert!(files[".vesper-run/references/person.png"].is_empty());
-    assert!(!prompt.contains("person.png") && prompt.contains("persona.webp shows you"));
-    e.finish().await;
-}
 
 #[tokio::test]
 async fn node_link_only_advertises_engine_roles_on_user_turns() {
