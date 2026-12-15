@@ -136,6 +136,8 @@ if __name__ == "__main__":
                input=demo.cookie, text=True, cwd=HERE, check=True, timeout=60 if extra else None)
 
         if args.multi:
+            sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), "--resume"],
+                   input=demo.cookie, text=True, cwd=HERE, check=True, timeout=30)
             chats = demo.api("chats?space=all&persona_id=all")["chats"]
             if len(chats) != 2 or {c["title"] for c in chats} != {"First conversation", "Second conversation"}:
                 raise AssertionError("Expected exactly two persisted conversations")

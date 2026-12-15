@@ -56,6 +56,11 @@ It verifies HTTP 401 without a session, redeems a one-time sign-in code,
 creates a temporary persona and space, then passes only the session token to
 the client through stdin. The shared client creates the chat and owns the
 HTTP and SSE connections. The demo starts a fresh database every time.
+The client requests the first page of chats for Desktop Lab and fetches each
+transcript on first selection. If a turn is already active, the composer waits
+for settlement. The multi-chat check launches a second client after closing
+the first, against the same temporary database, and checks both transcripts.
+This does not restore unsent drafts or the window layout across launches.
 
 ## Reproduce the checks
 

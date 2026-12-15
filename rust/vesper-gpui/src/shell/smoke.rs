@@ -155,4 +155,34 @@ impl Workspace {
             panic!("Concurrent chat test timed out");
         }).detach();
     }
+
+    pub(super) fn resume_check(&self, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this,cx| {
+            let mut checked = 0;
+            for _ in 0..200 {
+                cx.background_executor().timer(Duration::from_millis(80)).await;
+                let done = this.update_in(cx, |view,w,cx| {
+                    assert!(!view.history_failed);
+                    if view.pages.len() == 2 { return false; }
+                    assert_eq!(view.pages.len(),4);
+                    let index = 2 + checked;
+                    if view.nav.current() != index {
+                        view.navigate(index,w,cx);
+                        return false;
+                    }
+                    let doc = &view.pages[index];
+                    if !doc.session.as_ref().unwrap().ready() {return false;}
+                    assert_eq!(doc.page.messages[0].body,doc.page.title);
+                    assert!(doc.page.messages.iter().any(|m| m.author=="Nova" && m.body.contains(&doc.page.title)));
+                    checked += 1;
+                    if checked < 2 { return false; }
+                    println!("Restored both server conversations and verified their message histories.");
+                    cx.quit();
+                    true
+                }).unwrap();
+                if done { return; }
+            }
+            panic!("History restore timed out");
+        }).detach();
+    }
 }

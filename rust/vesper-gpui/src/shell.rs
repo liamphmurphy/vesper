@@ -33,6 +33,7 @@ struct Document {
     scroll: ScrollHandle,
     saved: bool,
     session: Option<Session>,
+    existing: Option<String>,
 }
 
 impl Document {
@@ -54,6 +55,7 @@ impl Document {
             scroll: ScrollHandle::new(),
             saved: false,
             session: None,
+            existing: None,
         }
     }
 }
@@ -62,6 +64,7 @@ pub struct Workspace {
     #[cfg(target_os = "macos")]
     embed: Option<embed::Embed>,
     client: Option<crate::live::Client>,
+    history_failed: bool,
     nav: Navigation,
     pages: Vec<Document>,
     strip: ScrollHandle,
@@ -97,6 +100,7 @@ impl Workspace {
         Self {
             pages,
             client: None,
+            history_failed: false,
             #[cfg(target_os = "macos")]
             embed: None,
             nav: Navigation::new(),
@@ -119,6 +123,9 @@ impl Workspace {
     fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.strip.scroll_to_item(self.nav.active());
         let index = self.nav.current();
+        if self.pages[index].existing.is_some() && self.pages[index].session.is_none() {
+            self.attach_chat(index, window, cx);
+        }
         self.pages[index]
             .editor
             .update(cx, |s, cx| s.focus(window, cx));

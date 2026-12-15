@@ -141,6 +141,14 @@ impl Workspace {
                     .tab_group()
                     .flex_1()
                     .overflow_y_scroll()
+                    .when(self.history_failed && chats, |v| {
+                        v.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("Could not load recent chats"),
+                        )
+                    })
                     .when(spaces, |v| {
                         v.child(section("Your spaces"))
                             .child(

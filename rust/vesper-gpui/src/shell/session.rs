@@ -47,12 +47,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.client = Some(live::Client::start(port, token));
+        let (client, recent) = live::Client::start(port, token);
+        self.client = Some(client);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = recent.recv().await;
+            let _ = this.update_in(cx, |view, w, cx| {
+                match result {
+                    Ok(chats) => {
+                        for chat in chats.into_iter().rev() {
+                            let mut doc = Document::new(Page::chat(&chat.title), false, w, cx);
+                            doc.existing = Some(chat.id);
+                            view.pages.push(doc);
+                        }
+                    }
+                    Err(_) => view.history_failed = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         self.pages[0].page = Page::chat("Live chat");
         self.attach_chat(0, window, cx);
         #[cfg(feature = "snapshots")]
-        if let Some(mode @ ("--smoke" | "--decline")) = std::env::args().nth(3).as_deref() {
-            self.smoke(mode == "--smoke", window, cx);
+        match std::env::args().nth(3).as_deref() {
+            Some(mode @ ("--smoke" | "--decline")) => self.smoke(mode == "--smoke", window, cx),
+            Some("--multi") => self.multi_check(window, cx),
+            Some("--resume") => self.resume_check(window, cx),
+            _ => {}
         }
     }
 
@@ -60,7 +81,7 @@ impl Workspace {
         let Some(client) = &self.client else {
             return;
         };
-        let (commands, updates) = client.conversation();
+        let (commands, updates) = client.conversation(self.pages[page].existing.clone());
         let tab = &mut self.pages[page];
         tab.editor = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -76,10 +97,6 @@ impl Workspace {
             proposal: None,
             partial: None,
         });
-        #[cfg(feature = "snapshots")]
-        if page == 0 && std::env::args().nth(3).as_deref() == Some("--multi") {
-            self.multi_check(window, cx);
-        }
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 if this

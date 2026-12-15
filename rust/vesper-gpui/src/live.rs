@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::{Instant, timeout};
 use vesper_app_core::{
-    ChatMessageItem, LiveChatController, RuntimeConnectionState, VesperAppRuntime,
+    ChatMessageItem, ChatSummary, LiveChatController, RuntimeConnectionState, VesperAppRuntime,
 };
 use vesper_transport::{AuthConfig, Method, SseEvent, VesperHttpClient};
 
@@ -31,6 +31,7 @@ pub enum Update {
 type Result<T> = std::result::Result<T, &'static str>;
 
 struct Conversation {
+    existing: Option<String>,
     commands: Receiver<Intent>,
     events: Sender<Update>,
 }
@@ -38,7 +39,8 @@ struct Conversation {
 pub struct Client(Sender<Conversation>);
 
 impl Client {
-    pub fn start(port: u16, token: String) -> Self {
+    pub fn start(port: u16, token: String) -> (Self, Receiver<Vec<ChatSummary>>) {
+        let (history, recent) = async_channel::bounded(1);
         let (tx, requests) = async_channel::unbounded();
         std::thread::spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -49,17 +51,31 @@ impl Client {
             };
             runtime.block_on(async {
                 let connection = connect(port, token).await;
-                if let Ok((app, _)) = &connection {
+                if let Ok((app, space)) = &connection {
                     app.start_sse();
+                    // Finish the initial read before processing any create intents,
+                    // so a new chat cannot also appear as a restored document.
+                    if let Ok(Ok(mut chats)) =
+                        timeout(Duration::from_secs(10), app.api().list_chats(Some(space))).await
+                    {
+                        chats.retain(|chat| chat.space_id.as_ref() == Some(space));
+                        let _ = history.send(chats).await;
+                    }
                 }
-                while let Ok(Conversation { commands, events }) = requests.recv().await {
+                drop(history);
+                while let Ok(Conversation {
+                    existing,
+                    commands,
+                    events,
+                }) = requests.recv().await
+                {
                     match &connection {
                         Ok((app, space)) => {
                             let app = app.clone();
                             let space = space.clone();
                             tokio::spawn(async move {
                                 if let Err(message) =
-                                    conversation(&app, &space, commands, &events).await
+                                    conversation(&app, &space, existing, commands, &events).await
                                 {
                                     let _ = events.send(Update::Connection(false)).await;
                                     let _ = events.send(Update::Failed(message)).await;
@@ -76,13 +92,17 @@ impl Client {
                 }
             });
         });
-        Self(tx)
+        (Self(tx), recent)
     }
 
-    pub fn conversation(&self) -> (Sender<Intent>, Receiver<Update>) {
+    pub fn conversation(&self, existing: Option<String>) -> (Sender<Intent>, Receiver<Update>) {
         let (tx, commands) = async_channel::bounded(1);
         let (events, rx) = async_channel::bounded(32);
-        let _ = self.0.try_send(Conversation { commands, events });
+        let _ = self.0.try_send(Conversation {
+            existing,
+            commands,
+            events,
+        });
         (tx, rx)
     }
 }
@@ -111,12 +131,33 @@ async fn connect(port: u16, token: String) -> Result<(VesperAppRuntime, String)>
 async fn conversation(
     app: &VesperAppRuntime,
     space: &str,
+    mut id: Option<String>,
     commands: Receiver<Intent>,
     events: &Sender<Update>,
 ) -> Result<()> {
     let mut status = app.subscribe_chat();
     let mut online = false;
-    let mut id = None;
+    if let Some(existing) = id.as_deref() {
+        // Leave the composer disabled until the authoritative transcript and
+        // any pending approval have arrived, even for a running chat.
+        let (messages, proposal) = timeout(Duration::from_secs(90), async {
+            loop {
+                if let Some(result) = settled(app, existing).await? {
+                    return Result::Ok(result);
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        })
+        .await
+        .map_err(|_| "History timed out")??;
+        if events
+            .send(Update::Settled(messages, proposal))
+            .await
+            .is_err()
+        {
+            return Ok(());
+        }
+    }
     loop {
         // The watch sender can have had zero subscribers at connect time.
         status.borrow_and_update();

@@ -15,7 +15,7 @@ fn main() {
     if std::env::args().any(|a| {
         matches!(
             a.as_str(),
-            "--smoke" | "--decline" | "--multi" | "--web-check"
+            "--smoke" | "--decline" | "--multi" | "--resume" | "--web-check"
         )
     }) {
         eprintln!("Rebuild with --features snapshots to run UI checks.");
