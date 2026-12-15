@@ -75,13 +75,14 @@ impl Workspace {
         }
         d.scroll.sync(count);
         let owner = cx.entity();
-        let rows = list(d.scroll.state.clone(), move |ix, _, cx| {
+        let rows = list(d.scroll.state.clone(), move |ix, w, cx| {
+            let tight = w.viewport_size().width <= px(1250.);
             owner.update(cx, |ws, cx| {
                 let content = ws.history_item(index, ix, cx);
                 div()
                     .w_full()
-                    .px_6()
-                    .when(ix == 0, |row| row.pt(px(60.)))
+                    .px(px(if tight { 20. } else { 32. }))
+                    .when(ix == 0, |row| row.pt(px(if tight { 27. } else { 46. })))
                     .when(ix + 1 == count, |row| row.pb_4())
                     .child(content)
                     .into_any_element()

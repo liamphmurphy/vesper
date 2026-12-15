@@ -10,6 +10,7 @@ use vesper_client_rich_blocks::{
 };
 
 mod card;
+mod checks;
 mod controls;
 mod displays;
 mod plans;
@@ -33,6 +34,12 @@ static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     BASIC
         .clone()
         .block_parser(|node, context| {
+            if let Some(checks) = checks::parse(node) {
+                return Some(
+                    MarkdownNode::new("checks", Arc::new(checks))
+                        .markdown(context.node_source(node)?.to_owned()),
+                );
+            }
             let Node::Code(code) = node else { return None };
             let language = code.lang.as_deref()?;
             if language.eq_ignore_ascii_case("followups") {
@@ -111,7 +118,12 @@ fn markdown_view(
 ) -> TextView {
     TextView::markdown(id, text)
         .style(
-            gpui_component::text::TextViewStyle::default().table_head(
+            gpui_component::text::TextViewStyle {
+                is_dark: true,
+                highlight_theme: gpui_component::highlighter::HighlightTheme::default_dark(),
+                ..Default::default()
+            }
+            .table_head(
                 StyleRefinement::default()
                     .bg(rgb(0x343436))
                     .text_color(rgb(TEXT))
@@ -214,19 +226,29 @@ impl RenderOnce for Body {
         let checklist = reply
             .as_ref()
             .and_then(|r| r.checklist(&mut text, window, cx));
-        let extensions = CHAT.clone().block_renderer("vesper", move |node, _, _| {
-            let offset = node.source_range().map_or(0, |r| r.start);
-            let mut hash = DefaultHasher::new();
-            (&reply, offset, node.as_markdown()).hash(&mut hash);
-            div()
-                .id(("fence", hash.finish() as usize))
-                .min_w_0()
-                .children(
-                    node.data::<Arc<card::Card>>()
-                        .cloned()
-                        .map(|card| card::View(card, reply.clone())),
-                )
-        });
+        let extensions = CHAT
+            .clone()
+            .block_renderer("checks", |node, _, _| {
+                div()
+                    .id(("checklist", node.source_range().map_or(0, |r| r.start)))
+                    .children(
+                        node.data::<Arc<checks::Checks>>()
+                            .map(|v| checks::render(v, node.as_markdown().to_string())),
+                    )
+            })
+            .block_renderer("vesper", move |node, _, _| {
+                let offset = node.source_range().map_or(0, |r| r.start);
+                let mut hash = DefaultHasher::new();
+                (&reply, offset, node.as_markdown()).hash(&mut hash);
+                div()
+                    .id(("fence", hash.finish() as usize))
+                    .min_w_0()
+                    .children(
+                        node.data::<Arc<card::Card>>()
+                            .cloned()
+                            .map(|card| card::View(card, reply.clone())),
+                    )
+            });
         div()
             .flex()
             .flex_col()

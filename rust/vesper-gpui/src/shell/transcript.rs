@@ -99,7 +99,7 @@ impl Workspace {
             .items_center()
             .gap_1()
             .w_full()
-            .max_w(px(768.))
+            .max_w(px(758.))
             .text_xs()
             .text_color(rgb(MUTED))
             .when(m.author == "You", |v| v.justify_end())
@@ -157,7 +157,7 @@ impl Workspace {
         }
         let mut row = div()
             .group("chat-message")
-            .when(m.author == "You", |v| v.mb(px(-7.)))
+            .when(m.author == "You", |v| v.mb(px(-1.)))
             .when(m.author != "You", |v| v.mb_4())
             .flex()
             .flex_col()
@@ -363,7 +363,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, w, cx| this.remove_queued(i, &id, w, cx))),
             );
         }
-        if d.existing.is_some() && !d.page.messages.is_empty() {
+        if d.existing.is_some() && !d.page.messages.is_empty() && !d.scroll.at_end() {
             bar = bar.child(
                 Button::new("latest")
                     .mb(px(22.))

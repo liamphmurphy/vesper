@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct Run {
     pub cursor: u64,
     pub active: Option<u64>,
+    pub elapsed: HashMap<u64, f64>,
     pub turns: HashMap<u64, Vec<Step>>,
     pub failed: bool,
     pub loading: bool,
@@ -153,6 +154,20 @@ fn instant(raw: &str) -> (&str, u32) {
 impl Run {
     pub fn ingest(&mut self, data: &Value) {
         self.failed = false;
+        for turn in data["turns"].as_array().into_iter().flatten() {
+            let time = |k: &str| turn[k].as_str()?.parse::<jiff::Timestamp>().ok();
+            if let (Some(seq), Some(start), Some(end)) = (
+                turn["seq"].as_u64(),
+                time("started_at"),
+                time("finished_at").or_else(|| time("ended_at")),
+            ) && end >= start
+            {
+                self.elapsed.insert(
+                    seq,
+                    (end.as_millisecond() - start.as_millisecond()) as f64 / 1000.,
+                );
+            }
+        }
         let mut windows = data["turns"]
             .as_array()
             .into_iter()

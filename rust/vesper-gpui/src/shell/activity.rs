@@ -360,8 +360,10 @@ impl Workspace {
         let expanded = a.expanded.contains(&key);
         let mut row = div()
             .w_full()
-            .max_w(px(768.))
-            .pl(px(46.))
+            .max_w(px(758.))
+            .mt_2()
+            .mb_1()
+            .pl(px(40.))
             .flex()
             .flex_col()
             .text_xs()
@@ -390,29 +392,66 @@ impl Workspace {
         if failures > 0 {
             summary.push_str(&format!(" · {failures} failed"));
         }
+        if let Some(seconds) = history.and_then(|h| h.elapsed.get(&seq)) {
+            summary.push_str(&format!(" · {seconds:.1} s"));
+        }
+        use gpui_kit_assets::IconName as Glyph;
         row = row.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    Button::new(("steps", n))
-                        .small()
-                        .ghost()
-                        .label(format!("{} {summary}", if expanded { "▾" } else { "▸" }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let open = &mut this.pages[i].activity.expanded;
-                            if !open.remove(&key) {
-                                open.insert(key.clone());
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(div().flex_1().truncate().child(steps::summary(calls))),
+            div().flex().items_center().gap_2().child(
+                Button::new(("steps", n))
+                    .small()
+                    .ghost()
+                    .icon(style::icon(
+                        Glyph::Activity,
+                        if failures > 0 { style::RED } else { MUTED },
+                        15.,
+                    ))
+                    .text_color(rgb(MUTED))
+                    .label(summary)
+                    .tooltip(steps::summary(calls))
+                    .child(style::icon(
+                        if expanded {
+                            Glyph::ChevronDown
+                        } else {
+                            Glyph::ChevronRight
+                        },
+                        MUTED,
+                        13.,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let open = &mut this.pages[i].activity.expanded;
+                        if !open.remove(&key) {
+                            open.insert(key.clone());
+                        }
+                        cx.notify();
+                    })),
+            ),
         );
         if expanded {
-            row = row.children(calls.iter().map(Step::row));
+            row = row.child(style::enter(
+                ("turn-activity", n),
+                div().children(calls.iter().map(Step::row)),
+                160,
+                -4.,
+                self.hub.appearance.still || cx.reduce_motion(),
+            ));
         }
         row
+    }
+}
+
+#[cfg(feature = "snapshots")]
+impl Activity {
+    pub(super) fn sample_turn(&mut self) {
+        use serde_json::json;
+        let mut events = vec![];
+        for (i, name) in ["read_page", "code_callers", "run_tests"]
+            .iter()
+            .enumerate()
+        {
+            events.push(json!({"seq":i*2+1,"turn_seq":1,"type":"tool_call","payload":{"id":name,"tool":name}}));
+            events.push(json!({"seq":i*2+2,"turn_seq":1,"type":"tool_result","payload":{"id":name,"is_error":i==2}}));
+        }
+        self.runs.entry("test".into()).or_default().ingest(&json!({"turns":[{"seq":1,"started_at":"2026-01-01T00:00:00Z","finished_at":"2026-01-01T00:00:08.2Z","status":"failed"}],"events":events}));
     }
 }

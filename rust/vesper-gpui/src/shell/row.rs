@@ -21,7 +21,7 @@ pub(super) fn message(
     );
     let name = div()
         .font_weight(FontWeight::SEMIBOLD)
-        .mb_1()
+        .mb(px(7.))
         .flex()
         .items_center()
         .gap_2()
@@ -31,12 +31,18 @@ pub(super) fn message(
                 .as_str()
                 .and_then(|t| t.parse::<jiff::Timestamp>().ok()),
             |v, t| {
+                let local = t.to_zoned(jiff::tz::TimeZone::system());
+                let fmt = if local.date() == jiff::Zoned::now().date() {
+                    "%-I:%M %p"
+                } else {
+                    "%b %-d"
+                };
                 v.child(
-                    div().text_xs().text_color(rgb(MUTED)).child(
-                        t.to_zoned(jiff::tz::TimeZone::system())
-                            .strftime("%b %-d")
-                            .to_string(),
-                    ),
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(rgb(style::SOFT))
+                        .child(local.strftime(fmt).to_string()),
                 )
             },
         );
@@ -47,7 +53,7 @@ pub(super) fn message(
         .flex()
         .gap(px(10.))
         .w_full()
-        .max_w(px(if appearance.wide { 980. } else { 768. }))
+        .max_w(px(if appearance.wide { 980. } else { 758. }))
         .text_size(px(match appearance.font {
             1 => 13.,
             2 => 17.,
@@ -57,16 +63,17 @@ pub(super) fn message(
         row.justify_end().child(
             div()
                 .min_w_0()
+                .max_w(px(490.))
                 .px_4()
-                .py(px(9.))
+                .py(px(12.))
                 .rounded(px(16.))
                 .bg(rgb(if appearance.contrast {
                     0x214f80
                 } else {
-                    0x303743
+                    0x2c3747
                 }))
                 .border_1()
-                .border_color(rgb(0x344960))
+                .border_color(rgb(0x3b506a))
                 .child(text),
         )
     } else {
@@ -74,7 +81,7 @@ pub(super) fn message(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(name.text_size(px(13.)))
+                .child(name.text_size(px(14.)))
                 .child(text),
         )
     };
