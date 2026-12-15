@@ -14,17 +14,10 @@ extension ChatScreen {
         pinnedCount: Int
     ) -> some View {
         if let session {
-            ChatToolbarAnchor {
-                activeHeader(session: session, personas: personas, activePersona: activePersona,
-                             messages: messages, pinnedCount: pinnedCount)
-                    .id(session.id)
-                    .foregroundStyle(theme.palette.text)
-                    .tint(theme.palette.accent)
-                    .environment(\.vesperTheme, theme)
-                    .environment(\.colorScheme, colorScheme)
-                    .environment(context)
-            }
-            .onAppear { context.store.load(API.listConnectors()) }
+            activeHeader(session: session, personas: personas, activePersona: activePersona,
+                         messages: messages, pinnedCount: pinnedCount)
+                .id(session.id)
+                .onAppear { context.store.load(API.listConnectors()) }
         } else {
             newConversationHeader(personas: personas, activePersona: activePersona)
         }
@@ -35,57 +28,65 @@ extension ChatScreen {
         messages: [API.ChatMessage], pinnedCount: Int
     ) -> some View {
         let p = theme.palette
+        let narrowThreshold = 600 * theme.typeScale
+        // The window owns navigation and tabs. Keep the conversation in the pane
+        // so opening an inspector or splitting a tab only resizes this row.
         return HStack(spacing: 6) {
-            // Keep More reachable even at the minimum window width or large type sizes.
-            GeometryReader { bounds in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        if let space = session.space {
-                            ChatSpaceHeaderChip(space: space) { context.navigate("/spaces/\(space.id)") }
-                                .frame(maxWidth: 120)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(p.tertiaryText)
-                                .accessibilityHidden(true)
-                        }
-                        ChatHeaderTitleView(
-                            session: session,
-                            isEditing: model.inlineRenamingChatId == session.id,
-                            isSaving: model.inlineRenameSaving,
-                            draft: $model.inlineRenameDraft,
-                            onBeginEdit: {
-                                model.inlineRenameDraft = session.title
-                                model.inlineRenamingChatId = session.id
-                            },
-                            onCommit: { commitInlineRename(session: session) },
-                            onCancel: {
-                                model.inlineRenamingChatId = nil
-                                model.inlineRenameDraft = ""
-                            }
-                        )
-                        .frame(maxWidth: max(140, bounds.size.width * 0.32), alignment: .leading)
-
-                        headerStatus(session)
-                        Spacer(minLength: 4)
-                        ChatExecutionHeaderPill(session: session)
-                        ChatContextMeterView(
-                            session: session,
-                            messages: messages,
-                            pinnedCount: pinnedCount,
-                            openRequestToken: model.contextPopoverToken,
-                            onCompact: { focus in await compactChat(focus: focus) }
-                        )
-                        .fixedSize()
+            if let space = session.space {
+                if narrowHeader {
+                    Button { context.navigate("/spaces/\(space.id)") } label: {
+                        Image(systemName: "square.3.layers.3d")
+                            .frame(width: 26, height: 28)
                     }
-                    .frame(minWidth: bounds.size.width, minHeight: bounds.size.height)
+                    .buttonStyle(.plain)
+                    .help("Open \(space.name) Space")
+                    .accessibilityLabel("Open \(space.name) Space")
+                } else {
+                    ChatSpaceHeaderChip(space: space) { context.navigate("/spaces/\(space.id)") }
+                        .frame(maxWidth: 140, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(p.tertiaryText)
+                        .accessibilityHidden(true)
                 }
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize)
             }
+            ChatHeaderTitleView(
+                session: session,
+                isEditing: model.inlineRenamingChatId == session.id,
+                isSaving: model.inlineRenameSaving,
+                draft: $model.inlineRenameDraft,
+                onBeginEdit: {
+                    model.inlineRenameDraft = session.title
+                    model.inlineRenamingChatId = session.id
+                },
+                onCommit: { commitInlineRename(session: session) },
+                onCancel: {
+                    model.inlineRenamingChatId = nil
+                    model.inlineRenameDraft = ""
+                }
+            )
+            Spacer(minLength: 0)
+            if !narrowHeader { headerStatus(session) }
+            ChatExecutionHeaderPill(session: session)
+            ChatContextMeterView(
+                session: session, messages: messages, pinnedCount: pinnedCount,
+                openRequestToken: model.contextPopoverToken,
+                compact: narrowHeader,
+                onCompact: { focus in await compactChat(focus: focus) }
+            )
+            .fixedSize()
             ChatHeaderMore {
+                if narrowHeader { headerStatus(session).padding(.horizontal, 12) }
                 headerActions(session: session, personas: personas, activePersona: activePersona, messages: messages)
             }
         }
+        .padding(.horizontal, narrowHeader ? 8 : 16)
+        .padding(.vertical, 7)
+        .background(p.background)
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width < narrowThreshold
+        } action: { narrowHeader = $0 }
     }
 
     @ViewBuilder

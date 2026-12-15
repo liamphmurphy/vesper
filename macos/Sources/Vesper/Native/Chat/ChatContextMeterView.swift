@@ -11,6 +11,7 @@ struct ChatContextMeterView: View {
     var messages: [API.ChatMessage] = []
     let pinnedCount: Int
     var openRequestToken: Int = 0
+    var compact = false
     let onCompact: @MainActor (String?) async -> String?
 
     @State private var open = false
@@ -39,7 +40,17 @@ struct ChatContextMeterView: View {
             open.toggle()
         } label: {
             HStack(spacing: 6) {
-                if state.limit > 0 {
+                if compact && state.limit <= 0 {
+                    Image(systemName: "gauge.with.dots.needle.0percent")
+                } else if compact {
+                    ZStack {
+                        Circle().stroke(p.border, lineWidth: 2.5)
+                        Circle().trim(from: 0, to: min(1, max(0, state.ratio)))
+                            .stroke(barColor, lineWidth: 2.5)
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 15, height: 15)
+                } else if state.limit > 0 {
                     ZStack(alignment: .leading) {
                         Capsule().fill(p.border)
                         Capsule()
@@ -48,9 +59,11 @@ struct ChatContextMeterView: View {
                     }
                     .frame(width: 32, height: 5)
                 }
-                Text(session.compactPending == true ? "Compacted" : state.label)
-                    .font(.system(size: theme.pointSize(.micro), weight: .medium, design: .monospaced))
-                    .foregroundStyle(state.tone == .neutral ? p.secondaryText : barColor)
+                if !compact {
+                    Text(session.compactPending == true ? "Compacted" : state.label)
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium, design: .monospaced))
+                        .foregroundStyle(state.tone == .neutral ? p.secondaryText : barColor)
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
@@ -69,6 +82,7 @@ struct ChatContextMeterView: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .accessibilityLabel("Context window, \(state.label)")
         .help("Context window: \(state.label) (⌥⌘K)")
         .onChange(of: openRequestToken) { _, newValue in
             if newValue > 0 { open.toggle() }

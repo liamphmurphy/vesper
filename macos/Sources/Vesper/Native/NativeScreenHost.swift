@@ -261,7 +261,7 @@ struct NativeScreenRoot: View {
         case .workflows: WorkflowsScreen()
         case .workflowEditor: WorkflowEditorScreen()
         case .workflowRun: WorkflowRunScreen()
-        case .chat, .chatDetail: ChatScreen().environment(state.chatToolbar)
+        case .chat, .chatDetail: ChatScreen()
         case .rootLanding, .appsRedirect: RootLandingScreen()
         case .setup: SetupScreen()
         case .spacesHome: SpacesHomeScreen()

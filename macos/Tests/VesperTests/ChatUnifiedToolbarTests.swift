@@ -6,20 +6,6 @@ import VesperCore
 @MainActor
 @Suite("Chat window chrome")
 struct ChatUnifiedToolbarTests {
-    @Test func teardownOnlyClearsItsOwnConversation() {
-        let first = ShellState()
-        let second = ShellState()
-        let previous = NSView()
-        let current = NSView()
-        first.chatToolbar.install(previous)
-        first.chatToolbar.install(current)
-        first.chatToolbar.remove(previous)
-        #expect(first.chatToolbar.view === current)
-        #expect(second.chatToolbar.view == nil)
-        first.chatToolbar.remove(current)
-        #expect(first.chatToolbar.view == nil)
-    }
-
     @Test func onlyDockedChatWorkbenchUsesRegularWidth() {
         let shell = ShellState()
         let turn = InspectorTab(id: ChatInspectorLogic.turnTabId, label: "Workbench", icon: "files", kind: .native, width: .wide)
