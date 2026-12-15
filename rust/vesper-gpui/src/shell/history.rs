@@ -67,7 +67,8 @@ impl Workspace {
             count += 1;
         }
         if let Some(session) = &d.session {
-            count += usize::from(session.partial.is_some());
+            count +=
+                usize::from(session.partial.is_some() || (session.busy && d.activity.has_steps()));
         }
         #[cfg(target_os = "macos")]
         if index == 0 && self.embed.is_some() {
@@ -123,13 +124,13 @@ impl Workspace {
         ix -= tab.page.messages.len();
         if let Some(live) = &tab.session {
             let speaker = tab.speaker(self.account.demo);
-            if ix == 0
-                && let Some(text) = &live.partial
-            {
+            if ix == 0 && (live.partial.is_some() || (live.busy && tab.activity.has_steps())) {
                 let author = live
                     .proposal
                     .as_ref()
                     .map_or(speaker.as_str(), |p| p.name.as_str());
+                let (log, text) =
+                    self.live_log(index, live.partial.as_deref().unwrap_or_default(), cx);
                 return row::message(
                     tab.page.messages.len(),
                     author,
@@ -137,6 +138,7 @@ impl Workspace {
                     true,
                     &tab.extra,
                     self.hub.appearance,
+                    log,
                 )
                 .into_any_element();
             }

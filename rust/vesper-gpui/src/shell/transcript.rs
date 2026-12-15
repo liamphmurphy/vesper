@@ -83,6 +83,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let d = &self.pages[i];
+        if d.activity.is_note(n) {
+            return div();
+        }
         let meta = d.meta.get(n).unwrap_or(&Value::Null);
         let live = d.items.get(n).is_some() && d.existing.is_some();
         let editable = live
@@ -170,6 +173,7 @@ impl Workspace {
                 false,
                 meta,
                 self.hub.appearance,
+                self.turn_steps(i, n, cx),
             ));
         for file in meta["attachments"].as_array().into_iter().flatten() {
             row = row.child(self.attachment(file, false, cx));
@@ -268,8 +272,7 @@ impl Workspace {
                     ),
             );
         }
-        row.child(self.turn_steps(i, n, cx))
-            .child(self.research_controls(i, n, cx))
+        row.child(self.research_controls(i, n, cx))
             .child(
                 actions
                     .child(self.media_actions(i, n, cx))

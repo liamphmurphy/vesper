@@ -7,6 +7,7 @@ pub(super) fn message(
     streaming: bool,
     meta: &Value,
     appearance: hub::Appearance,
+    log: Div,
 ) -> impl IntoElement + use<> {
     let avatar = character::avatar(
         id,
@@ -82,6 +83,7 @@ pub(super) fn message(
                 .flex_1()
                 .min_w_0()
                 .child(name.text_size(px(14.)))
+                .child(log)
                 .child(text),
         )
     };

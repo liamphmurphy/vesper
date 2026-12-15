@@ -581,6 +581,23 @@ impl Workspace {
             .as_array_mut()
             .unwrap()
             .push(json!({"id":"carbon","label":"Gemini 4 Carbon"}));
+        if matches!(mode, "work-log" | "work-done") {
+            let d = &mut self.pages[0];
+            d.page.title = "Release review".into();
+            d.page.messages[0].body =
+                "Can you review the release checklist and verify the install tests?".into();
+            d.page.messages[1].body="Both fixes landed, and the install tests passed on macOS. The release is ready to review.".into();
+            d.activity = Default::default();
+            let live = mode == "work-log";
+            d.activity.sample_log(live);
+            d.scroll.scroll_to_bottom();
+            if live {
+                d.page.messages.truncate(1);
+                d.meta.truncate(1);
+                d.items.truncate(1);
+                d.session.as_mut().unwrap().busy = true;
+            }
+        }
         if mode == "new-chat" {
             self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
             self.pages[0].existing = Some("recent".into());

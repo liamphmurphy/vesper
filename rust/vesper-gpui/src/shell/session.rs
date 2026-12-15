@@ -11,6 +11,7 @@ impl Document {
             self.last_activity = Some(time);
         }
         self.scroll.invalidate();
+        self.activity.group_notes(&self.meta);
         self.page.messages = self
             .items
             .iter()

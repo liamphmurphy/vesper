@@ -8,6 +8,7 @@ use std::{
 use vesper_client_scenes::character::ScCharacterState as State;
 use vesper_transport::Method;
 
+mod log;
 mod scene;
 mod steps;
 use steps::{Run, Step};
@@ -16,7 +17,7 @@ use steps::{Run, Step};
 pub(super) struct Activity {
     epoch: Rc<()>,
     busy: bool,
-    show_live: bool,
+    log: log::State,
     live: Option<String>,
     runs: HashMap<String, Run>,
     expanded: HashSet<(String, u64)>,
@@ -77,7 +78,8 @@ impl Workspace {
         }
         a.epoch = Rc::new(());
         a.busy = busy;
-        a.show_live = false;
+        a.log.live_collapsed = false;
+        a.log.scroll = ScrollHandle::new();
         a.stage = Default::default();
         let previous = a.live.take();
         let recent = doc.items.iter().rev().find_map(|m| m.run_id.clone());
@@ -219,6 +221,22 @@ impl Workspace {
                 match result {
                     Ok(data) => {
                         history.ingest(&data);
+                        if live && history.cursor != cursor {
+                            let follow = doc.scroll.at_end();
+                            let n = doc.scroll.state.item_count();
+                            if n > 0 {
+                                doc.scroll.state.remeasure_items(n - 1..n);
+                            }
+                            if follow {
+                                doc.scroll.scroll_to_bottom();
+                                let scroll = &doc.activity.log.scroll;
+                                if scroll.max_offset().y + scroll.offset().y <= px(4.) {
+                                    scroll.scroll_to_bottom();
+                                }
+                            }
+                        } else if !live {
+                            doc.scroll.invalidate();
+                        }
                         // GET /runs/{id}?after= returns at most 1000 events.
                         if history.cursor > cursor
                             && data["events"]
@@ -260,7 +278,7 @@ impl Workspace {
             .unwrap_or_default();
         let active = calls.iter().rev().find(|s| s.done.is_none());
         let (kind, label, state) = if let Some(call) = active {
-            call.scene
+            (call.scene.0, call.heading(), call.scene.2)
         } else if session.partial.is_some() {
             ("writing-reply", "Writing a reply", State::Creating)
         } else if !calls.is_empty() {
@@ -277,16 +295,16 @@ impl Workspace {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(format!("{author} · {label}")),
         );
-        if let Some(call) = active.or(calls.last()) {
+        if let Some(call) = active {
             info = info.child(
                 div()
                     .truncate()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(call.description()),
+                    .child(call.live_detail()),
             );
         }
-        let mut card = div()
+        let card = div()
             .w_full()
             .max_w(px(768.))
             .flex()
@@ -303,140 +321,13 @@ impl Workspace {
             )
             .child(avatar)
             .child(info);
-        if !calls.is_empty() {
-            card = card.child(
-                Button::new("live-calls")
-                    .ghost()
-                    .small()
-                    .label(steps::count(calls.len()))
-                    .tooltip("Toggle live tool calls")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let a = &mut this.pages[i].activity;
-                        a.show_live = !a.show_live;
-                        cx.notify();
-                    })),
-            );
-        }
-        let mut dock = div().flex().flex_col().items_center().px_6().py_1();
-        if a.show_live && !calls.is_empty() {
-            dock = dock.child(
-                div()
-                    .id(("live-steps", i))
-                    .max_h(px(150.))
-                    .w_full()
-                    .max_w(px(768.))
-                    .overflow_y_scroll()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .children(calls.iter().rev().map(Step::row)),
-            );
-        }
-        dock.child(card)
-    }
-
-    pub(super) fn turn_steps(
-        &self,
-        i: usize,
-        n: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let doc = &self.pages[i];
-        let Some(m) = doc.meta.get(n) else {
-            return div();
-        };
-        let (Some(id), Some(seq)) = (
-            m["run_id"].as_str().filter(|s| valid(s)),
-            m["turn_seq"].as_u64(),
-        ) else {
-            return div();
-        };
-        if m["role"] == "user" {
-            return div();
-        }
-        let key = (id.to_string(), seq);
-        let a = &doc.activity;
-        let history = a.runs.get(id);
-        let calls = history.and_then(|h| h.turns.get(&seq));
-        let expanded = a.expanded.contains(&key);
-        let mut row = div()
-            .w_full()
-            .max_w(px(758.))
-            .mt_2()
-            .mb_1()
-            .pl(px(40.))
+        div()
             .flex()
             .flex_col()
-            .text_xs()
-            .text_color(rgb(MUTED));
-        let Some(calls) = calls.filter(|v| !v.is_empty()) else {
-            if history.is_some_and(|h| h.loading || !h.failed) {
-                return div();
-            }
-            return row.child(
-                Button::new(("load-steps", n))
-                    .small()
-                    .ghost()
-                    .label(if history.is_some() {
-                        "Retry loading activity"
-                    } else {
-                        "Show activity"
-                    })
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.pages[i].activity.expanded.insert(key.clone());
-                        this.read_activity(i, key.0.clone(), w, cx);
-                    })),
-            );
-        };
-        let failures = calls.iter().filter(|c| c.done == Some(false)).count();
-        let mut summary = steps::count(calls.len());
-        if failures > 0 {
-            summary.push_str(&format!(" · {failures} failed"));
-        }
-        if let Some(seconds) = history.and_then(|h| h.elapsed.get(&seq)) {
-            summary.push_str(&format!(" · {seconds:.1} s"));
-        }
-        use gpui_kit_assets::IconName as Glyph;
-        row = row.child(
-            div().flex().items_center().gap_2().child(
-                Button::new(("steps", n))
-                    .small()
-                    .ghost()
-                    .icon(style::icon(
-                        Glyph::Activity,
-                        if failures > 0 { style::RED } else { MUTED },
-                        15.,
-                    ))
-                    .text_color(rgb(MUTED))
-                    .label(summary)
-                    .tooltip(steps::summary(calls))
-                    .child(style::icon(
-                        if expanded {
-                            Glyph::ChevronDown
-                        } else {
-                            Glyph::ChevronRight
-                        },
-                        MUTED,
-                        13.,
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let open = &mut this.pages[i].activity.expanded;
-                        if !open.remove(&key) {
-                            open.insert(key.clone());
-                        }
-                        cx.notify();
-                    })),
-            ),
-        );
-        if expanded {
-            row = row.child(style::enter(
-                ("turn-activity", n),
-                div().children(calls.iter().map(Step::row)),
-                160,
-                -4.,
-                self.hub.appearance.still || cx.reduce_motion(),
-            ));
-        }
-        row
+            .items_center()
+            .px_6()
+            .py_1()
+            .child(card)
     }
 }
 
@@ -453,5 +344,41 @@ impl Activity {
             events.push(json!({"seq":i*2+2,"turn_seq":1,"type":"tool_result","payload":{"id":name,"is_error":i==2}}));
         }
         self.runs.entry("test".into()).or_default().ingest(&json!({"turns":[{"seq":1,"started_at":"2026-01-01T00:00:00Z","finished_at":"2026-01-01T00:00:08.2Z","status":"failed"}],"events":events}));
+    }
+}
+
+#[cfg(feature = "snapshots")]
+impl Activity {
+    pub(super) fn sample_log(&mut self, live: bool) {
+        use serde_json::json;
+        let mut events = Vec::new();
+        let started = jiff::Timestamp::now().as_second() - 24;
+        let at = |seconds| {
+            jiff::Timestamp::from_second(started + seconds)
+                .unwrap()
+                .to_string()
+        };
+        let mut add = |t, kind: &str, payload| {
+            events.push(
+                json!({"seq":events.len()+1,"turn_seq":1,"at":at(t),"type":kind,"payload":payload}),
+            )
+        };
+        for (n,(t,time,note,tools)) in [
+            (0,7,"I’ll start with the release checklist and pull out anything still marked open.",["read_page","list_tickets"]),
+            (7,10,"Two items have linked fixes. I’ll check whether both made it into the release branch.",["list_pull_requests","github_compare"]),
+            (17,15,"Both fixes landed. I’ll check the install tests next, including the upgrade from the previous release.",["read_file","bash"])
+        ].into_iter().enumerate(){
+            add(t,"message",json!({"role":"assistant","text":note}));
+            for (j,tool) in tools.iter().enumerate(){
+                let id=format!("{n}-{j}");
+                let description=[["Reading the release checklist","Find open tickets"],["Matching fixes to merged PRs","Compare branches"],["Verifying the install tests","Check CI logs"]][n][j];
+                add(t+j as i64*2,"tool_call",json!({"id":id,"tool":tool,"input":{"description":description,"command":"gh run view 2841 --job install-macos"}}));
+                if !live||n!=2||j==0{add(t+if j==0{2}else{time},"tool_result",json!({"id":id}));}
+            }
+        }
+        self.runs.entry("test".into()).or_default().ingest(&json!({"turns":[{"seq":1,"started_at":at(0),"finished_at":(!live).then(||at(32)),"status":if live{"running"}else{"succeeded"}}],"events":events}));
+        if live {
+            self.live = Some("test".into())
+        }
     }
 }

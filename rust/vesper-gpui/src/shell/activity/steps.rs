@@ -4,24 +4,31 @@ use super::*;
 pub(super) struct Run {
     pub cursor: u64,
     pub active: Option<u64>,
+    pub started: HashMap<u64, i64>,
+    pub notes: HashMap<u64, Vec<Note>>,
+    pending: HashMap<u64, String>,
     pub elapsed: HashMap<u64, f64>,
     pub turns: HashMap<u64, Vec<Step>>,
     pub failed: bool,
     pub loading: bool,
 }
 
+pub(super) struct Note {
+    pub first_step: usize,
+    pub text: String,
+}
+
 pub(super) struct Step {
+    pub started: Option<i64>,
+    pub ended: Option<i64>,
     id: String,
     tool: String,
+    caption: String,
     target: String,
     command: Option<String>,
     summary: String,
     pub scene: (&'static str, &'static str, State),
     pub done: Option<bool>,
-}
-
-pub(super) fn count(n: usize) -> String {
-    format!("{n} tool call{}", if n == 1 { "" } else { "s" })
 }
 
 pub(super) fn summary(calls: &[Step]) -> String {
@@ -90,6 +97,9 @@ impl Step {
             .filter(|s| s.len() <= 16384)
             .map(str::to_owned);
         Self {
+            started: None,
+            ended: None,
+            caption: short(input, &["description", "title"]),
             command,
             id: call_id(p).to_owned(),
             scene: classify(&tool, input),
@@ -113,6 +123,29 @@ impl Step {
             summary: short(p, &["summary", "description"]),
             done: None,
         }
+    }
+    pub fn heading(&self) -> &str {
+        if self.caption.is_empty() {
+            self.scene.1
+        } else {
+            &self.caption
+        }
+    }
+    pub fn label(&self) -> String {
+        if !self.caption.is_empty() && self.command.is_some() {
+            return self.caption.clone();
+        }
+        let mut label = self.tool.replace('_', " ");
+        if let Some(first) = label.get_mut(..1) {
+            first.make_ascii_uppercase()
+        }
+        label
+    }
+    pub fn live_detail(&self) -> String {
+        self.command
+            .as_deref()
+            .and_then(|s| s.lines().next())
+            .map_or_else(|| self.description(), |s| s.chars().take(160).collect())
     }
     pub fn description(&self) -> String {
         if self.target.is_empty() {
@@ -180,6 +213,9 @@ impl Run {
         self.failed = false;
         for turn in data["turns"].as_array().into_iter().flatten() {
             let time = |k: &str| turn[k].as_str()?.parse::<jiff::Timestamp>().ok();
+            if let (Some(seq), Some(start)) = (turn["seq"].as_u64(), time("started_at")) {
+                self.started.insert(seq, start.as_second());
+            }
             if let (Some(seq), Some(start), Some(end)) = (
                 turn["seq"].as_u64(),
                 time("started_at"),
@@ -225,11 +261,33 @@ impl Run {
                     windows[..end].last().map(|t| t.1)
                 });
             let Some(turn) = turn else { continue };
+            let at = e["at"]
+                .as_str()
+                .and_then(|v| v.parse::<jiff::Timestamp>().ok())
+                .map(|t| t.as_second());
             match e["type"].as_str() {
+                // Only a visible assistant message followed by another tool
+                // becomes a work note. The final reply stays in the transcript.
+                Some("message")
+                    if p["role"] == "assistant" && (p["kind"].is_null() || p["kind"] == "") =>
+                {
+                    if let Some(text) = p["text"].as_str().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        self.pending.insert(turn, text.to_owned());
+                    }
+                }
                 Some("tool_call") => {
-                    let step = Step::new(p);
+                    let mut step = Step::new(p);
+                    step.started = at;
                     if !step.tool.is_empty() {
-                        self.turns.entry(turn).or_default().push(step);
+                        let calls = self.turns.entry(turn).or_default();
+                        if let Some(text) = self.pending.remove(&turn) {
+                            self.notes.entry(turn).or_default().push(Note {
+                                first_step: calls.len(),
+                                text,
+                            });
+                        }
+                        calls.push(step);
                     }
                 }
                 Some("tool_result") => {
@@ -239,6 +297,7 @@ impl Run {
                         .get_mut(&turn)
                         .and_then(|v| v.iter_mut().rev().find(|s| s.id == id && s.done.is_none()))
                     {
+                        call.ended = at;
                         call.done = Some(p["is_error"] != true);
                         let summary = short(p, &["summary", "error", "output"]);
                         if !summary.is_empty() {
