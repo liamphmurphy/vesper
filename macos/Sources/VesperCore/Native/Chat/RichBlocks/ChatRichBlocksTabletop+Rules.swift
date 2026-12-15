@@ -9,31 +9,6 @@ import VesperClient
 /// The six abilities, in stat block order.
 public typealias TabAbility = RbStatblockAbility
 
-extension RbStatblockAbility {
-    /// The column header: "STR".
-    public var label: String {
-        switch self {
-        case .str: "STR"
-        case .dex: "DEX"
-        case .con: "CON"
-        case .int: "INT"
-        case .wis: "WIS"
-        case .cha: "CHA"
-        }
-    }
-
-    public var name: String {
-        switch self {
-        case .str: "Strength"
-        case .dex: "Dexterity"
-        case .con: "Constitution"
-        case .int: "Intelligence"
-        case .wis: "Wisdom"
-        case .cha: "Charisma"
-        }
-    }
-}
-
 public enum TabRules {
     /// An ability score's modifier: floor((score − 10) / 2).
     public static func modifier(score: Int) -> Int {
@@ -135,28 +110,23 @@ public struct TabSystemDice: TabDieSource {
 public typealias TabRollMode = RbInitiativeRollMode
 
 extension RbInitiativeRollMode: Codable {
-    public var rawValue: String {
-        switch self {
-        case .normal: "normal"
-        case .advantage: "advantage"
-        case .disadvantage: "disadvantage"
-        }
-    }
-
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
-        case "normal": self = .normal
-        case "advantage": self = .advantage
-        case "disadvantage": self = .disadvantage
-        default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown RbInitiativeRollMode: \(raw)"))
+        guard let mode = rbInitiativeRollModeFromWire(raw: raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown RbInitiativeRollMode: \(raw)"))
         }
+        self = mode
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
+        try container.encode(wireName())
     }
+}
+
+extension RbStatblockCreature {
+    /// The hit dice as an expression, for rolling hit points.
+    public var hitDiceExpression: TabDiceExpression? { hitDice.flatMap(ccChatTabParseDice(raw:)) }
 }
 
 /// One group of dice in an expression: "2d6", or "-1d4" subtracted.
