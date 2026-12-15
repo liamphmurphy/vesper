@@ -22,14 +22,17 @@ enum DesktopHost {
     }
 
     static func serve() async {
-        let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-        let bin = executable.deletingLastPathComponent()
-        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let count = proc_pidpath(getppid(), &path, UInt32(path.count))
-        guard count > 0 else { return }
-        let parent = String(decoding: path.prefix(Int(count)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        guard URL(fileURLWithPath: parent).resolvingSymlinksInPath().path == bin.resolvingSymlinksInPath().appendingPathComponent("Vesper").path,
-              isatty(STDOUT_FILENO) == 0 else {
+        func processPath(_ pid: pid_t) -> URL? {
+            var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            let count = proc_pidpath(pid, &path, UInt32(path.count))
+            guard count > 0 else { return nil }
+            let raw = String(decoding: path.prefix(Int(count)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            return URL(fileURLWithPath: raw).resolvingSymlinksInPath()
+        }
+        var output = stat()
+        guard let bin = processPath(getpid())?.deletingLastPathComponent(),
+              processPath(getppid())?.path == bin.appendingPathComponent("Vesper").path,
+              fstat(STDOUT_FILENO, &output) == 0, output.st_mode & S_IFMT == S_IFIFO else {
             vlog("VesperHost requires the signed desktop parent and a private pipe")
             return
         }

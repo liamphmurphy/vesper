@@ -423,12 +423,14 @@ impl Render for Workspace {
                 .child(div().text_xl().child("Vesper"))
                 .child(self.desktop_status(cx))
                 .when_some(self.account.error, |d, e| d.child(e))
-                .child(
-                    Button::new("logs")
-                        .ghost()
-                        .label("Open logs")
-                        .on_click(cx.listener(|_, _, _, cx| host::send("logs", cx))),
-                );
+                .when(self.desktop.host_error, |d| {
+                    d.child(
+                        Button::new("logs")
+                            .ghost()
+                            .label("Open logs")
+                            .on_click(cx.listener(|_, _, _, cx| host::send("logs", cx))),
+                    )
+                });
         }
         let index = self.nav.current();
         let tab = &self.pages[index];

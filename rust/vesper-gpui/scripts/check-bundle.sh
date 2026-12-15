@@ -38,6 +38,11 @@ stop() {
     else
         kill -KILL "$app"
     fi
+    for i in {1..80}; do
+        if ! kill -0 "$app" 2>/dev/null; then break; fi
+        sleep .25
+    done
+    if kill -0 "$app" 2>/dev/null; then echo "App did not stop after $1"; exit 1; fi
     wait "$app" || [[ "$1" == "crash" ]]
     app=
     for i in {1..80}; do
@@ -70,7 +75,9 @@ for i in {1..120}; do
     if [[ "$(pgrep -P "$host" -x vesper || true)" != "$server" ]] && curl -fsS "http://127.0.0.1:$port/api/v1/health" >/dev/null 2>&1; then break; fi
     sleep .5
 done
-[[ "$(pgrep -P "$host" -x vesper)" != "$server" ]]
+replacement=$(pgrep -P "$host" -x vesper)
+[[ -n "$replacement" && "$replacement" != "$server" ]]
+curl -fsS "http://127.0.0.1:$port/api/v1/health" >/dev/null
 sleep 2
 capture reconnect
 stop quit

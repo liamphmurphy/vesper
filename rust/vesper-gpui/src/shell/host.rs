@@ -21,8 +21,11 @@ pub fn name() -> &'static str {
     if managed() { "Vesper" } else { "Vesper GPUI" }
 }
 pub fn managed() -> bool {
-    cfg!(target_os = "macos")
-        && std::env::current_exe().is_ok_and(|p| p.ends_with("Contents/MacOS/Vesper"))
+    static MANAGED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        cfg!(target_os = "macos")
+            && std::env::current_exe().is_ok_and(|p| p.ends_with("Contents/MacOS/Vesper"))
+    });
+    *MANAGED
 }
 
 fn launch(tx: Sender<Value>) -> std::io::Result<ChildStdin> {
@@ -42,7 +45,7 @@ fn launch(tx: Sender<Value>) -> std::io::Result<ChildStdin> {
         }
         let _ = child.wait();
         let _ = tx.send_blocking(
-            serde_json::json!({"error":"Mac services stopped. Quit and reopen Vesper."}),
+            serde_json::json!({"stopped":true,"error":"Mac services stopped. Quit and reopen Vesper."}),
         );
     });
     Ok(control)
@@ -53,7 +56,7 @@ pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
         Ok(pipe) => Some(pipe),
         Err(_) => {
             let _ = tx.try_send(
-                serde_json::json!({"error":"Could not start VesperHost. Check your installation."}),
+                serde_json::json!({"stopped":true,"error":"Could not start VesperHost. Check your installation."}),
             );
             None
         }
@@ -82,6 +85,13 @@ pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
                         host.pending.push(event);
                     }
                 } else {
+                    let mut event = event;
+                    if event["stopped"] == true {
+                        host.control.take();
+                        if let Some(reason) = host.last.as_ref().and_then(|e| e["error"].as_str()) {
+                            event["error"] = reason.into();
+                        }
+                    }
                     host.last = Some(event.clone());
                     for window in &host.windows {
                         let _ = window.try_send(event.clone());
@@ -201,7 +211,7 @@ impl Workspace {
                         ws.desktop.host_error = false;
                         ws.begin(profile, false, w, cx);
                     } else {
-                        ws.desktop.host_error = event["status"].is_null();
+                        ws.desktop.host_error = event["status"].is_null() && event["stopped"] != true;
                         ws.desktop.host_status = Some(event["status"].as_str().or_else(||event["error"].as_str()).unwrap_or("Invalid Mac profile").to_string());
                     }
                     cx.notify();
