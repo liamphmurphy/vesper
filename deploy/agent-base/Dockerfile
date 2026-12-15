@@ -47,8 +47,8 @@ ENV NIX_REMOTE=daemon
 ENV PATH="/home/node/.nix-profile/bin:${PATH}:/nix/var/nix/profiles/default/bin"
 
 # Harness CLI versions (adapters in rust/crates/vesper-harness).
-ARG CLAUDE_CODE_VERSION=2.1.341
-ARG CODEX_VERSION=0.177.1
+ARG CLAUDE_CODE_VERSION=2.1.347
+ARG CODEX_VERSION=0.177.4
 RUN npm install -g --no-fund --no-audit \
       @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @openai/codex@${CODEX_VERSION} \
  && npm cache clean --force
@@ -59,9 +59,9 @@ RUN npm install -g --no-fund --no-audit \
 # A failed install fails the build: an image without agy breaks every Antigravity
 # turn. Pass --build-arg INSTALL_ANTIGRAVITY=false to omit it.
 ARG INSTALL_ANTIGRAVITY=true
-ARG AGY_RELEASE=1.5.29-4984632496750592
-ARG AGY_SHA512_AMD64=c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26
-ARG AGY_SHA512_ARM64=040fbdca9f8baac95744e03d5861229745861d694ef59c5c52d24b9fc430e31f99f3a355debac8692dde8a9f260e2a85842c9611d0df4dc52cf92149b3ec1b3b
+ARG AGY_RELEASE=1.5.31-6688508300099584
+ARG AGY_SHA512_AMD64=b9ac5518d117a83a2e785a9d8e82f923a3b90fc2babf412fce90d374d82627a1b40e3b54896420e70b2cb2ecbdd92ba83f14b1400ca543d377da1ade3437bb9b
+ARG AGY_SHA512_ARM64=1d9356f01104f43ad851009ad0afd28edf909fe8e3d217469714841a44e38f788617468fa46990b95a53d3e56b7fe3602b76dc8781364215ddd6d498cd1527b9
 RUN if [ "$INSTALL_ANTIGRAVITY" = true ]; then \
       set -eu; \
       arch="$(dpkg --print-architecture)"; \
