@@ -1,16 +1,34 @@
 use super::*;
+use crate::live::Artwork;
 use std::sync::Arc;
 use vesper_client_scenes::{designs as ds, slides as sl};
 mod artwork;
 
 pub(super) struct DocumentView {
+    kind: Destination,
     id: String,
     seq: i64,
     source: String,
     json: Value,
     index: usize,
+    images: Artwork,
     image: Option<Arc<RenderImage>>,
     presenting: bool,
+}
+fn export_pptx(mut deck: sl::SlDeck, images: &Artwork) -> Vec<u8> {
+    let assets = images
+        .iter()
+        .map(|(id, img)| {
+            if let Some(meta) = deck.assets.get_mut(id) {
+                meta.mime = if img.jpeg { "image/jpeg" } else { "image/png" }.into();
+            }
+            sl::SlAssetBytes {
+                asset_id: id.clone(),
+                bytes: img.bytes.as_ref().clone(),
+            }
+        })
+        .collect();
+    sl::sl_export_pptx_zip(deck, assets)
 }
 fn page_key(p: Destination) -> &'static str {
     if p == Slides { "slides" } else { "pages" }
@@ -65,7 +83,7 @@ fn append_page(p: Destination, doc: &mut Value) -> Result<usize, String> {
 impl DocumentView {
     fn show(&mut self, p: Destination, index: usize) {
         self.index = index.min(array(&self.json, page_key(p)).len().saturating_sub(1));
-        self.image = artwork::preview(p, &self.json, self.index)
+        self.image = artwork::preview(p, &self.json, self.index, &self.images)
             .map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
     }
 }
@@ -79,7 +97,8 @@ impl Workspace {
         let Some(Route::Page(p @ (Slides | Designs))) = self.route() else {
             return;
         };
-        if self.searching
+        if self.palette.is_some()
+            || self.searching
             || self.account.showing
             || self.hub.tools.form.is_some()
             || e.keystroke.modifiers != Modifiers::default()
@@ -92,7 +111,7 @@ impl Workspace {
             .pages
             .document
             .as_mut()
-            .filter(|d| d.presenting)
+            .filter(|d| d.kind == p && d.presenting)
         else {
             return;
         };
@@ -145,7 +164,7 @@ impl Workspace {
             .pages
             .document
             .as_ref()
-            .filter(|d| d.id == id);
+            .filter(|d| d.id == id && d.kind == p);
         let index = old.map_or(0, |d| d.index);
         if old.is_some_and(|d| d.seq == seq) {
             return;
@@ -157,16 +176,57 @@ impl Workspace {
             Value::Null
         };
         let mut d = DocumentView {
+            kind: p,
             id,
             seq,
             source,
             json,
             index,
+            images: Artwork::new(),
             image: None,
             presenting: old.map_or(self.hub.tools.pages.present, |d| d.presenting),
         };
         d.show(p, index);
+        let keys: Vec<_> = d.json["assets"]
+            .as_object()
+            .into_iter()
+            .flat_map(|v| v.keys().cloned())
+            .collect();
+        let id = d.id.clone();
         self.hub.tools.pages.document = Some(d);
+        if keys.is_empty() {
+            return;
+        }
+        let Some(client) = &self.client else { return };
+        let rx = client.artwork(p == Slides, id.clone(), keys);
+        let epoch = self.account.epoch;
+        cx.spawn_in(w, async move |this, cx| {
+            let result = rx.recv().await.unwrap_or(Err("Image download interrupted"));
+            let _ = this.update_in(cx, |s, _, cx| {
+                if s.account.epoch != epoch {
+                    return;
+                }
+                let Some(doc) = s
+                    .hub
+                    .tools
+                    .pages
+                    .document
+                    .as_mut()
+                    .filter(|d| d.kind == p && d.id == id && d.seq == seq)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(images) => {
+                        doc.images = images;
+                        doc.show(p, doc.index)
+                    }
+                    Err(e) => s.hub.notice = Some(e.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach()
     }
     fn save_version(
         &mut self,
@@ -184,7 +244,7 @@ impl Workspace {
                 .pages
                 .document
                 .as_ref()
-                .is_none_or(|d| d.seq != seq || meta["id"] != d.id)
+                .is_none_or(|d| d.kind != p || d.seq != seq || meta["id"] != d.id)
         {
             return Err("This document changed. Reopen the latest version.".into());
         }
@@ -357,7 +417,7 @@ impl Workspace {
             .pages
             .document
             .as_ref()
-            .filter(|d| d.id == id && v["id"] == id)
+            .filter(|d| d.id == id && d.kind == p && v["id"] == id)
         else {
             return stack().child(muted(if self.hub.failed.contains(&"Document version") {
                 "Could not open the document. Refresh to retry."
@@ -412,22 +472,25 @@ impl Workspace {
                 let Some(doc) = s.hub.tools.pages.document.as_ref() else {
                     return;
                 };
+                if doc.images.len()
+                    != doc.json["assets"]
+                        .as_object()
+                        .map_or(0, |assets| assets.len())
+                {
+                    s.hub.notice =
+                        Some("Images aren’t ready. Refresh before exporting the document.".into());
+                    return;
+                }
                 let (ext, data) = match p {
                     Slides => {
                         let Ok(deck) = sl::sl_parse_deck(doc.source.clone()) else {
                             return;
                         };
-                        if !deck.assets.is_empty() {
-                            s.hub.notice = Some(
-                                "Export decks with media from SwiftUI to include all assets."
-                                    .into(),
-                            );
-                            return;
-                        }
-                        ("pptx", sl::sl_export_pptx_zip(deck, vec![]))
+                        ("pptx", export_pptx(deck, &doc.images))
                     }
                     Designs => {
-                        let Some(svg) = artwork::render(p, &doc.json, doc.index) else {
+                        let Some(svg) = artwork::render(p, &doc.json, doc.index, &doc.images)
+                        else {
                             return;
                         };
                         ("svg", svg.into_bytes())
@@ -709,12 +772,14 @@ impl Workspace {
         self.set_page_id(p, "fixture");
         let data = sample(p);
         let mut doc = DocumentView {
+            kind: p,
             id: "fixture".into(),
             seq: 1,
             source: data.to_string(),
             json: data,
             index: 0,
             presenting: false,
+            images: Artwork::new(),
             image: None,
         };
         doc.show(p, 0);
@@ -725,13 +790,44 @@ impl Workspace {
 mod tests {
     use super::*;
     #[test]
+    fn slide_media_survives_preview_svg_and_powerpoint_export() {
+        let mut doc = sample(Slides);
+        doc["assets"] = json!({"a_test":{"mime":"image/png","w":4,"h":4}});
+        doc["slides"][0]["elements"] = json!([{"type":"image","id":"img","asset":"a_test","frame":{"x":0,"y":0,"w":400,"h":400}}]);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = Arc::new(png.into_inner());
+        let images = Artwork::from([(
+            "a_test".to_owned(),
+            crate::live::Raster {
+                bytes: bytes.clone(),
+                jpeg: false,
+                width: 4,
+                height: 4,
+            },
+        )]);
+        let svg = artwork::render(Slides, &doc, 0, &images).unwrap();
+        assert!(svg.contains("data:image/png"));
+        let pixels = artwork::preview(Slides, &doc, 0, &images).unwrap();
+        assert_eq!(pixels.get_pixel(100, 100).0, [0, 0, 255, 255]);
+        assert_ne!(pixels.get_pixel(500, 500).0, [0, 0, 255, 255]);
+        let pptx = export_pptx(sl::sl_parse_deck(doc.to_string()).unwrap(), &images);
+        assert!(pptx.windows(bytes.len()).any(|b| b == bytes.as_slice()));
+    }
+    #[test]
     fn scenes_render_and_round_trip() {
         for p in [Slides, Designs] {
             let mut doc = sample(p);
-            assert!(artwork::render(p, &doc, 0).unwrap().contains("<path"));
-            let pixels = artwork::preview(p, &doc, 0).unwrap();
+            assert!(
+                artwork::render(p, &doc, 0, &Artwork::new())
+                    .unwrap()
+                    .contains("<path")
+            );
+            let pixels = artwork::preview(p, &doc, 0, &Artwork::new()).unwrap();
             assert!(pixels.pixels().filter(|v| v[2] < 150 && v[3] > 0).count() > 1000);
-            assert!(artwork::render(p, &doc, 7).is_none());
+            assert!(artwork::render(p, &doc, 7, &Artwork::new()).is_none());
             assert_eq!(append_page(p, &mut doc).unwrap(), 1);
             assert!(editable_body(p, &doc.to_string()).is_ok());
             assert!(editable_body(p, "{").is_err());

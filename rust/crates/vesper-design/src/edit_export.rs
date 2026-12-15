@@ -1717,6 +1717,17 @@ fn pascal_case_ident(name: &str) -> String {
 // MARK: - Standalone SVG Exporter
 
 pub fn export_svg(b: Box2D, ops: &[DrawOp], background: Option<&str>) -> String {
+    export_svg_with_images(b, ops, background, |_| None)
+}
+
+/// Resolve image layers only through the caller's asset cache. Existing exports
+/// stay vector-only. Source rectangles are in the original image's pixel space.
+pub fn export_svg_with_images(
+    b: Box2D,
+    ops: &[DrawOp],
+    background: Option<&str>,
+    resolve: impl Fn(&str) -> Option<(String, u32, u32)>,
+) -> String {
     fn esc(s: &str) -> String {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -1885,7 +1896,33 @@ pub fn export_svg(b: Box2D, ops: &[DrawOp], background: Option<&str>) -> String 
                     esc(text)
                 ));
             }
-            DrawOp::Image { .. } => {}
+            DrawOp::Image {
+                asset,
+                x,
+                y,
+                w,
+                h,
+                src,
+                r,
+                opacity,
+                ..
+            } => {
+                let Some((href, iw, ih)) = resolve(asset) else {
+                    continue;
+                };
+                if src.w <= 0.0 || src.h <= 0.0 {
+                    continue;
+                }
+                clip_count += 1;
+                let cid = format!("c{clip_count}");
+                defs.push(format!(r#"<clipPath id="{cid}"><rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{r}"/></clipPath>"#));
+                let sx = w / src.w;
+                let sy = h / src.h;
+                body.push(format!(
+                    r#"<image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="{}" x="{}" y="{}" width="{}" height="{}" opacity="{opacity}" preserveAspectRatio="none" clip-path="url(#{cid})"/>"#,
+                    esc(&href), x - src.x * sx, y - src.y * sy, f64::from(iw) * sx, f64::from(ih) * sy
+                ));
+            }
         }
     }
 

@@ -127,6 +127,14 @@ pub enum Change {
     Knowledge,
 }
 pub struct Client(Sender<Work>);
+#[derive(Clone)]
+pub struct Raster {
+    pub bytes: std::sync::Arc<Vec<u8>>,
+    pub jpeg: bool,
+    pub width: u32,
+    pub height: u32,
+}
+pub type Artwork = std::collections::HashMap<String, Raster>;
 impl Client {
     pub fn start(profile: Profile, demo: bool) -> (Self, Receiver<Result<network::Directory>>) {
         network::client(profile, demo)
@@ -169,6 +177,16 @@ impl Client {
     pub fn asset_upload(&self, file: PathBuf) -> Receiver<Result<Value>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::AssetUpload(file, tx));
+        rx
+    }
+    pub fn artwork(
+        &self,
+        slides: bool,
+        id: String,
+        assets: Vec<String>,
+    ) -> Receiver<Result<Artwork>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::Artwork(slides, id, assets, tx));
         rx
     }
     pub fn asset_bytes(&self, id: String) -> Receiver<Result<Vec<u8>>> {

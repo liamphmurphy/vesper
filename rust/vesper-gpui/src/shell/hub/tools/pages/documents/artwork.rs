@@ -216,7 +216,7 @@ fn append(ops: &mut Vec<Draw>, op: Slide) {
         ops.push(draw)
     }
 }
-fn scene(p: Destination, doc: &Value, index: usize) -> Option<usvg::Tree> {
+fn scene(p: Destination, doc: &Value, index: usize, images: &Artwork) -> Option<usvg::Tree> {
     let (bounds, ops, bg) = match p {
         Designs => {
             let page = array(doc, "pages").get(index)?;
@@ -252,7 +252,15 @@ fn scene(p: Destination, doc: &Value, index: usize) -> Option<usvg::Tree> {
     // Convert editor text to paths before handing the scene to GPUI. Its SVG
     // renderer has no font database. Re-serializing the parsed tree also keeps
     // raw document attributes and external image references out of exports.
-    let raw = ds::ds_export_svg(bounds, ops, bg.or(Some("#ffffff".into())));
+    let raw = ds::edit_export::export_svg_with_images(
+        bounds.into(),
+        &ops.into_iter().map(Into::into).collect::<Vec<_>>(),
+        Some(bg.as_deref().unwrap_or("#ffffff")),
+        |key| {
+            let image = images.get(key)?;
+            Some((key.to_string(), image.width, image.height))
+        },
+    );
     static FONTS: std::sync::OnceLock<Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
     let fonts = FONTS.get_or_init(|| {
         let mut db = usvg::fontdb::Database::new();
@@ -267,18 +275,35 @@ fn scene(p: Destination, doc: &Value, index: usize) -> Option<usvg::Tree> {
     let opts = usvg::Options {
         fontdb: fonts.clone(),
         image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
+            resolve_string: Box::new(|key, _| {
+                let image = images.get(key)?;
+                Some(if image.jpeg {
+                    usvg::ImageKind::JPEG(image.bytes.clone())
+                } else {
+                    usvg::ImageKind::PNG(image.bytes.clone())
+                })
+            }),
             resolve_data: Box::new(|_, _, _| None),
         },
         ..Default::default()
     };
     usvg::Tree::from_str(&raw, &opts).ok()
 }
-pub(super) fn render(p: Destination, doc: &Value, index: usize) -> Option<String> {
-    Some(scene(p, doc, index)?.to_string(&usvg::WriteOptions::default()))
+pub(super) fn render(
+    p: Destination,
+    doc: &Value,
+    index: usize,
+    images: &Artwork,
+) -> Option<String> {
+    Some(scene(p, doc, index, images)?.to_string(&usvg::WriteOptions::default()))
 }
-pub(super) fn preview(p: Destination, doc: &Value, index: usize) -> Option<image::RgbaImage> {
-    let tree = scene(p, doc, index)?;
+pub(super) fn preview(
+    p: Destination,
+    doc: &Value,
+    index: usize,
+    images: &Artwork,
+) -> Option<image::RgbaImage> {
+    let tree = scene(p, doc, index, images)?;
     let size = tree.size();
     let scale = (1600. / size.width().max(size.height())).min(3.);
     let w = (size.width() * scale).ceil() as u32;

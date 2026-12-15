@@ -95,6 +95,7 @@ pub(super) enum Work {
     LibraryUpload(PathBuf, Sender<Result<Value>>),
     LibraryBytes(String, Sender<Result<Vec<u8>>>),
     AssetUpload(PathBuf, Sender<Result<Value>>),
+    Artwork(bool, String, Vec<String>, Sender<Result<Artwork>>),
     AssetBytes(String, Sender<Result<Vec<u8>>>),
     Open(Conversation),
     Preview(String, Sender<Result<media::Preview>>),
@@ -170,6 +171,13 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                                         .unwrap_or(Err("Upload timed out")),
                                 )
                                 .await;
+                        }
+                        Work::Artwork(slides, id, assets, reply) => {
+                            let result =
+                                timeout(Duration::from_secs(90), artwork(&app, slides, id, assets))
+                                    .await
+                                    .unwrap_or(Err("Loading images timed out"));
+                            let _ = reply.send(result).await;
                         }
                         Work::AssetBytes(id, reply) => {
                             let _ = reply
@@ -493,13 +501,77 @@ async fn asset_bytes(app: &VesperAppRuntime, id: String, library: bool) -> Resul
         return Err("Invalid asset identifier");
     }
     let http = app.http();
-    let auth = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
     let base = http.base_url().trim_end_matches('/');
     let url = if library {
         format!("{base}/api/v1/library/{id}/content")
     } else {
         format!("{base}/api/v1/knowledge/assets/{id}")
     };
+    download_asset(app, url).await
+}
+
+fn image_path(slides: bool, id: &str, key: &str) -> Result<String> {
+    let Some(suffix) = key.strip_prefix("a_") else {
+        return Err("Invalid image reference");
+    };
+    if id.is_empty()
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !(1..=40).contains(&suffix.len())
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err("Invalid image reference");
+    }
+    let kind = if slides { "slides" } else { "designs" };
+    Ok(format!("/api/v1/{kind}/{id}/assets/{key}"))
+}
+
+async fn artwork(
+    app: &VesperAppRuntime,
+    slides: bool,
+    id: String,
+    keys: Vec<String>,
+) -> Result<Artwork> {
+    if keys.len() > 128 {
+        return Err("Too many embedded images");
+    }
+    let mut result = Artwork::new();
+    let mut budget = MAX_ASSET as usize;
+    for key in keys {
+        let path = image_path(slides, &id, &key)?;
+        let url = format!("{}{}", app.http().base_url().trim_end_matches('/'), path);
+        let bytes = download_asset(app, url).await?;
+        budget = budget
+            .checked_sub(bytes.len())
+            .ok_or("Document images exceed 64 MB")?;
+        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .map_err(|_| "Unreadable image")?;
+        let jpeg = match reader.format() {
+            Some(image::ImageFormat::Jpeg) => true,
+            Some(image::ImageFormat::Png) => false,
+            _ => return Err("Only JPEG and PNG images are supported"),
+        };
+        let (width, height) = reader.into_dimensions().map_err(|_| "Unreadable image")?;
+        if width.saturating_mul(height) > 24_000_000 {
+            return Err("Image dimensions too large");
+        }
+        result.insert(
+            key,
+            Raster {
+                bytes: std::sync::Arc::new(bytes),
+                jpeg,
+                width,
+                height,
+            },
+        );
+    }
+    Ok(result)
+}
+async fn download_asset(app: &VesperAppRuntime, url: String) -> Result<Vec<u8>> {
+    let http = app.http();
+    let auth = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
     let mut res = http
         .raw_client()
         .get(url)
@@ -522,6 +594,17 @@ async fn asset_bytes(app: &VesperAppRuntime, id: String, library: bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn artwork_keys_are_confined_to_the_canvas() {
+        assert_eq!(
+            image_path(true, "c-1", "a_1_f").unwrap(),
+            "/api/v1/slides/c-1/assets/a_1_f"
+        );
+        assert!(image_path(false, "../x", "a_1").is_err());
+        for k in ["", "x", "a_", "a_%2F", "a_../", "https://example.org"] {
+            assert!(image_path(false, "c", k).is_err())
+        }
+    }
     #[test]
     fn only_server_origins_can_receive_sign_in_requests() {
         assert_eq!(
