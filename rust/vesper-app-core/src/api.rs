@@ -163,10 +163,7 @@ impl VesperApi {
     }
 
     pub async fn list_chats(&self, space_id: Option<&str>) -> Result<Vec<ChatSummary>> {
-        let path = match space_id {
-            Some(sid) if !sid.is_empty() => format!("/api/v1/chats?space_id={sid}"),
-            _ => "/api/v1/chats".to_string(),
-        };
+        let path = chat_list_path(space_id);
         let val: Value = self
             .http
             .request_json(Method::GET, &path, Option::<&()>::None, &[])
@@ -641,6 +638,15 @@ pub(crate) fn parse_chat_summary(v: Value) -> Option<ChatSummary> {
     })
 }
 
+// GET /chats uses "space". The create payload uses "space_id".
+// With no explicit space, preserve the server's unscoped chat defaults.
+fn chat_list_path(space: Option<&str>) -> String {
+    match space {
+        Some(id) if !id.is_empty() => format!("/api/v1/chats?space={id}&persona_id=all"),
+        _ => "/api/v1/chats".to_string(),
+    }
+}
+
 // NewChatMessage takes body. Only the stored ChatMessage uses body_md.
 pub(crate) fn message_payload(text: &str) -> Value {
     json!({ "body": text })
@@ -659,6 +665,16 @@ fn posted_run_id(response: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_lists_use_the_space_filter_from_the_get_contract() {
+        assert_eq!(chat_list_path(None), "/api/v1/chats");
+        assert_eq!(chat_list_path(Some("")), "/api/v1/chats");
+        assert_eq!(
+            chat_list_path(Some("lab")),
+            "/api/v1/chats?space=lab&persona_id=all"
+        );
+    }
 
     #[test]
     fn chat_message_wire_contract() {
