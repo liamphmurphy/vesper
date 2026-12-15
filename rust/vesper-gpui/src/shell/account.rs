@@ -14,6 +14,7 @@ pub(super) struct Account {
     pub demo: bool,
     pub loading: bool,
     pub server: String,
+    pub name: String,
 }
 impl Account {
     pub fn new(w: &mut Window, cx: &mut Context<Workspace>) -> Self {
@@ -27,6 +28,7 @@ impl Account {
             demo: false,
             loading: false,
             server: String::new(),
+            name: String::new(),
         }
     }
 }
@@ -223,13 +225,14 @@ impl Workspace {
                 view.account.epoch += 1;
                 view.client = Some(client);
                 view.watch_connection(w, cx);
+                view.account.name = data.name;
                 view.spaces = data.spaces;
                 view.personas = data.personas;
                 view.repos = data.repos;
                 view.models = data.models;
                 view.offset = if data.chats.len() == 50 { 50 } else { 0 };
                 for chat in data.chats.into_iter().rev() {
-                    view.register_chat(chat, w, cx);
+                    view.register_row(chat, false, w, cx);
                 }
                 if demo {
                     view.pages[0].page = Page::chat("Live chat");
@@ -261,6 +264,16 @@ impl Workspace {
         }
     }
 
+    fn register_row(&mut self, row: Value, archived: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let time = ["last_message_at", "updated_at", "created_at"]
+            .iter()
+            .find_map(|k| row[*k].as_str()?.parse::<jiff::Timestamp>().ok());
+        if let Some(chat) = parse_chat_summary(row) {
+            let i = self.register_chat(chat, w, cx);
+            self.pages[i].last_activity = time;
+            self.pages[i].archived = archived;
+        }
+    }
     pub(super) fn register_chat(
         &mut self,
         chat: ChatSummary,
@@ -334,13 +347,8 @@ impl Workspace {
                 };
                 view.history_failed = false;
                 let rows = data["chats"].as_array().map_or(&[][..], Vec::as_slice);
-                for chat in rows
-                    .iter()
-                    .rev()
-                    .filter_map(|v| parse_chat_summary(v.clone()))
-                {
-                    let i = view.register_chat(chat, w, cx);
-                    view.pages[i].archived = archived;
+                for row in rows.iter().rev() {
+                    view.register_row(row.clone(), archived, w, cx);
                 }
                 let next = if data["has_more"] == true && !rows.is_empty() {
                     offset + rows.len()

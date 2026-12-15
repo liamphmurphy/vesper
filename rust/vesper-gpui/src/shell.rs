@@ -34,6 +34,7 @@ mod session;
 mod sidebar;
 #[cfg(feature = "snapshots")]
 mod smoke;
+mod style;
 use crate::model::{self, NOTE, Page};
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -45,12 +46,12 @@ use gpui_component::{
 use session::Session;
 
 // Dark macOS preset in vesper-client-shell/settings/palette_tokens.rs.
-const BG: u32 = 0x1e1e1e;
-const SIDE: u32 = 0x1d1d1d;
+const BG: u32 = 0x1e1e1f;
+const SIDE: u32 = 0x1a1a1b;
 const SURFACE: u32 = 0x262626;
 const BORDER: u32 = 0x424242;
 const TEXT: u32 = 0xf1f1f3;
-const MUTED: u32 = 0xb0b0b2;
+const MUTED: u32 = 0xaaaab2;
 
 struct Document {
     page: Page,
@@ -58,6 +59,7 @@ struct Document {
     editor: Entity<TextareaState>,
     scroll: history::History,
     saved: bool,
+    last_activity: Option<jiff::Timestamp>,
     unread: bool,
     read_seq: u64,
     session: Option<Session>,
@@ -113,6 +115,7 @@ impl Document {
             editor,
             scroll: history::History::new(),
             saved: false,
+            last_activity: None,
             unread: false,
             read_seq: 0,
             session: None,
@@ -177,6 +180,9 @@ pub struct Workspace {
     strip: ScrollHandle,
     area: sidebar::Area,
     sidebar_open: bool,
+    overlay_sidebar: bool,
+    side_slide: style::Slide,
+    inspector_slide: style::Slide,
     compact: bool,
     focus: FocusHandle,
     inspector: bool,
@@ -251,6 +257,7 @@ impl Workspace {
             strip: ScrollHandle::new(),
             area: sidebar::Area::Spaces,
             sidebar_open: true,
+            overlay_sidebar: false,
             compact: true,
             focus,
             search,
@@ -258,6 +265,8 @@ impl Workspace {
             inspector: false,
             model_picker: None,
             palette: None,
+            side_slide: Default::default(),
+            inspector_slide: Default::default(),
             searching: false,
         }
     }
@@ -270,6 +279,7 @@ impl Workspace {
     fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         self.close_custom_app();
+        self.overlay_sidebar = false;
         self.model_picker = None;
         self.palette = None;
         self.detach_console();
@@ -290,6 +300,8 @@ impl Workspace {
         if !self.searching {
             let label = if self.area == sidebar::Area::Spaces {
                 "Search spaces"
+            } else if self.area == sidebar::Area::Chats {
+                "Search chats"
             } else {
                 "Find a page"
             };
@@ -359,7 +371,34 @@ impl Render for Workspace {
             .split
             .filter(|v| !v.zoom && (v.vertical || window.viewport_size().width >= px(900.)));
         let side_by_side = split.is_some_and(|v| !v.vertical);
-        let narrow = window.viewport_size().width < px(820.) || self.inspector || side_by_side;
+        let width = f32::from(window.viewport_size().width);
+        let side_width = if width <= 1250. {
+            196.
+        } else {
+            toolbar::SIDEBAR
+        };
+        let show_right = route.is_none() && self.inspector && !matches!(index, NOTE | SPACES);
+        let right_width = if width <= 1250. { 386. } else { 416. };
+        let floating = width <= 874.;
+        let overlay = width <= 1060. && show_right;
+        let show_side = (if overlay {
+            self.overlay_sidebar
+        } else {
+            self.sidebar_open
+        }) && !(side_by_side && width < 1160.)
+            && !(knowledge
+                && self.knowledge.panel
+                && self.knowledge.id.is_some()
+                && !self.knowledge.graph_open
+                && width < 950.);
+        let still = self.hub.appearance.still || cx.reduce_motion();
+        let side = self.side_slide.frame(show_side, still, window);
+        let right = self.inspector_slide.frame(show_right, still, window);
+        let narrow = width
+            - (if overlay { 0. } else { side_width * side })
+            - (if floating { 0. } else { right_width * right })
+            < 580.
+            || side_by_side;
         let main = div()
             .flex()
             .flex_col()
@@ -370,7 +409,7 @@ impl Render for Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h(px(43.))
+                    .h(px(46.))
                     .flex_shrink_0()
                     .px_4()
                     .border_b_1()
@@ -428,9 +467,9 @@ impl Render for Workspace {
                     .child(
                         tool(
                             if tab.saved {
-                                "Remove from saved pages"
+                                "Unpin from saved pages"
                             } else {
-                                "Add to saved pages"
+                                "Pin to saved pages"
                             },
                             gpui_kit_assets::IconName::Bookmark,
                         )
@@ -464,16 +503,9 @@ impl Render for Workspace {
             .when(knowledge, |v| {
                 v.child(self.knowledge_screen(window.viewport_size().width, cx))
             })
-            .when(
-                route.is_none()
-                    && index != SPACES
-                    && !knowledge
-                    && !(route.is_none()
-                        && self.inspector
-                        && index != NOTE
-                        && window.viewport_size().width < px(800.)),
-                |v| v.child(main),
-            );
+            .when(route.is_none() && index != SPACES && !knowledge, |v| {
+                v.child(main)
+            });
         let workspace = if let Some(split) = split {
             let secondary = self.secondary_pane(split, window, cx);
             let root = div()
@@ -512,7 +544,14 @@ impl Render for Workspace {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(13.))
-            .child(self.navbar(cx))
+            .child(self.navbar(
+                if overlay {
+                    128.
+                } else {
+                    128. + (side_width - 128.) * side
+                },
+                cx,
+            ))
             .child(self.desktop_status(cx))
             .when(self.account.showing, |v| v.child(self.account_panel(cx)))
             .child(
@@ -520,28 +559,51 @@ impl Render for Workspace {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(
-                        self.sidebar_open
-                            && !(side_by_side && window.viewport_size().width < px(1160.))
-                            && !(knowledge
-                                && self.knowledge.panel
-                                && self.knowledge.id.is_some()
-                                && !self.knowledge.graph_open
-                                && window.viewport_size().width < px(950.))
-                            && !(route.is_none()
-                                && self.inspector
-                                && !matches!(index, NOTE | SPACES)
-                                && window.viewport_size().width < px(1030.)),
-                        |v| v.child(self.sidebar(cx)),
-                    )
+                    .relative()
+                    .when(!overlay && side > 0., |v| {
+                        v.child(
+                            div()
+                                .flex_none()
+                                .h_full()
+                                .overflow_hidden()
+                                .w(px(side * side_width))
+                                .opacity(side.sqrt())
+                                .child(self.sidebar(side_width, cx)),
+                        )
+                    })
                     .child(workspace)
-                    .when(
-                        route.is_none() && self.inspector && !matches!(index, NOTE | SPACES),
-                        |v| v.child(self.inspector_pane(cx)),
-                    ),
+                    .when(right > 0., |v| {
+                        v.child(
+                            div()
+                                .flex_none()
+                                .h_full()
+                                .overflow_hidden()
+                                .w(px(right * right_width))
+                                .when(floating, |v| {
+                                    v.absolute().right_0().top_0().occlude().shadow_xl()
+                                })
+                                .opacity(right.sqrt())
+                                .child(self.inspector_pane(right_width, cx)),
+                        )
+                    })
+                    .when(overlay && side > 0., |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .h_full()
+                                .w(px(side * side_width))
+                                .shadow_xl()
+                                .occlude()
+                                .overflow_hidden()
+                                .opacity(side.sqrt())
+                                .child(self.sidebar(side_width, cx)),
+                        )
+                    }),
             )
             .when_some(self.palette.as_ref(), |d, p| {
-                d.child(self.palette_view(p, cx))
+                d.child(self.palette_view(p, window, cx))
             })
     }
 }

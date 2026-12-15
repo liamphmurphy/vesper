@@ -5,7 +5,7 @@ fn detail(v: &Value) -> Div {
     div()
         .font_family("Menlo")
         .text_size(px(11.))
-        .child(short(&text, 20000))
+        .child(style::json_text(short(&text, 20000)))
 }
 
 pub(super) fn tags(text: &str, msg: &Value) -> Vec<&'static str> {
@@ -32,19 +32,12 @@ pub(super) fn tags(text: &str, msg: &Value) -> Vec<&'static str> {
 }
 
 impl Review {
-    pub(super) fn events(&self, live: bool, cx: &mut Context<Workspace>) -> Div {
+    fn events(&self, cx: &mut Context<Workspace>) -> Div {
         let run = self.get("run");
-        let mut v = stack().child(title(if live {
-            "Recent tool activity"
-        } else {
-            "Events · newest first"
-        }));
+        let mut v = stack().child(title("Events · newest first"));
         let mut n = 0;
         for event in list(run, "events").iter().rev() {
             let kind = field(event, "type");
-            if live && !matches!(kind, "tool_call" | "tool_result" | "script" | "error") {
-                continue;
-            }
             let payload = &event["payload"];
             let key = format!("event-{}-{}", field(&run["run"], "id"), event["seq"]);
             let label = format!(
@@ -58,9 +51,6 @@ impl Review {
                 v = v.child(card().child(detail(payload)));
             }
             n += 1;
-            if live && n == 8 {
-                break;
-            }
         }
         if n == 0 && self.pending == 0 {
             v = v.child(muted("No recorded activity."));
@@ -146,7 +136,7 @@ impl Review {
                 field(job, "reason")
             )));
         }
-        v.child(info).child(self.events(false, cx))
+        v.child(info).child(self.events(cx))
     }
 
     pub(super) fn visual(&self, ws: &Workspace, cx: &mut Context<Workspace>) -> Div {

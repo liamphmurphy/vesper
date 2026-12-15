@@ -11,6 +11,7 @@ pub(super) use changes::push_allowed;
 mod panels;
 #[cfg(test)]
 mod tests;
+mod timeline;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum Panel {
@@ -70,6 +71,7 @@ pub(super) struct Review {
     errors: BTreeMap<&'static str, &'static str>,
     expanded: BTreeSet<String>,
     opened_first_file: bool,
+    opened_branch: bool,
     run: Option<String>,
     thread: Option<String>,
     canvas: Option<canvases::Selection>,
@@ -173,7 +175,22 @@ impl Review {
             .rounded_sm()
             .p_1()
             .hover(|d| d.bg(rgb(BORDER)))
-            .child(format!("{}  {label}", if open { "▾" } else { "▸" }))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(style::icon(
+                if open {
+                    gpui_kit_assets::IconName::ChevronDown
+                } else {
+                    gpui_kit_assets::IconName::ChevronRight
+                },
+                MUTED,
+                13.,
+            ))
+            .when(self.panel == Branch && key.contains("-file-"), |v| {
+                v.child(style::icon(gpui_kit_assets::IconName::FileCode, MUTED, 15.))
+            })
+            .child(div().flex_1().min_w_0().child(label))
             .on_click(cx.listener(move |ws, _, _, cx| {
                 let r = &mut ws.pages[ws.nav.current()].review;
                 if !r.expanded.remove(&key) {
@@ -290,7 +307,7 @@ impl Workspace {
             if key == "canvas" {
                 r.finish_canvas();
             }
-            if key == "chat" && matches!(r.panel, Live | Trace) {
+            if key == "chat" && matches!(r.panel, Live | Branch | Trace) {
                 let run = doc.review.current_run(doc).map(str::to_owned);
                 let r = &mut doc.review;
                 if run.as_deref() != r.get("run")["run"]["id"].as_str() {
@@ -311,6 +328,16 @@ impl Workspace {
                 }
             }
             let r = &mut doc.review;
+            if r.pending == 0
+                && r.panel == Branch
+                && !r.opened_branch
+                && list(r.get("code-review"), "repositories")
+                    .first()
+                    .is_some_and(|repo| !list(repo, "files").is_empty())
+            {
+                r.expanded.insert("repo-0-file-0".into());
+                r.opened_branch = true;
+            }
             if r.pending == 0 && r.panel == Live && !r.opened_first_file {
                 let files = changes::live_files(
                     list(r.get("messages?limit=200"), "messages"),
@@ -344,18 +371,25 @@ impl Workspace {
         });
     }
 
+    pub(super) fn review_branch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_panel(Branch, w, cx)
+    }
     pub(super) fn inspect_chat(&mut self, push: bool, w: &mut Window, cx: &mut Context<Self>) {
-        self.inspector = true;
+        self.open_panel(if push { Push } else { Outline }, w, cx)
+    }
+    fn open_panel(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
         let i = self.nav.current();
-        if let Some(id) = &self.pages[i].existing
-            && self.pages[i].review.chat != *id
+        let doc = &mut self.pages[i];
+        if let Some(id) = &doc.existing
+            && doc.review.chat != *id
         {
-            self.pages[i].review = Review {
+            doc.review = Review {
                 chat: id.clone(),
                 ..Default::default()
             };
         }
-        self.select_panel(if push { Push } else { Outline }, w, cx);
+        self.inspector = true;
+        self.select_panel(p, w, cx);
         cx.notify();
     }
 
@@ -373,7 +407,7 @@ impl Workspace {
         self.refresh_inspector(i, w, cx);
     }
 
-    pub(super) fn inspector_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn inspector_pane(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit_assets::IconName as Glyph;
         let i = self.nav.current();
         let doc = &self.pages[i];
@@ -381,33 +415,41 @@ impl Workspace {
         let p = r.panel;
         let connected =
             self.client.is_some() && valid(&r.chat) && doc.existing.as_ref() == Some(&r.chat);
+        #[cfg(feature = "snapshots")]
+        let connected = connected || r.chat == "mock-review";
         let pane = div()
             .flex()
             .h_full()
-            .w(px(418.))
+            .w(px(width))
             .flex_none()
-            .bg(rgb(SIDE))
+            .bg(rgb(0x1b1b1c))
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .border_l_1()
-            .border_color(rgb(BORDER));
+            .border_color(rgb(style::LINE));
         let mut rail = div()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_1()
+            .gap(px(10.))
+            .w(px(45.))
+            .items_center()
+            .flex_none()
+            .pt(px(7.))
+            .text_color(rgb(MUTED))
             .border_l_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(style::LINE))
             .child(
-                tool("Close inspector", IconName::Close).on_click(cx.listener(|ws, _, _, cx| {
-                    ws.inspector = false;
-                    ws.pages[ws.nav.current()].review.confirm = None;
-                    cx.notify();
-                })),
+                tool("Close inspector", IconName::Close)
+                    .text_color(rgb(MUTED))
+                    .on_click(cx.listener(|ws, _, _, cx| {
+                        ws.inspector = false;
+                        ws.pages[ws.nav.current()].review.confirm = None;
+                        cx.notify();
+                    })),
             );
         for (tab, name, icon) in [
             (r.last_mode, "Turn workbench", Glyph::Activity),
-            (Push, "Push review", Glyph::GitPullRequest),
+            (Push, "Push review", Glyph::GitBranch),
             (Goals, "Goals", Glyph::Target),
             (Outline, "Outline", Glyph::ListTree),
             (Threads, "Threads", Glyph::MessagesSquare),
@@ -416,31 +458,49 @@ impl Workspace {
             rail = rail.child(
                 div()
                     .rounded_md()
-                    .when(tab == p, |d| d.bg(rgb(BORDER)))
+                    .when(tab == p, |d| d.bg(rgb(0x1c2b3e)))
                     .child(
-                        tool(name, icon)
-                            .disabled(!connected || r.sending || r.prompt.is_some())
-                            .on_click(cx.listener(move |ws, _, w, cx| ws.select_panel(tab, w, cx))),
+                        tool(
+                            name,
+                            style::icon(icon, if tab == p { style::BLUE } else { MUTED }, 16.),
+                        )
+                        .disabled(!connected || r.sending || r.prompt.is_some())
+                        .on_click(cx.listener(move |ws, _, w, cx| ws.select_panel(tab, w, cx))),
                     ),
             );
         }
-        let mut header = row().p_2().border_b_1().border_color(rgb(BORDER));
+        let mut header = row()
+            .h(px(46.))
+            .flex_none()
+            .px_2()
+            .border_b_1()
+            .border_color(rgb(style::LINE));
         if p.workbench() {
             for mode in [Live, Branch, Visual, Trace] {
                 let b = button(mode.title(), mode.title())
                     .disabled(!connected || r.sending || r.prompt.is_some())
                     .on_click(cx.listener(move |ws, _, w, cx| ws.select_panel(mode, w, cx)));
-                header = header.child(if p == mode { b } else { b.ghost() });
+                header = header.child(
+                    b.ghost()
+                        .h(px(29.))
+                        .when(p == mode, |b| {
+                            b.bg(rgb(0x272729)).border_1().border_color(rgb(0x3b3b3d))
+                        })
+                        .when(p != mode, |b| b.text_color(rgb(MUTED))),
+                );
             }
         } else {
             header = header.child(title(p.title()));
         }
         header = header.child(div().flex_1()).child(
-            tool("Refresh inspector", Glyph::RefreshCw)
-                .disabled(self.client.is_none() || doc.existing.is_none() || r.sending)
-                .on_click(cx.listener(move |ws, _, w, cx| ws.refresh_inspector(i, w, cx))),
+            tool(
+                "Refresh inspector",
+                style::icon(Glyph::RefreshCw, MUTED, 15.),
+            )
+            .disabled(self.client.is_none() || doc.existing.is_none() || r.sending)
+            .on_click(cx.listener(move |ws, _, w, cx| ws.refresh_inspector(i, w, cx))),
         );
-        let mut body = stack().p_3();
+        let mut body = stack().py_4().px(px(if width < 400. { 12. } else { 16. }));
         if !connected {
             body = body.child(muted(if self.client.is_none() {
                 "Inspector unavailable offline."
@@ -463,7 +523,9 @@ impl Workspace {
                 body = body.child(muted(format!("{source} · {error}")));
             }
             body = body.child(match p {
-                Live | Branch | Push => r.changes(cx),
+                Live | Branch | Push => {
+                    r.changes(doc, self.hub.appearance.still || cx.reduce_motion(), cx)
+                }
                 Trace => r.trace(doc, cx),
                 Visual => r.visual(self, cx),
                 Goals => r.goals(),
@@ -477,7 +539,13 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(body);
+            .child(style::enter(
+                format!("panel-{p:?}"),
+                body,
+                160,
+                4.,
+                self.hub.appearance.still || cx.reduce_motion(),
+            ));
         let mut main = div()
             .flex()
             .flex_col()

@@ -38,6 +38,7 @@ impl Workspace {
         }
         self.resume_desktop(Ok((store, Some(initial))), w, cx);
         let mut step = if again { 29 } else { 0 };
+        let mut checked_search = false;
         let mut since = 0;
         let mut original = String::new();
         let mut advance = move |ws: &mut Workspace,
@@ -87,6 +88,14 @@ impl Workspace {
                 }
                 1 => {
                     if ticks < 6 {
+                        return false;
+                    }
+                    if !checked_search {
+                        if !ws.check_global_search(w, cx) {
+                            return false;
+                        }
+                        checked_search = true;
+                        since = tick;
                         return false;
                     }
                     capture("home", w);

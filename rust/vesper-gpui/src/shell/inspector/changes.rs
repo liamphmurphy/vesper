@@ -68,12 +68,16 @@ pub(in crate::shell) fn push_allowed(req: &Value) -> bool {
 }
 
 impl Review {
-    pub(super) fn changes(&self, cx: &mut Context<Workspace>) -> Div {
+    pub(super) fn changes(&self, doc: &Document, still: bool, cx: &mut Context<Workspace>) -> Div {
         let repos = list(self.get("code-review"), "repositories");
         let requests = list(self.get("push-requests"), "requests");
-        let mut body = stack();
+        let mut body = stack().gap_3();
+        let calls = timeline::group(list(self.get("run"), "events"));
+        if self.panel != Push {
+            let count = calls.iter().filter(|c| c.is_call()).count();
+            body = body.child(self.live_header(doc, count, cx));
+        }
         if self.panel == Live {
-            let chat = self.get("chat");
             let files = live_files(list(self.get("messages?limit=200"), "messages"), repos);
             let sum = |key: &str| {
                 files
@@ -81,13 +85,9 @@ impl Review {
                     .map(|(_, f)| f[key].as_u64().unwrap_or_default() as u128)
                     .sum::<u128>()
             };
-            body = body.child(title(format!(
-                "{}   ·   {} files   +{}  −{}",
-                field(chat, "state"),
-                files.len(),
-                sum("additions"),
-                sum("deletions")
-            )));
+            if !files.is_empty() {
+                body = body.child(stats(files.len(), sum("additions"), sum("deletions")));
+            }
             for steer in list(self.get("steers"), "steers").iter().rev().take(5) {
                 body = body.child(
                     card()
@@ -103,7 +103,7 @@ impl Review {
                 let path = field(file, "path");
                 body = body.child(self.file(format!("live-{repo}/{path}"), repo, file, cx));
             }
-            return body.child(self.events(true, cx));
+            return body.child(self.live_events(calls, still, cx));
         }
         if self.panel == Push {
             if requests.is_empty() && self.data.contains_key("push-requests") {
@@ -114,6 +114,7 @@ impl Review {
             }
             return body;
         }
+        body = body.child(title("Branch changes"));
         if !requests.is_empty() {
             let count = requests.iter().filter(|q| q["state"] == "pending").count();
             body = body.child(
@@ -125,24 +126,35 @@ impl Review {
             body = body.child(muted("No branch snapshots yet."));
         }
         for (i, repo) in repos.iter().enumerate() {
-            let mut info = card()
-                .child(title(field(repo, "repository").to_owned()))
-                .child(format!(
-                    "{}  {} {}",
-                    field(repo, "branch"),
-                    if repo["live"] == true { "· live" } else { "" },
-                    if repo["dirty"] == true {
-                        "· uncommitted changes"
-                    } else {
-                        ""
-                    }
-                ))
-                .child(muted(format!(
-                    "{} → {}  ·  {}",
-                    short(field(repo, "base_sha"), 8),
-                    short(field(repo, "head_sha"), 8),
-                    field(repo, "updated_at")
-                )));
+            let mut info = stack()
+                .child(
+                    row()
+                        .gap_2()
+                        .child(style::icon(
+                            gpui_kit_assets::IconName::GitBranch,
+                            MUTED,
+                            15.,
+                        ))
+                        .child(format!(
+                            "{}  {} {}",
+                            field(repo, "branch"),
+                            if repo["live"] == true { "· live" } else { "" },
+                            if repo["dirty"] == true {
+                                "· uncommitted changes"
+                            } else {
+                                ""
+                            }
+                        )),
+                )
+                .when(!field(repo, "repository").is_empty(), |v| {
+                    v.child(muted(format!(
+                        "{}  {} → {}  ·  {}",
+                        field(repo, "repository"),
+                        short(field(repo, "base_sha"), 8),
+                        short(field(repo, "head_sha"), 8),
+                        field(repo, "updated_at")
+                    )))
+                });
             info = info.child(self.snapshot(&format!("repo-{i}"), repo, cx));
             let tree = list(repo, "tree");
             if !tree.is_empty() {
@@ -196,7 +208,13 @@ impl Review {
             }
         }
         let files = list(repo, "files");
-        v = v.child(title(format!("Changed files ({})", files.len())));
+        let sum = |key: &str| {
+            files
+                .iter()
+                .map(|f| f[key].as_u64().unwrap_or_default() as u128)
+                .sum()
+        };
+        v = v.child(stats(files.len(), sum("additions"), sum("deletions")));
         for (i, f) in files.iter().enumerate() {
             v = v.child(self.file(format!("{prefix}-file-{i}"), "", f, cx));
         }
@@ -205,20 +223,33 @@ impl Review {
 
     fn file(&self, key: String, repo: &str, f: &Value, cx: &mut Context<Workspace>) -> Div {
         let path = field(f, "path");
-        let mut v = stack().gap_1().child(self.toggle(
-            key.clone(),
-            format!("{path}   +{}  −{}", f["additions"], f["deletions"]),
-            cx,
-        ));
+        let mut v = stack()
+            .gap_1()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(style::LINE))
+            .p_1()
+            .bg(rgb(0x242426))
+            .child(self.toggle(
+                key.clone(),
+                if self.panel == Branch {
+                    path.to_owned()
+                } else {
+                    format!("{path}   +{}  −{}", f["additions"], f["deletions"])
+                },
+                cx,
+            ));
         if !self.expanded.contains(&key) {
             return v;
         }
-        v = v.child(muted(format!(
-            "{}  {}  {}",
-            field(f, "status"),
-            field(f, "old_path"),
-            repo
-        )));
+        if !field(f, "status").is_empty() || !repo.is_empty() {
+            v = v.child(muted(format!(
+                "{}  {}  {}",
+                field(f, "status"),
+                field(f, "old_path"),
+                repo
+            )));
+        }
         if f["binary"] == true {
             return v.child(muted("Binary file"));
         }
@@ -242,18 +273,24 @@ impl Review {
             .gap_0()
             .font_family("Menlo")
             .text_size(px(11.))
-            .bg(rgb(BG))
-            .rounded_md();
+            .bg(rgb(0x222224))
+            .p_2()
+            .line_height(px(19.))
+            .border_t_1()
+            .border_color(rgb(style::LINE));
         for (i, (n, line)) in numbered(patch).enumerate() {
             let color = match line.as_bytes().first() {
-                Some(b'+') => 0x89d69e,
-                Some(b'-') => 0xff9898,
-                Some(b'@') => 0x94baff,
+                Some(b'+') => style::GREEN,
+                Some(b'-') => style::RED,
+                Some(b'@') => style::BLUE,
                 _ => MUTED,
             };
-            let label = n
-                .map(|n| format!("{n:>4} "))
-                .unwrap_or_else(|| "     ".into());
+            let label = if !steer {
+                String::new()
+            } else {
+                n.map(|n| format!("{n:>4} "))
+                    .unwrap_or_else(|| "     ".into())
+            };
             let text = div().text_color(rgb(color)).child(format!("{label}{line}"));
             if let Some(line) = n.filter(|_| steer) {
                 let target = Target::Steer {
@@ -401,4 +438,21 @@ impl Workspace {
             cx,
         );
     }
+}
+
+fn stats(n: usize, added: u128, removed: u128) -> Div {
+    row()
+        .gap_3()
+        .text_color(rgb(MUTED))
+        .child(format!("{n} file{} changed", if n == 1 { "" } else { "s" }))
+        .child(
+            div()
+                .text_color(rgb(style::GREEN))
+                .child(format!("+{added}")),
+        )
+        .child(
+            div()
+                .text_color(rgb(style::RED))
+                .child(format!("−{removed}")),
+        )
 }

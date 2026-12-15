@@ -20,6 +20,21 @@ const SECTIONS: [(Area, &str, Glyph); 5] = [
     (Area::Library, "Library", Glyph::Images),
 ];
 
+fn group(
+    saved: bool,
+    day: Option<jiff::civil::Date>,
+    today: jiff::civil::Date,
+) -> (u8, &'static str) {
+    if saved {
+        (0, "Pinned")
+    } else if day.is_some_and(|d| d >= today) {
+        (1, "Today")
+    } else if day.is_some() && day == today.yesterday().ok() {
+        (2, "Yesterday")
+    } else {
+        (3, "Earlier")
+    }
+}
 impl Workspace {
     pub(super) fn space(&self, index: usize) -> String {
         let doc = &self.pages[index];
@@ -68,50 +83,71 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         results.reverse();
+        if self.area == Area::Chats && !self.searching {
+            results.sort_by_key(|&i| {
+                let d = &self.pages[i];
+                std::cmp::Reverse((
+                    d.saved,
+                    d.last_activity.is_none() && d.existing.is_none(),
+                    d.last_activity,
+                ))
+            });
+        }
         results
     }
 
-    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let buttons = SECTIONS.into_iter().map(|(area, label, icon)| {
-            let selected = !self.searching && self.area == area;
-            Button::new(label)
-                .ghost()
-                .small()
-                .icon(Icon::new(icon).size(px(16.)))
-                .accessibility_label(label)
-                .tooltip(label)
-                .when(selected, |v| v.bg(rgb(0x192d46)).text_color(rgb(0x4197ff)))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    this.area = area;
-                    this.archive_view = false;
-                    this.searching = false;
-                    this.search.update(cx, |s, cx| {
-                        s.set_value("", w, cx);
-                        s.set_placeholder(
-                            if area == Area::Spaces {
-                                "Search spaces"
-                            } else {
-                                "Find a page"
-                            },
-                            w,
-                            cx,
-                        );
-                    });
-                    if area == Area::Home {
-                        this.show_route(Route::Home, w, cx);
-                    }
-                    if area == Area::Library {
-                        this.show_route(Route::Library, w, cx);
-                    }
-                    if area == Area::Spaces {
-                        this.show_spaces(None, w, cx);
-                    }
-                    if area == Area::Knowledge {
-                        this.navigate(NOTE, w, cx);
-                    }
-                    cx.notify();
-                }))
-        });
+    pub(super) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let buttons = SECTIONS
+            .into_iter()
+            .map(|(area, label, icon)| {
+                let selected = !self.searching && self.area == area;
+                Button::new(label)
+                    .ghost()
+                    .small()
+                    .w(px(33.))
+                    .h(px(30.))
+                    .icon(style::icon(
+                        icon,
+                        if selected { style::BLUE } else { MUTED },
+                        17.,
+                    ))
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .when(selected, |v| v.bg(rgb(0x192d46)).text_color(rgb(0x68afff)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.area = area;
+                        this.archive_view = false;
+                        this.searching = false;
+                        this.search.update(cx, |s, cx| {
+                            s.set_value("", w, cx);
+                            s.set_placeholder(
+                                if area == Area::Spaces {
+                                    "Search spaces"
+                                } else if area == Area::Chats {
+                                    "Search chats"
+                                } else {
+                                    "Find a page"
+                                },
+                                w,
+                                cx,
+                            );
+                        });
+                        if area == Area::Home {
+                            this.show_route(Route::Home, w, cx);
+                        }
+                        if area == Area::Library {
+                            this.show_route(Route::Library, w, cx);
+                        }
+                        if area == Area::Spaces {
+                            this.show_spaces(None, w, cx);
+                        }
+                        if area == Area::Knowledge {
+                            this.navigate(NOTE, w, cx);
+                        }
+                        cx.notify();
+                    }))
+            })
+            .collect::<Vec<_>>();
         let title = if self.searching {
             "Search"
         } else {
@@ -124,6 +160,40 @@ impl Workspace {
         let spaces = self.area == Area::Spaces && !self.searching;
         let history = self.area == Area::Chats && !self.searching;
         let chats = history || spaces;
+        let mut entries = Vec::new();
+        let now = jiff::Zoned::now();
+        let mut prior = None;
+        for &i in &results {
+            if history {
+                let d = &self.pages[i];
+                let day = d
+                    .last_activity
+                    .map(|ts| ts.to_zoned(now.time_zone().clone()).date())
+                    .or_else(|| d.existing.is_none().then(|| now.date()));
+                let (_, label) = group(d.saved, day, now.date());
+                if prior != Some(label) {
+                    entries.push(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .mt(px(22.))
+                            .mb_1()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(style::SOFT))
+                            .when(d.saved, |v| {
+                                v.child(style::icon(Glyph::Pin, style::SOFT, 12.))
+                            })
+                            .child(label)
+                            .into_any_element(),
+                    );
+                    prior = Some(label);
+                }
+            }
+            entries.push(self.sidebar_item(i, cx).into_any_element());
+        }
         let section = |title| {
             div()
                 .mt_4()
@@ -135,13 +205,14 @@ impl Workspace {
                 .child(title)
         };
         let sidebar = div()
+            .h_full()
             .flex()
             .flex_col()
-            .w(px(toolbar::SIDEBAR))
+            .w(px(width))
             .flex_shrink_0()
             .bg(rgb(SIDE))
             .border_r_1()
-            .border_color(rgb(0x262626))
+            .border_color(rgb(0x303032))
             .p_3()
             .gap_1()
             .child(
@@ -161,9 +232,9 @@ impl Workspace {
             .child(
                 div()
                     .debug_selector(|| "sidebar-heading".into())
-                    .mt_1()
-                    .mb_1()
-                    .text_size(px(20.))
+                    .text_size(px(23.))
+                    .mt_3()
+                    .mb_2()
                     .font_weight(FontWeight::BOLD)
                     .flex()
                     .items_center()
@@ -214,7 +285,17 @@ impl Workspace {
                         }
                         cx.stop_propagation();
                     }))
-                    .child(Input::new(&self.search).small().aria_label("Find a page")),
+                    .child(
+                        Input::new(&self.search)
+                            .prefix(
+                                Icon::new(Glyph::Search)
+                                    .size(px(13.))
+                                    .text_color(rgb(style::SOFT)),
+                            )
+                            .h(px(32.))
+                            .text_size(px(13.))
+                            .aria_label("Find a page"),
+                    ),
             )
             .child(
                 div()
@@ -290,10 +371,23 @@ impl Workspace {
                         }))
                         .child(section("Recent chats"))
                     })
+                    .when(results.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .mt_3()
+                                .text_color(rgb(MUTED))
+                                .child("No matching pages"),
+                        )
+                    })
+                    .children(entries)
                     .when(history && self.client.is_some(), |v| {
                         v.child(
                             Button::new("toggle-archive")
                                 .small()
+                                .mt_2()
+                                .justify_start()
+                                .icon(style::icon(Glyph::Archive, style::SOFT, 15.))
+                                .text_color(rgb(MUTED))
                                 .ghost()
                                 .label(if self.archive_view {
                                     "‹ Recent chats"
@@ -309,15 +403,6 @@ impl Workspace {
                                 })),
                         )
                     })
-                    .when(results.is_empty(), |v| {
-                        v.child(
-                            div()
-                                .mt_3()
-                                .text_color(rgb(MUTED))
-                                .child("No matching pages"),
-                        )
-                    })
-                    .children(results.into_iter().map(|i| self.sidebar_item(i, cx)))
                     .when(
                         self.archive_view && self.area == Area::Chats && self.archive_offset > 0,
                         |v| {
@@ -362,28 +447,81 @@ impl Workspace {
                     )
                 },
             )
-            .when(self.desktop.login.is_some(), |v| {
-                v.child(
-                    Button::new("server-account")
-                        .small()
-                        .ghost()
-                        .w_full()
-                        .label("Sign out…")
-                        .tooltip(self.account.server.clone())
-                        .on_click(cx.listener(|ws, _, _, cx| {
-                            ws.desktop.sign_out = true;
-                            cx.notify()
-                        })),
-                )
-            })
-            .when(self.client.is_some(), |v| {
-                v.child(div().text_xs().text_color(rgb(MUTED)).truncate().child(
-                    if self.account.demo {
-                        "Local test server".to_owned()
+            .when(
+                self.desktop.login.is_some()
+                    || self.client.is_some()
+                    || !self.account.name.is_empty(),
+                |v| {
+                    let name = if self.account.name.trim().is_empty() {
+                        "Account"
                     } else {
-                        self.account.server.clone()
-                    },
-                ))
-            })
+                        self.account.name.trim()
+                    };
+                    let initial = name.chars().take(1).collect::<String>().to_uppercase();
+                    v.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(rgb(style::LINE))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Button::new("server-account")
+                                        .ghost()
+                                        .w_full()
+                                        .justify_start()
+                                        .px_1()
+                                        .gap_2()
+                                        .accessibility_label("Sign out…")
+                                        .tooltip(format!("{} · Sign out…", self.account.server))
+                                        .child(
+                                            div()
+                                                .size(px(26.))
+                                                .flex_none()
+                                                .rounded_full()
+                                                .bg(rgb(0x344d72))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(12.))
+                                                .child(initial),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_size(px(13.))
+                                                .truncate()
+                                                .child(name.to_owned()),
+                                        )
+                                        .on_click(cx.listener(|ws, _, _, cx| {
+                                            ws.desktop.sign_out = true;
+                                            cx.notify()
+                                        })),
+                                ),
+                            )
+                            .child(
+                                tool("Settings", style::icon(Glyph::Settings, MUTED, 16.))
+                                    .on_click(cx.listener(|ws, _, w, cx| {
+                                        ws.show_route(Route::Settings, w, cx)
+                                    })),
+                            ),
+                    )
+                },
+            )
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pinned_chats_precede_day_groups_across_years() {
+        let today = jiff::civil::date(2027, 1, 1);
+        assert_eq!(
+            group(false, Some(jiff::civil::date(2026, 12, 31)), today).1,
+            "Yesterday"
+        );
+        assert_eq!(group(true, None, today).1, "Pinned");
+        assert_eq!(group(false, None, today).1, "Earlier");
     }
 }

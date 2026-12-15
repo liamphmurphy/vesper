@@ -10,7 +10,8 @@ pub struct Directory {
     pub spaces: Vec<SpaceSummary>,
     pub personas: Vec<PersonaSummary>,
     pub repos: Vec<RepositorySummary>,
-    pub chats: Vec<ChatSummary>,
+    pub name: String,
+    pub chats: Vec<Value>,
     pub models: Value,
 }
 
@@ -269,7 +270,8 @@ async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
 
 pub const EXPIRED: &str = "Session expired. Sign in again.";
 async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
-    let user = request(app, Method::GET, "/api/v1/me", None).await?["id"]
+    let me = request(app, Method::GET, "/api/v1/me", None).await?;
+    let user = me["id"]
         .as_str()
         .filter(|id| !id.is_empty())
         .ok_or("Missing user identity")?
@@ -284,8 +286,10 @@ async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
     } else {
         "all"
     };
+    // Retain last_message_at for local-day grouping, which ChatSummary omits.
+    let path = format!("/api/v1/chats?space={scope}&persona_id=all");
     let (chats, personas, repos, models) = tokio::join!(
-        app.api().list_chats(Some(scope)),
+        request(app, Method::GET, &path, None),
         app.api().list_personas(),
         app.api().list_repositories(),
         timeout(
@@ -296,7 +300,20 @@ async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
     Ok(Directory {
         user,
         spaces,
-        chats: chats.map_err(classify)?,
+        name: me["name"].as_str().unwrap_or_default().to_owned(),
+        chats: {
+            let mut v = chats?;
+            let items = v
+                .get_mut("chats")
+                .map(Value::take)
+                .or_else(|| v.get_mut("items").map(Value::take))
+                .unwrap_or(v);
+            if let Value::Array(rows) = items {
+                rows
+            } else {
+                return Err("Missing chat history");
+            }
+        },
         personas: personas.unwrap_or_default(),
         repos: repos.unwrap_or_default(),
         models: models.ok().and_then(|r| r.ok()).unwrap_or_default(),

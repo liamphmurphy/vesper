@@ -3,6 +3,13 @@ use crate::live::{Intent, Proposal, Update};
 use crate::model::Message;
 impl Document {
     pub(super) fn rebuild(&mut self) {
+        if let Some(time) = self
+            .meta
+            .last()
+            .and_then(|v| v["created_at"].as_str()?.parse::<jiff::Timestamp>().ok())
+        {
+            self.last_activity = Some(time);
+        }
         self.scroll.invalidate();
         self.page.messages = self
             .items

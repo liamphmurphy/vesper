@@ -493,6 +493,26 @@ impl Workspace {
                 self.tool_link(path, w, cx)
             }
             ("mission" | "inbox", _) => self.show_route(Route::Mission, w, cx),
+            ("library", Some(id)) => {
+                self.show_route(Route::Library, w, cx);
+                let id = id.to_owned();
+                self.request(
+                    Method::GET,
+                    format!("/api/v1/library/{id}"),
+                    None,
+                    w,
+                    cx,
+                    move |s, res, w, cx| {
+                        if s.route() != Some(Route::Library) {
+                            return;
+                        }
+                        match res {
+                            Ok(v) if v["id"] == id => s.open_library_item(v, w, cx),
+                            _ => s.hub.notice = Some("Library item unavailable".into()),
+                        }
+                    },
+                )
+            }
             ("library", _) => self.show_route(Route::Library, w, cx),
             ("spaces", id) => self.show_spaces(id.map(str::to_owned), w, cx),
             ("knowledge" | "wiki", Some(id)) => self.open_note(id.into(), w, cx),

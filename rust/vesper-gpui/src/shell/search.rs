@@ -1,4 +1,4 @@
-//! Local page titles stay local. Only the explicit message search sends a query.
+//! Chat message search and anchored navigation from global results.
 use super::*;
 use vesper_app_core::api::parse_chat_summary;
 use vesper_transport::Method;
@@ -58,6 +58,20 @@ impl Workspace {
             }
         });
         cx.notify();
+    }
+    pub(super) fn open_palette_message(
+        &mut self,
+        id: String,
+        message: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.matches.query = self.search.read(cx).value().trim().to_owned();
+        self.open_hit(
+            &serde_json::json!({"chat_id":id,"message_id":message}),
+            w,
+            cx,
+        )
     }
     pub(super) fn open_hit(&mut self, hit: &Value, w: &mut Window, cx: &mut Context<Self>) {
         let (Some(id), Some(message)) = (hit["chat_id"].as_str(), hit["message_id"].as_str())

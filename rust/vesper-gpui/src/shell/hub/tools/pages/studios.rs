@@ -12,12 +12,16 @@ fn json_field(name: &'static str, v: &Value, key: &str) -> Field {
 fn response(v: &Value) -> Div {
     let raw = field(v, "response_body");
     let code = n(v, "status_code");
-    let body = if raw.len() < 64 * 1024 {
-        read_json(raw)
-            .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string()))
-            .unwrap_or_else(|_| raw.into())
+    let body = if raw.len() < 64 * 1024
+        && let Ok(v) = read_json(raw)
+    {
+        let formatted = serde_json::to_string_pretty(&v).unwrap_or_default();
+        div()
+            .min_w_0()
+            .text_sm()
+            .child(crate::shell::style::json_text(formatted))
     } else {
-        raw.chars().take(65536).collect()
+        lines_view(raw.chars().take(65536).collect::<String>())
     };
     card()
         .child(
@@ -38,7 +42,7 @@ fn response(v: &Value) -> Div {
         )
         .child(muted(string(v, "resolved_url")).truncate())
         .child(lines_view(string(v, "error")).text_color(rgb(RED)))
-        .child(lines_view(body).font_family("Menlo"))
+        .child(body.font_family("Menlo"))
         .when(v["response_truncated"] == true || raw.len() >= 65536, |c| {
             c.child(muted("Response preview truncated."))
         })

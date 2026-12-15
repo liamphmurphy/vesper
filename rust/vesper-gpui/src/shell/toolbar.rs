@@ -5,7 +5,7 @@ use gpui_component::{
     menu::{ContextMenuExt, PopupMenuItem},
 };
 
-pub(super) const SIDEBAR: f32 = 185.;
+pub(super) const SIDEBAR: f32 = 220.;
 
 #[derive(Clone, Copy, PartialEq, Action)]
 #[action(namespace = vesper, no_json)]
@@ -23,6 +23,7 @@ enum Command {
     Inspector,
     Print,
     Search,
+    Scoped,
     Find,
     FindNext(bool),
     AllTabs,
@@ -91,7 +92,7 @@ pub fn install_menu(cx: &mut App) {
         ("secondary-\\", Inspector),
         ("secondary-p", Print),
         ("secondary-k", Search),
-        ("secondary-shift-k", Find),
+        ("secondary-shift-k", Scoped),
         ("secondary-f", Find),
         ("secondary-g", FindNext(true)),
         ("secondary-shift-g", FindNext(false)),
@@ -156,7 +157,8 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("PR Workbench", Reviews),
             MenuItem::action("War Room", War),
             MenuItem::action("Command Palette…", Search),
-            MenuItem::action("Find in Current View…", Find),
+            MenuItem::action("Search Current View…", Scoped),
+            MenuItem::action("Find…", Find),
             MenuItem::action("Find Next", FindNext(true)),
             MenuItem::action("Find Previous", FindNext(false)),
             MenuItem::action("Search Messages…", SearchMessages),
@@ -232,14 +234,14 @@ impl Workspace {
     fn command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
         match command {
-            SaveNote | SwitchNote if self.nav.current() != NOTE || self.client.is_none() => {
+            SaveNote if self.nav.current() != NOTE || self.client.is_none() => {
                 cx.propagate();
                 return;
             }
             Print => return self.print_current(w, cx),
             SaveNote => return self.save_note(w, cx),
-            Search | Find if self.nav.current() == NOTE && self.client.is_some() => {
-                return self.command(SwitchNote, w, cx);
+            SwitchNote if self.nav.current() != NOTE || self.client.is_none() => {
+                return self.show_palette(palette::Mode::All, w, cx);
             }
             SwitchNote => {
                 self.sidebar_open = true;
@@ -297,6 +299,16 @@ impl Workspace {
                 return;
             }
             Quit => return cx.quit(),
+            Sidebar
+                if w.viewport_size().width <= px(1060.)
+                    && self.inspector
+                    && self.pages[self.nav.current()].route.is_none()
+                    && !matches!(self.nav.current(), NOTE | SPACES) =>
+            {
+                self.overlay_sidebar = !self.overlay_sidebar;
+                cx.notify();
+                return;
+            }
             Sidebar => {
                 self.sidebar_open = !self.sidebar_open;
                 self.searching = false;
@@ -304,6 +316,7 @@ impl Workspace {
             Inspector => self.inspector = !self.inspector,
             Compact => self.compact = !self.compact,
             Search => return self.show_palette(palette::Mode::All, w, cx),
+            Scoped => return self.show_palette(palette::Mode::Scoped, w, cx),
             AllTabs => return self.show_palette(palette::Mode::Tabs, w, cx),
             Find => return self.show_palette(palette::Mode::Current, w, cx),
             FindNext(next) => return self.step_hit(next, cx),
@@ -421,13 +434,13 @@ impl Workspace {
             .pl(px(10.))
             .pr_1()
             .gap(px(6.))
-            .w(px(if self.compact { 180. } else { 220. }))
+            .w(px(if self.compact || active { 174. } else { 136. }))
             .min_w(px(110.))
             .rounded(px(6.))
             .text_size(px(12.))
             .text_color(rgb(if active { TEXT } else { MUTED }))
             .when(active, |v| {
-                v.bg(rgb(0x363636)).font_weight(FontWeight::MEDIUM)
+                v.bg(rgb(0x39393b)).font_weight(FontWeight::MEDIUM)
             })
             .hover(|v| v.bg(rgb(0x383838)))
             .cursor_pointer()
@@ -542,7 +555,7 @@ impl Workspace {
             })
     }
 
-    pub(super) fn navbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn navbar(&self, side_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         use Command::*;
         let button = |title, icon, command| {
             tool(title, icon)
@@ -557,16 +570,18 @@ impl Workspace {
         div()
             .flex()
             .items_center()
-            .h(px(52.))
+            .h(px(49.))
             .flex_shrink_0()
             .pr_2()
-            .bg(rgb(SURFACE))
+            .bg(rgb(0x252526))
+            .border_b_1()
+            .border_color(rgb(0x151516))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .h_full()
-                    .w(px(if self.sidebar_open { SIDEBAR } else { 136. }))
+                    .w(px(side_width))
                     .flex_shrink_0()
                     .pr_3()
                     .mr_2()
@@ -600,7 +615,28 @@ impl Workspace {
                 v.child(self.note_actions(cx))
             })
             .when(self.client.is_some(), |v| v.child(self.needs_button(cx)))
-            .child(button("Find a page", IconName::Search, Search))
+            .child(
+                Button::new("global-search")
+                    .ghost()
+                    .small()
+                    .accessibility_label("Command palette")
+                    .tooltip("Command palette")
+                    .icon(IconName::Search)
+                    .child(
+                        div()
+                            .text_xs()
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .rounded(px(5.))
+                            .px_1()
+                            .child(if cfg!(target_os = "macos") {
+                                "⌘K"
+                            } else {
+                                "Ctrl K"
+                            }),
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| s.command(Search, w, cx))),
+            )
             .child(divider())
             .when(self.pages[self.nav.current()].route.is_none(), |v| {
                 v.child(button("Toggle Inspector", IconName::PanelRight, Inspector))
@@ -623,13 +659,34 @@ impl Workspace {
             .items_center()
             .gap_2()
             .w_full()
-            .h(px(30.))
-            .px_2()
-            .rounded(px(6.))
-            .when(active, |v| v.bg(rgb(0x000000)))
-            .hover(|v| v.bg(rgb(BORDER)))
+            .h(px(37.))
+            .px(px(9.))
+            .gap(px(10.))
+            .text_size(px(13.5))
+            .rounded(px(7.))
+            .text_color(rgb(0xdddde1))
+            .when(active, |v| {
+                v.bg(rgb(0x1f3048))
+                    .text_color(rgb(0xe2efff))
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .when(!active, |v| v.hover(|v| v.bg(rgb(0x2a2a2c))))
+            .child(style::icon(
+                if index == NOTE {
+                    gpui_kit_assets::IconName::BookOpen
+                } else if index == SPACES {
+                    gpui_kit_assets::IconName::Layers
+                } else {
+                    gpui_kit_assets::IconName::MessageSquare
+                },
+                if active { style::BLUE } else { style::SOFT },
+                15.,
+            ))
             .cursor_pointer()
             .child(div().flex_1().truncate().child(title))
+            .when(self.pages[index].unread && !active, |d| {
+                d.child(div().size(px(6.)).rounded_full().bg(rgb(style::BLUE)))
+            })
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.searching = false;
                 this.navigate(index, w, cx);
