@@ -106,7 +106,8 @@ impl Workspace {
         };
         let results = self.results(cx);
         let spaces = self.area == Area::Spaces && !self.searching;
-        let chats = matches!(self.area, Area::Chats | Area::Spaces) && !self.searching;
+        let history = self.area == Area::Chats && !self.searching;
+        let chats = history || spaces;
         let section = |title| {
             div()
                 .mt_4()
@@ -136,6 +137,7 @@ impl Workspace {
             )
             .child(
                 div()
+                    .debug_selector(|| "sidebar-heading".into())
                     .mt_1()
                     .mb_1()
                     .text_size(px(20.))
@@ -144,6 +146,16 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .child(title)
+                    .when(history, |v| {
+                        v.child(
+                            tool("New chat", Icon::new(Glyph::SquarePen).size(px(16.)))
+                                .debug_selector(|| "sidebar-compose".into())
+                                .w(px(30.))
+                                .h(px(28.))
+                                .text_color(rgb(0x4197ff))
+                                .on_click(cx.listener(|this, _, w, cx| this.open_chat(w, cx))),
+                        )
+                    })
                     .when(spaces, |v| {
                         v.child(tool("New space", IconName::Plus).on_click(cx.listener(
                             |this, _, w, cx| {
@@ -254,28 +266,25 @@ impl Workspace {
                         }))
                         .child(section("Recent chats"))
                     })
-                    .when(
-                        self.area == Area::Chats && !self.searching && self.client.is_some(),
-                        |v| {
-                            v.child(
-                                Button::new("toggle-archive")
-                                    .small()
-                                    .ghost()
-                                    .label(if self.archive_view {
-                                        "‹ Recent chats"
-                                    } else {
-                                        "Archived chats"
-                                    })
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        this.archive_view = !this.archive_view;
-                                        if this.archive_view {
-                                            this.load_archived(0, w, cx);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                        },
-                    )
+                    .when(history && self.client.is_some(), |v| {
+                        v.child(
+                            Button::new("toggle-archive")
+                                .small()
+                                .ghost()
+                                .label(if self.archive_view {
+                                    "‹ Recent chats"
+                                } else {
+                                    "Archived chats"
+                                })
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.archive_view = !this.archive_view;
+                                    if this.archive_view {
+                                        this.load_archived(0, w, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when(results.is_empty(), |v| {
                         v.child(
                             div()
@@ -308,16 +317,6 @@ impl Workspace {
                                 .label("Older chats")
                                 .disabled(self.paging)
                                 .on_click(cx.listener(|this, _, w, cx| this.more_chats(w, cx))),
-                        )
-                    })
-                    .when(chats, |v| {
-                        v.child(
-                            Button::new("new-chat")
-                                .icon(IconName::Plus)
-                                .small()
-                                .ghost()
-                                .label("New chat")
-                                .on_click(cx.listener(|this, _, w, cx| this.open_chat(w, cx))),
                         )
                     }),
             )

@@ -537,6 +537,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn new_chat_stays_in_the_chats_heading_and_opens_a_fresh_tab(cx: &mut TestAppContext) {
+        use gpui::VisualTestContext;
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(480.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-compose").is_none());
+        visual.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.area = super::sidebar::Area::Chats;
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+        let heading = visual.debug_bounds("sidebar-heading").unwrap();
+        let compose = visual.debug_bounds("sidebar-compose").unwrap();
+        assert!((compose.center().y - heading.center().y).abs() <= px(0.5));
+        assert!((compose.right() - heading.right()).abs() <= px(0.5));
+        let tabs = cx.read(|cx| view.read(cx).nav.len());
+        visual.simulate_click(compose.center(), Default::default());
+        visual.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.nav.len(), tabs + 1);
+            assert!(v.pages[v.nav.current()].page.messages.is_empty());
+        });
+        assert_eq!(visual.debug_bounds("sidebar-compose"), Some(compose));
+        visual.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.searching = true;
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-compose").is_none());
+    }
+
+    #[gpui::test]
     fn switching_tabs_preserves_draft_and_focus(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
         let mut view = None;
