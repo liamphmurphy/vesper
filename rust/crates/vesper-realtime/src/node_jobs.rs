@@ -36,10 +36,18 @@ pub enum NodeJobError {
     Timeout(String),
     #[error("node job {0} channel closed before completion")]
     ChannelClosed(String),
+    #[error("node {node_id} is busy with {limit} inference jobs; try again shortly")]
+    Busy { node_id: String, limit: usize },
 }
+
+/// Concurrent inference jobs one node may run for the control plane. Model
+/// calls are long and memory-hungry; beyond this the caller gets `Busy`
+/// instead of queueing behind them.
+pub const MAX_INFERENCE_JOBS_PER_NODE: usize = 2;
 
 struct InFlightJob {
     node_id: String,
+    kind: NodeJobKind,
     event_tx: Option<mpsc::UnboundedSender<NodeJobEvent>>,
     result_tx: oneshot::Sender<Result<NodeJobResult, NodeJobError>>,
 }
@@ -48,6 +56,52 @@ struct InFlightJob {
 struct DispatcherState {
     in_flight: HashMap<String, InFlightJob>,
     disconnect_timers: HashMap<String, tokio::task::AbortHandle>,
+}
+
+/// Cleans up a job whose dispatching future was dropped before it settled:
+/// removes the in-flight entry and tells the node to stop.
+struct CancelOnDrop {
+    state: Arc<Mutex<DispatcherState>>,
+    leases: Arc<NodeLeaseCoordinator>,
+    job_id: String,
+    node_id: String,
+    armed: bool,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let removed = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .in_flight
+            .remove(&self.job_id)
+            .is_some();
+        // A job already settled or failed by the dispatcher has no entry left.
+        if !removed {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let leases = Arc::clone(&self.leases);
+        let node_id = std::mem::take(&mut self.node_id);
+        let job_id = std::mem::take(&mut self.job_id);
+        handle.spawn(async move {
+            let _ = leases
+                .send_server_frame(
+                    &node_id,
+                    ServerFrame::NodeJobCancel(NodeJobCancel {
+                        job_id,
+                        reason: Some("caller cancelled".to_owned()),
+                    }),
+                )
+                .await;
+        });
+    }
 }
 
 /// Dispatches non-turn host jobs to capable connected runner nodes.
@@ -101,6 +155,23 @@ impl NodeJobDispatcher {
         candidates.into_iter().next().map(|n| n.node_id)
     }
 
+    /// Model jobs need an explicit handler and an exact model on the same live
+    /// connection. A legacy job wildcard does not imply inference support.
+    #[must_use]
+    pub fn inference_nodes(
+        &self,
+        workspace_id: Uuid,
+    ) -> Vec<crate::node_lease::ConnectedNodeSnapshot> {
+        let mut nodes = self.leases.connected_nodes(workspace_id);
+        nodes.retain(|n| {
+            n.pinned_chat_id.is_none()
+                && n.can_accept_turn("", false)
+                && n.capabilities.iter().any(|c| c == "job:inference")
+        });
+        nodes.sort_by_key(|n| n.effective_active_slots());
+        nodes
+    }
+
     /// Picks a capable node in `workspace_id` and executes `req`, awaiting its
     /// terminal [`NodeJobResult`] up to `timeout`.
     pub async fn dispatch(
@@ -129,33 +200,65 @@ impl NodeJobDispatcher {
         timeout: Duration,
     ) -> Result<NodeJobResult, NodeJobError> {
         let job_id = req.job_id.clone();
+        let kind = req.kind;
         let (result_tx, result_rx) = oneshot::channel();
         {
             let mut guard = self.lock();
+            if kind == NodeJobKind::Inference {
+                let running = guard
+                    .in_flight
+                    .values()
+                    .filter(|j| j.node_id == node_id && j.kind == NodeJobKind::Inference)
+                    .count();
+                if running >= MAX_INFERENCE_JOBS_PER_NODE {
+                    return Err(NodeJobError::Busy {
+                        node_id: node_id.to_owned(),
+                        limit: MAX_INFERENCE_JOBS_PER_NODE,
+                    });
+                }
+            }
             guard.in_flight.insert(
                 job_id.clone(),
                 InFlightJob {
                     node_id: node_id.to_owned(),
+                    kind,
                     event_tx,
                     result_tx,
                 },
             );
         }
+        // From here a dropped future (cancelled MCP call) must not leak the entry
+        // or leave the node running a job nobody is waiting for.
+        let mut cancel_on_drop = CancelOnDrop {
+            state: Arc::clone(&self.state),
+            leases: Arc::clone(&self.leases),
+            job_id: job_id.clone(),
+            node_id: node_id.to_owned(),
+            armed: true,
+        };
 
         if let Err(err) = self
             .leases
             .send_server_frame(node_id, ServerFrame::NodeJobRequest(req))
             .await
         {
+            cancel_on_drop.armed = false;
             let mut guard = self.lock();
             guard.in_flight.remove(&job_id);
             return Err(NodeJobError::Lease(err));
         }
 
         match tokio::time::timeout(timeout, result_rx).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err(NodeJobError::ChannelClosed(job_id)),
+            Ok(Ok(res)) => {
+                cancel_on_drop.armed = false;
+                res
+            }
+            Ok(Err(_)) => {
+                cancel_on_drop.armed = false;
+                Err(NodeJobError::ChannelClosed(job_id))
+            }
             Err(_) => {
+                cancel_on_drop.armed = false;
                 {
                     let mut guard = self.lock();
                     guard.in_flight.remove(&job_id);
@@ -365,6 +468,29 @@ mod tests {
             running_turn_ids: Vec::new(),
             pinned_chat_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn mesh_inference_requires_live_available_unpinned_explicit_handler() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws = Uuid::now_v7();
+        let dispatcher = NodeJobDispatcher::new(Arc::clone(&leases));
+        let mut connections = Vec::new();
+        for id in ["wildcard", "other", "busy", "pinned", "draining", "ready"] {
+            let mut node = reg(id, ws, vec!["job:inference"]);
+            match id {
+                "wildcard" => node.capabilities = vec!["job:*".into()],
+                "other" => node.workspace_id = Uuid::now_v7(),
+                "busy" => node.active_slots = node.slot_limit,
+                "pinned" => node.pinned_chat_id = Some("private".into()),
+                "draining" => node.admin_state = NodeAdminState::Draining,
+                _ => {}
+            }
+            connections.push(leases.register_node(node).expect("register"));
+        }
+        let nodes = dispatcher.inference_nodes(ws);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].node_id, "ready");
     }
 
     #[tokio::test]
@@ -614,5 +740,136 @@ mod tests {
                 capability: "job:chat_image"
             }
         ));
+    }
+
+    fn inference_req(ws_id: Uuid, job_id: &str) -> NodeJobRequest {
+        NodeJobRequest {
+            job_id: job_id.to_owned(),
+            workspace_id: ws_id.to_string(),
+            kind: NodeJobKind::Inference,
+            payload: serde_json::json!({}),
+            secrets: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_dispatch_removes_entry_and_cancels_on_node() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws_id = Uuid::now_v7();
+        let mut conn = leases
+            .register_node(reg("node-drop", ws_id, vec!["job:inference"]))
+            .expect("register");
+        let dispatcher = Arc::new(NodeJobDispatcher::new(Arc::clone(&leases)));
+        let d = Arc::clone(&dispatcher);
+        let task = tokio::spawn(async move {
+            d.dispatch_to_node(
+                "node-drop",
+                inference_req(ws_id, "job-drop"),
+                None,
+                Duration::from_secs(30),
+            )
+            .await
+        });
+        let frame = conn.rx.recv().await.expect("request");
+        assert!(matches!(frame, ServerFrame::NodeJobRequest(ref r) if r.job_id == "job-drop"));
+
+        task.abort();
+        let _ = task.await;
+
+        let frame = conn.rx.recv().await.expect("cancel frame");
+        assert!(matches!(frame, ServerFrame::NodeJobCancel(ref c) if c.job_id == "job-drop"));
+        assert!(dispatcher.lock().in_flight.is_empty());
+    }
+
+    #[tokio::test]
+    async fn settled_dispatch_sends_no_cancel() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws_id = Uuid::now_v7();
+        let mut conn = leases
+            .register_node(reg("node-ok", ws_id, vec!["job:inference"]))
+            .expect("register");
+        let dispatcher = Arc::new(NodeJobDispatcher::new(Arc::clone(&leases)));
+        let d = Arc::clone(&dispatcher);
+        let task = tokio::spawn(async move {
+            d.dispatch_to_node(
+                "node-ok",
+                inference_req(ws_id, "job-ok"),
+                None,
+                Duration::from_secs(30),
+            )
+            .await
+        });
+        let _ = conn.rx.recv().await.expect("request");
+        assert!(dispatcher.handle_result(
+            "node-ok",
+            NodeJobResult {
+                job_id: "job-ok".to_owned(),
+                kind: NodeJobKind::Inference,
+                ok: true,
+                output: serde_json::json!({}),
+                error: None,
+            }
+        ));
+        task.await.expect("join").expect("ok");
+        tokio::task::yield_now().await;
+        assert!(conn.rx.try_recv().is_err(), "no cancel after settling");
+    }
+
+    #[tokio::test]
+    async fn inference_jobs_are_capped_per_node() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws_id = Uuid::now_v7();
+        let mut conn = leases
+            .register_node(reg("node-cap", ws_id, vec!["job:inference"]))
+            .expect("register");
+        let _other = leases
+            .register_node(reg("node-free", ws_id, vec!["job:inference"]))
+            .expect("register");
+        let dispatcher = Arc::new(NodeJobDispatcher::new(Arc::clone(&leases)));
+        let mut tasks = Vec::new();
+        for i in 0..MAX_INFERENCE_JOBS_PER_NODE {
+            let d = Arc::clone(&dispatcher);
+            tasks.push(tokio::spawn(async move {
+                d.dispatch_to_node(
+                    "node-cap",
+                    inference_req(ws_id, &format!("job-cap-{i}")),
+                    None,
+                    Duration::from_secs(30),
+                )
+                .await
+            }));
+            let _ = conn.rx.recv().await.expect("request");
+        }
+        let err = dispatcher
+            .dispatch_to_node(
+                "node-cap",
+                inference_req(ws_id, "job-over"),
+                None,
+                Duration::from_secs(1),
+            )
+            .await
+            .expect_err("busy");
+        assert!(
+            matches!(err, NodeJobError::Busy { limit, .. } if limit == MAX_INFERENCE_JOBS_PER_NODE)
+        );
+        assert!(!dispatcher.lock().in_flight.contains_key("job-over"));
+        // Another node is unaffected.
+        let d = Arc::clone(&dispatcher);
+        let other = tokio::spawn(async move {
+            d.dispatch_to_node(
+                "node-free",
+                inference_req(ws_id, "job-free"),
+                None,
+                Duration::from_millis(50),
+            )
+            .await
+        });
+        assert!(matches!(
+            other.await.expect("join"),
+            Err(NodeJobError::Timeout(_))
+        ));
+        for t in tasks {
+            t.abort();
+        }
     }
 }

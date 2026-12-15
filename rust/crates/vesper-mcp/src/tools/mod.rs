@@ -173,7 +173,7 @@ pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "list_reminders", "create_reminder", "complete_reminder", "list_recordings",
     "read_recording", "search_transcripts", "update_recording_notes",
     "get_live_meeting_context", "append_meeting_note", "match_meeting_speakers",
-    "extract_meeting_commitments", "list_local_models", "mail_read_thread",
+    "extract_meeting_commitments", "list_local_models", "mesh_inference", "mail_read_thread",
     "mail_extract_attachment", "mail_propose_draft", "mail_list_messages",
     "mail_snooze_thread", "mail_track_followup", "mail_propose_unsubscribe",
     "list_eval_suites", "create_eval_suite", "run_eval", "compare_eval_runs",

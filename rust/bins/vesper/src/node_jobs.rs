@@ -62,7 +62,7 @@ pub fn build_microvm_job_registry(mv: Arc<MicroVm>) -> NodeJobRegistry {
     reg
 }
 
-fn ok_result(req: &NodeJobRequest, output: Value) -> NodeJobResult {
+pub(crate) fn ok_result(req: &NodeJobRequest, output: Value) -> NodeJobResult {
     NodeJobResult {
         job_id: req.job_id.clone(),
         kind: req.kind,
@@ -72,7 +72,7 @@ fn ok_result(req: &NodeJobRequest, output: Value) -> NodeJobResult {
     }
 }
 
-fn err_result(req: &NodeJobRequest, msg: impl Into<String>) -> NodeJobResult {
+pub(crate) fn err_result(req: &NodeJobRequest, msg: impl Into<String>) -> NodeJobResult {
     NodeJobResult {
         job_id: req.job_id.clone(),
         kind: req.kind,

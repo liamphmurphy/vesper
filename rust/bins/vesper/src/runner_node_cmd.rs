@@ -513,7 +513,11 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     link_cfg.capabilities.extend(capabilities);
     link_cfg.isolation = mode.isolation.to_string();
 
-    let client = NodeLinkClient::new(link_cfg, executor).context("build NodeLinkClient")?;
+    let mut registry = vesper_node::NodeJobRegistry::new();
+    mesh::configure(&mut link_cfg, &mut registry)?;
+    let client = NodeLinkClient::new(link_cfg, executor)
+        .context("build NodeLinkClient")?
+        .with_job_registry(registry);
     tracing::info!(
         node_id = %creds.node_id,
         ws_url = %client.ws_url(),
@@ -637,6 +641,9 @@ pub fn loopback_app_node_profile(backend_norm: &str) -> (Vec<String>, Vec<String
     (backends, capabilities)
 }
 
+#[path = "node_jobs/mesh.rs"]
+mod mesh;
+
 fn validate_loopback_server_url(server_url: &str) -> anyhow::Result<String> {
     let trimmed = server_url.trim().trim_end_matches('/');
     let parsed = Url::parse(trimmed)
@@ -705,6 +712,8 @@ pub async fn spawn_loopback_node_link_full(
         cfg.capabilities = capabilities;
         cfg.isolation = ISOLATION_HOST.to_string();
     }
+    let mut job_registry = job_registry;
+    mesh::configure(&mut cfg, &mut job_registry)?;
     let mut client = NodeLinkClient::new(cfg, executor)
         .context("build loopback NodeLinkClient")?
         .with_job_registry(job_registry);
