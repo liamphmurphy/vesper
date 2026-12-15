@@ -235,7 +235,7 @@ pub struct WakeSourceInput {
     pub filter: std::collections::BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoalProposalInput {
     pub mode: String, // suggestion | contract
     pub title: String,
@@ -261,6 +261,18 @@ pub struct GoalProposalInput {
     pub estimate_summary: String,
     #[serde(default)]
     pub explicit_user_request: bool,
+    /// Standing-goal fields (a Wisp's contract); unset for a bounded goal.
+    #[serde(default, flatten)]
+    pub standing: StandingGoalInput,
+    /// Standing goals: what the errand may do outside Vesper (each still
+    /// approval-gated), what the person must set up first, and what the
+    /// drafter had to guess. Shown on the contract card.
+    #[serde(default)]
+    pub side_effects: Vec<String>,
+    #[serde(default)]
+    pub needs_setup: Vec<String>,
+    #[serde(default)]
+    pub ambiguities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1300,6 +1312,8 @@ impl Service {
             ));
         }
 
+        let shape = standing_shape(&input.standing)?;
+        let standing = shape.lifetime == GOAL_LIFETIME_STANDING;
         let personas = owner_personas(&mut tx, &chat).await?;
         let default_verifier =
             choose_default_verifier(&personas, chat_speaker_id(&chat), &chat.harness);
@@ -1329,7 +1343,9 @@ impl Service {
             })
             .unwrap_or(default_verifier);
 
-        let criteria = if input.criteria.is_empty() {
+        let criteria = if input.criteria.is_empty() && standing {
+            Vec::new()
+        } else if input.criteria.is_empty() {
             draft_criteria_from_message(&input.title).1
         } else {
             input
@@ -1353,17 +1369,34 @@ impl Service {
                 .map(|s| (*s).to_owned())
                 .collect()
         });
-        let draft_contract = json!({
+        let mut draft_contract = json!({
             "title": input.title.trim(),
             "criteria": criteria,
             "verifier": chosen_verifier,
             "protected_paths": protected_paths,
             "max_iterations": input.max_iterations.unwrap_or(DEFAULT_MAX_ITERATIONS),
             "max_tokens": input.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
-            "max_spend_usd": input.max_spend_usd.unwrap_or(DEFAULT_MAX_SPEND_USD),
+            "max_spend_usd": input.max_spend_usd.unwrap_or(if standing {
+                DEFAULT_STANDING_SPEND_USD
+            } else {
+                DEFAULT_MAX_SPEND_USD
+            }),
             "max_wall_clock_sec": input.max_wall_clock_sec.unwrap_or(DEFAULT_MAX_WALL_CLOCK_SEC),
             "auto_continue_sec": input.auto_continue_sec.unwrap_or(DEFAULT_AUTO_CONTINUE_SEC),
         });
+        if standing {
+            // Same field names as the create request, so accepting the card
+            // can send the contract straight back.
+            draft_contract["lifetime"] = json!(shape.lifetime);
+            draft_contract["surface"] = json!(shape.surface);
+            draft_contract["budget_period"] = json!(shape.budget_period);
+            draft_contract["notify_policy"] = shape.notify_policy_json.clone();
+            draft_contract["worker_speed"] = json!(shape.worker_speed);
+            draft_contract["wake_sources"] = json!(input.standing.wake_sources);
+            draft_contract["side_effects"] = json!(input.side_effects);
+            draft_contract["needs_setup"] = json!(input.needs_setup);
+            draft_contract["ambiguities"] = json!(input.ambiguities);
+        }
         let rationale = json!(input.rationale_bullets);
         let estimate = json!({
             "summary": if input.estimate_summary.trim().is_empty() {

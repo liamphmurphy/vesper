@@ -460,3 +460,89 @@ async fn due_schedule_slots_fire_once_and_late_ones_catch_up() {
     assert!(next.unwrap() > Utc::now());
     assert_eq!(e.svc.advance_due_goal_wakes().await.unwrap(), 0);
 }
+
+#[tokio::test]
+async fn a_standing_proposal_carries_the_wisp_contract() {
+    use crate::runs::goals::GoalProposalInput;
+    let Some(e) = env().await else { return };
+    let chat = e
+        .svc
+        .start_chat(
+            e.ws,
+            e.user,
+            ChatInput {
+                title: "Draft a Wisp".into(),
+                ..ChatInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    let wisp = ci_wisp().goal.standing;
+    let proposal = e
+        .svc
+        .propose_goal(
+            e.ws,
+            chat.id,
+            None,
+            None,
+            GoalProposalInput {
+                mode: "contract".into(),
+                title: "Watch my PRs".into(),
+                standing: StandingGoalInput {
+                    lifetime: Some("standing".into()),
+                    ..wisp.clone()
+                },
+                needs_setup: vec!["Connect GitHub".into()],
+                ..GoalProposalInput::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let c = &proposal.draft_contract;
+    assert_eq!(c["lifetime"], "standing");
+    assert_eq!(c["budget_period"], "week");
+    assert_eq!(c["notify_policy"]["text"], "only when CI fails");
+    assert_eq!(c["max_spend_usd"], DEFAULT_STANDING_SPEND_USD);
+    assert_eq!(c["wake_sources"].as_array().unwrap().len(), 2);
+    assert_eq!(c["needs_setup"][0], "Connect GitHub");
+    assert_eq!(c["criteria"], json!([]));
+
+    // The card's contract round-trips into the create request.
+    let input: GoalRunCreateInput = serde_json::from_value(json!({
+        "title": c["title"],
+        "original_prompt": "Ping me when CI fails",
+        "lifetime": c["lifetime"],
+        "budget_period": c["budget_period"],
+        "notify_policy": c["notify_policy"],
+        "wake_sources": c["wake_sources"],
+    }))
+    .unwrap();
+    assert_eq!(input.standing.wake_sources, wisp.wake_sources);
+
+    // A bad wake source is refused before anything is staged.
+    let err = e
+        .svc
+        .propose_goal(
+            e.ws,
+            chat.id,
+            None,
+            None,
+            GoalProposalInput {
+                mode: "contract".into(),
+                title: "Too eager".into(),
+                standing: StandingGoalInput {
+                    lifetime: Some("standing".into()),
+                    wake_sources: vec![WakeSourceInput {
+                        kind: "interval".into(),
+                        interval_sec: Some(10),
+                        ..WakeSourceInput::default()
+                    }],
+                    ..StandingGoalInput::default()
+                },
+                ..GoalProposalInput::default()
+            },
+        )
+        .await;
+    assert!(err.is_err());
+}
