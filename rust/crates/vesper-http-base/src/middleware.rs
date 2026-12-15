@@ -209,6 +209,8 @@ pub(crate) fn person_facing(path: &str) -> bool {
         AUTH_STATUS_PATH,
         AUTH_SETUP_PATH,
         AUTH_LOGIN_PATH,
+        crate::owner::passkeys::LOGIN_START,
+        crate::owner::passkeys::LOGIN_FINISH,
         AUTH_DEVICE_TOKEN_PATH,
         COMPANION_PAIR_PATH,
         CLI_AUTH_START_PATH,

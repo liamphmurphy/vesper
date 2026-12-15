@@ -38,7 +38,11 @@ use crate::cli_auth::{CliAuthSession, CliAuthStatus};
 use crate::error::{ApiError, json_response, text_error};
 use crate::middleware::{CompanionAuth, cross_origin_refused, cross_origin_write};
 use crate::session::{session_token, valid_session};
-use crate::signin::{SIGN_IN_MESSAGE, SIGN_IN_PAGE};
+use crate::signin::SIGN_IN_MESSAGE;
+
+mod passkey_page;
+#[cfg(test)]
+mod tests;
 use crate::{AppState, acting_user};
 
 /// OpenAPI-relative `(METHOD, path)` entries mounted by this module (paths relative to `/api/v1`).
@@ -545,22 +549,13 @@ async fn handle_cli_auth_verify_page(
     if !signed_in {
         let next: String =
             url::form_urlencoded::byte_serialize(uri.to_string().as_bytes()).collect();
-        let location = format!("{SIGN_IN_PAGE}?next={next}");
-        let Ok(loc_val) = HeaderValue::from_str(&location) else {
-            return text_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
-        };
-        return (
-            StatusCode::SEE_OTHER,
-            [
-                (header::LOCATION, loc_val),
-                (
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("text/html; charset=utf-8"),
-                ),
-            ],
-            format!("<a href=\"{}\">See Other</a>.\n\n", html_escape(&location)),
-        )
-            .into_response();
+        // Render the passkey sign-in here rather than redirecting: the
+        // ceremonies are same-origin, and a reload lands on Approve/Deny.
+        // The code is deliberately not looked up for an anonymous visitor.
+        return html_response(
+            StatusCode::OK,
+            cli_auth_html("Sign in to Vesper", &passkey_page::sign_in_body(&next)),
+        );
     }
 
     let code = code.trim();
@@ -624,7 +619,7 @@ async fn handle_cli_auth_verify_page(
   <input type="hidden" name="csrf" value="{escaped_csrf}" />
   <button type="submit" style="padding:8px 18px;cursor:pointer;">Deny</button>
 </form>"#,
-    );
+    ) + &passkey_page::add_passkey_body();
     html_response(StatusCode::OK, cli_auth_html(title, &body))
 }
 

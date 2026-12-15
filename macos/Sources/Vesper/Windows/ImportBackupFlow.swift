@@ -20,7 +20,10 @@ final class ImportBackupFlow {
     func start() {
         guard let aux, let app = aux.app else { return }
         if window != nil { window?.makeKeyAndOrderFront(nil); return }
-        guard let stack = app.stack else {
+        // A remote server profile imports through the server's migrate API; otherwise the local stack is needed.
+        let remote = app.isUsingRemoteProfile ? app.connection : nil
+        let stack = app.stack
+        if remote == nil, stack == nil {
             Self.alert("Import isn't available here", "Importing a backup needs the local Vesper stack, which isn't running in this session.")
             return
         }
@@ -37,12 +40,12 @@ final class ImportBackupFlow {
         open.canChooseDirectories = false
         open.allowsMultipleSelection = false
         guard open.runModal() == .OK, let url = open.url else { return }
-        present(archive: url, resources: resources, stack: stack, aux: aux, app: app)
+        present(archive: url, resources: resources, stack: stack, aux: aux, app: app, remote: remote)
     }
 
     /// Starts the flow on a known archive (the debug hook uses this to skip the open panel).
-    func present(archive: URL, resources: BundledResources, stack: StackController, aux: AuxWindows, app: AppModel) {
-        let model = ImportModel(archive: archive, resources: resources, stack: stack, app: app, aux: aux)
+    func present(archive: URL, resources: BundledResources, stack: StackController?, aux: AuxWindows, app: AppModel, remote: Connection? = nil) {
+        let model = ImportModel(archive: archive, resources: resources, stack: stack, app: app, aux: aux, remote: remote)
         model.finish = { [weak self] in self?.dismiss() }
         self.model = model
         let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
@@ -105,19 +108,49 @@ final class ImportModel {
     var choice: SecretsChoice = .useKey
     var keyText = ""
     var keyError: String?
+    var handoverPassphrase = ""
+    var handoverPassphraseConfirm = ""
     @ObservationIgnored var finish: () -> Void = {}
     @ObservationIgnored private let resources: BundledResources
-    @ObservationIgnored private let stack: StackController
+    @ObservationIgnored private let stack: StackController?
+    @ObservationIgnored private let remote: Connection?
+    @ObservationIgnored private let dataDirectory: URL
     @ObservationIgnored private weak var app: AppModel?
     @ObservationIgnored private weak var aux: AuxWindows?
 
-    init(archive: URL, resources: BundledResources, stack: StackController, app: AppModel, aux: AuxWindows) {
+    /// Matches `MIN_PASSPHRASE_CHARS` in `vesper-dev`'s secrets envelope.
+    static let minHandoverPassphraseLength = 12
+    private static let archivePasswordEnv = "VESPER_IMPORT_BACKUP_PASSWORD"
+    private static let archiveKeyEnv = "VESPER_IMPORT_ARCHIVE_KEY"
+    private static let handoverPassphraseEnv = "VESPER_MIGRATE_HANDOVER_PASSPHRASE"
+
+    init(archive: URL, resources: BundledResources, stack: StackController?, app: AppModel, aux: AuxWindows, remote: Connection? = nil) {
         self.archive = archive
         self.resources = resources
         self.stack = stack
+        self.remote = remote
+        self.dataDirectory = stack?.dataDirectory ?? app.dataDirectory
         self.app = app
         self.aux = aux
     }
+
+    var isRemoteImport: Bool { remote != nil }
+
+    /// Remote imports hand the archive's secrets key to the server inside a passphrase envelope.
+    var needsHandoverPassphrase: Bool {
+        isRemoteImport && inspection?.hasEncryptedSecrets == true && !(needsKeyChoice && choice == .drop)
+    }
+
+    var handoverPassphraseProblem: String? {
+        guard needsHandoverPassphrase else { return nil }
+        if handoverPassphrase.trimmingCharacters(in: .whitespacesAndNewlines).count < Self.minHandoverPassphraseLength {
+            return "Use a passphrase of at least \(Self.minHandoverPassphraseLength) characters."
+        }
+        if handoverPassphrase != handoverPassphraseConfirm { return "The passphrases don't match." }
+        return nil
+    }
+
+    var canImport: Bool { importPlan.canStartImport && handoverPassphraseProblem == nil }
 
     /// Whether the person has to say what to do with the archive's secrets.
     var needsKeyChoice: Bool {
@@ -164,7 +197,7 @@ final class ImportModel {
     private func currentKey() -> String? {
         let env = ProcessInfo.processInfo.environment
         if scratch { return env["VESPER_SCRATCH_SECRETS_KEY"] }
-        return try? SecretsKeyStore(dataDirectory: stack.dataDirectory).load()
+        return try? SecretsKeyStore(dataDirectory: dataDirectory).load()
     }
 
     func inspect() async {
@@ -217,6 +250,11 @@ final class ImportModel {
         } else if plan.useCurrentKey {
             key = currentKey()
         }
+        if let remote {
+            await runRemoteImport(remote: remote, key: key, dropSecrets: plan.dropSecrets, backupPassword: pw, app: app)
+            return
+        }
+        guard let stack else { return }
         if await aux?.hasActiveRuns() == true, !confirmActiveRuns() { phase = .review; return }
 
         apply(shImportTransition(event: .stepStopping))
@@ -244,6 +282,44 @@ final class ImportModel {
         apply(shImportTransition(event: .stepStarting))
         app.settings.reload()
         await stack.start()
+        apply(shImportTransition(event: .importCompleted))
+    }
+
+    /// Streams the archive to the active remote server through `vesper migrate --from-archive`
+    /// (the same begin/tables/handover/commit API as Move Instance). Credentials travel in the
+    /// subprocess environment only, never argv; the local stack is left running.
+    private func runRemoteImport(remote: Connection, key: String?, dropSecrets: Bool, backupPassword: String?, app: AppModel) async {
+        var env = ProcessInfo.processInfo.environment
+        env["VESPER_MIGRATE_TOKEN"] = remote.sessionToken
+        var args = ["migrate", "--to", remote.baseURL.absoluteString, "--from-archive", archive.path, "--replace"]
+        if let backupPassword {
+            env[Self.archivePasswordEnv] = backupPassword
+            args += ["--archive-password-env", Self.archivePasswordEnv]
+        }
+        if dropSecrets {
+            args.append("--drop-secrets")
+        } else if inspection?.hasEncryptedSecrets == true {
+            guard let key else {
+                apply(shImportTransition(event: .importFailed(error: "This backup's secrets key isn't available. Enter it, or import without secrets.")))
+                return
+            }
+            env[Self.archiveKeyEnv] = key
+            env[Self.handoverPassphraseEnv] = handoverPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+            args += ["--archive-key-env", Self.archiveKeyEnv, "--passphrase-env", Self.handoverPassphraseEnv]
+        }
+        apply(shImportTransition(event: .stepImporting))
+        do {
+            let out = try await ProcessRunner.run(executable: resources.vesperBin, arguments: args, environment: env, timeout: 60 * 60)
+            guard out.status == 0 else {
+                let message = shSetBackupImportExtractCliError(stdout: out.stdout, stderr: out.stderr, fallback: "The import failed (exit \(out.status)).")
+                apply(shImportTransition(event: .importFailed(error: message)))
+                return
+            }
+        } catch {
+            apply(shImportTransition(event: .importFailed(error: error.localizedDescription)))
+            return
+        }
+        app.settings.reload()
         apply(shImportTransition(event: .importCompleted))
     }
 
@@ -334,7 +410,9 @@ struct ImportBackupView: View {
                 }
                 .font(.callout)
             }
-            Text("This stops Vesper and replaces the current database and files with the backup, then starts Vesper again.")
+            Text(model.isRemoteImport
+                 ? "This replaces the database and files on your remote Vesper server with the backup. This Mac's local data isn't touched."
+                 : "This stops Vesper and replaces the current database and files with the backup, then starts Vesper again.")
                 .font(.callout).foregroundStyle(.secondary)
             if model.needsKeyChoice {
                 GroupBox {
@@ -359,13 +437,27 @@ struct ImportBackupView: View {
             } else if model.inspection?.hasEncryptedSecrets == true {
                 Label("Its secrets match this Mac's key.", systemImage: "checkmark.seal").font(.callout).foregroundStyle(.secondary)
             }
+            if model.needsHandoverPassphrase {
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("The secrets key is sent sealed in an encrypted envelope. Set the same passphrase as VESPER_MIGRATE_PASSPHRASE on the server.")
+                            .font(.callout)
+                        SecureField("Secrets passphrase", text: $model.handoverPassphrase)
+                        SecureField("Confirm passphrase", text: $model.handoverPassphraseConfirm)
+                        if let e = model.handoverPassphraseProblem,
+                           !model.handoverPassphrase.isEmpty || !model.handoverPassphraseConfirm.isEmpty {
+                            Text(e).foregroundStyle(.red).font(.callout)
+                        }
+                    }
+                }
+            }
             Spacer()
             HStack {
                 Spacer()
                 Button("Cancel") { model.finish() }.keyboardShortcut(.cancelAction)
                 Button("Import") { Task { await model.runImport() } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!model.importPlan.canStartImport)
+                    .disabled(!model.canImport)
             }
         }
     }
