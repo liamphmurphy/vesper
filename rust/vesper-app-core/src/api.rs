@@ -290,6 +290,7 @@ impl VesperApi {
                     .to_string();
                 let persona_name = v
                     .get("persona_name")
+                    .or_else(|| v.pointer("/persona/name"))
                     .and_then(Value::as_str)
                     .map(str::to_string);
                 let run_id = v.get("run_id").and_then(Value::as_str).map(str::to_string);
@@ -312,16 +313,12 @@ impl VesperApi {
 
     pub async fn post_message(&self, chat_id: &str, body_md: &str) -> Result<Option<String>> {
         let path = format!("/api/v1/chats/{chat_id}/messages");
-        let payload = json!({ "body_md": body_md });
+        let payload = message_payload(body_md);
         let val: Value = self
             .http
             .request_json(Method::POST, &path, Some(&payload), &[])
             .await?;
-        Ok(val
-            .get("run_id")
-            .or_else(|| val.get("run").and_then(|r| r.get("id")))
-            .and_then(Value::as_str)
-            .map(str::to_string))
+        Ok(posted_run_id(&val))
     }
 
     pub async fn cancel_run(&self, run_id: &str) -> Result<()> {
@@ -615,14 +612,17 @@ pub(crate) fn parse_chat_summary(v: Value) -> Option<ChatSummary> {
         title,
         space_id: v
             .get("space_id")
+            .or_else(|| v.pointer("/space/id"))
             .and_then(Value::as_str)
             .map(str::to_string),
         persona_id: v
             .get("persona_id")
+            .or_else(|| v.pointer("/persona/id"))
             .and_then(Value::as_str)
             .map(str::to_string),
         persona_name: v
             .get("persona_name")
+            .or_else(|| v.pointer("/persona/name"))
             .and_then(Value::as_str)
             .map(str::to_string),
         harness: v.get("harness").and_then(Value::as_str).map(str::to_string),
@@ -634,8 +634,44 @@ pub(crate) fn parse_chat_summary(v: Value) -> Option<ChatSummary> {
             .map(str::to_string),
         active_run_id: v
             .get("active_run_id")
+            .or_else(|| (v["state"] == "running").then(|| &v["current_run_id"]))
             .or_else(|| v.get("run_id"))
             .and_then(Value::as_str)
             .map(str::to_string),
     })
+}
+
+// NewChatMessage takes body. Only the stored ChatMessage uses body_md.
+pub(crate) fn message_payload(text: &str) -> Value {
+    json!({ "body": text })
+}
+
+fn posted_run_id(response: &Value) -> Option<String> {
+    response
+        .pointer("/message/run_id")
+        .or_else(|| response.pointer("/chat/current_run_id"))
+        .or_else(|| response.get("run_id"))
+        .or_else(|| response.pointer("/run/id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_message_wire_contract() {
+        assert_eq!(message_payload("hello"), json!({"body":"hello"}));
+        let mut chat = json!({"id":"chat","space":{"id":"lab"},"persona":{"id":"p","name":"Nova"},
+            "state":"running","current_run_id":"run"});
+        let response = json!({"chat":chat,"message":{"run_id":"run","body_md":"hello"}});
+        assert_eq!(posted_run_id(&response).as_deref(), Some("run"));
+        let summary = parse_chat_summary(chat.clone()).unwrap();
+        assert_eq!(summary.active_run_id.as_deref(), Some("run"));
+        assert_eq!(summary.persona_name.as_deref(), Some("Nova"));
+        assert_eq!(summary.space_id.as_deref(), Some("lab"));
+        chat["state"] = json!("idle");
+        assert_eq!(parse_chat_summary(chat).unwrap().active_run_id, None);
+    }
 }

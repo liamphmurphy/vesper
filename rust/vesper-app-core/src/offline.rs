@@ -100,7 +100,7 @@ impl OfflineQueueWorker {
             ));
         }
         let path = format!("/api/v1/chats/{chat_id}/messages");
-        let body = json!({ "body_md": trimmed });
+        let body = crate::api::message_payload(trimmed);
         match self
             .http
             .request_json::<Value>(Method::POST, &path, Some(&body), &[])
