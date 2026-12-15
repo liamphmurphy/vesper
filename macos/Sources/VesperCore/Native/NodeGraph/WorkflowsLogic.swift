@@ -179,11 +179,6 @@ public enum WorkflowsLogic {
         )
     }
 
-    public static func imagesByAttempt(_ images: [API.WorkflowImage]) -> [(attempt: Int, images: [API.WorkflowImage])] {
-        let grouped = Dictionary(grouping: images, by: \.attempt)
-        return grouped.keys.sorted(by: >).map { ($0, grouped[$0] ?? []) }
-    }
-
     // MARK: - Graph <-> NodeGraphDocument & ELK Conversion
 
     public static func toNodeGraphDocument(
