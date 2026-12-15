@@ -1,5 +1,6 @@
 //! Chat sidebar navigator filtering, day-bucket grouping, and command routing (`ChatNav.swift`).
 
+use super::api_date::sh_nav_parse_rfc3339;
 use super::command_input::ShNavCommandInput;
 
 const NAV_ID: &str = "chats";
@@ -19,30 +20,161 @@ const START_WITH_PREFIX: &str = "start-with:";
 const HIT_PREFIX: &str = "hit:";
 const SPACE_PREFIX: &str = "space:";
 
-/// Minimal chat row projection for filtering.
+/// Chat list view: recent conversations or the archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum ShNavChatViewMode {
+    Active,
+    Archived,
+}
+
+/// The recurring schedule behind a chat row, with its locale-formatted labels precomputed.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNavChatRowFilterInput {
+pub struct ShNavChatSchedule {
+    pub enabled: bool,
+    pub is_persistent_thread: bool,
+    /// `"running"`, `"failed"`, `"waiting"`, … of the latest run.
+    pub last_run_state: Option<String>,
+    pub last_run_error: Option<String>,
+    /// `APIDate.shortAgo(lastRunAt)`, which needs the person's calendar and locale.
+    pub last_run_ago: Option<String>,
+    /// `ScheduledLogic.runDurationLabel` of the run in flight, if it has a start time.
+    pub last_run_duration: Option<String>,
+    /// `ScheduledLogic.compactCadence`, e.g. `"Daily 8:00 AM"`.
+    pub cadence: String,
+}
+
+/// One chat in the sidebar list.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShNavChatRow {
+    pub id: String,
     pub title: String,
+    pub state: String,
+    pub unread: i64,
+    pub pinned: bool,
+    pub temporary: bool,
+    pub last_message_at: Option<String>,
+    pub created_at: String,
+    /// `APIDate.shortAgo(lastMessageAt ?? createdAt)`, which needs the calendar and locale.
+    pub ago: String,
     pub space_id: Option<String>,
+    pub space_name: Option<String>,
     pub persona_id: Option<String>,
     pub persona_name: Option<String>,
     pub participant_names: Vec<String>,
+    pub schedule: Option<ShNavChatSchedule>,
+    pub runs_on_host: bool,
 }
 
-/// Minimal chat row projection for day-bucket grouping.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct ShNavChatDayInput {
-    pub pinned: bool,
-    /// Epoch seconds of `lastMessageAt ?? createdAt`, or `None` if unparsable.
-    pub timestamp_epoch: Option<f64>,
-}
-
-/// Grouped chat row indices for a single day bucket.
+/// A message hit from `GET /chats/search`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShNavChatDayGroup {
-    /// `"Pinned"`, `"Today"`, `"Yesterday"`, `"Previous 7 days"`, `"Older"`.
-    pub bucket: String,
-    pub indices: Vec<u32>,
+pub struct ShNavChatSearchHit {
+    pub message_id: String,
+    pub chat_id: String,
+    pub chat_title: String,
+    pub role: String,
+    pub archived: bool,
+    pub persona_name: Option<String>,
+    pub snippet: String,
+}
+
+/// Message search progress for the current query.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ShNavChatSearchState {
+    Short,
+    Pending,
+    Error { message: String },
+    Ready { hits: Vec<ShNavChatSearchHit> },
+}
+
+/// Everything `sh_nav_chat_model` needs. Day boundaries come from the person's calendar so a
+/// daylight-saving change inside the last week doesn't shift a bucket.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ShNavChatInput {
+    pub chats: Vec<ShNavChatRow>,
+    /// Persistent recurring scheduled chats (all spaces/personas), merged and deduped into `Scheduled`.
+    pub scheduled_chats: Vec<ShNavChatRow>,
+    /// Enabled scheduled tasks (including workflows/apps), shown on the `All Schedules` item.
+    pub active_scheduled_task_count: i64,
+    pub viewed_chat_id: Option<String>,
+    pub selected_space_id: String,
+    pub selected_persona_id: String,
+    pub view: ShNavChatViewMode,
+    pub query: String,
+    pub search_state: Option<ShNavChatSearchState>,
+    /// The persona the list is filtered to, for the "New chat with …" row.
+    pub filtered_to_persona_id: Option<String>,
+    pub filtered_to_persona_name: Option<String>,
+    pub error: Option<String>,
+    pub new_chat_disabled: bool,
+    pub start_today_epoch: f64,
+    pub start_yesterday_epoch: f64,
+    pub start_7_days_epoch: f64,
+}
+
+/// A context-menu or view-menu entry.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShNavChatMenuItem {
+    pub id: String,
+    pub label: Option<String>,
+    pub icon: Option<String>,
+    pub separator: bool,
+    pub destructive: bool,
+    pub checked: Option<bool>,
+}
+
+/// A row badge; `tone` is a `Tone` raw value (`"done"`, `"human"`, `"danger"`, `"accent"`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShNavChatBadge {
+    pub text: String,
+    pub tone: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShNavChatItem {
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub icon: Option<String>,
+    pub badge: Option<ShNavChatBadge>,
+    /// A `Tone` raw value.
+    pub status: Option<String>,
+    pub trailing: Option<String>,
+    pub href: Option<String>,
+    pub context_menu: Vec<ShNavChatMenuItem>,
+    pub host_execution: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShNavChatSectionAction {
+    pub id: String,
+    pub label: String,
+    pub icon: String,
+    pub shows_label: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShNavChatSection {
+    pub id: String,
+    pub title: String,
+    pub items: Vec<ShNavChatItem>,
+    pub actions: Vec<ShNavChatSectionAction>,
+    pub collapsible: bool,
+    pub badge: Option<ShNavChatBadge>,
+    pub empty_text: Option<String>,
+}
+
+/// The chat sidebar `NavModel`, minus the Swift-only wrapper types.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShNavChatModel {
+    pub id: String,
+    pub title: String,
+    pub view_action_id: String,
+    pub view_menu: Vec<ShNavChatMenuItem>,
+    pub search_id: String,
+    pub search_placeholder: String,
+    pub search_value: String,
+    pub sections: Vec<ShNavChatSection>,
+    pub selected_id: Option<String>,
 }
 
 /// Routed action for `ChatNav.action(for:)`.
@@ -55,7 +187,7 @@ pub enum ShNavChatAction {
     SelectChat { id: String, new_tab: bool },
     SelectSearchHit { message_id: String, new_tab: bool },
     SelectSpace { id: String, new_tab: bool },
-    SelectView { view: String },
+    SelectView { view: ShNavChatViewMode },
     FilterSpace { value: String },
     FilterPersona { value: String },
     PickPersona { value: String },
@@ -142,90 +274,519 @@ pub fn sh_nav_chat_clean_snippet(snippet: String) -> String {
     snippet.replace(['\u{E000}', '\u{E001}'], "")
 }
 
-/// Returns indices of chat rows matching `query`, `space_id`, and `persona_id`.
-#[uniffi::export]
-pub fn sh_nav_chat_filter_indices(
-    rows: Vec<ShNavChatRowFilterInput>,
-    query: String,
-    space_id: String,
-    persona_id: String,
-) -> Vec<u32> {
+const SCHEDULED_SECTION_ID: &str = "chats-scheduled";
+
+fn menu(id: &str, label: &str, icon: &str) -> ShNavChatMenuItem {
+    ShNavChatMenuItem {
+        id: id.to_string(),
+        label: Some(label.to_string()),
+        icon: Some(icon.to_string()),
+        separator: false,
+        destructive: false,
+        checked: None,
+    }
+}
+
+fn menu_sep(id: &str) -> ShNavChatMenuItem {
+    ShNavChatMenuItem {
+        id: id.to_string(),
+        label: None,
+        icon: None,
+        separator: true,
+        destructive: false,
+        checked: None,
+    }
+}
+
+fn menu_delete() -> ShNavChatMenuItem {
+    ShNavChatMenuItem {
+        destructive: true,
+        ..menu("delete", "Delete…", "trash")
+    }
+}
+
+fn badge(text: String, tone: Option<&str>) -> ShNavChatBadge {
+    ShNavChatBadge {
+        text,
+        tone: tone.map(str::to_string),
+    }
+}
+
+fn chat_menu(archived: bool, pinned: bool) -> Vec<ShNavChatMenuItem> {
+    let mut items = vec![
+        menu("open-new-tab", "Open in New Tab", "external"),
+        menu_sep("sep-open"),
+    ];
+    if archived {
+        items.push(menu("restore", "Restore", "refresh"));
+    } else {
+        items.push(if pinned {
+            menu("unpin", "Unpin", "pin")
+        } else {
+            menu("pin", "Pin", "pin")
+        });
+        items.push(menu("rename", "Rename…", "edit"));
+        items.push(menu("archive", "Archive", "folder"));
+    }
+    items.push(menu_sep("sep"));
+    items.push(menu_delete());
+    items
+}
+
+fn scheduled_chat_menu(enabled: bool) -> Vec<ShNavChatMenuItem> {
+    vec![
+        menu("open-new-tab", "Open in New Tab", "external"),
+        menu_sep("sep-open"),
+        menu("run-scheduled-now", "Run now", "play"),
+        menu(
+            "toggle-scheduled-enabled",
+            if enabled {
+                "Pause schedule"
+            } else {
+                "Resume schedule"
+            },
+            "clock",
+        ),
+        menu("edit-schedule", "Edit schedule…", "edit"),
+        menu_sep("sep-manage"),
+        menu("rename", "Rename…", "edit"),
+        menu("archive", "Archive", "folder"),
+        menu_delete(),
+    ]
+}
+
+fn row_epoch(row: &ShNavChatRow) -> Option<f64> {
+    sh_nav_parse_rfc3339(
+        row.last_message_at
+            .clone()
+            .unwrap_or_else(|| row.created_at.clone()),
+    )
+}
+
+fn matches_filters(row: &ShNavChatRow, q: &str, space_id: &str, persona_id: &str) -> bool {
+    if !space_id.is_empty() && row.space_id.as_deref() != Some(space_id) {
+        return false;
+    }
+    if !persona_id.is_empty() && row.persona_id.as_deref() != Some(persona_id) {
+        return false;
+    }
+    if q.is_empty() {
+        return true;
+    }
+    row.title.to_lowercase().contains(q)
+        || row
+            .persona_name
+            .as_ref()
+            .is_some_and(|p| p.to_lowercase().contains(q))
+        || row
+            .participant_names
+            .iter()
+            .any(|p| p.to_lowercase().contains(q))
+}
+
+fn filter_rows<'a>(
+    rows: &'a [ShNavChatRow],
+    query: &str,
+    space_id: &str,
+    persona_id: &str,
+) -> Vec<&'a ShNavChatRow> {
     let q = query.trim().to_lowercase();
     rows.iter()
-        .enumerate()
-        .filter_map(|(idx, row)| {
-            if !space_id.is_empty() && row.space_id.as_deref() != Some(space_id.as_str()) {
-                return None;
+        .filter(|r| matches_filters(r, &q, space_id, persona_id))
+        .collect()
+}
+
+fn is_persistent(row: &ShNavChatRow) -> bool {
+    row.schedule
+        .as_ref()
+        .is_some_and(|s| s.is_persistent_thread)
+}
+
+fn chat_item(row: &ShNavChatRow, viewed: Option<&str>, archived: bool) -> ShNavChatItem {
+    let is_open = viewed == Some(row.id.as_str());
+    let mark = sh_nav_chat_row_mark(row.state.clone(), row.unread, is_open);
+    let unread = mark.as_deref() == Some("unread");
+    let mut sub: Vec<String> = Vec::new();
+    if row.pinned {
+        sub.push("Pinned".into());
+    }
+    if row.state == "failed" {
+        sub.push("Failed".into());
+    }
+    if row.temporary {
+        sub.push("Temporary".into());
+    }
+    if row.participant_names.len() > 1 {
+        sub.push(row.participant_names.join(", "));
+    }
+    ShNavChatItem {
+        id: row.id.clone(),
+        title: sh_nav_chat_title(row.title.clone()),
+        subtitle: (!sub.is_empty()).then(|| sub.join(" · ")),
+        icon: None,
+        badge: unread.then(|| badge(row.unread.to_string(), Some("human"))),
+        status: (mark.as_deref() == Some("running")).then(|| "done".to_string()),
+        trailing: (!unread).then(|| row.ago.clone()),
+        href: Some(if archived {
+            format!("/chat/{}?view=archived", row.id)
+        } else {
+            format!("/chat/{}", row.id)
+        }),
+        context_menu: chat_menu(archived, row.pinned),
+        host_execution: row.runs_on_host,
+    }
+}
+
+fn scheduled_chat_item(row: &ShNavChatRow, viewed: Option<&str>) -> ShNavChatItem {
+    let is_open = viewed == Some(row.id.as_str());
+    let task = row.schedule.as_ref();
+    let run_state = task.and_then(|t| t.last_run_state.as_deref());
+    let running = row.state == "running" || run_state == Some("running");
+    let failed = !running && (row.state == "failed" || run_state == Some("failed"));
+    let waiting = !running && !failed && run_state == Some("waiting");
+
+    let mut item = ShNavChatItem {
+        id: row.id.clone(),
+        title: sh_nav_chat_title(row.title.clone()),
+        subtitle: None,
+        icon: None,
+        badge: None,
+        status: None,
+        trailing: None,
+        href: Some(format!("/chat/{}", row.id)),
+        context_menu: scheduled_chat_menu(task.map(|t| t.enabled).unwrap_or(true)),
+        host_execution: false,
+    };
+    let subtitle = if running {
+        item.status = Some("done".into());
+        item.badge = Some(badge("Live".into(), Some("done")));
+        match task.and_then(|t| t.last_run_duration.as_ref()) {
+            Some(elapsed) => format!("Running now · {elapsed}"),
+            None => "Running now".to_string(),
+        }
+    } else if failed {
+        item.status = Some("danger".into());
+        item.badge = Some(badge("!".into(), Some("danger")));
+        let mut parts = vec![match task.and_then(|t| t.last_run_ago.as_ref()) {
+            Some(ago) => format!("Failed {ago}"),
+            None => "Failed".to_string(),
+        }];
+        let err = task
+            .and_then(|t| t.last_run_error.as_deref())
+            .map(str::trim)
+            .unwrap_or("");
+        if !err.is_empty() {
+            parts.push(err.to_string());
+        }
+        parts.join(" · ")
+    } else if waiting {
+        item.status = Some("human".into());
+        item.badge = Some(badge("Needs you".into(), Some("human")));
+        "Waiting for approval".to_string()
+    } else {
+        item.icon = Some("clock".into());
+        let has_unread = !is_open && row.unread > 0;
+        if has_unread {
+            item.badge = Some(badge(row.unread.to_string(), Some("human")));
+        } else {
+            item.trailing = Some(row.ago.clone());
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if task.is_some_and(|t| !t.enabled) {
+            parts.push("Paused".into());
+        }
+        if let Some(t) = task {
+            parts.push(t.cadence.clone());
+        }
+        if let Some(space) = row.space_name.as_ref().filter(|s| !s.is_empty()) {
+            parts.push(space.clone());
+        }
+        parts.join(" · ")
+    };
+    item.subtitle = (!subtitle.is_empty()).then_some(subtitle);
+    item
+}
+
+fn hit_item(hit: &ShNavChatSearchHit) -> ShNavChatItem {
+    ShNavChatItem {
+        id: format!("{HIT_PREFIX}{}", hit.message_id),
+        title: sh_nav_chat_title(hit.chat_title.clone()),
+        subtitle: Some(sh_nav_chat_clean_snippet(hit.snippet.clone())),
+        icon: None,
+        badge: hit.archived.then(|| badge("Archived".into(), None)),
+        status: None,
+        trailing: Some(if hit.role == "user" {
+            "You".to_string()
+        } else {
+            hit.persona_name
+                .clone()
+                .unwrap_or_else(|| "Assistant".to_string())
+        }),
+        href: Some(format!("/chat/{}?message={}", hit.chat_id, hit.message_id)),
+        context_menu: vec![menu("open-new-tab", "Open in New Tab", "external")],
+        host_execution: false,
+    }
+}
+
+fn section(id: &str, title: &str, items: Vec<ShNavChatItem>) -> ShNavChatSection {
+    ShNavChatSection {
+        id: id.to_string(),
+        title: title.to_string(),
+        items,
+        actions: Vec::new(),
+        collapsible: false,
+        badge: None,
+        empty_text: None,
+    }
+}
+
+/// Day buckets in display order: `(section id, title)`.
+const DAY_BUCKETS: [(&str, &str); 5] = [
+    ("chats-pinned", "Pinned"),
+    ("chats-today", "Today"),
+    ("chats-yesterday", "Yesterday"),
+    ("chats-previous-7-days", "Previous 7 days"),
+    ("chats-older", "Older"),
+];
+
+fn day_sections(rows: &[&ShNavChatRow], input: &ShNavChatInput) -> Vec<ShNavChatSection> {
+    let mut buckets: [Vec<&ShNavChatRow>; 5] = Default::default();
+    for row in rows {
+        let slot = if row.pinned {
+            0
+        } else {
+            let ts = row_epoch(row).unwrap_or(f64::NEG_INFINITY);
+            if ts >= input.start_today_epoch {
+                1
+            } else if ts >= input.start_yesterday_epoch {
+                2
+            } else if ts >= input.start_7_days_epoch {
+                3
+            } else {
+                4
             }
-            if !persona_id.is_empty() && row.persona_id.as_deref() != Some(persona_id.as_str()) {
-                return None;
-            }
-            if !q.is_empty() {
-                let title_match = row.title.to_lowercase().contains(&q);
-                let persona_match = row
-                    .persona_name
-                    .as_ref()
-                    .is_some_and(|p| p.to_lowercase().contains(&q));
-                let participant_match = row
-                    .participant_names
-                    .iter()
-                    .any(|p| p.to_lowercase().contains(&q));
-                if !title_match && !persona_match && !participant_match {
-                    return None;
-                }
-            }
-            Some(idx as u32)
+        };
+        buckets[slot].push(row);
+    }
+    let viewed = input.viewed_chat_id.as_deref();
+    DAY_BUCKETS
+        .iter()
+        .zip(buckets)
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|((id, title), rows)| {
+            section(
+                id,
+                title,
+                rows.iter().map(|r| chat_item(r, viewed, false)).collect(),
+            )
         })
         .collect()
 }
 
-/// Groups chat row indices into `Pinned`, `Today`, `Yesterday`, `Previous 7 days`, and `Older`.
+/// Builds the chat sidebar model: search results, the archive, or day-grouped chats with a
+/// merged `Scheduled` section, plus the `New Chat` action and `View` menu.
 #[uniffi::export]
-pub fn sh_nav_chat_group_by_day(
-    rows: Vec<ShNavChatDayInput>,
-    start_today_epoch: f64,
-    start_yesterday_epoch: f64,
-    start_7_days_epoch: f64,
-) -> Vec<ShNavChatDayGroup> {
-    let mut pinned = Vec::new();
-    let mut today = Vec::new();
-    let mut yesterday = Vec::new();
-    let mut prev7 = Vec::new();
-    let mut older = Vec::new();
+pub fn sh_nav_chat_model(input: ShNavChatInput) -> ShNavChatModel {
+    let archived = input.view == ShNavChatViewMode::Archived;
+    let query = input.query.as_str();
+    let viewed = input.viewed_chat_id.as_deref();
+    let filter_query = if input.search_state.is_none() {
+        query
+    } else {
+        ""
+    };
+    let filtered = filter_rows(
+        &input.chats,
+        filter_query,
+        &input.selected_space_id,
+        &input.selected_persona_id,
+    );
 
-    for (idx, row) in rows.iter().enumerate() {
-        let i = idx as u32;
-        if row.pinned {
-            pinned.push(i);
-            continue;
+    let mut sections: Vec<ShNavChatSection>;
+    match (&input.search_state, query.is_empty()) {
+        (Some(state), false) => {
+            let (items, empty) = match state {
+                ShNavChatSearchState::Ready { hits } => (
+                    hits.iter().map(hit_item).collect(),
+                    "No messages match.".to_string(),
+                ),
+                ShNavChatSearchState::Error { message } => (Vec::new(), message.clone()),
+                ShNavChatSearchState::Pending => (Vec::new(), "Searching…".to_string()),
+                ShNavChatSearchState::Short => (Vec::new(), "Keep typing…".to_string()),
+            };
+            let mut s = section("chat-search-results", "Search results", items);
+            s.empty_text = Some(empty);
+            sections = vec![s];
         }
-        let ts = row.timestamp_epoch.unwrap_or(f64::NEG_INFINITY);
-        if ts >= start_today_epoch {
-            today.push(i);
-        } else if ts >= start_yesterday_epoch {
-            yesterday.push(i);
-        } else if ts >= start_7_days_epoch {
-            prev7.push(i);
-        } else {
-            older.push(i);
+        _ if archived => {
+            let items = filtered
+                .iter()
+                .map(|r| chat_item(r, viewed, true))
+                .collect();
+            let mut s = section("chats-archived", "Archived", items);
+            s.empty_text = Some(
+                input
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "No archived conversations.".to_string()),
+            );
+            sections = vec![s];
+        }
+        _ => {
+            // Persistent recurring scheduled chats (deduped) get their own collapsible section
+            // so `Today` and `Yesterday` stay uncluttered.
+            let extra = filter_rows(
+                &input.scheduled_chats,
+                filter_query,
+                &input.selected_space_id,
+                &input.selected_persona_id,
+            );
+            let inline = filtered.iter().copied().filter(|r| is_persistent(r));
+            let mut seen = std::collections::HashSet::new();
+            let mut scheduled: Vec<&ShNavChatRow> = Vec::new();
+            for row in extra.into_iter().chain(inline) {
+                if seen.insert(row.id.as_str()) {
+                    scheduled.push(row);
+                }
+            }
+            scheduled.sort_by(|a, b| {
+                let ta = row_epoch(a).unwrap_or(f64::NEG_INFINITY);
+                let tb = row_epoch(b).unwrap_or(f64::NEG_INFINITY);
+                tb.total_cmp(&ta)
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            });
+
+            let regular: Vec<&ShNavChatRow> = filtered
+                .iter()
+                .copied()
+                .filter(|r| !is_persistent(r) && !seen.contains(r.id.as_str()))
+                .collect();
+            sections = day_sections(&regular, &input);
+
+            let show_scheduled = if query.is_empty() {
+                !scheduled.is_empty() || input.active_scheduled_task_count > 0
+            } else {
+                !scheduled.is_empty()
+            };
+            if show_scheduled {
+                let needs_attention = scheduled
+                    .iter()
+                    .filter(|r| {
+                        let is_open = viewed == Some(r.id.as_str());
+                        let failed = r.state == "failed"
+                            || r.schedule
+                                .as_ref()
+                                .is_some_and(|s| s.last_run_state.as_deref() == Some("failed"));
+                        failed || (!is_open && r.unread > 0)
+                    })
+                    .count();
+                let mut items: Vec<ShNavChatItem> = scheduled
+                    .iter()
+                    .map(|r| scheduled_chat_item(r, viewed))
+                    .collect();
+                items.push(ShNavChatItem {
+                    id: ALL_SCHEDULES_ITEM_ID.to_string(),
+                    title: "All Schedules".to_string(),
+                    subtitle: None,
+                    icon: Some("clock".into()),
+                    badge: None,
+                    status: None,
+                    trailing: (input.active_scheduled_task_count > 0)
+                        .then(|| format!("{} active", input.active_scheduled_task_count)),
+                    href: Some("/scheduled".into()),
+                    context_menu: Vec::new(),
+                    host_execution: false,
+                });
+                let mut s = section(SCHEDULED_SECTION_ID, "Scheduled", items);
+                s.actions = vec![ShNavChatSectionAction {
+                    id: NEW_SCHEDULED_ACTION.into(),
+                    label: "New scheduled chat".into(),
+                    icon: "plus".into(),
+                    shows_label: false,
+                }];
+                s.collapsible = true;
+                s.badge = (needs_attention > 0)
+                    .then(|| badge(format!("{needs_attention} new"), Some("accent")));
+                let at = usize::from(sections.first().is_some_and(|s| s.id == "chats-pinned"));
+                sections.insert(at, s);
+            }
+
+            if sections.is_empty() {
+                let empty = input.error.clone().unwrap_or_else(|| {
+                    if query.is_empty() {
+                        "No conversations yet".to_string()
+                    } else {
+                        "No chats match.".to_string()
+                    }
+                });
+                let mut s = section("chats", "Chats", Vec::new());
+                s.empty_text = Some(empty);
+                sections = vec![s];
+            }
+            if let (Some(pid), Some(name), None) = (
+                &input.filtered_to_persona_id,
+                &input.filtered_to_persona_name,
+                &input.error,
+            ) && let Some(last) = sections.last_mut()
+            {
+                last.items.push(ShNavChatItem {
+                    id: format!("{START_WITH_PREFIX}{pid}"),
+                    title: format!("New chat with {name}"),
+                    subtitle: None,
+                    icon: Some("plus".into()),
+                    badge: None,
+                    status: None,
+                    trailing: None,
+                    href: None,
+                    context_menu: Vec::new(),
+                    host_execution: false,
+                });
+            }
         }
     }
 
-    let ordered = [
-        ("Pinned", pinned),
-        ("Today", today),
-        ("Yesterday", yesterday),
-        ("Previous 7 days", prev7),
-        ("Older", older),
+    if !input.new_chat_disabled {
+        let target = sections
+            .iter()
+            .position(|s| s.id != SCHEDULED_SECTION_ID)
+            .unwrap_or(0);
+        if let Some(s) = sections.get_mut(target) {
+            s.actions.push(ShNavChatSectionAction {
+                id: NEW_CHAT_ACTION.into(),
+                label: "New Chat".into(),
+                icon: "compose".into(),
+                shows_label: true,
+            });
+        }
+    }
+
+    let checked = |on: bool| Some(on);
+    let view_menu = vec![
+        ShNavChatMenuItem {
+            checked: checked(!archived),
+            icon: None,
+            ..menu(VIEW_ACTIVE, "Recent", "")
+        },
+        ShNavChatMenuItem {
+            checked: checked(archived),
+            ..menu(VIEW_ARCHIVED, "Archived", "folder")
+        },
+        menu_sep("sep-sched"),
+        menu(NEW_SCHEDULED_ACTION, "New Scheduled Chat…", "plus"),
+        menu(VIEW_ALL_SCHEDULES, "All Schedules…", "clock"),
     ];
-    ordered
-        .into_iter()
-        .filter(|(_, v)| !v.is_empty())
-        .map(|(bucket, indices)| ShNavChatDayGroup {
-            bucket: bucket.to_string(),
-            indices,
-        })
-        .collect()
+
+    ShNavChatModel {
+        id: NAV_ID.to_string(),
+        title: "Chat".to_string(),
+        view_action_id: VIEW_ACTION.to_string(),
+        view_menu,
+        search_id: SEARCH_ID.to_string(),
+        search_placeholder: "Find in chats".to_string(),
+        search_value: input.query.clone(),
+        sections,
+        selected_id: input.viewed_chat_id.clone(),
+    }
 }
 
 /// Routes a `NativeCommand` for `ChatNav`.
@@ -241,10 +802,10 @@ pub fn sh_nav_chat_route_command(cmd: ShNavCommandInput) -> Option<ShNavChatActi
             NEW_SCHEDULED_ACTION => Some(ShNavChatAction::NewScheduledChat),
             VIEW_ACTION => match cmd.menu_item_id.as_deref() {
                 Some(VIEW_ACTIVE) => Some(ShNavChatAction::SelectView {
-                    view: "active".to_string(),
+                    view: ShNavChatViewMode::Active,
                 }),
                 Some(VIEW_ARCHIVED) => Some(ShNavChatAction::SelectView {
-                    view: "archived".to_string(),
+                    view: ShNavChatViewMode::Archived,
                 }),
                 Some(NEW_SPACE_ACTION) => Some(ShNavChatAction::NewSpace),
                 Some(NEW_SCHEDULED_ACTION) => Some(ShNavChatAction::NewScheduledChat),
@@ -373,5 +934,129 @@ mod tests {
                 new_tab: true
             })
         );
+    }
+
+    fn row(id: &str, created: &str) -> ShNavChatRow {
+        ShNavChatRow {
+            id: id.into(),
+            title: format!("Chat {id}"),
+            state: "idle".into(),
+            unread: 0,
+            pinned: false,
+            temporary: false,
+            last_message_at: None,
+            created_at: created.into(),
+            ago: "1h".into(),
+            space_id: None,
+            space_name: None,
+            persona_id: None,
+            persona_name: None,
+            participant_names: vec![],
+            schedule: None,
+            runs_on_host: false,
+        }
+    }
+
+    fn input(chats: Vec<ShNavChatRow>) -> ShNavChatInput {
+        // 2026-01-10T00:00:00Z = 1_768_003_200
+        ShNavChatInput {
+            chats,
+            scheduled_chats: vec![],
+            active_scheduled_task_count: 0,
+            viewed_chat_id: None,
+            selected_space_id: String::new(),
+            selected_persona_id: String::new(),
+            view: ShNavChatViewMode::Active,
+            query: String::new(),
+            search_state: None,
+            filtered_to_persona_id: None,
+            filtered_to_persona_name: None,
+            error: None,
+            new_chat_disabled: false,
+            start_today_epoch: 1_768_003_200.0,
+            start_yesterday_epoch: 1_767_916_800.0,
+            start_7_days_epoch: 1_767_398_400.0,
+        }
+    }
+
+    #[test]
+    fn groups_by_day_with_pinned_first_and_new_chat_action() {
+        let mut pinned = row("p", "2020-01-01T00:00:00Z");
+        pinned.pinned = true;
+        let m = sh_nav_chat_model(input(vec![
+            row("old", "2025-12-01T00:00:00Z"),
+            row("today", "2026-01-10T05:00:00Z"),
+            row("yday", "2026-01-09T05:00:00Z"),
+            pinned,
+        ]));
+        let ids: Vec<_> = m.sections.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "chats-pinned",
+                "chats-today",
+                "chats-yesterday",
+                "chats-older"
+            ]
+        );
+        assert_eq!(m.sections[0].actions[0].id, "new-chat");
+        assert_eq!(m.sections[0].items[0].subtitle.as_deref(), Some("Pinned"));
+    }
+
+    #[test]
+    fn filters_by_query_and_dedupes_scheduled_into_own_section() {
+        let mut sched = row("s", "2026-01-10T05:00:00Z");
+        sched.schedule = Some(ShNavChatSchedule {
+            enabled: true,
+            is_persistent_thread: true,
+            last_run_state: Some("failed".into()),
+            last_run_error: Some(" boom ".into()),
+            last_run_ago: Some("2h".into()),
+            last_run_duration: None,
+            cadence: "Daily".into(),
+        });
+        let mut i = input(vec![sched.clone(), row("a", "2026-01-10T05:00:00Z")]);
+        i.scheduled_chats = vec![sched];
+        let m = sh_nav_chat_model(i);
+        assert_eq!(m.sections[0].id, "chats-scheduled");
+        let items = &m.sections[0].items;
+        assert_eq!(items.len(), 2, "scheduled chat once, plus All Schedules");
+        assert_eq!(items[0].subtitle.as_deref(), Some("Failed 2h · boom"));
+        assert_eq!(m.sections[0].badge.as_ref().unwrap().text, "1 new");
+        // New Chat goes on the first non-scheduled section.
+        assert_eq!(m.sections[1].actions.last().unwrap().id, "new-chat");
+
+        let mut q = input(vec![
+            row("a", "2026-01-10T05:00:00Z"),
+            row("b", "2026-01-10T05:00:00Z"),
+        ]);
+        q.query = "chat b".into();
+        let m = sh_nav_chat_model(q);
+        assert_eq!(m.sections.len(), 1);
+        assert_eq!(m.sections[0].items[0].id, "b");
+    }
+
+    #[test]
+    fn search_state_and_empty_states() {
+        let mut i = input(vec![]);
+        i.query = "x".into();
+        i.search_state = Some(ShNavChatSearchState::Short);
+        let m = sh_nav_chat_model(i);
+        assert_eq!(m.sections[0].empty_text.as_deref(), Some("Keep typing…"));
+
+        let m = sh_nav_chat_model(input(vec![]));
+        assert_eq!(
+            m.sections[0].empty_text.as_deref(),
+            Some("No conversations yet")
+        );
+
+        let mut a = input(vec![row("a", "2026-01-10T05:00:00Z")]);
+        a.view = ShNavChatViewMode::Archived;
+        let m = sh_nav_chat_model(a);
+        assert_eq!(
+            m.sections[0].items[0].href.as_deref(),
+            Some("/chat/a?view=archived")
+        );
+        assert_eq!(m.view_menu[1].checked, Some(true));
     }
 }
