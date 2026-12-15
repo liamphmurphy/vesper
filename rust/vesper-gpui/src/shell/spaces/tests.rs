@@ -1,0 +1,128 @@
+use super::*;
+use forms::{Kind, defaults, payload};
+
+#[test]
+fn search_combines_terms_across_fields_and_ignores_case() {
+    assert!(matches_query(
+        "  CAFÉ  design ",
+        &["Café review", "Design systems"]
+    ));
+    assert!(!matches_query("review draft", &["review", "complete"]));
+    assert!(matches_query(" ", &[]));
+}
+
+#[test]
+fn chat_uses_nested_space_persona_and_only_live_run() {
+    let mut row = json!({"id":"chat","state":"running","title":" ","space":{"id":"s"},"persona":{"id":"p","name":"A"},"current_run_id":"r","repo_url":"repo"});
+    let chat = hub::chat_summary(&row).unwrap();
+    assert_eq!(chat.title, "Untitled Chat");
+    assert_eq!(chat.space_id.as_deref(), Some("s"));
+    assert_eq!(chat.persona_id.as_deref(), Some("p"));
+    assert_eq!(chat.persona_name.as_deref(), Some("A"));
+    assert_eq!(chat.repository_url.as_deref(), Some("repo"));
+    assert_eq!(chat.active_run_id.as_deref(), Some("r"));
+    row["state"] = json!("idle");
+    assert!(hub::chat_summary(&row).unwrap().active_run_id.is_none());
+    assert!(hub::chat_summary(&json!({"title":"Missing id"})).is_none());
+}
+
+#[test]
+fn create_and_rename_keep_one_sidebar_entry() {
+    let mut spaces = Vec::new();
+    for name in ["One", "Two"] {
+        upsert(
+            &mut spaces,
+            summary(&json!({"id":"id","name":name,"color":"green"})).unwrap(),
+        );
+    }
+    assert_eq!(spaces.len(), 1);
+    assert_eq!(spaces[0].name, "Two");
+    assert!(summary(&json!({"name":"No id"})).is_none());
+}
+
+#[test]
+fn create_omits_default_persona_and_preserves_instruction_whitespace() {
+    let data = payload(
+        Kind::Space,
+        &Value::Null,
+        defaults(&Value::Null),
+        " Room ",
+        "",
+        "  keep\n",
+    )
+    .unwrap();
+    assert_eq!(data["name"], "Room");
+    assert!(data.get("persona_id").is_none());
+    assert_eq!(data["space_memory"], true);
+    assert_eq!(data["instructions"], "  keep\n");
+}
+
+#[test]
+fn patch_only_changes_explicit_settings_and_can_clear_persona() {
+    let original = json!({"name":"Room","description":"","instructions":"rules","persona_id":"p","connector_ids":["private"],"space_memory":false,"host_locked":true,"coordinator_chat_id":"c"});
+    let mut options = defaults(&original);
+    assert!(payload(Kind::Space, &original, options.clone(), "Room", "", "rules").is_err());
+    options["persona_id"] = json!("");
+    options["space_memory"] = json!(true);
+    let patch = payload(Kind::Space, &original, options, "Room", "", "rules").unwrap();
+    assert_eq!(patch, json!({"persona_id":"","space_memory":true}));
+}
+
+#[test]
+fn forms_reject_blank_names_and_respect_character_limits() {
+    let create = |name: &str, body: &str| {
+        payload(
+            Kind::Space,
+            &Value::Null,
+            defaults(&Value::Null),
+            name,
+            "",
+            body,
+        )
+    };
+    assert!(create("   ", "").is_err());
+    assert!(create(&"界".repeat(80), &"a".repeat(4000)).is_ok());
+    assert!(create(&"界".repeat(81), "").is_err());
+    assert!(create("Space", &"a".repeat(4001)).is_err());
+}
+
+#[test]
+fn source_and_memory_requests_use_distinct_fields() {
+    let make = |kind, title: &str, description: &str, body: &str| {
+        payload(kind, &Value::Null, json!({}), title, description, body)
+    };
+    assert!(make(Kind::Website, "", "file:///local", "").is_err());
+    assert_eq!(
+        make(Kind::Website, "", "https://example.com", "").unwrap(),
+        json!({"kind":"website","url":"https://example.com"})
+    );
+    assert!(make(Kind::Text, "Note", "", "  ").is_err());
+    assert_eq!(
+        make(Kind::Text, "Note", "", "Body").unwrap(),
+        json!({"kind":"text","title":"Note","text":"Body"})
+    );
+    assert_eq!(
+        make(Kind::Entry, "Note", "Short", "Body").unwrap(),
+        json!({"title":"Note","summary":"Short","body":"Body"})
+    );
+}
+
+#[test]
+fn coordinator_no_cap_uses_clear_flag_only_for_existing_budget() {
+    let original = json!({"name":"Room","description":"","instructions":"","coordinator_chat_id":"c","coordinator_thread_budget_tokens":50000});
+    let mut options = defaults(&original);
+    options["coordinator_thread_budget_tokens"] = json!(0);
+    let patch = payload(Kind::Space, &original, options, "Room", "", "").unwrap();
+    assert_eq!(patch, json!({"clear_coordinator_thread_budget":true}));
+    let new = payload(
+        Kind::Space,
+        &Value::Null,
+        defaults(&Value::Null),
+        "Room",
+        "",
+        "",
+    )
+    .unwrap();
+    assert!(new.get("coordinator_thread_budget_tokens").is_none());
+    assert!(new.get("clear_coordinator_thread_budget").is_none());
+}
