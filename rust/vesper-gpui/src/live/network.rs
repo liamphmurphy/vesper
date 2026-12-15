@@ -99,7 +99,7 @@ pub(super) enum Work {
     Artwork(bool, String, Vec<String>, Sender<Result<Artwork>>),
     AssetBytes(String, Sender<Result<Vec<u8>>>),
     Open(Conversation),
-    Preview(String, Sender<Result<media::Preview>>),
+    Preview(String, bool, Sender<Result<media::Preview>>),
     Source(String, PathBuf, Sender<Result<String>>),
     Request(Method, String, Option<Value>, Sender<Result<Value>>),
 }
@@ -201,9 +201,9 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                                 let _ = events.send(Update::Failed(message)).await;
                             }
                         }
-                        Work::Preview(path, reply) => {
+                        Work::Preview(path, html, reply) => {
                             let result =
-                                timeout(Duration::from_secs(20), media::preview(&app, &path))
+                                timeout(Duration::from_secs(20), media::preview(&app, &path, html))
                                     .await
                                     .unwrap_or(Err("Preview timed out"));
                             let _ = reply.send(result).await;

@@ -1,4 +1,4 @@
-//! Preview only the two content routes the server returns for chat captures.
+//! Bounded, authenticated previews of Vesper content.
 //! Never attach credentials to a URL taken directly from Markdown or a capture.
 use super::*;
 use std::io::Cursor;
@@ -39,8 +39,21 @@ pub fn attachment_path(file: &Value) -> Option<String> {
     }
 }
 
-pub(super) async fn preview(app: &VesperAppRuntime, path: &str) -> Result<Preview> {
-    const MAX: usize = 25 * 1024 * 1024;
+pub const MAX_HTML: usize = 1024 * 1024;
+
+#[cfg(target_os = "macos")]
+pub fn assistant_html(file: &Value, role: &str) -> Option<String> {
+    let mime = file["content_type"].as_str()?.split(';').next()?.trim();
+    let name = file["filename"].as_str()?.to_ascii_lowercase();
+    (role == "assistant"
+        && (mime.eq_ignore_ascii_case("text/html")
+            || (matches!(mime, "application/octet-stream" | "text/plain")
+                && (name.ends_with(".html") || name.ends_with(".htm")))))
+    .then(|| attachment_path(file))?
+}
+
+pub(super) async fn preview(app: &VesperAppRuntime, path: &str, html: bool) -> Result<Preview> {
+    let max = if html { MAX_HTML } else { 25 * 1024 * 1024 };
     let client = app.http();
     let auth = api_auth_header(client.auth().ok_or("Not signed in")?.clone());
     let url = format!("{}{path}", client.base_url().trim_end_matches('/'));
@@ -73,10 +86,15 @@ pub(super) async fn preview(app: &VesperAppRuntime, path: &str) -> Result<Previe
         .to_string();
     let mut bytes = vec![];
     while let Some(chunk) = response.chunk().await.map_err(|_| "Interrupted preview")? {
-        if bytes.len() + chunk.len() > MAX {
+        if bytes.len() + chunk.len() > max {
             return Err("Too large to preview");
         }
         bytes.extend_from_slice(&chunk);
+    }
+    if html {
+        return String::from_utf8(bytes)
+            .map(Preview::Text)
+            .map_err(|_| "Invalid HTML encoding");
     }
     let artifact = path.starts_with("/api/v1/artifacts/") && path.ends_with("/content");
     tokio::task::spawn_blocking(move || {
@@ -194,6 +212,18 @@ fn rasterizes_versioned_mockups_with_bounded_dimensions() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn html_is_confined_to_assistant_attachments() {
+        let mut file = json!({"id":"x","filename":"example.html","url":"/api/v1/library/x/content","content_type":"text/html; charset=utf-8"});
+        assert_eq!(
+            assistant_html(&file, "assistant").as_deref(),
+            Some("/api/v1/library/x/content")
+        );
+        assert!(assistant_html(&file, "user").is_none());
+        file["url"] = json!("file:///tmp/example.html");
+        assert!(assistant_html(&file, "assistant").is_none());
+    }
     #[test]
     fn only_matching_content_routes_are_allowed() {
         for url in [

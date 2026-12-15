@@ -242,9 +242,13 @@ fn isolated(source: &str) -> String {
 }
 
 pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -> Div {
-    let state = w.use_state(cx, |w, cx| InlinePreview {
-        app: Embed::build(w, cx, isolated(source), true),
-        large: false,
+    let state = w.use_state(cx, |w, cx| {
+        let html = isolated(source);
+        InlinePreview {
+            app: Embed::build(w, cx, html.clone(), true),
+            large: false,
+            html,
+        }
     });
     let preview = state.read(cx);
     let mut header = div()
@@ -265,7 +269,6 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
         );
     }
     let toggle = state.clone();
-    let html = isolated(source);
     header = header.child(
         Button::new("toggle")
             .small()
@@ -277,7 +280,7 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
             .on_click(move |_, w, cx| {
                 toggle.update(cx, |s, cx| {
                     if s.app.take().is_none() {
-                        s.app = Embed::build(w, cx, html.clone(), true)
+                        s.app = Embed::build(w, cx, s.html.clone(), true)
                     }
                 });
                 w.refresh()
@@ -302,6 +305,47 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
 }
 
 struct InlinePreview {
+    html: String,
     app: Option<Embed>,
     large: bool,
+}
+
+impl Workspace {
+    pub(super) fn hide_preview(&self) -> bool {
+        self.palette.is_some() || self.overlay_sidebar || self.model_picker.is_some()
+    }
+}
+
+/// Assistant file output uses the same isolated renderer as an app fence.
+/// No Markdown URL, local file or authentication token enters WebKit.
+#[derive(IntoElement)]
+pub(super) struct Attachment {
+    pub path: String,
+    pub client: crate::live::Client,
+    pub hidden: bool,
+}
+impl RenderOnce for Attachment {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let result = w.use_state(cx, |w, cx| {
+            let rx = self.client.html_preview(self.path);
+            cx.spawn_in(w, async move |this, cx| {
+                let result = match rx.recv().await {
+                    Ok(Ok(crate::live::media::Preview::Text(html))) => Ok(std::rc::Rc::new(html)),
+                    Ok(Err(error)) => Err(error),
+                    _ => Err("HTML preview unavailable"),
+                };
+                let _ = this.update_in(cx, |v, w, _| {
+                    *v = Some(result);
+                    w.refresh()
+                });
+            })
+            .detach();
+            None
+        });
+        match result.read(cx).clone() {
+            None => div().child("Loading interactive preview…"),
+            Some(Err(e)) => div().child(e),
+            Some(Ok(html)) => inline(&html, self.hidden, w, cx),
+        }
+    }
 }

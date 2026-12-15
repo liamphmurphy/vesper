@@ -81,6 +81,14 @@ the disposable server below to evaluate destructive actions or test credentials.
 - If a permission list fails to load, Chat retries the read once. Hover over
   the amber icon in the header to see which list failed and click to retry.
   Decisions require an explicit action.
+- Follow progress in the live work log. Expand a chapter and select a step
+  to inspect its details. Once the answer arrives, click the summary above
+  it to reopen the log.
+- Review the exact version in a `mockup` card. Superseded versions are
+  read-only. Changes require a note and both decisions require confirmation.
+- On macOS, assistant `app` and `html-app` fences and HTML attachments up
+  to 1 MiB use an isolated offline WebKit preview. Scripts and styles must
+  be self-contained. Ordinary `html` code blocks remain source code.
 - Inspect a rich block with **Source**, expand individual command outputs
   in run cards, or switch charts to their data view. Map previews are offline
   diagrams. Comparison and annotation previews require an explicit load

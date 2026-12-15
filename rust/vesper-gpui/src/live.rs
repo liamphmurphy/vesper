@@ -155,7 +155,7 @@ pub(crate) fn review_fixture(
                     post.try_send((path, body)).unwrap();
                     reply.try_send(Ok(Value::Null)).unwrap();
                 }
-                Work::Preview(_, reply) => {
+                Work::Preview(_, false, reply) => {
                     let png = resvg::tiny_skia::Pixmap::new(20, 20)
                         .unwrap()
                         .encode_png()
@@ -191,7 +191,13 @@ impl Client {
     }
     pub fn preview(&self, path: String) -> Receiver<Result<media::Preview>> {
         let (tx, rx) = async_channel::bounded(1);
-        let _ = self.0.try_send(Work::Preview(path, tx));
+        let _ = self.0.try_send(Work::Preview(path, false, tx));
+        rx
+    }
+    #[cfg(target_os = "macos")]
+    pub fn html_preview(&self, path: String) -> Receiver<Result<media::Preview>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::Preview(path, true, tx));
         rx
     }
     pub fn recording_audio(&self, id: String, data: Option<Vec<u8>>) -> Receiver<Result<Vec<u8>>> {

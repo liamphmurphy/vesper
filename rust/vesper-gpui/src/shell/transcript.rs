@@ -176,6 +176,26 @@ impl Workspace {
                 self.turn_steps(i, n, cx),
             ));
         for file in meta["attachments"].as_array().into_iter().flatten() {
+            #[cfg(target_os = "macos")]
+            if let Some(client) = &self.client
+                && let Some(path) = crate::live::media::assistant_html(
+                    file,
+                    meta["role"].as_str().unwrap_or_default(),
+                )
+            {
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("html-{i}-{n}-{path}")))
+                        .w_full()
+                        .max_w(px(758.))
+                        .child(embed::Attachment {
+                            path,
+                            client: client.clone(),
+                            hidden: self.hide_preview(),
+                        }),
+                );
+                continue;
+            }
             row = row.child(self.attachment(file, false, cx));
         }
         for (k, pr) in d

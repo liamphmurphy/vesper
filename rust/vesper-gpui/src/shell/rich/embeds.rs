@@ -11,7 +11,9 @@ pub(super) enum Content {
 pub(super) fn parse(language: &str, source: &str) -> Option<Content> {
     match em_block_classify(Some(language.to_owned()))? {
         EmBlockKind::Mockup => em_mockup_parse(source.to_owned()).map(Content::Mockup),
-        EmBlockKind::App if !source.trim().is_empty() && source.len() <= 1_048_576 => {
+        EmBlockKind::App
+            if !source.trim().is_empty() && source.len() <= crate::live::media::MAX_HTML =>
+        {
             Some(Content::App(source.into()))
         }
         _ => None,
@@ -61,9 +63,7 @@ impl RenderOnce for View {
             Content::App(source) => {
                 #[cfg(target_os = "macos")]
                 {
-                    let hide =
-                        ws.palette.is_some() || ws.overlay_sidebar || ws.model_picker.is_some();
-                    embed::inline(source, hide, w, cx)
+                    embed::inline(source, ws.hide_preview(), w, cx)
                 }
                 #[cfg(not(target_os = "macos"))]
                 panel()
@@ -210,6 +210,23 @@ impl Review {
         w.refresh();
     }
 
+    fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(changes) = self.decision else { return };
+        let note = self.note.read(cx).value().trim().to_string();
+        if em_mockup_can_send(changes, note.clone()) {
+            let decision = if changes {
+                "changes_requested"
+            } else {
+                "approved"
+            };
+            self.load(
+                Some(serde_json::json!({"decision":decision,"note":note})),
+                w,
+                cx,
+            )
+        }
+    }
+
     fn panel(&self, state: &Entity<Self>, cx: &App) -> Div {
         let button = |id: &'static str,
                       label: &'static str,
@@ -281,16 +298,21 @@ impl Review {
         if let Some(changes) = self.decision {
             let note = self.note.read(cx).value().trim().to_string();
             let valid = em_mockup_can_send(changes, note);
+            let label = if changes {
+                "Submit changes request"
+            } else {
+                "Confirm approval"
+            };
+            let submit = button("submit", label, Self::submit)
+                .primary()
+                .disabled(!valid);
             base.child(Input::new(&self.note))
                 .child(muted("Submitting a review may resume waiting runs.".into()))
-                .child(actions.child(button("cancel","Cancel",|s,_,_|s.decision=None))
-                .child(button("submit",if changes{"Submit changes request"}else{"Confirm approval"},|s,w,cx|{
-                    let Some(changes)=s.decision else{return};
-                    let note=s.note.read(cx).value().trim().to_string();
-                    if em_mockup_can_send(changes,note.clone()){
-                        s.load(Some(serde_json::json!({"decision":if changes{"changes_requested"}else{"approved"},"note":note})),w,cx)
-                    }
-                }).primary().disabled(!valid)))
+                .child(
+                    actions
+                        .child(button("cancel", "Cancel", |s, _, _| s.decision = None))
+                        .child(submit),
+                )
         } else {
             base.child(
                 actions
@@ -364,7 +386,14 @@ fn assistant_fence_requires_confirmation_and_posts_to_the_shown_version(cx: &mut
     let requests = requests.unwrap();
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
     visual.run_until_parked();
-    for id in ["mockup-approve", "mockup-submit"] {
+    // A blank change request must not send a decision, even on click.
+    for id in [
+        "mockup-changes",
+        "mockup-submit",
+        "mockup-cancel",
+        "mockup-approve",
+        "mockup-submit",
+    ] {
         assert!(requests.is_empty());
         let bounds = visual
             .debug_bounds(id)
