@@ -200,3 +200,67 @@ impl Workspace {
             )
     }
 }
+
+#[cfg(all(test, feature = "snapshots"))]
+mod interaction_tests {
+    use super::{Session, Update, Workspace};
+    use gpui::{
+        AppContext, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
+    };
+    #[gpui::test]
+    fn reading_position_and_selection_survive_stream_updates(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(960.), px(700.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut view = Workspace::new(w, cx);
+                view.session = Some(Session {
+                    commands: async_channel::bounded(1).0,
+                    online: true,
+                    busy: true,
+                    error: None,
+                    proposal: None,
+                    partial: None,
+                });
+                for _ in 0..22 {
+                    view.tabs[0].page.post("More history");
+                }
+                view
+            });
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let scroll = cx.read(|cx| view.read(cx).tabs[0].scroll.clone());
+        assert!(scroll.max_offset().y > px(300.));
+        let body = visual.debug_bounds("body-0").unwrap();
+        let start = body.origin + point(px(1.), px(9.));
+        let end = start + point(px(135.), px(0.));
+        visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        let before = scroll.offset();
+        let update = |text: &str, visual: &mut VisualTestContext| {
+            visual.update(|w, cx| {
+                view.update(cx, |v, cx| v.receive(Update::Partial(text.into()), w, cx))
+            });
+            visual.run_until_parked();
+        };
+        update("New reply", &mut visual);
+        update("New reply with a second line\n\nAnd another.", &mut visual);
+        assert_eq!(scroll.offset(), before);
+        visual.simulate_keystrokes("secondary-c");
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default();
+        assert!(copied.contains("How"), "Clipboard contained {copied:?}");
+        scroll.scroll_to_bottom();
+        visual.update(|w, _| w.refresh());
+        visual.run_until_parked();
+        update(&"Next paragraph\n\n".repeat(10), &mut visual);
+        assert!((scroll.offset().y + scroll.max_offset().y).abs() <= px(1.));
+    }
+}

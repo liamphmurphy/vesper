@@ -1,6 +1,7 @@
 mod character;
 #[cfg(target_os = "macos")]
 mod embed;
+mod row;
 mod session;
 #[cfg(feature = "snapshots")]
 mod smoke;
@@ -103,6 +104,16 @@ impl Workspace {
         let name = if sidebar { "side" } else { "tab" };
         div()
             .id((name, index))
+            .role(if sidebar { Role::Button } else { Role::Tab })
+            .aria_label(title.clone())
+            .aria_selected(active)
+            .tab_index(0)
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                    this.navigate(index, w, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .flex()
             .items_center()
             .gap_2()
@@ -151,6 +162,9 @@ impl Workspace {
             .child(
                 div()
                     .id("tabs")
+                    .role(Role::TabList)
+                    .aria_label("Open tabs")
+                    .tab_group()
                     .flex()
                     .min_w_0()
                     .gap(px(2.))
@@ -214,13 +228,18 @@ impl Workspace {
                 v.child(Input::new(&self.search).aria_label("Find a tab"))
             })
             .child(
-                div().id("sidebar").flex_1().overflow_y_scroll().children(
-                    self.tabs
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, t)| t.page.title.to_lowercase().contains(&query))
-                        .map(|(i, _)| self.tab(i, true, cx)),
-                ),
+                div()
+                    .id("sidebar")
+                    .tab_group()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .children(
+                        self.tabs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| t.page.title.to_lowercase().contains(&query))
+                            .map(|(i, _)| self.tab(i, true, cx)),
+                    ),
             )
             .child(
                 div()
@@ -246,49 +265,30 @@ impl Workspace {
             .track_scroll(&tab.scroll)
             .px_6()
             .py_4()
-            .children(tab.page.messages.iter().enumerate().map(|(i, m)| {
-                div()
-                    .mb_6()
-                    .flex()
-                    .gap_3()
-                    .child(if m.author=="You" || m.author=="Vesper" {
-                       div().flex().items_center().justify_center().size(px(36.)).flex_shrink_0()
-                       .rounded_full().bg(rgb(0x363636)).child(if m.author=="You" { IconName::CircleUser } else {IconName::Info}).into_any_element()
-                    } else if m.author=="Atlas" {
-                        div().flex().items_center().justify_center().size(px(36.)).flex_shrink_0().rounded_full()
-                         .bg(rgb(0x225d52)).child("A").into_any_element()
-                    } else {
-                       character::nova(i,false,false).into_any_element()
-                    })
+            .children(
+                tab.page
+                    .messages
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| row::message(i, &m.author, &m.body, false)),
+            )
+            .when_some(session, |v, live| {
+                let intro = div()
+                    .mt_5()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .mb_1()
-                                    .child(m.author.clone()),
-                            )
-                            .child(
-                                TextView::markdown(("message", i), m.body.clone()).selectable(true),
-                            ),
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Chat with Nova"),
                     )
-            }))
-            .when_some(session, |v,live| {
-                v.when(tab.page.messages.is_empty(), |v| {
-                    v.child(div().mt_5()
-                        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Chat with Nova"))
-                        .child(div().mt_2().text_color(rgb(MUTED))
-                            .child("Try persona: Atlas to review a new persona in this temporary space.")))
-                }).when_some(live.partial.as_ref(), |v,text|{
-                    let author=live.proposal.as_ref().map_or("Nova",|p|p.name.as_str()).to_owned();
-                    v.child(div().flex().gap_3().mb_4()
-                        .child(character::nova(usize::MAX,true,false))
-                        .child(div().flex_1().min_w_0()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).mb_1().child(author))
-                            .child(TextView::markdown("stream",text.clone()).selectable(true))))
-                })
+                    .child(div().mt_2().text_color(rgb(MUTED)).child(
+                        "Try persona: Atlas to review a new persona in this temporary space.",
+                    ));
+                let author = live.proposal.as_ref().map_or("Nova", |p| p.name.as_str());
+                v.when(tab.page.messages.is_empty(), |v| v.child(intro))
+                    .when_some(live.partial.as_ref(), |v, text| {
+                        v.child(row::message(tab.page.messages.len(), author, text, true))
+                    })
             });
         #[cfg(target_os = "macos")]
         let transcript = transcript
@@ -298,7 +298,25 @@ impl Workspace {
         let controls = div().flex().items_center().gap_2();
         #[cfg(target_os = "macos")]
         let controls = controls.when(index == 0, |row| row.child(self.app_toggle(cx)));
+        let editor = tab.editor.clone();
         let composer = div()
+            .debug_selector(|| "composer".into())
+            .on_drop(move |paths: &ExternalPaths, w, cx| {
+                // Names only. A dropped file is never opened or uploaded.
+                let names = paths
+                    .paths()
+                    .iter()
+                    .filter_map(|p| p.file_name())
+                    .map(|n| n.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if !names.is_empty() {
+                    editor.update(cx, |s, cx| {
+                        s.insert(names, w, cx);
+                        s.focus(w, cx);
+                    });
+                }
+            })
             .mx_5()
             .mb_4()
             .p_3()
@@ -434,6 +452,55 @@ mod tests {
     use super::{NOTE, Workspace};
     use gpui::{AppContext, TestAppContext, px, size};
     use gpui_component::Root;
+
+    #[gpui::test]
+    fn composer_handles_marked_text_drops_and_accessibility(cx: &mut TestAppContext) {
+        use gpui::{EntityInputHandler, ExternalPaths, FileDropEvent, VisualTestContext};
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(760.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_accessibility_activation();
+        visual.update(|w, cx| {
+            let tree = w.debug_a11y_tree_json().expect("accessibility tree");
+            for label in [
+                "Message Judy",
+                "Add local message",
+                "Knowledge",
+                "Open tabs",
+            ] {
+                assert!(tree.contains(label), "Missing {label}");
+            }
+            let editor = view.read(cx).tabs[0].editor.clone();
+            editor.update(cx, |s, cx| {
+                s.focus(w, cx);
+                s.replace_and_mark_text_in_range(None, "にほん", Some(3..3), w, cx);
+                assert_eq!(s.marked_text_range(w, cx), Some(0..3));
+                s.replace_and_mark_text_in_range(None, "日本", Some(2..2), w, cx);
+                s.unmark_text(w, cx);
+                assert_eq!(s.marked_text_range(w, cx), None);
+                assert_eq!(s.value().as_ref(), "日本");
+            });
+        });
+        let position = visual.debug_bounds("composer").unwrap().center();
+        let paths = ExternalPaths(
+            [std::path::PathBuf::from("/private/notes.md")]
+                .into_iter()
+                .collect(),
+        );
+        visual.simulate_event(FileDropEvent::Entered { position, paths });
+        visual.simulate_event(FileDropEvent::Pending { position });
+        visual.simulate_event(FileDropEvent::Submit { position });
+        visual.update(|_, cx| {
+            let text = view.read(cx).tabs[0].editor.read(cx).value();
+            assert_eq!(text.as_ref(), "日本notes.md");
+        });
+    }
 
     #[gpui::test]
     fn switching_tabs_preserves_draft_and_focus(cx: &mut TestAppContext) {
