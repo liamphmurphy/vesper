@@ -1,4 +1,6 @@
 //! One authenticated transport per workspace, isolated queues per chat.
+mod attachment;
+pub use attachment::Attachment;
 pub mod console;
 pub mod media;
 mod network;
@@ -23,7 +25,7 @@ pub struct Choices {
     pub harness: Option<String>,
     pub effort: Option<String>,
     pub repo: Option<String>,
-    pub files: Vec<PathBuf>,
+    pub files: Vec<Attachment>,
     pub research: bool,
     pub context_refs: Vec<Value>,
     pub voice: bool,

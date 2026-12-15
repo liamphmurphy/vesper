@@ -121,15 +121,17 @@ impl Workspace {
         }
         let home = &self.pages[self.nav.current()];
         let text = home.editor.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        if home.pasting > 0 || text.trim().is_empty() {
             return;
         }
         let editor = home.editor.clone();
-        let choice = home.options.clone();
+        let mut choice = home.options.clone();
+        self.pages[self.nav.current()].options.files.clear();
         self.new_in_space(None, w, cx);
         let chat = &mut self.pages[self.nav.current()];
         chat.options.persona = choice.persona;
         chat.options.repo = choice.repo;
+        chat.options.files = std::mem::take(&mut choice.files);
         chat.persona = self
             .personas
             .iter()
@@ -150,7 +152,12 @@ impl Workspace {
     fn home_prompt(&self, cx: &mut Cx) -> Div {
         let index = self.nav.current();
         let doc = &self.pages[index];
-        let mut prompt = stack().gap_2();
+        let mut prompt = stack()
+            .gap_2()
+            .when(!doc.options.files.is_empty() || doc.pasting > 0, |v| {
+                v.child(self.attachments(index, cx))
+            })
+            .when_some(doc.notice.clone(), |v, n| v.child(n));
         if !self.personas.is_empty() {
             let portraits = self.hub.rows("Personas", "personas");
             prompt = prompt.child(row().id("home-personas").overflow_x_scroll().children(
@@ -231,6 +238,7 @@ impl Workspace {
                         ))
                         .child(
                             Textarea::new(&doc.editor)
+                                .on_paste(self.paste_handler(index, cx))
                                 .appearance(false)
                                 .bordered(false)
                                 .aria_label("Ask Vesper")

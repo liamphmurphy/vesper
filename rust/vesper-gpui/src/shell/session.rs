@@ -369,7 +369,7 @@ impl Workspace {
         let inline = self.nav.current() == SPACES;
         let tab = &mut self.pages[index];
         let text = tab.editor.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        if tab.pasting > 0 || text.trim().is_empty() {
             return;
         }
         if let Some(session) = &mut tab.session {

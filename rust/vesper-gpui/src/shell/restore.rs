@@ -29,6 +29,7 @@ pub(super) struct Desktop {
     frame: Option<Frame>,
     last_frame: Option<Frame>,
     hash: Option<ring::digest::Digest>,
+    pastes: std::collections::HashSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -232,7 +233,8 @@ impl Workspace {
         let (Some(store), Some(scope)) = (&self.desktop.store, &self.desktop.scope) else {
             return true;
         };
-        let Ok(bytes) = serde_json::to_vec(&self.snapshot(cx)) else {
+        let snapshot = self.snapshot(cx);
+        let Ok(bytes) = serde_json::to_vec(&snapshot) else {
             return false;
         };
         let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
@@ -244,11 +246,35 @@ impl Workspace {
         {
             return true;
         }
+        // Encrypt each pasted image once. Never serialize pixels into the
+        // size-limited workspace or write clipboard contents to a temp file.
+        let mut pastes = std::collections::HashSet::new();
+        for file in snapshot.pages.iter().flat_map(|d| &d.choices.files) {
+            if let crate::live::Attachment::Paste {
+                paste,
+                image: Some(image),
+            } = file
+            {
+                let key = format!("{scope}/clipboard/{paste}");
+                if !self.desktop.pastes.contains(&key)
+                    && let Err(e) = store.write(&key, image.bytes().to_vec())
+                {
+                    self.desktop.warning = Some(e);
+                    self.desktop.pending = true;
+                    return false;
+                }
+                pastes.insert(key);
+            }
+        }
         if let Err(e) = store.write(scope, bytes) {
             self.desktop.warning = Some(e);
             self.desktop.pending = true;
             return false;
         }
+        for expired in self.desktop.pastes.difference(&pastes) {
+            store.remove(expired);
+        }
+        self.desktop.pastes = pastes;
         self.desktop.hash = Some(hash);
         true
     }
@@ -263,6 +289,7 @@ impl Workspace {
             return false;
         };
         self.desktop.scope = None;
+        self.desktop.pastes.clear();
         self.desktop.hash = None;
         let scope = window_scope(scope, self.desktop.slot);
         let data = match store.read(&scope) {
@@ -276,13 +303,33 @@ impl Workspace {
             self.desktop.scope = Some(scope);
             return false;
         };
-        let Ok(saved) = serde_json::from_slice::<Snapshot>(&bytes) else {
+        let Ok(mut saved) = serde_json::from_slice::<Snapshot>(&bytes) else {
             self.desktop.warning = Some(BAD_FILE);
             return false;
         };
         if saved.version != 1 {
             self.desktop.warning = Some(BAD_FILE);
             return false;
+        }
+        for draft in &mut saved.pages {
+            draft.choices.files.retain_mut(|file| {
+                let crate::live::Attachment::Paste { paste, .. } = file else {
+                    return true;
+                };
+                let key = format!("{scope}/clipboard/{paste}");
+                if let Ok(Some(bytes)) = store.read(&key)
+                    && let Ok(restored) = crate::live::Attachment::pasted(bytes)
+                {
+                    self.desktop.pastes.insert(key);
+                    *file = restored;
+                    true
+                } else {
+                    self.desktop.warning = Some(
+                        "A pasted image could not be restored. Paste it again before sending.",
+                    );
+                    false
+                }
+            });
         }
         self.desktop.scope = Some(scope);
         self.apply_snapshot(saved, w, cx)
@@ -714,4 +761,59 @@ fn window_drafts_do_not_share_a_storage_key() {
         window_scope("profile".into(), 1),
         window_scope("profile".into(), 2)
     );
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn pasted_images_are_scoped_to_the_encrypted_draft_and_retired_on_removal(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(960.), px(720.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        let path = std::env::temp_dir().join(format!(
+            "vesper-clipboard-{}-{}",
+            std::process::id(),
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        ws.update(cx, |s, cx| {
+            s.desktop.store = Some(Store::new(path.clone(), [42; 32]).unwrap());
+            s.desktop.scope = Some("account".into());
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(3, 3)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let file = crate::live::Attachment::pasted(png.into_inner()).unwrap();
+            let key = format!("account/clipboard/{}", file.name());
+            s.pages[0].options.files.push(file);
+            assert!(s.flush_desktop(cx));
+            assert!(
+                s.desktop
+                    .store
+                    .as_ref()
+                    .unwrap()
+                    .read(&key)
+                    .unwrap()
+                    .is_some()
+            );
+            s.pages[0].options.files.clear();
+            assert!(s.restore_snapshot("account".into(), w, cx));
+            assert!(matches!(
+                &s.pages[0].options.files[..],
+                [crate::live::Attachment::Paste { image: Some(_), .. }]
+            ));
+            s.pages[0].options.files.clear();
+            assert!(s.flush_desktop(cx));
+            assert!(
+                s.desktop
+                    .store
+                    .as_ref()
+                    .unwrap()
+                    .read(&key)
+                    .unwrap()
+                    .is_none()
+            );
+        });
+        std::fs::remove_dir_all(path).unwrap();
+        gpui_component::Root::new(ws, w, cx)
+    });
 }

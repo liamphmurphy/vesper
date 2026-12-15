@@ -273,6 +273,9 @@ impl Workspace {
                         match step {
                             0 => {
                                 view.pages[0].options.files.push("README.md".into());
+                                let mut png = std::io::Cursor::new(Vec::new());
+                                image::DynamicImage::new_rgb8(8,8).write_to(&mut png, image::ImageFormat::Png).unwrap();
+                                view.pages[0].options.files.push(crate::live::Attachment::pasted(png.into_inner()).unwrap());
                                 view.pages[0]
                                     .editor
                                     .update(cx, |s, cx| s.set_value("First draft", w, cx));
@@ -284,7 +287,7 @@ impl Workspace {
                                         .as_array()
                                         .unwrap()
                                         .len(),
-                                    1
+                                    2
                                 );
                                 view.toggle_bookmark(0, 0, w, cx);
                             }
