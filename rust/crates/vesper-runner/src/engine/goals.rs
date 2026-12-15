@@ -16,17 +16,24 @@ use sqlx::PgConnection;
 use vesper_core::error::AppError;
 use vesper_harness::core::TurnResult;
 use vesper_runner_base::store::code_review as qcr;
+use vesper_runner_base::store::goal_wakes::{
+    GOAL_STATUS_WAITING_WAKE, STANDING_VERDICT_BLOCKED, STANDING_VERDICT_DONE,
+    STANDING_VERDICT_NEEDS_YOU, STANDING_VERDICT_NOTIFY, STANDING_VERDICT_QUIET,
+};
 use vesper_runner_base::store::goals::{
     self as qg, GOAL_STATUS_COUNTDOWN_NEXT, GOAL_STATUS_DONE, GOAL_STATUS_PAUSED_NEEDS_YOU,
     GOAL_STATUS_PAUSED_USER, GOAL_STATUS_RUNNING_WORKER, GOAL_STATUS_VERIFYING,
     GOAL_VERDICT_PENDING, IterationWorkerDoneParams, VerdictAppliedParams, WorkerTurnSettledParams,
 };
 use vesper_runner_base::store::models::{ChatSession, Run, RunTurn};
+use vesper_runner_base::store::models::{GoalIteration, GoalRun};
 use vesper_runner_base::store::runs as qs;
+use vesper_runner_runs::runs::goal_wakes::{is_standing, standing_pause_options};
 use vesper_runner_runs::runs::goals::{
     GoalCriterion, GoalIntegrityFlag, GoalVerdictSubmission, TRIGGER_GOAL_VERIFIER,
     TRIGGER_GOAL_WORKER, build_verifier_prompt, check_budget_exceeded, countdown_deadline,
-    default_pause_options, merge_verdict_into_criteria, normalize_brief_hash, scan_integrity_flags,
+    default_pause_options, merge_verdict_into_criteria, normalize_brief_hash,
+    normalize_standing_verdict, scan_integrity_flags,
 };
 
 use super::execution::one;
@@ -104,6 +111,12 @@ pub async fn advance_goal_after_turn(
     else {
         return Ok(GoalSettlementOutcome::default());
     };
+
+    // A parked standing goal isn't running anything, so it doesn't own the
+    // chat's other turns (or their PR-gate remediation).
+    if goal.status == GOAL_STATUS_WAITING_WAKE {
+        return Ok(GoalSettlementOutcome::default());
+    }
 
     if turn.trigger == TRIGGER_GOAL_WORKER {
         return handle_worker_turn_settled(
@@ -271,8 +284,11 @@ async fn handle_worker_turn_settled(
         });
     }
 
-    if let Some((reason, summary)) =
-        check_budget_exceeded(&goal, add_tokens, add_spend, elapsed_sec)
+    // A standing wake always reaches its verifier, which closes the wake and
+    // applies the period budget; an overspend is bounded by one wake.
+    if !is_standing(&goal)
+        && let Some((reason, summary)) =
+            check_budget_exceeded(&goal, add_tokens, add_spend, elapsed_sec)
         && reason != "budget_iterations"
     {
         // Token/spend/wall-clock caps stop immediately; iteration cap still allows
@@ -403,6 +419,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: &summary,
                 pause_options_json: &opts_json,
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -460,6 +477,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: &summary,
                 pause_options_json: &opts_json,
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -468,6 +486,19 @@ async fn handle_verifier_turn_settled(
             queued_followup: false,
             suppress_pr_remediation: true,
         });
+    }
+
+    if is_standing(&goal) {
+        return settle_standing_verdict(
+            conn,
+            &goal,
+            &iter,
+            add_tokens,
+            add_spend,
+            elapsed_sec,
+            &flags,
+        )
+        .await;
     }
 
     let existing_criteria: Vec<GoalCriterion> =
@@ -498,6 +529,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: "",
                 pause_options_json: &json!([]),
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -545,6 +577,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: &summary,
                 pause_options_json: &opts_json,
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -591,6 +624,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: &summary,
                 pause_options_json: &opts_json,
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -617,6 +651,7 @@ async fn handle_verifier_turn_settled(
                 pause_summary: "Waiting for your approval to start the next iteration.",
                 pause_options_json: &json!([]),
                 countdown_until: None,
+                add_quiet_wakes: 0,
             },
         )
         .await
@@ -643,6 +678,7 @@ async fn handle_verifier_turn_settled(
             pause_summary: "",
             pause_options_json: &json!([]),
             countdown_until: deadline,
+            add_quiet_wakes: 0,
         },
     )
     .await
@@ -654,19 +690,134 @@ async fn handle_verifier_turn_settled(
     })
 }
 
+/// Closes one wake of a standing goal. `done` finishes it, `needs_you` and
+/// `blocked` ask the person, and `quiet` or `notify` park it in
+/// `waiting_wake` (held for the period when its budget is spent). The
+/// notify itself is the iteration's verdict and summary, which the Wisp
+/// fly-out reads.
+async fn settle_standing_verdict(
+    conn: &mut PgConnection,
+    goal: &GoalRun,
+    iter: &GoalIteration,
+    add_tokens: i64,
+    add_spend: f64,
+    elapsed_sec: i32,
+    flags: &[GoalIntegrityFlag],
+) -> Result<GoalSettlementOutcome, AppError> {
+    let submission: GoalVerdictSubmission =
+        serde_json::from_value(iter.verdict_json.clone()).unwrap_or_default();
+    let existing: Vec<GoalCriterion> =
+        serde_json::from_value(goal.criteria_json.clone()).unwrap_or_default();
+    let (criteria, _, _, _) = merge_verdict_into_criteria(&existing, &submission);
+    let criteria_json = serde_json::to_value(&criteria).map_err(AppError::internal)?;
+    // submit_goal_verdict refuses a standing verdict without one, so a
+    // missing verdict is a bug; telling the person beats hiding it.
+    let verdict = normalize_standing_verdict(&iter.verdict)
+        .or_else(|| normalize_standing_verdict(&submission.verdict))
+        .unwrap_or(STANDING_VERDICT_NOTIFY);
+    let summary = if submission.summary.trim().is_empty() {
+        "The verifier didn't say what it found.".to_owned()
+    } else {
+        submission.summary.trim().to_owned()
+    };
+    let unapproved_blocker = flags.iter().any(|f| !f.approved);
+
+    let empty = json!([]);
+    let (status, reason, pause_summary, options) = match verdict {
+        STANDING_VERDICT_DONE if !unapproved_blocker => (
+            GOAL_STATUS_DONE,
+            String::new(),
+            String::new(),
+            empty.clone(),
+        ),
+        STANDING_VERDICT_NEEDS_YOU | STANDING_VERDICT_BLOCKED => {
+            let opts = if submission.pause_options.is_empty() {
+                standing_pause_options()
+            } else {
+                submission.pause_options.clone()
+            };
+            (
+                GOAL_STATUS_PAUSED_NEEDS_YOU,
+                format!("standing_{verdict}"),
+                summary.clone(),
+                serde_json::to_value(&opts).map_err(AppError::internal)?,
+            )
+        }
+        _ if unapproved_blocker => {
+            let opts = default_pause_options("protected_path", flags);
+            (
+                GOAL_STATUS_PAUSED_NEEDS_YOU,
+                "protected_path".to_owned(),
+                "This wake touched a protected path; approve it or edit the errand.".to_owned(),
+                serde_json::to_value(&opts).map_err(AppError::internal)?,
+            )
+        }
+        _ => match check_budget_exceeded(goal, add_tokens, add_spend, elapsed_sec) {
+            Some((reason, msg)) => (
+                GOAL_STATUS_WAITING_WAKE,
+                reason.to_owned(),
+                msg,
+                empty.clone(),
+            ),
+            None => (
+                GOAL_STATUS_WAITING_WAKE,
+                String::new(),
+                String::new(),
+                empty.clone(),
+            ),
+        },
+    };
+    qg::record_verdict_applied(
+        &mut *conn,
+        &VerdictAppliedParams {
+            id: goal.id,
+            next_status: status,
+            criteria_json: &criteria_json,
+            consecutive_no_progress: 0,
+            last_brief_hash: "",
+            add_verifier_tokens: add_tokens,
+            add_verifier_spend_usd: add_spend,
+            elapsed_wall_sec: elapsed_sec,
+            pause_reason: &reason,
+            pause_summary: &pause_summary,
+            pause_options_json: &options,
+            countdown_until: None,
+            add_quiet_wakes: i32::from(verdict == STANDING_VERDICT_QUIET),
+        },
+    )
+    .await
+    .map_err(db)?;
+    Ok(GoalSettlementOutcome {
+        queued_followup: false,
+        suppress_pr_remediation: status != GOAL_STATUS_WAITING_WAKE,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use vesper_db::testdb;
     use vesper_harness::core::Usage;
     use vesper_runner_base::store::goals::{
-        CreateGoalRunParams, GOAL_STATUS_RUNNING_WORKER, create_goal_iteration, create_goal_run,
-        get_goal_run, start_goal_iteration_on_run,
+        CreateGoalRunParams, GOAL_STATUS_RUNNING_WORKER, GoalRunShape, create_goal_iteration,
+        create_goal_run, get_goal_run, start_goal_iteration_on_run,
     };
     use vesper_runner_runs::runs::goals::{CriterionVerdict, GoalVerdictSubmission};
 
     async fn seed_run_and_chat(
         pool: &sqlx::PgPool,
+    ) -> (
+        ChatSession,
+        Run,
+        RunTurn,
+        vesper_runner_base::store::models::GoalRun,
+    ) {
+        seed_goal(pool, GoalRunShape::default()).await
+    }
+
+    async fn seed_goal(
+        pool: &sqlx::PgPool,
+        shape: GoalRunShape<'static>,
     ) -> (
         ChatSession,
         Run,
@@ -741,11 +892,13 @@ mod tests {
                 protected_paths: &protected,
                 max_iterations: 12,
                 max_tokens: 4_000_000,
-                max_spend_usd: 25.0,
+                // A standing goal's cap is per period, so keep it small.
+                max_spend_usd: if shape.lifetime == "standing" { 1.0 } else { 25.0 },
                 max_wall_clock_sec: 21_600,
                 stall_threshold: 2,
                 auto_continue_sec: 30,
                 start_commit_sha: "",
+                shape,
             },
         )
         .await
@@ -853,6 +1006,7 @@ mod tests {
                 done: false,
                 next_brief: "Fix clippy warning".into(),
                 pause_options: vec![],
+                ..Default::default()
             },
         )
         .await
@@ -924,6 +1078,7 @@ mod tests {
                 done: true,
                 next_brief: String::new(),
                 pause_options: vec![],
+                ..Default::default()
             },
         )
         .await
@@ -947,5 +1102,237 @@ mod tests {
             .unwrap();
         assert_eq!(g.status, GOAL_STATUS_DONE);
         assert!(g.completed_at.is_some());
+    }
+
+    /// Settles one standing wake: worker, verifier, and the verdict.
+    async fn settle_wake(
+        conn: &mut PgConnection,
+        svc: &vesper_runner_runs::runs::Service,
+        chat: &ChatSession,
+        run: &Run,
+        worker_turn: &RunTurn,
+        verdict: &str,
+        spend: f64,
+    ) -> (GoalSettlementOutcome, GoalRun) {
+        let out = advance_goal_after_turn(
+            conn,
+            chat,
+            run,
+            worker_turn,
+            &ok_result(1_000, spend),
+            b"[]",
+            false,
+            "checked",
+        )
+        .await
+        .unwrap();
+        assert!(
+            out.queued_followup,
+            "a standing wake always reaches its verifier"
+        );
+        let goal_id = worker_turn_goal(conn, chat).await;
+        let iter = qg::get_latest_goal_iteration(&mut *conn, goal_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let verifier_turn: RunTurn = sqlx::query_as(
+            "SELECT id, run_id, seq, trigger, input_message, started_at, ended_at, exit_code, status, process_started_at, log_key, usage, effort, effort_level, effort_reasons, execution_token, execution_expires_at, spoken FROM run_turns WHERE id = $1",
+        )
+        .bind(iter.verifier_turn_id.unwrap())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert!(
+            verifier_turn
+                .input_message
+                .starts_with("## Goal Mode — Standing Verifier (Wake")
+        );
+        svc.submit_goal_verdict(
+            chat.workspace_id,
+            chat.id,
+            GoalVerdictSubmission {
+                verdict: verdict.into(),
+                summary: format!("verdict {verdict}"),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let out = advance_goal_after_turn(
+            conn,
+            chat,
+            run,
+            &verifier_turn,
+            &ok_result(500, spend),
+            b"[]",
+            false,
+            "judged",
+        )
+        .await
+        .unwrap();
+        let goal = qg::get_active_goal_run_for_chat(&mut *conn, chat.id)
+            .await
+            .unwrap();
+        let goal = match goal {
+            Some(g) => g,
+            None => qg::get_latest_goal_run_for_chat(&mut *conn, chat.id)
+                .await
+                .unwrap()
+                .unwrap(),
+        };
+        (out, goal)
+    }
+
+    async fn worker_turn_goal(conn: &mut PgConnection, chat: &ChatSession) -> uuid::Uuid {
+        qg::get_latest_goal_run_for_chat(&mut *conn, chat.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test]
+    async fn standing_verdicts_park_ask_or_finish() {
+        let db = match testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        let svc = vesper_runner_runs::runs::Service::new(db.pool.clone());
+        let standing = GoalRunShape {
+            lifetime: "standing",
+            surface: "wisp",
+            budget_period: "week",
+            ..GoalRunShape::default()
+        };
+        let (chat, run, worker_turn, goal) = seed_goal(&db.pool, standing).await;
+        let mut conn = db.pool.acquire().await.unwrap();
+
+        // A bounded verdict (no `verdict`) is refused for a standing goal.
+        let next = advance_goal_after_turn(
+            &mut conn,
+            &chat,
+            &run,
+            &worker_turn,
+            &ok_result(1_000, 0.1),
+            b"[]",
+            false,
+            "x",
+        )
+        .await
+        .unwrap();
+        assert!(next.queued_followup);
+        assert!(
+            svc.submit_goal_verdict(
+                chat.workspace_id,
+                chat.id,
+                GoalVerdictSubmission {
+                    done: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .is_err()
+        );
+        let verifier_id = qg::get_latest_goal_iteration(&mut *conn, goal.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .verifier_turn_id
+            .unwrap();
+        let verifier_turn: RunTurn = sqlx::query_as(
+            "SELECT id, run_id, seq, trigger, input_message, started_at, ended_at, exit_code, status, process_started_at, log_key, usage, effort, effort_level, effort_reasons, execution_token, execution_expires_at, spoken FROM run_turns WHERE id = $1",
+        )
+        .bind(verifier_id)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+
+        // quiet: parked for the next wake, counted as held back, and the
+        // chat's other turns are no longer the goal's.
+        svc.submit_goal_verdict(
+            chat.workspace_id,
+            chat.id,
+            GoalVerdictSubmission {
+                verdict: "quiet".into(),
+                summary: "Nothing new".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let out = advance_goal_after_turn(
+            &mut conn,
+            &chat,
+            &run,
+            &verifier_turn,
+            &ok_result(500, 0.05),
+            b"[]",
+            false,
+            "ok",
+        )
+        .await
+        .unwrap();
+        assert!(!out.suppress_pr_remediation);
+        let g = get_goal_run(&mut *conn, goal.id, goal.workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(g.status, GOAL_STATUS_WAITING_WAKE);
+        assert_eq!(g.quiet_wakes, 1);
+        assert!((g.period_spend_usd - 0.15).abs() < 1e-9);
+        let it = qg::get_latest_goal_iteration(&mut *conn, goal.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(it.verdict, "quiet");
+        let other = qs::start_turn(&mut *conn, run.id, "comment", "hi", None)
+            .await
+            .unwrap()
+            .unwrap();
+        let out = advance_goal_after_turn(
+            &mut conn,
+            &chat,
+            &run,
+            &other,
+            &ok_result(1, 0.0),
+            b"[]",
+            false,
+            "hi",
+        )
+        .await
+        .unwrap();
+        assert!(!out.suppress_pr_remediation && !out.queued_followup);
+
+        // needs_you: asks the person with the standing choices.
+        let start = |n| start_goal_iteration_on_run(&db.pool, goal.id, n);
+        start(2).await.unwrap();
+        create_goal_iteration(&db.pool, goal.id, 2, Some(worker_turn.id), "", 0)
+            .await
+            .unwrap();
+        let (_, g) =
+            settle_wake(&mut conn, &svc, &chat, &run, &worker_turn, "needs-you", 0.1).await;
+        assert_eq!(g.status, GOAL_STATUS_PAUSED_NEEDS_YOU);
+        assert_eq!(g.pause_reason, "standing_needs_you");
+        assert_eq!(g.pause_summary, "verdict needs-you");
+        assert_eq!(g.pause_options_json[0]["action"], "dismiss");
+
+        // notify over the week's budget: parked, but held until it resets.
+        start(3).await.unwrap();
+        create_goal_iteration(&db.pool, goal.id, 3, Some(worker_turn.id), "", 0)
+            .await
+            .unwrap();
+        let (_, g) = settle_wake(&mut conn, &svc, &chat, &run, &worker_turn, "notify", 2.0).await;
+        assert_eq!(g.status, GOAL_STATUS_WAITING_WAKE);
+        assert_eq!(g.pause_reason, "budget_period");
+        assert_eq!(g.quiet_wakes, 1);
+
+        // done: the errand is over.
+        start(4).await.unwrap();
+        create_goal_iteration(&db.pool, goal.id, 4, Some(worker_turn.id), "", 0)
+            .await
+            .unwrap();
+        let (_, g) = settle_wake(&mut conn, &svc, &chat, &run, &worker_turn, "done", 0.0).await;
+        assert_eq!(g.status, GOAL_STATUS_DONE);
     }
 }

@@ -1,7 +1,9 @@
 //! Turns the trigger-fed `automation_outbox` (migration 00278) into
 //! automation events. Postgres queues a row id whenever a person saves a
 //! Knowledge page, Mail Butler records a triage decision, a recording reaches
-//! 'ready' or the approval poller sees a fresh PR approval; this worker loads
+//! 'ready', the approval poller sees a fresh PR approval or the PR sync poller
+//! sees a pushed PR merge, close, fail or pass CI, or gain a review comment
+//! (migration 00280); this worker loads
 //! each row, builds the event its trigger kind expects and hands it to
 //! [`Service::emit_event`].
 //!
@@ -23,7 +25,8 @@ use super::automations::{
 };
 use crate::store::automations::{
     self as qa, AutomationOutboxRow, KnowledgeEventSourceRow, MailTriageEventSourceRow,
-    PrApprovalEventSourceRow, RecordingEventSourceRow,
+    PrApprovalEventSourceRow, PrFeedbackEventSourceRow, PrStateEventSourceRow,
+    RecordingEventSourceRow,
 };
 
 /// Queue rows one drain handles before it checks for cancellation again.
@@ -118,10 +121,20 @@ impl Service {
                 .await
                 .map_err(db)?
                 .map(|s| recording_event(&s)),
-            TRIGGER_PR_EVENT => qa::get_pr_approval_event_source(&self.pool, row.source_id)
-                .await
-                .map_err(db)?
-                .map(|s| pr_approval_event(&s)),
+            TRIGGER_PR_EVENT => match row.detail.as_str() {
+                "" => qa::get_pr_approval_event_source(&self.pool, row.source_id)
+                    .await
+                    .map_err(db)?
+                    .map(|s| pr_approval_event(&s)),
+                "merged" | "closed" => qa::get_pr_state_event_source(&self.pool, row.source_id)
+                    .await
+                    .map_err(db)?
+                    .and_then(|s| pr_state_event(&s, &row.detail)),
+                detail => qa::get_pr_feedback_event_source(&self.pool, row.source_id)
+                    .await
+                    .map_err(db)?
+                    .and_then(|s| pr_feedback_event(&s, detail)),
+            },
             // The table's CHECK constraint rules this out; drop rather than
             // wedge the queue if it ever changes without this match.
             other => {
@@ -256,4 +269,151 @@ fn pr_approval_event(s: &PrApprovalEventSourceRow) -> AutomationEventInput {
         })),
         ..AutomationEventInput::default()
     }
+}
+
+/// `owner/repo` from a GitHub PR URL, for the payload's `repo`.
+fn repo_of(pr_url: &str) -> String {
+    pr_url
+        .strip_prefix("https://github.com/")
+        .and_then(|rest| rest.split("/pull/").next())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A pushed PR merged or closed. `None` if it has since moved on (reopened).
+fn pr_state_event(s: &PrStateEventSourceRow, state: &str) -> Option<AutomationEventInput> {
+    if s.pr_state.as_deref() != Some(state) {
+        return None;
+    }
+    let repo = repo_of(&s.pr_url);
+    let number = s.pr_number.unwrap_or_default();
+    Some(AutomationEventInput {
+        workspace_id: s.workspace_id,
+        user_id: Some(s.user_id),
+        kind: TRIGGER_PR_EVENT.to_owned(),
+        dedup_key: format!("pr_{state}:{}", s.id),
+        // The title is the agent's, but the state came from GitHub.
+        untrusted: true,
+        summary: format!("PR {state}: {repo}#{number} {}", s.title),
+        payload: object(json!({
+            "event_type": state,
+            "repo": repo,
+            "pr_number": number,
+            "title": s.title,
+            "url": s.pr_url,
+            "branch": s.branch,
+            "chat_id": s.chat_id.to_string(),
+            "push_request_id": s.id.to_string(),
+        })),
+        ..AutomationEventInput::default()
+    })
+}
+
+fn check_names(failed: &Value) -> Vec<String> {
+    failed
+        .as_array()
+        .map(|checks| {
+            checks
+                .iter()
+                .filter_map(|c| c.get("name").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The newest comment across the unresolved threads: (author, body, path).
+fn latest_comment(threads: &Value) -> Option<(String, String, String)> {
+    let mut best: Option<(&str, (String, String, String))> = None;
+    for th in threads.as_array()? {
+        let path = th.get("path").and_then(Value::as_str).unwrap_or_default();
+        for c in th
+            .get("comments")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let at = c
+                .get("created_at")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // RFC 3339 UTC timestamps order as text.
+            if best.as_ref().is_none_or(|(b, _)| at > *b) {
+                let text = |k: &str| {
+                    c.get(k)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                best = Some((at, (text("author"), text("body"), path.to_owned())));
+            }
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
+/// CI failed or passed, or a review comment arrived, on a pushed PR.
+/// `None` when the state has already moved past what queued it (CI fixed
+/// before the worker ran, threads resolved).
+fn pr_feedback_event(s: &PrFeedbackEventSourceRow, detail: &str) -> Option<AutomationEventInput> {
+    let at = |t: Option<chrono::DateTime<chrono::Utc>>| {
+        t.map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true))
+            .unwrap_or_default()
+    };
+    let (dedup_key, headline) = match detail {
+        "ci_failed" if s.ci_state == "failing" => (
+            format!(
+                "pr_ci_failed:{}:{}:{}",
+                s.id,
+                s.head_sha,
+                at(s.ci_failed_at)
+            ),
+            format!("CI failed ({})", check_names(&s.failed_checks).join(", ")),
+        ),
+        "ci_passed" if s.ci_state == "passing" => (
+            format!("pr_ci_passed:{}:{}", s.id, s.head_sha),
+            "CI passed".to_owned(),
+        ),
+        "review_comment" if s.unresolved_threads > 0 => (
+            format!("pr_review:{}:{}", s.id, at(s.review_updated_at)),
+            format!("{} unresolved review thread(s)", s.unresolved_threads),
+        ),
+        _ => return None,
+    };
+    let repo = repo_of(&s.pr_url);
+    let number = s.pr_number.unwrap_or_default();
+    let title = s.title.clone().unwrap_or_default();
+    let mut payload = json!({
+        "event_type": detail,
+        "repo": repo,
+        "pr_number": number,
+        "title": title,
+        "url": s.pr_url,
+        "branch": s.branch.clone().unwrap_or_default(),
+        "head_sha": s.head_sha,
+        "ci_state": s.ci_state,
+        "failed_checks": check_names(&s.failed_checks),
+        "unresolved_threads": s.unresolved_threads,
+    });
+    if let Some(chat) = s.chat_id {
+        payload["chat_id"] = json!(chat.to_string());
+    }
+    if detail == "review_comment"
+        && let Some((author, body, path)) = latest_comment(&s.review_threads)
+    {
+        payload["reviewer"] = json!(author);
+        payload["comment"] = json!(body);
+        payload["path"] = json!(path);
+    }
+    Some(AutomationEventInput {
+        workspace_id: s.workspace_id,
+        user_id: s.user_id,
+        kind: TRIGGER_PR_EVENT.to_owned(),
+        dedup_key,
+        // Check output and review comments come from GitHub.
+        untrusted: true,
+        summary: format!("{headline}: {repo}#{number} {title}"),
+        payload: object(payload),
+        ..AutomationEventInput::default()
+    })
 }

@@ -6634,6 +6634,88 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /wisps:
+    get:
+      operationId: listWisps
+      summary: List Wisps (standing goals in hidden chats), newest first
+      description: A Wisp is a standing goal that lives in a hidden chat of its own. Finished (done or stopped) Wisps are omitted unless include_finished is true.
+      tags: [chats]
+      parameters:
+        - name: include_finished
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Standing goals
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WispList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createWisp
+      summary: Create a Wisp (a standing goal in a hidden chat) and arm its wake sources
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WispCreateInput" }
+      responses:
+        "201":
+          description: Created Wisp state bundle, including its wake sources
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalStateBundle" }
+        "400": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goals/{goal_id}/sleep:
+    parameters:
+      - name: goal_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: sleepGoal
+      summary: Put a standing goal to sleep until its next wake
+      tags: [chats]
+      responses:
+        "200":
+          description: Sleeping Goal run (status waiting_wake)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /goals/{goal_id}/wake:
+    parameters:
+      - name: goal_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      operationId: wakeGoal
+      summary: Wake a standing goal now (manual wake), optionally with a note
+      description: With run_now false the wake is recorded and queued for the goal's next turn slot instead of starting immediately.
+      tags: [chats]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GoalWakeRequest" }
+      responses:
+        "200":
+          description: Woken Goal run
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GoalRun" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
   /goal-proposals/{proposal_id}/dismiss:
     parameters:
       - name: proposal_id
@@ -12418,6 +12500,11 @@ components:
         done: { type: boolean }
         next_brief: { type: string }
         pause_options: { type: array, items: { $ref: "#/components/schemas/GoalPauseOption" } }
+        verdict:
+          type: string
+          enum: ["", quiet, notify, needs_you, done, blocked]
+          description: A standing goal's wake verdict; empty for bounded goals.
+        summary: { type: string, description: One or two sentences for the person on what this wake found }
     GoalVerifierChoice:
       type: object
       required: [persona_name, harness, model, effort, cross_harness]
@@ -12462,10 +12549,23 @@ components:
         - pending_steer_note
         - created_at
         - updated_at
+        - surface
+        - lifetime
+        - budget_period
+        - period_spend_usd
+        - period_started_at
+        - notify_policy
+        - worker_harness
+        - worker_model
+        - worker_speed
+        - source
+        - quiet_wakes
       properties:
         id: { type: string, format: uuid }
         chat_id: { type: string, format: uuid }
-        status: { type: string }
+        status:
+          type: string
+          description: Goal status. waiting_wake means a standing goal is asleep until its next wake.
         title: { type: string }
         original_prompt: { type: string }
         worker_persona_id: { type: string, format: uuid, nullable: true }
@@ -12499,6 +12599,18 @@ components:
         completed_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        surface: { type: string, enum: [chat, wisp], description: A Wisp is a standing goal in a hidden chat }
+        lifetime: { type: string, enum: [bounded, standing] }
+        budget_period: { type: string, enum: [total, day, week, month], description: For standing goals max_spend_usd applies per period }
+        period_spend_usd: { type: number }
+        period_started_at: { type: string, format: date-time }
+        notify_policy: { type: object, additionalProperties: true, description: 'The "ping me when" policy, e.g. {"text": "only if CI fails twice"}' }
+        worker_harness: { type: string }
+        worker_model: { type: string }
+        worker_speed: { type: string, enum: [fast, standard] }
+        source: { type: string, description: Where the goal was created (chat, flyout, hotkey...) }
+        quiet_wakes: { type: integer, description: Consecutive wakes that ended with a quiet verdict }
+        last_wake_at: { type: string, format: date-time, nullable: true }
     GoalIteration:
       type: object
       required:
@@ -12521,6 +12633,9 @@ components:
         - verifier_cost_usd
         - duration_sec
         - created_at
+        - wake_source
+        - wake_events
+        - wake_verdict
       properties:
         id: { type: string, format: uuid }
         goal_run_id: { type: string, format: uuid }
@@ -12546,6 +12661,11 @@ components:
         rewound_at: { type: string, format: date-time, nullable: true }
         created_at: { type: string, format: date-time }
         completed_at: { type: string, format: date-time, nullable: true }
+        wake_source: { type: string, description: What woke this iteration of a standing goal (empty for bounded goals) }
+        wake_events: { type: array, items: { type: object, additionalProperties: true }, description: The wake events folded into this iteration }
+        wake_verdict:
+          type: string
+          enum: ["", quiet, notify, needs_you, done, blocked]
     GoalProposal:
       type: object
       required: [id, chat_id, mode, rationale_bullets, estimate, draft_contract, status, created_at]
@@ -12570,6 +12690,85 @@ components:
         proposals: { type: array, items: { $ref: "#/components/schemas/GoalProposal" } }
         suppress_goal_suggestions: { type: boolean }
         default_verifier: { $ref: "#/components/schemas/GoalVerifierChoice" }
+        wake_sources:
+          type: array
+          items: { $ref: "#/components/schemas/GoalWakeSource" }
+          description: A standing goal's wake sources (empty for bounded goals)
+        wake_events:
+          type: array
+          items: { $ref: "#/components/schemas/GoalWakeEvent" }
+          description: The latest wake requests for a standing goal
+    GoalWakeSource:
+      type: object
+      required: [id, kind, label, frequency, weekdays, month_day, at_time, timezone, cron, interval_sec, trigger_kind, filter, enabled]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [schedule, interval, trigger] }
+        label: { type: string }
+        frequency: { type: string, enum: ["", daily, weekly, monthly, cron] }
+        weekdays: { type: array, items: { type: integer, minimum: 0, maximum: 6 }, description: 0 is Sunday }
+        month_day: { type: integer }
+        at_time: { type: string, description: HH:MM }
+        timezone: { type: string, description: IANA timezone }
+        cron: { type: string }
+        interval_sec: { type: integer }
+        trigger_kind: { type: string }
+        filter: { type: object, additionalProperties: { type: string } }
+        enabled: { type: boolean }
+        next_wake_at: { type: string, format: date-time, nullable: true }
+        last_fired_at: { type: string, format: date-time, nullable: true }
+    GoalWakeEvent:
+      type: object
+      required: [id, source_kind, outcome, detail, summary, untrusted, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        wake_source_id: { type: string, format: uuid, nullable: true }
+        source_kind: { type: string, enum: [release, schedule, interval, trigger, manual, catch_up] }
+        outcome: { type: string, enum: [started, queued, skipped] }
+        detail: { type: string }
+        summary: { type: string }
+        untrusted: { type: boolean, description: True when the payload came from outside Vesper (mail, PR comments) and is fenced in the prompt }
+        created_at: { type: string, format: date-time }
+    WakeSourceInput:
+      type: object
+      required: [kind]
+      description: One way a standing goal wakes. Only applies when the goal's lifetime is standing.
+      properties:
+        kind: { type: string, enum: [schedule, interval, trigger] }
+        label: { type: string }
+        frequency: { type: string, enum: [daily, weekly, monthly, cron], description: For kind schedule }
+        weekdays: { type: array, items: { type: integer, minimum: 0, maximum: 6 }, description: 0 is Sunday }
+        month_day: { type: integer, nullable: true }
+        at_time: { type: string, description: HH:MM }
+        timezone: { type: string, description: IANA timezone }
+        cron: { type: string }
+        interval_sec: { type: integer, minimum: 300, nullable: true, description: For kind interval }
+        trigger_kind:
+          type: string
+          enum: [recording_finished, calendar_upcoming, calendar_ended, mail_matched, pr_event, knowledge_updated]
+          description: For kind trigger
+        filter: { type: object, additionalProperties: { type: string }, description: The same filter keys a workflow trigger of that kind takes }
+    WispCreateInput:
+      type: object
+      required: [goal]
+      description: Creates a Wisp, which is a standing goal in a hidden chat of its own.
+      properties:
+        harness: { type: string, description: Empty uses the workspace default }
+        model: { type: string }
+        persona_id: { type: string, format: uuid, nullable: true }
+        repo_url: { type: string, description: Empty keeps the Wisp out of every repository }
+        space_id: { type: string, format: uuid, nullable: true }
+        goal: { $ref: "#/components/schemas/GoalRunCreateRequest" }
+    WispList:
+      type: object
+      required: [wisps]
+      properties:
+        wisps: { type: array, items: { $ref: "#/components/schemas/GoalRun" } }
+    GoalWakeRequest:
+      type: object
+      properties:
+        run_now: { type: boolean, default: false, description: Start the wake immediately instead of queueing it }
+        note: { type: string, nullable: true }
     GoalDraftRequest:
       type: object
       required: [message]
@@ -12608,6 +12807,18 @@ components:
         stall_threshold: { type: integer, nullable: true }
         auto_continue_sec: { type: integer, nullable: true }
         proposal_id: { type: string, format: uuid, nullable: true }
+        lifetime: { type: string, enum: [bounded, standing], nullable: true, description: Defaults to bounded. The fields below apply only when lifetime is standing }
+        surface: { type: string, enum: [chat, wisp], nullable: true, description: A Wisp is a standing goal in a hidden chat }
+        budget_period: { type: string, enum: [total, day, week, month], nullable: true, description: When not total, max_spend_usd applies per period }
+        notify_policy:
+          description: 'The "ping me when" policy. A string becomes {"text": ...}'
+          oneOf:
+            - { type: string }
+            - { type: object, additionalProperties: true }
+          nullable: true
+        worker_speed: { type: string, enum: [fast, standard], nullable: true }
+        source: { type: string, nullable: true, description: Where the goal was created (chat, flyout, hotkey...) }
+        wake_sources: { type: array, items: { $ref: "#/components/schemas/WakeSourceInput" }, description: How the standing goal wakes; ignored unless lifetime is standing }
     GoalSettingsUpdate:
       type: object
       required: [suppress_goal_suggestions]
@@ -12631,7 +12842,9 @@ components:
       type: object
       required: [action]
       properties:
-        action: { type: string }
+        action:
+          type: string
+          description: Resolution action. "dismiss" applies to standing goals only and parks the goal back in waiting_wake.
         path: { type: string, nullable: true }
         add_iterations: { type: integer, nullable: true }
         add_tokens: { type: integer, format: int64, nullable: true }

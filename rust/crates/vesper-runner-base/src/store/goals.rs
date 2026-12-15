@@ -55,6 +55,37 @@ pub struct CreateGoalRunParams<'a> {
     pub stall_threshold: i32,
     pub auto_continue_sec: i32,
     pub start_commit_sha: &'a str,
+    pub shape: GoalRunShape<'a>,
+}
+
+/// What kind of goal this is: where it lives, whether it ends, how its budget
+/// resets, and the worker it runs on. The default is a bounded chat goal on
+/// the chat's own harness, i.e. Goal mode as it was before standing goals.
+#[derive(Debug, Clone)]
+pub struct GoalRunShape<'a> {
+    pub surface: &'a str,
+    pub lifetime: &'a str,
+    pub budget_period: &'a str,
+    pub notify_policy_json: Value,
+    pub worker_harness: &'a str,
+    pub worker_model: &'a str,
+    pub worker_speed: &'a str,
+    pub source: &'a str,
+}
+
+impl Default for GoalRunShape<'_> {
+    fn default() -> Self {
+        Self {
+            surface: "chat",
+            lifetime: "bounded",
+            budget_period: "total",
+            notify_policy_json: Value::Object(serde_json::Map::new()),
+            worker_harness: "",
+            worker_model: "",
+            worker_speed: "standard",
+            source: "chat",
+        }
+    }
 }
 
 pub async fn create_goal_run<'e>(
@@ -67,13 +98,15 @@ pub async fn create_goal_run<'e>(
             worker_persona_id, verifier_persona_id, verifier_harness, verifier_model,
             verifier_effort, criteria_json, protected_paths, max_iterations, max_tokens,
             max_spend_usd, max_wall_clock_sec, stall_threshold, auto_continue_sec,
-            start_commit_sha, started_at
+            start_commit_sha, started_at, surface, lifetime, budget_period,
+            notify_policy_json, worker_harness, worker_model, worker_speed, source
          ) VALUES (
             $1, $2, $3, $4, $5,
             $6, $7, $8, $9,
             $10, $11, $12, $13, $14,
             $15, $16, $17, $18,
-            $19, CASE WHEN $3 = 'running_worker' THEN now() ELSE NULL END
+            $19, CASE WHEN $3 = 'running_worker' THEN now() ELSE NULL END,
+            $20, $21, $22, $23, $24, $25, $26, $27
          ) RETURNING id, workspace_id, chat_id, status, title, original_prompt,
             worker_persona_id, verifier_persona_id, verifier_harness, verifier_model,
             verifier_effort, criteria_json, protected_paths, approved_protected_exceptions,
@@ -82,7 +115,9 @@ pub async fn create_goal_run<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(arg.workspace_id)
     .bind(arg.chat_id)
@@ -103,6 +138,14 @@ pub async fn create_goal_run<'e>(
     .bind(arg.stall_threshold)
     .bind(arg.auto_continue_sec)
     .bind(arg.start_commit_sha)
+    .bind(arg.shape.surface)
+    .bind(arg.shape.lifetime)
+    .bind(arg.shape.budget_period)
+    .bind(&arg.shape.notify_policy_json)
+    .bind(arg.shape.worker_harness)
+    .bind(arg.shape.worker_model)
+    .bind(arg.shape.worker_speed)
+    .bind(arg.shape.source)
     .fetch_one(db)
     .await
 }
@@ -121,7 +164,9 @@ pub async fn get_goal_run<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at
          FROM goal_runs WHERE id = $1 AND workspace_id = $2",
     )
     .bind(id)
@@ -144,7 +189,9 @@ pub async fn lock_goal_run<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at
          FROM goal_runs WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
     )
     .bind(id)
@@ -166,10 +213,12 @@ pub async fn get_active_goal_run_for_chat<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at
          FROM goal_runs
          WHERE chat_id = $1
-           AND status IN ('running_worker', 'verifying', 'countdown_next', 'paused_needs_you', 'paused_user')
+           AND status IN ('running_worker', 'verifying', 'countdown_next', 'waiting_wake', 'paused_needs_you', 'paused_user')
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(chat_id)
@@ -190,7 +239,9 @@ pub async fn get_latest_goal_run_for_chat<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at
          FROM goal_runs
          WHERE chat_id = $1
          ORDER BY created_at DESC LIMIT 1",
@@ -213,7 +264,9 @@ pub async fn list_due_countdown_goal_runs<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at
          FROM goal_runs
          WHERE status = 'countdown_next'
            AND countdown_until IS NOT NULL
@@ -240,7 +293,9 @@ pub async fn list_paused_needs_you_goal_runs<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at
          FROM goal_runs
          WHERE workspace_id = $1 AND status = 'paused_needs_you'
          ORDER BY updated_at DESC
@@ -259,7 +314,7 @@ pub async fn list_active_goal_chat_ids<'e>(
     sqlx::query_scalar(
         "SELECT DISTINCT chat_id FROM goal_runs
          WHERE workspace_id = $1
-           AND status IN ('running_worker', 'verifying', 'countdown_next', 'paused_needs_you', 'paused_user')",
+           AND status IN ('running_worker', 'verifying', 'countdown_next', 'waiting_wake', 'paused_needs_you', 'paused_user')",
     )
     .bind(workspace_id)
     .fetch_all(db)
@@ -282,6 +337,7 @@ pub async fn start_goal_iteration_on_run<'e>(
              pending_steer_note = '',
              verifier_retry_count = 0,
              started_at = COALESCE(started_at, now()),
+             last_wake_at = now(),
              updated_at = now()
          WHERE id = $1
          RETURNING id, workspace_id, chat_id, status, title, original_prompt,
@@ -292,7 +348,9 @@ pub async fn start_goal_iteration_on_run<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(id)
     .bind(next_iteration)
@@ -321,6 +379,7 @@ pub async fn record_worker_turn_settled<'e>(
          SET status = $2,
              tokens_used_worker = tokens_used_worker + $3,
              spend_usd_worker = spend_usd_worker + $4,
+             period_spend_usd = period_spend_usd + $4,
              elapsed_wall_sec = GREATEST(elapsed_wall_sec, $5),
              pause_reason = $6,
              pause_summary = $7,
@@ -337,7 +396,9 @@ pub async fn record_worker_turn_settled<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(arg.id)
     .bind(arg.next_status)
@@ -365,6 +426,8 @@ pub struct VerdictAppliedParams<'a> {
     pub pause_summary: &'a str,
     pub pause_options_json: &'a Value,
     pub countdown_until: Option<DateTime<Utc>>,
+    /// 1 when a standing goal's wake ended `quiet` (the held-back counter).
+    pub add_quiet_wakes: i32,
 }
 
 pub async fn record_verdict_applied<'e>(
@@ -379,6 +442,8 @@ pub async fn record_verdict_applied<'e>(
              last_brief_hash = $5,
              tokens_used_verifier = tokens_used_verifier + $6,
              spend_usd_verifier = spend_usd_verifier + $7,
+             period_spend_usd = period_spend_usd + $7,
+             quiet_wakes = quiet_wakes + $13,
              elapsed_wall_sec = GREATEST(elapsed_wall_sec, $8),
              pause_reason = $9,
              pause_summary = $10,
@@ -396,7 +461,9 @@ pub async fn record_verdict_applied<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(arg.id)
     .bind(arg.next_status)
@@ -410,6 +477,7 @@ pub async fn record_verdict_applied<'e>(
     .bind(arg.pause_summary)
     .bind(arg.pause_options_json)
     .bind(arg.countdown_until)
+    .bind(arg.add_quiet_wakes)
     .fetch_one(db)
     .await
 }
@@ -425,6 +493,7 @@ pub async fn increment_verifier_retry<'e>(
          SET verifier_retry_count = verifier_retry_count + 1,
              tokens_used_verifier = tokens_used_verifier + $2,
              spend_usd_verifier = spend_usd_verifier + $3,
+             period_spend_usd = period_spend_usd + $3,
              updated_at = now()
          WHERE id = $1
          RETURNING id, workspace_id, chat_id, status, title, original_prompt,
@@ -435,7 +504,9 @@ pub async fn increment_verifier_retry<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(id)
     .bind(add_verifier_tokens)
@@ -470,7 +541,9 @@ pub async fn transition_goal_run_status<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(id)
     .bind(status)
@@ -502,7 +575,9 @@ pub async fn set_goal_steer_note<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(id)
     .bind(steer_note)
@@ -531,7 +606,9 @@ pub async fn append_approved_protected_exception<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(id)
     .bind(path)
@@ -564,7 +641,9 @@ pub async fn extend_goal_budget<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(id)
     .bind(add_iterations)
@@ -594,7 +673,9 @@ pub async fn update_goal_criteria<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(id)
     .bind(criteria_json)
@@ -619,6 +700,9 @@ pub async fn create_goal_iteration<'e>(
              brief_in = EXCLUDED.brief_in,
              criteria_total_count = EXCLUDED.criteria_total_count,
              verdict_status = 'pending',
+             verdict = '',
+             wake_source = '',
+             wake_events_json = '[]'::jsonb,
              rewound_at = NULL,
              completed_at = NULL
          RETURNING id, goal_run_id, iteration_num, worker_turn_id, verifier_turn_id,
@@ -626,7 +710,7 @@ pub async fn create_goal_iteration<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at",
+            completed_at, wake_source, wake_events_json, verdict",
     )
     .bind(goal_run_id)
     .bind(iteration_num)
@@ -648,7 +732,7 @@ pub async fn get_goal_iteration<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at
+            completed_at, wake_source, wake_events_json, verdict
          FROM goal_iterations
          WHERE goal_run_id = $1 AND iteration_num = $2",
     )
@@ -668,7 +752,7 @@ pub async fn get_latest_goal_iteration<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at
+            completed_at, wake_source, wake_events_json, verdict
          FROM goal_iterations
          WHERE goal_run_id = $1 AND rewound_at IS NULL
          ORDER BY iteration_num DESC LIMIT 1",
@@ -688,7 +772,7 @@ pub async fn list_goal_iterations<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at
+            completed_at, wake_source, wake_events_json, verdict
          FROM goal_iterations
          WHERE goal_run_id = $1
          ORDER BY iteration_num ASC",
@@ -712,7 +796,7 @@ pub async fn update_goal_iteration_progress<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at",
+            completed_at, wake_source, wake_events_json, verdict",
     )
     .bind(id)
     .bind(progress_json)
@@ -751,7 +835,7 @@ pub async fn update_goal_iteration_worker_done<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at",
+            completed_at, wake_source, wake_events_json, verdict",
     )
     .bind(arg.id)
     .bind(arg.checkpoint_sha)
@@ -779,7 +863,7 @@ pub async fn set_goal_iteration_verifier_turn<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at",
+            completed_at, wake_source, wake_events_json, verdict",
     )
     .bind(id)
     .bind(verifier_turn_id)
@@ -798,6 +882,8 @@ pub struct IterationVerdictParams<'a> {
     pub brief_hash: &'a str,
     pub verifier_tokens: i64,
     pub verifier_cost_usd: f64,
+    /// A standing goal's wake verdict; empty for bounded goals.
+    pub verdict: &'a str,
 }
 
 pub async fn update_goal_iteration_verdict<'e>(
@@ -814,6 +900,7 @@ pub async fn update_goal_iteration_verdict<'e>(
              brief_hash = $7,
              verifier_tokens = verifier_tokens + $8,
              verifier_cost_usd = verifier_cost_usd + $9,
+             verdict = $10,
              completed_at = now()
          WHERE id = $1
          RETURNING id, goal_run_id, iteration_num, worker_turn_id, verifier_turn_id,
@@ -821,7 +908,7 @@ pub async fn update_goal_iteration_verdict<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at",
+            completed_at, wake_source, wake_events_json, verdict",
     )
     .bind(arg.id)
     .bind(arg.criteria_met_count)
@@ -832,6 +919,7 @@ pub async fn update_goal_iteration_verdict<'e>(
     .bind(arg.brief_hash)
     .bind(arg.verifier_tokens)
     .bind(arg.verifier_cost_usd)
+    .bind(arg.verdict)
     .fetch_one(db)
     .await
 }
@@ -852,7 +940,7 @@ pub async fn update_goal_iteration_next_brief<'e>(
             criteria_met_count, criteria_total_count, verdict_status, verdict_json,
             integrity_flags_json, next_brief, brief_hash, worker_tokens, verifier_tokens,
             worker_cost_usd, verifier_cost_usd, duration_sec, rewound_at, created_at,
-            completed_at",
+            completed_at, wake_source, wake_events_json, verdict",
     )
     .bind(id)
     .bind(next_brief)
@@ -902,7 +990,9 @@ pub async fn set_goal_run_current_iteration<'e>(
             start_commit_sha, tokens_used_worker, tokens_used_verifier, spend_usd_worker,
             spend_usd_verifier, elapsed_wall_sec, pause_reason, pause_summary, pause_options_json,
             pending_steer_note, countdown_until, verifier_retry_count, started_at, completed_at,
-            created_at, updated_at",
+            created_at, updated_at, surface, lifetime, budget_period, period_spend_usd,
+            period_started_at, notify_policy_json, worker_harness, worker_model, worker_speed,
+            source, quiet_wakes, last_wake_at",
     )
     .bind(id)
     .bind(iteration_num)
@@ -1171,6 +1261,7 @@ mod tests {
                 stall_threshold: 2,
                 auto_continue_sec: 30,
                 start_commit_sha: "abc1234",
+                shape: GoalRunShape::default(),
             },
         )
         .await
@@ -1220,6 +1311,7 @@ mod tests {
                 pause_summary: "",
                 pause_options_json: &json!([]),
                 countdown_until: Some(due_at),
+                add_quiet_wakes: 0,
             },
         )
         .await

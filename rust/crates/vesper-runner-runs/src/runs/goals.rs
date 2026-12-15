@@ -13,18 +13,29 @@ use vesper_core::error::AppError;
 use super::Service;
 use super::chat::ChatTurnOptions;
 use super::chat_personas::{chat_speaker_id, owner_personas};
+use super::goal_wakes::{
+    DEFAULT_STANDING_SPEND_USD, build_standing_verifier_prompt, is_standing, validate_wake_sources,
+};
 use crate::personas::store::Persona;
 use crate::store::chat as qc;
 use crate::store::code_review as qcr;
+use crate::store::goal_wakes::{
+    self as qw, GOAL_LIFETIME_BOUNDED, GOAL_LIFETIME_STANDING, GOAL_STATUS_WAITING_WAKE,
+    InsertWakeEventParams, STANDING_VERDICT_BLOCKED, STANDING_VERDICT_DONE,
+    STANDING_VERDICT_NEEDS_YOU, STANDING_VERDICT_NOTIFY, STANDING_VERDICT_QUIET, WAKE_KIND_MANUAL,
+    WAKE_KIND_RELEASE, WAKE_OUTCOME_STARTED,
+};
 use crate::store::goals::{
     self as qg, CreateGoalProposalParams, CreateGoalRunParams, GOAL_PROPOSAL_MODE_CONTRACT,
     GOAL_PROPOSAL_MODE_SUGGESTION, GOAL_PROPOSAL_STATUS_ACCEPTED, GOAL_PROPOSAL_STATUS_DISMISSED,
     GOAL_STATUS_COUNTDOWN_NEXT, GOAL_STATUS_DONE, GOAL_STATUS_PAUSED_NEEDS_YOU,
     GOAL_STATUS_PAUSED_USER, GOAL_STATUS_RUNNING_WORKER, GOAL_STATUS_STOPPED,
     GOAL_STATUS_VERIFYING, GOAL_VERDICT_BLOCKED, GOAL_VERDICT_MET, GOAL_VERDICT_NOT_DONE,
-    IterationVerdictParams,
+    GoalRunShape, IterationVerdictParams,
 };
-use crate::store::models::{ChatSession, GoalIteration, GoalProposal, GoalRun};
+use crate::store::models::{
+    ChatSession, GoalIteration, GoalProposal, GoalRun, GoalWakeEvent, GoalWakeSource,
+};
 
 /// `run_turns.trigger` for a fresh worker iteration in Goal mode.
 pub const TRIGGER_GOAL_WORKER: &str = "goal_worker";
@@ -114,6 +125,12 @@ pub struct GoalVerdictSubmission {
     pub next_brief: String,
     #[serde(default)]
     pub pause_options: Vec<GoalPauseOption>,
+    /// A standing goal's wake verdict: quiet | notify | needs_you | done | blocked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verdict: String,
+    /// One or two sentences for the person: what this wake found.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -126,7 +143,7 @@ pub struct VerifierChoice {
     pub cross_harness: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoalRunCreateInput {
     pub title: String,
     pub original_prompt: String,
@@ -156,9 +173,69 @@ pub struct GoalRunCreateInput {
     pub auto_continue_sec: Option<i32>,
     #[serde(default)]
     pub proposal_id: Option<Uuid>,
+    /// Standing-goal fields; leave unset for an ordinary bounded goal.
+    #[serde(default, flatten)]
+    pub standing: StandingGoalInput,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What makes a goal standing: how it wakes, when it pings the person, and
+/// its per-period budget. All optional so a bounded goal ignores it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StandingGoalInput {
+    /// bounded (default) | standing.
+    #[serde(default)]
+    pub lifetime: Option<String>,
+    /// chat (default) | wisp.
+    #[serde(default)]
+    pub surface: Option<String>,
+    /// total (default) | day | week | month; `max_spend_usd` is then per period.
+    #[serde(default)]
+    pub budget_period: Option<String>,
+    /// The "ping me when" policy, e.g. `{"text": "only if CI fails twice"}`.
+    #[serde(default)]
+    pub notify_policy: Option<Value>,
+    /// fast | standard (default).
+    #[serde(default)]
+    pub worker_speed: Option<String>,
+    /// Where it was created: chat, flyout, hotkey...
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub wake_sources: Vec<WakeSourceInput>,
+}
+
+/// One way a standing goal wakes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WakeSourceInput {
+    /// schedule | interval | trigger.
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    /// schedule: daily | weekly | monthly | cron, with the fields below.
+    #[serde(default)]
+    pub frequency: String,
+    #[serde(default)]
+    pub weekdays: Vec<i32>,
+    #[serde(default)]
+    pub month_day: Option<i32>,
+    #[serde(default)]
+    pub at_time: String,
+    #[serde(default)]
+    pub timezone: String,
+    #[serde(default)]
+    pub cron: String,
+    /// interval: seconds between wakes, at least 300.
+    #[serde(default)]
+    pub interval_sec: Option<i32>,
+    /// trigger: a workflow trigger kind (pr_event, mail_matched, ...).
+    #[serde(default)]
+    pub trigger_kind: String,
+    /// trigger: the same filter keys a workflow trigger of that kind takes.
+    #[serde(default)]
+    pub filter: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoalProposalInput {
     pub mode: String, // suggestion | contract
     pub title: String,
@@ -184,6 +261,18 @@ pub struct GoalProposalInput {
     pub estimate_summary: String,
     #[serde(default)]
     pub explicit_user_request: bool,
+    /// Standing-goal fields (a Wisp's contract); unset for a bounded goal.
+    #[serde(default, flatten)]
+    pub standing: StandingGoalInput,
+    /// Standing goals: what the errand may do outside Vesper (each still
+    /// approval-gated), what the person must set up first, and what the
+    /// drafter had to guess. Shown on the contract card.
+    #[serde(default)]
+    pub side_effects: Vec<String>,
+    #[serde(default)]
+    pub needs_setup: Vec<String>,
+    #[serde(default)]
+    pub ambiguities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,6 +282,79 @@ pub struct GoalStateBundle {
     pub proposals: Vec<GoalProposalView>,
     pub suppress_goal_suggestions: bool,
     pub default_verifier: VerifierChoice,
+    /// A standing goal's wake sources and its latest wake requests.
+    #[serde(default)]
+    pub wake_sources: Vec<GoalWakeSourceView>,
+    #[serde(default)]
+    pub wake_events: Vec<GoalWakeEventView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoalWakeSourceView {
+    pub id: Uuid,
+    pub kind: String,
+    pub label: String,
+    pub frequency: String,
+    pub weekdays: Vec<i32>,
+    pub month_day: i32,
+    pub at_time: String,
+    pub timezone: String,
+    pub cron: String,
+    pub interval_sec: i32,
+    pub trigger_kind: String,
+    pub filter: Value,
+    pub enabled: bool,
+    pub next_wake_at: Option<chrono::DateTime<Utc>>,
+    pub last_fired_at: Option<chrono::DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoalWakeEventView {
+    pub id: Uuid,
+    pub wake_source_id: Option<Uuid>,
+    pub source_kind: String,
+    pub outcome: String,
+    pub detail: String,
+    pub summary: String,
+    pub untrusted: bool,
+    pub created_at: chrono::DateTime<Utc>,
+}
+
+impl From<GoalWakeSource> for GoalWakeSourceView {
+    fn from(s: GoalWakeSource) -> Self {
+        Self {
+            id: s.id,
+            kind: s.kind,
+            label: s.label,
+            frequency: s.frequency,
+            weekdays: s.weekdays,
+            month_day: s.month_day,
+            at_time: s.at_time,
+            timezone: s.timezone,
+            cron: s.cron,
+            interval_sec: s.interval_sec,
+            trigger_kind: s.trigger_kind,
+            filter: s.filter_json,
+            enabled: s.enabled,
+            next_wake_at: s.next_wake_at,
+            last_fired_at: s.last_fired_at,
+        }
+    }
+}
+
+impl From<GoalWakeEvent> for GoalWakeEventView {
+    fn from(e: GoalWakeEvent) -> Self {
+        Self {
+            id: e.id,
+            wake_source_id: e.wake_source_id,
+            source_kind: e.source_kind,
+            outcome: e.outcome,
+            detail: e.detail,
+            summary: e.summary,
+            untrusted: e.untrusted,
+            created_at: e.created_at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +395,18 @@ pub struct GoalRunView {
     pub completed_at: Option<chrono::DateTime<Utc>>,
     pub created_at: chrono::DateTime<Utc>,
     pub updated_at: chrono::DateTime<Utc>,
+    pub surface: String,
+    pub lifetime: String,
+    pub budget_period: String,
+    pub period_spend_usd: f64,
+    pub period_started_at: chrono::DateTime<Utc>,
+    pub notify_policy: Value,
+    pub worker_harness: String,
+    pub worker_model: String,
+    pub worker_speed: String,
+    pub source: String,
+    pub quiet_wakes: i32,
+    pub last_wake_at: Option<chrono::DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,6 +435,12 @@ pub struct GoalIterationView {
     pub rewound_at: Option<chrono::DateTime<Utc>>,
     pub created_at: chrono::DateTime<Utc>,
     pub completed_at: Option<chrono::DateTime<Utc>>,
+    /// What started this wake (standing goals): release, schedule, interval,
+    /// trigger, manual or catch_up; empty for bounded iterations.
+    pub wake_source: String,
+    pub wake_events: Value,
+    /// The standing verdict this wake ended with; empty while running.
+    pub wake_verdict: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,6 +532,18 @@ impl From<GoalRun> for GoalRunView {
             completed_at: r.completed_at,
             created_at: r.created_at,
             updated_at: r.updated_at,
+            surface: r.surface,
+            lifetime: r.lifetime,
+            budget_period: r.budget_period,
+            period_spend_usd: r.period_spend_usd,
+            period_started_at: r.period_started_at,
+            notify_policy: r.notify_policy_json,
+            worker_harness: r.worker_harness,
+            worker_model: r.worker_model,
+            worker_speed: r.worker_speed,
+            source: r.source,
+            quiet_wakes: r.quiet_wakes,
+            last_wake_at: r.last_wake_at,
         }
     }
 }
@@ -383,6 +575,9 @@ impl From<GoalIteration> for GoalIterationView {
             rewound_at: it.rewound_at,
             created_at: it.created_at,
             completed_at: it.completed_at,
+            wake_source: it.wake_source,
+            wake_events: it.wake_events_json,
+            wake_verdict: it.verdict,
         }
     }
 }
@@ -612,6 +807,27 @@ pub fn check_budget_exceeded(
     add_spend_usd: f64,
     elapsed_wall_sec: i32,
 ) -> Option<(&'static str, String)> {
+    // A standing goal never runs out of iterations, tokens or time; it has a
+    // spend cap per budget period.
+    if is_standing(goal) {
+        let spent = goal.period_spend_usd + add_spend_usd;
+        if goal.max_spend_usd > 0.0 && spent >= goal.max_spend_usd {
+            let period = match goal.budget_period.as_str() {
+                "day" => "today",
+                "week" => "this week",
+                "month" => "this month",
+                _ => "in total",
+            };
+            return Some((
+                "budget_period",
+                format!(
+                    "Spent ${spent:.2} of ${:.2} {period}; wakes resume when the budget resets.",
+                    goal.max_spend_usd
+                ),
+            ));
+        }
+        return None;
+    }
     let total_tokens = goal.tokens_used_worker + goal.tokens_used_verifier + add_tokens;
     let total_spend = goal.spend_usd_worker + goal.spend_usd_verifier + add_spend_usd;
     if goal.current_iteration >= goal.max_iterations {
@@ -884,6 +1100,9 @@ pub fn build_worker_prompt(
 }
 
 pub fn build_verifier_prompt(goal: &GoalRun, iter: &GoalIteration, worker_reply: &str) -> String {
+    if is_standing(goal) {
+        return build_standing_verifier_prompt(goal, iter, worker_reply);
+    }
     let criteria: Vec<GoalCriterion> =
         serde_json::from_value(goal.criteria_json.clone()).unwrap_or_default();
     let flags: Vec<GoalIntegrityFlag> =
@@ -1043,12 +1262,18 @@ impl Service {
             .await
             .map_err(db)?;
         let default_verifier = self.default_verifier_for_chat(&mut conn, &chat).await?;
+        let (wake_sources, wake_events) = match &goal {
+            Some(g) => wake_views(&mut conn, g.id).await?,
+            None => (Vec::new(), Vec::new()),
+        };
         Ok(GoalStateBundle {
             goal: goal.map(GoalRunView::from),
             iterations,
             proposals,
             suppress_goal_suggestions: suppress,
             default_verifier,
+            wake_sources,
+            wake_events,
         })
     }
 
@@ -1087,6 +1312,8 @@ impl Service {
             ));
         }
 
+        let shape = standing_shape(&input.standing)?;
+        let standing = shape.lifetime == GOAL_LIFETIME_STANDING;
         let personas = owner_personas(&mut tx, &chat).await?;
         let default_verifier =
             choose_default_verifier(&personas, chat_speaker_id(&chat), &chat.harness);
@@ -1116,7 +1343,9 @@ impl Service {
             })
             .unwrap_or(default_verifier);
 
-        let criteria = if input.criteria.is_empty() {
+        let criteria = if input.criteria.is_empty() && standing {
+            Vec::new()
+        } else if input.criteria.is_empty() {
             draft_criteria_from_message(&input.title).1
         } else {
             input
@@ -1140,17 +1369,34 @@ impl Service {
                 .map(|s| (*s).to_owned())
                 .collect()
         });
-        let draft_contract = json!({
+        let mut draft_contract = json!({
             "title": input.title.trim(),
             "criteria": criteria,
             "verifier": chosen_verifier,
             "protected_paths": protected_paths,
             "max_iterations": input.max_iterations.unwrap_or(DEFAULT_MAX_ITERATIONS),
             "max_tokens": input.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
-            "max_spend_usd": input.max_spend_usd.unwrap_or(DEFAULT_MAX_SPEND_USD),
+            "max_spend_usd": input.max_spend_usd.unwrap_or(if standing {
+                DEFAULT_STANDING_SPEND_USD
+            } else {
+                DEFAULT_MAX_SPEND_USD
+            }),
             "max_wall_clock_sec": input.max_wall_clock_sec.unwrap_or(DEFAULT_MAX_WALL_CLOCK_SEC),
             "auto_continue_sec": input.auto_continue_sec.unwrap_or(DEFAULT_AUTO_CONTINUE_SEC),
         });
+        if standing {
+            // Same field names as the create request, so accepting the card
+            // can send the contract straight back.
+            draft_contract["lifetime"] = json!(shape.lifetime);
+            draft_contract["surface"] = json!(shape.surface);
+            draft_contract["budget_period"] = json!(shape.budget_period);
+            draft_contract["notify_policy"] = shape.notify_policy_json.clone();
+            draft_contract["worker_speed"] = json!(shape.worker_speed);
+            draft_contract["wake_sources"] = json!(input.standing.wake_sources);
+            draft_contract["side_effects"] = json!(input.side_effects);
+            draft_contract["needs_setup"] = json!(input.needs_setup);
+            draft_contract["ambiguities"] = json!(input.ambiguities);
+        }
         let rationale = json!(input.rationale_bullets);
         let estimate = json!({
             "summary": if input.estimate_summary.trim().is_empty() {
@@ -1187,8 +1433,11 @@ impl Service {
         &self,
         workspace_id: Uuid,
         chat_id: Uuid,
-        input: GoalRunCreateInput,
+        mut input: GoalRunCreateInput,
     ) -> Result<GoalStateBundle, AppError> {
+        let standing_in = std::mem::take(&mut input.standing);
+        let shape = standing_shape(&standing_in)?;
+        let standing = shape.lifetime == GOAL_LIFETIME_STANDING;
         let mut tx = self.pool.begin().await.map_err(db)?;
         let chat = qc::lock_chat_session(&mut *tx, chat_id, workspace_id)
             .await
@@ -1223,7 +1472,11 @@ impl Service {
         } else {
             input.title.trim().to_owned()
         };
-        let criteria: Vec<GoalCriterion> = if input.criteria.is_empty() {
+        // A standing goal has no finish line, so it gets no drafted criteria
+        // (and certainly not the PR-gates one).
+        let criteria: Vec<GoalCriterion> = if input.criteria.is_empty() && standing {
+            Vec::new()
+        } else if input.criteria.is_empty() {
             draft_criteria_from_message(&input.original_prompt).1
         } else {
             input
@@ -1276,7 +1529,11 @@ impl Service {
             &CreateGoalRunParams {
                 workspace_id,
                 chat_id: chat.id,
-                status: GOAL_STATUS_RUNNING_WORKER,
+                status: if standing {
+                    GOAL_STATUS_WAITING_WAKE
+                } else {
+                    GOAL_STATUS_RUNNING_WORKER
+                },
                 title: &title,
                 original_prompt: input.original_prompt.trim(),
                 worker_persona_id: chat_speaker_id(&chat),
@@ -1293,7 +1550,11 @@ impl Service {
                 max_tokens: input.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS).max(10_000),
                 max_spend_usd: input
                     .max_spend_usd
-                    .unwrap_or(DEFAULT_MAX_SPEND_USD)
+                    .unwrap_or(if standing {
+                        DEFAULT_STANDING_SPEND_USD
+                    } else {
+                        DEFAULT_MAX_SPEND_USD
+                    })
                     .max(0.0),
                 max_wall_clock_sec: input
                     .max_wall_clock_sec
@@ -1308,10 +1569,41 @@ impl Service {
                     .unwrap_or(DEFAULT_AUTO_CONTINUE_SEC)
                     .clamp(0, 3600),
                 start_commit_sha: &start_commit_sha,
+                shape,
             },
         )
         .await
         .map_err(db)?;
+
+        if standing {
+            // The first wake runs on release; the wake sources take it from there.
+            self.insert_wake_sources(&mut tx, &goal, &standing_in.wake_sources)
+                .await?;
+            let release = qw::insert_goal_wake_event(
+                &mut *tx,
+                &InsertWakeEventParams {
+                    goal_run_id: goal.id,
+                    wake_source_id: None,
+                    source_kind: WAKE_KIND_RELEASE,
+                    dedup_key: "",
+                    outcome: WAKE_OUTCOME_STARTED,
+                    detail: "",
+                    summary: "First run",
+                    payload_json: &json!({}),
+                    untrusted: false,
+                },
+            )
+            .await
+            .map_err(db)?
+            .into_iter()
+            .collect();
+            let goal = self
+                .start_standing_wake(&mut tx, goal, release, WAKE_KIND_RELEASE)
+                .await?;
+            let bundle = goal_bundle(&mut tx, goal, default_verifier).await?;
+            tx.commit().await.map_err(db)?;
+            return Ok(bundle);
+        }
 
         let goal = qg::start_goal_iteration_on_run(&mut *tx, goal.id, 1)
             .await
@@ -1351,6 +1643,8 @@ impl Service {
             proposals: Vec::new(),
             suppress_goal_suggestions: false,
             default_verifier,
+            wake_sources: Vec::new(),
+            wake_events: Vec::new(),
         })
     }
 
@@ -1438,6 +1732,7 @@ impl Service {
                     brief_hash: "",
                     verifier_tokens: 0,
                     verifier_cost_usd: 0.0,
+                    verdict: "",
                 },
             )
             .await
@@ -1469,10 +1764,30 @@ impl Service {
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
+        let mut submission = submission;
+        let wake_verdict = if is_standing(&goal) {
+            let v = normalize_standing_verdict(&submission.verdict).ok_or_else(|| {
+                AppError::invalid(
+                    "verdict",
+                    "a standing goal needs a verdict: quiet, notify, needs_you, blocked or done",
+                )
+            })?;
+            submission.verdict = v.to_owned();
+            submission.done = v == STANDING_VERDICT_DONE;
+            v
+        } else {
+            ""
+        };
         let existing: Vec<GoalCriterion> =
             serde_json::from_value(goal.criteria_json.clone()).unwrap_or_default();
         let (_, met_count, total_count, _) = merge_verdict_into_criteria(&existing, &submission);
-        let verdict_status = if submission.done && met_count == total_count && total_count > 0 {
+        let verdict_status = if is_standing(&goal) {
+            match wake_verdict {
+                STANDING_VERDICT_DONE => GOAL_VERDICT_MET,
+                STANDING_VERDICT_BLOCKED => GOAL_VERDICT_BLOCKED,
+                _ => GOAL_VERDICT_NOT_DONE,
+            }
+        } else if submission.done && met_count == total_count && total_count > 0 {
             GOAL_VERDICT_MET
         } else {
             GOAL_VERDICT_NOT_DONE
@@ -1491,6 +1806,7 @@ impl Service {
                 brief_hash: &brief_hash,
                 verifier_tokens: 0,
                 verifier_cost_usd: 0.0,
+                verdict: wake_verdict,
             },
         )
         .await
@@ -1606,10 +1922,13 @@ impl Service {
             .await
             .map_err(db)?
             .ok_or(AppError::NotFound)?;
-        if !matches!(
-            goal.status.as_str(),
-            GOAL_STATUS_COUNTDOWN_NEXT | GOAL_STATUS_PAUSED_USER | GOAL_STATUS_PAUSED_NEEDS_YOU
-        ) {
+        let parked_standing = is_standing(&goal) && goal.status == GOAL_STATUS_WAITING_WAKE;
+        if !parked_standing
+            && !matches!(
+                goal.status.as_str(),
+                GOAL_STATUS_COUNTDOWN_NEXT | GOAL_STATUS_PAUSED_USER | GOAL_STATUS_PAUSED_NEEDS_YOU
+            )
+        {
             return Err(AppError::conflict(
                 "Goal run is not waiting to continue or paused",
             ));
@@ -1635,6 +1954,22 @@ impl Service {
             .ok_or(AppError::NotFound)?;
 
         match input.action.trim() {
+            // A standing goal's Needs You was read and needs nothing more:
+            // park it for its next wake.
+            "dismiss" if is_standing(&goal) => {
+                let parked = qg::transition_goal_run_status(
+                    &mut *tx,
+                    goal.id,
+                    GOAL_STATUS_WAITING_WAKE,
+                    "",
+                    "",
+                    &json!([]),
+                )
+                .await
+                .map_err(db)?;
+                tx.commit().await.map_err(db)?;
+                return Ok(GoalRunView::from(parked));
+            }
             "allow_protected_path" => {
                 let path = input
                     .path
@@ -1825,6 +2160,9 @@ impl Service {
         goal: GoalRun,
         edited_brief: Option<&str>,
     ) -> Result<GoalRun, AppError> {
+        if is_standing(&goal) {
+            return self.resume_standing_goal(conn, goal, edited_brief).await;
+        }
         let chat = qc::lock_chat_session(&mut *conn, goal.chat_id, goal.workspace_id)
             .await
             .map_err(db)?
@@ -1902,6 +2240,192 @@ impl Service {
         .map_err(db)?;
         Ok(started)
     }
+}
+
+impl Service {
+    /// Continue/resolve on a standing goal: run a wake now, carrying the
+    /// person's note and every queued request.
+    async fn resume_standing_goal(
+        &self,
+        conn: &mut PgConnection,
+        mut goal: GoalRun,
+        note: Option<&str>,
+    ) -> Result<GoalRun, AppError> {
+        let note = note.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(n) = note {
+            goal = qg::set_goal_steer_note(&mut *conn, goal.id, n)
+                .await
+                .map_err(db)?;
+        }
+        let manual = qw::insert_goal_wake_event(
+            &mut *conn,
+            &InsertWakeEventParams {
+                goal_run_id: goal.id,
+                wake_source_id: None,
+                source_kind: WAKE_KIND_MANUAL,
+                dedup_key: "",
+                outcome: WAKE_OUTCOME_STARTED,
+                detail: "",
+                summary: note.unwrap_or("Resumed by you"),
+                payload_json: &json!({}),
+                untrusted: false,
+            },
+        )
+        .await
+        .map_err(db)?
+        .into_iter()
+        .collect();
+        self.start_standing_wake(conn, goal, manual, WAKE_KIND_MANUAL)
+            .await
+    }
+}
+
+/// Reads a standing verdict leniently (`needs-you`, `Notify`); `None` when
+/// it is none of the five.
+pub fn normalize_standing_verdict(v: &str) -> Option<&'static str> {
+    match v
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "quiet" => Some(STANDING_VERDICT_QUIET),
+        "notify" => Some(STANDING_VERDICT_NOTIFY),
+        "needs_you" => Some(STANDING_VERDICT_NEEDS_YOU),
+        "blocked" => Some(STANDING_VERDICT_BLOCKED),
+        "done" => Some(STANDING_VERDICT_DONE),
+        _ => None,
+    }
+}
+
+/// How many wake requests a goal's state shows.
+const WAKE_EVENTS_SHOWN: i64 = 50;
+
+async fn wake_views(
+    conn: &mut PgConnection,
+    goal_id: Uuid,
+) -> Result<(Vec<GoalWakeSourceView>, Vec<GoalWakeEventView>), AppError> {
+    let sources = qw::list_goal_wake_sources(&mut *conn, goal_id)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .map(GoalWakeSourceView::from)
+        .collect();
+    let events = qw::list_goal_wake_events(&mut *conn, goal_id, WAKE_EVENTS_SHOWN)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .map(GoalWakeEventView::from)
+        .collect();
+    Ok((sources, events))
+}
+
+/// A goal's state without its chat's proposals: what creating a goal returns.
+async fn goal_bundle(
+    conn: &mut PgConnection,
+    goal: GoalRun,
+    default_verifier: VerifierChoice,
+) -> Result<GoalStateBundle, AppError> {
+    let iterations = qg::list_goal_iterations(&mut *conn, goal.id)
+        .await
+        .map_err(db)?
+        .into_iter()
+        .map(GoalIterationView::from)
+        .collect();
+    let (wake_sources, wake_events) = wake_views(conn, goal.id).await?;
+    Ok(GoalStateBundle {
+        goal: Some(GoalRunView::from(goal)),
+        iterations,
+        proposals: Vec::new(),
+        suppress_goal_suggestions: false,
+        default_verifier,
+        wake_sources,
+        wake_events,
+    })
+}
+
+/// Checks the standing fields of a create request and turns them into the
+/// goal's shape. Bounded goals take the default shape.
+fn standing_shape(input: &StandingGoalInput) -> Result<GoalRunShape<'static>, AppError> {
+    let pick = |v: &Option<String>,
+                allowed: &[&'static str],
+                default: &'static str,
+                field: &str| {
+        match v.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => Ok(default),
+            Some(v) => allowed
+                .iter()
+                .find(|a| a.eq_ignore_ascii_case(v))
+                .copied()
+                .ok_or_else(|| AppError::invalid(field, format!("unknown {field}: {v}"))),
+        }
+    };
+    let lifetime = pick(
+        &input.lifetime,
+        &[GOAL_LIFETIME_BOUNDED, GOAL_LIFETIME_STANDING],
+        GOAL_LIFETIME_BOUNDED,
+        "lifetime",
+    )?;
+    let standing = lifetime == GOAL_LIFETIME_STANDING;
+    if !standing {
+        if !input.wake_sources.is_empty() {
+            return Err(AppError::invalid(
+                "wake_sources",
+                "only a standing goal has wake sources",
+            ));
+        }
+        if input.surface.as_deref() == Some("wisp") {
+            return Err(AppError::invalid("surface", "a Wisp is always standing"));
+        }
+        return Ok(GoalRunShape::default());
+    }
+    validate_wake_sources(&input.wake_sources)?;
+    let notify_policy_json = match &input.notify_policy {
+        None | Some(Value::Null) => json!({}),
+        Some(Value::String(text)) => json!({ "text": text.trim() }),
+        Some(v @ Value::Object(_)) => v.clone(),
+        Some(_) => {
+            return Err(AppError::invalid(
+                "notify_policy",
+                "give the ping policy as text or an object",
+            ));
+        }
+    };
+    let source = input
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("chat");
+    let source: &'static str = match source {
+        "chat" => "chat",
+        "flyout" => "flyout",
+        "hotkey" => "hotkey",
+        "imessage" => "imessage",
+        "mail" => "mail",
+        "mcp" => "mcp",
+        _ => "other",
+    };
+    Ok(GoalRunShape {
+        surface: pick(&input.surface, &["chat", "wisp"], "chat", "surface")?,
+        lifetime,
+        budget_period: pick(
+            &input.budget_period,
+            &["total", "day", "week", "month"],
+            "week",
+            "budget_period",
+        )?,
+        notify_policy_json,
+        worker_harness: "",
+        worker_model: "",
+        worker_speed: pick(
+            &input.worker_speed,
+            &["fast", "standard"],
+            "standard",
+            "worker_speed",
+        )?,
+        source,
+    })
 }
 
 /// Computes `countdown_until` for a Goal run when `auto_continue_sec > 0`.

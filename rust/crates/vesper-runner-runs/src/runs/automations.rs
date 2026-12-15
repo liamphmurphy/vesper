@@ -691,6 +691,11 @@ impl Service {
                 Ok(_) => {}
             }
         }
+        // Standing goals (Wisps) listen to the same events through their own
+        // wake sources; a failure there never fails the workflow triggers.
+        if let Err(e) = self.wake_goals_for_event(&ev).await {
+            tracing::warn!(kind = %ev.kind, error = %e, "waking standing goals failed");
+        }
         Ok(fired)
     }
 
@@ -1413,7 +1418,7 @@ fn go_sprint(v: &Value) -> String {
 
 /// Reports whether an event's payload passes the trigger's filter, with the
 /// reason shown in the event log.
-fn matches_trigger_filter(
+pub(crate) fn matches_trigger_filter(
     kind: &str,
     filter: &BTreeMap<String, String>,
     payload: Option<&Map<String, Value>>,

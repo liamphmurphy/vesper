@@ -248,6 +248,7 @@ pub struct AutomationOutbox {
     pub kind: String,
     pub source_id: Uuid,
     pub enqueued_at: DateTime<Utc>,
+    pub detail: String,
 }
 
 /// A `backup_encryption` row.
@@ -1459,6 +1460,9 @@ pub struct GoalIteration {
     pub rewound_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
+    pub wake_source: String,
+    pub wake_events_json: serde_json::Value,
+    pub verdict: String,
 }
 
 /// A `goal_proposals` row.
@@ -1518,6 +1522,58 @@ pub struct GoalRun {
     pub verifier_retry_count: i32,
     pub started_at: Option<DateTime<Utc>>,
     pub completed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub surface: String,
+    pub lifetime: String,
+    pub budget_period: String,
+    pub period_spend_usd: f64,
+    pub period_started_at: DateTime<Utc>,
+    pub notify_policy_json: serde_json::Value,
+    pub worker_harness: String,
+    pub worker_model: String,
+    pub worker_speed: String,
+    pub source: String,
+    pub quiet_wakes: i32,
+    pub last_wake_at: Option<DateTime<Utc>>,
+}
+
+/// A `goal_wake_events` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct GoalWakeEvent {
+    pub id: Uuid,
+    pub goal_run_id: Uuid,
+    pub wake_source_id: Option<Uuid>,
+    pub source_kind: String,
+    pub dedup_key: String,
+    pub outcome: String,
+    pub detail: String,
+    pub summary: String,
+    pub payload_json: serde_json::Value,
+    pub untrusted: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A `goal_wake_sources` row.
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
+pub struct GoalWakeSource {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub goal_run_id: Uuid,
+    pub kind: String,
+    pub label: String,
+    pub frequency: String,
+    pub weekdays: Vec<i32>,
+    pub month_day: i32,
+    pub at_time: String,
+    pub timezone: String,
+    pub cron: String,
+    pub interval_sec: i32,
+    pub trigger_kind: String,
+    pub filter_json: serde_json::Value,
+    pub enabled: bool,
+    pub next_wake_at: Option<DateTime<Utc>>,
+    pub last_fired_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -2565,6 +2621,7 @@ pub struct PrFeedback {
     pub ci_failed_at: Option<DateTime<Utc>>,
     pub review_updated_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
+    pub id: Uuid,
 }
 
 /// A `pr_file_views` row.
@@ -3860,7 +3917,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("artifacts", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("type", "text", false), ("title", "text", false), ("number", "int4", true), ("summary", "text", false), ("author_type", "text", false), ("author_id", "uuid", false), ("current_version_id", "uuid", true), ("search_text", "text", false), ("search", "tsvector", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("path", "text", true), ("audience", "text", false), ("owner_user_id", "uuid", true), ("persona_direct", "bool", false), ("persona_paused", "bool", false), ("chat_session_id", "uuid", true), ("canvas_id", "uuid", true), ("sheet_workbook_id", "uuid", true)]),
     ("auth_profiles", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("name", "text", false), ("display_name", "text", false), ("kind", "text", false), ("source", "text", false), ("access_mode", "text", false), ("config", "jsonb", false), ("secret_id", "uuid", true), ("egress_allow", "_text", false), ("discovered_from", "text", true), ("created_by_user_id", "uuid", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("automation_events", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("trigger_id", "uuid", false), ("workflow_run_id", "uuid", true), ("event_kind", "text", false), ("dedup_key", "text", false), ("causation_depth", "int4", false), ("origin_run_id", "uuid", true), ("status", "text", false), ("detail", "text", false), ("payload_json", "jsonb", false), ("created_at", "timestamptz", false)]),
-    ("automation_outbox", &[("id", "int8", false), ("kind", "text", false), ("source_id", "uuid", false), ("enqueued_at", "timestamptz", false)]),
+    ("automation_outbox", &[("id", "int8", false), ("kind", "text", false), ("source_id", "uuid", false), ("enqueued_at", "timestamptz", false), ("detail", "text", false)]),
     ("backup_encryption", &[("workspace_id", "uuid", false), ("nonce", "bytea", false), ("ciphertext", "bytea", false), ("updated_at", "timestamptz", false)]),
     ("browser_copilot_commands", &[("id", "uuid", false), ("share_id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("persona_id", "uuid", true), ("kind", "text", false), ("payload", "jsonb", false), ("status", "text", false), ("gate_reason", "text", false), ("gate_summary", "text", false), ("result", "jsonb", false), ("error", "text", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("completed_at", "timestamptz", true)]),
     ("browser_extension_tokens", &[("user_id", "uuid", false), ("token_hash", "bytea", false), ("created_at", "timestamptz", false)]),
@@ -3932,9 +3989,11 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("focus_state", &[("workspace_id", "uuid", false), ("user_id", "uuid", false), ("mode", "text", false), ("active", "bool", false), ("suppress_notifications", "bool", false), ("updated_at", "timestamptz", false)]),
     ("github_pr_approvals", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("repository", "text", false), ("number", "int4", false), ("title", "text", false), ("url", "text", false), ("approver", "text", false), ("approved_at", "timestamptz", false), ("created_at", "timestamptz", false)]),
     ("goal_chat_settings", &[("chat_id", "uuid", false), ("suppress_goal_suggestions", "bool", false), ("updated_at", "timestamptz", false)]),
-    ("goal_iterations", &[("id", "uuid", false), ("goal_run_id", "uuid", false), ("iteration_num", "int4", false), ("worker_turn_id", "uuid", true), ("verifier_turn_id", "uuid", true), ("brief_in", "text", false), ("progress_json", "jsonb", false), ("checkpoint_sha", "text", false), ("checkpoint_id", "uuid", true), ("files_changed_count", "int4", false), ("criteria_met_count", "int4", false), ("criteria_total_count", "int4", false), ("verdict_status", "text", false), ("verdict_json", "jsonb", false), ("integrity_flags_json", "jsonb", false), ("next_brief", "text", false), ("brief_hash", "text", false), ("worker_tokens", "int8", false), ("verifier_tokens", "int8", false), ("worker_cost_usd", "float8", false), ("verifier_cost_usd", "float8", false), ("duration_sec", "int4", false), ("rewound_at", "timestamptz", true), ("created_at", "timestamptz", false), ("completed_at", "timestamptz", true)]),
+    ("goal_iterations", &[("id", "uuid", false), ("goal_run_id", "uuid", false), ("iteration_num", "int4", false), ("worker_turn_id", "uuid", true), ("verifier_turn_id", "uuid", true), ("brief_in", "text", false), ("progress_json", "jsonb", false), ("checkpoint_sha", "text", false), ("checkpoint_id", "uuid", true), ("files_changed_count", "int4", false), ("criteria_met_count", "int4", false), ("criteria_total_count", "int4", false), ("verdict_status", "text", false), ("verdict_json", "jsonb", false), ("integrity_flags_json", "jsonb", false), ("next_brief", "text", false), ("brief_hash", "text", false), ("worker_tokens", "int8", false), ("verifier_tokens", "int8", false), ("worker_cost_usd", "float8", false), ("verifier_cost_usd", "float8", false), ("duration_sec", "int4", false), ("rewound_at", "timestamptz", true), ("created_at", "timestamptz", false), ("completed_at", "timestamptz", true), ("wake_source", "text", false), ("wake_events_json", "jsonb", false), ("verdict", "text", false)]),
     ("goal_proposals", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("chat_id", "uuid", false), ("turn_id", "uuid", true), ("proposed_by_persona_id", "uuid", true), ("mode", "text", false), ("rationale_bullets_json", "jsonb", false), ("estimate_json", "jsonb", false), ("draft_contract_json", "jsonb", false), ("status", "text", false), ("created_at", "timestamptz", false), ("decided_at", "timestamptz", true)]),
-    ("goal_runs", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("chat_id", "uuid", false), ("status", "text", false), ("title", "text", false), ("original_prompt", "text", false), ("worker_persona_id", "uuid", true), ("verifier_persona_id", "uuid", true), ("verifier_harness", "text", false), ("verifier_model", "text", false), ("verifier_effort", "text", false), ("criteria_json", "jsonb", false), ("protected_paths", "_text", false), ("approved_protected_exceptions", "_text", false), ("max_iterations", "int4", false), ("max_tokens", "int8", false), ("max_spend_usd", "float8", false), ("max_wall_clock_sec", "int4", false), ("stall_threshold", "int4", false), ("auto_continue_sec", "int4", false), ("current_iteration", "int4", false), ("consecutive_no_progress", "int4", false), ("last_brief_hash", "text", false), ("start_commit_sha", "text", false), ("tokens_used_worker", "int8", false), ("tokens_used_verifier", "int8", false), ("spend_usd_worker", "float8", false), ("spend_usd_verifier", "float8", false), ("elapsed_wall_sec", "int4", false), ("pause_reason", "text", false), ("pause_summary", "text", false), ("pause_options_json", "jsonb", false), ("pending_steer_note", "text", false), ("countdown_until", "timestamptz", true), ("verifier_retry_count", "int4", false), ("started_at", "timestamptz", true), ("completed_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
+    ("goal_runs", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("chat_id", "uuid", false), ("status", "text", false), ("title", "text", false), ("original_prompt", "text", false), ("worker_persona_id", "uuid", true), ("verifier_persona_id", "uuid", true), ("verifier_harness", "text", false), ("verifier_model", "text", false), ("verifier_effort", "text", false), ("criteria_json", "jsonb", false), ("protected_paths", "_text", false), ("approved_protected_exceptions", "_text", false), ("max_iterations", "int4", false), ("max_tokens", "int8", false), ("max_spend_usd", "float8", false), ("max_wall_clock_sec", "int4", false), ("stall_threshold", "int4", false), ("auto_continue_sec", "int4", false), ("current_iteration", "int4", false), ("consecutive_no_progress", "int4", false), ("last_brief_hash", "text", false), ("start_commit_sha", "text", false), ("tokens_used_worker", "int8", false), ("tokens_used_verifier", "int8", false), ("spend_usd_worker", "float8", false), ("spend_usd_verifier", "float8", false), ("elapsed_wall_sec", "int4", false), ("pause_reason", "text", false), ("pause_summary", "text", false), ("pause_options_json", "jsonb", false), ("pending_steer_note", "text", false), ("countdown_until", "timestamptz", true), ("verifier_retry_count", "int4", false), ("started_at", "timestamptz", true), ("completed_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("surface", "text", false), ("lifetime", "text", false), ("budget_period", "text", false), ("period_spend_usd", "float8", false), ("period_started_at", "timestamptz", false), ("notify_policy_json", "jsonb", false), ("worker_harness", "text", false), ("worker_model", "text", false), ("worker_speed", "text", false), ("source", "text", false), ("quiet_wakes", "int4", false), ("last_wake_at", "timestamptz", true)]),
+    ("goal_wake_events", &[("id", "uuid", false), ("goal_run_id", "uuid", false), ("wake_source_id", "uuid", true), ("source_kind", "text", false), ("dedup_key", "text", false), ("outcome", "text", false), ("detail", "text", false), ("summary", "text", false), ("payload_json", "jsonb", false), ("untrusted", "bool", false), ("created_at", "timestamptz", false)]),
+    ("goal_wake_sources", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("goal_run_id", "uuid", false), ("kind", "text", false), ("label", "text", false), ("frequency", "text", false), ("weekdays", "_int4", false), ("month_day", "int4", false), ("at_time", "text", false), ("timezone", "text", false), ("cron", "text", false), ("interval_sec", "int4", false), ("trigger_kind", "text", false), ("filter_json", "jsonb", false), ("enabled", "bool", false), ("next_wake_at", "timestamptz", true), ("last_fired_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
     ("harness_model_listings", &[("workspace_id", "uuid", false), ("harness", "text", false), ("login_version", "text", false), ("status", "text", false), ("error", "text", false), ("models", "jsonb", false), ("models_version", "text", true), ("listed_at", "timestamptz", true), ("runner_id", "text", true), ("claim_id", "uuid", true), ("requested_at", "timestamptz", false), ("claimed_at", "timestamptz", true), ("finished_at", "timestamptz", true)]),
     ("harness_usage_checks", &[("workspace_id", "uuid", false), ("harness", "text", false), ("login_version", "text", false), ("status", "text", false), ("runner_id", "text", true), ("claim_id", "uuid", true), ("requested_at", "timestamptz", false), ("claimed_at", "timestamptz", true), ("finished_at", "timestamptz", true), ("retry_after", "timestamptz", false)]),
     ("heartbeat_configs", &[("workspace_id", "uuid", false), ("enabled", "bool", false), ("interval_minutes", "int4", false), ("urgency_threshold", "int4", false), ("include_needs_you", "bool", false), ("include_mail", "bool", false), ("include_pr_checks", "bool", false), ("include_fsrs", "bool", false), ("include_calendar", "bool", false), ("notify_bridge", "bool", false), ("quiet_hours_enabled", "bool", false), ("quiet_hours_start", "text", false), ("quiet_hours_end", "text", false), ("updated_at", "timestamptz", false)]),
@@ -3992,7 +4051,7 @@ pub(crate) const GENERATED_SCHEMA: &[(&str, &[GeneratedColumn])] = &[
     ("personas", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("name", "text", false), ("tone", "text", false), ("color", "text", false), ("avatar_key", "text", true), ("avatar_content_type", "text", true), ("custom_instructions", "text", false), ("is_default", "bool", false), ("last_used_at", "timestamptz", true), ("revision", "int4", false), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false), ("can_code", "bool", false), ("can_generate_images", "bool", false), ("repos", "_text", false), ("can_create_personas", "bool", false), ("can_create_svgs", "bool", false), ("can_create_workflows", "bool", false), ("can_create_connectors", "bool", false), ("image_engine", "text", false), ("in_chat_list", "bool", false), ("default_harness", "text", false), ("default_model", "text", false), ("default_effort", "text", false), ("character_svg", "text", true), ("voice_mode", "text", false), ("voice_name", "text", false), ("voice_style", "text", false), ("local_only", "bool", false), ("suggest_followups", "bool", false), ("pr_gates", "jsonb", false), ("code_mode", "bool", false), ("vm_deps", "jsonb", false)]),
     ("playground_specs", &[("workspace_id", "uuid", false), ("repo", "text", false), ("spec", "jsonb", false), ("saved_from_chat_id", "uuid", true), ("updated_at", "timestamptz", false)]),
     ("playgrounds", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("run_id", "uuid", true), ("spec", "jsonb", false), ("state", "text", false), ("action", "text", true), ("stack", "text", true), ("runner_id", "text", true), ("port", "int4", true), ("idle_ttl_s", "int4", true), ("branch", "text", false), ("step", "text", false), ("error", "text", true), ("error_log", "text", false), ("stop_reason", "text", false), ("started_at", "timestamptz", true), ("data_reset_at", "timestamptz", true), ("last_used_at", "timestamptz", true), ("created_at", "timestamptz", false), ("updated_at", "timestamptz", false)]),
-    ("pr_feedback", &[("workspace_id", "uuid", false), ("pr_url", "text", false), ("head_sha", "text", false), ("pr_etag", "text", false), ("checks_etag", "text", false), ("reviews_etag", "text", false), ("ci_state", "text", false), ("failed_checks_count", "int4", false), ("failed_checks", "jsonb", false), ("unresolved_threads", "int4", false), ("review_threads", "jsonb", false), ("ci_failed_at", "timestamptz", true), ("review_updated_at", "timestamptz", true), ("updated_at", "timestamptz", false)]),
+    ("pr_feedback", &[("workspace_id", "uuid", false), ("pr_url", "text", false), ("head_sha", "text", false), ("pr_etag", "text", false), ("checks_etag", "text", false), ("reviews_etag", "text", false), ("ci_state", "text", false), ("failed_checks_count", "int4", false), ("failed_checks", "jsonb", false), ("unresolved_threads", "int4", false), ("review_threads", "jsonb", false), ("ci_failed_at", "timestamptz", true), ("review_updated_at", "timestamptz", true), ("updated_at", "timestamptz", false), ("id", "uuid", false)]),
     ("pr_file_views", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("repo_owner", "text", false), ("repo_name", "text", false), ("pr_number", "int4", false), ("path", "text", false), ("patch_hash", "text", false), ("viewed_at", "timestamptz", false)]),
     ("pr_gate_jobs", &[("id", "uuid", false), ("run_id", "uuid", false), ("op", "text", false), ("params", "jsonb", false), ("status", "text", false), ("result", "jsonb", true), ("error", "text", false), ("created_at", "timestamptz", false), ("completed_at", "timestamptz", true)]),
     ("pr_gate_proposals", &[("id", "uuid", false), ("workspace_id", "uuid", false), ("user_id", "uuid", false), ("chat_id", "uuid", false), ("run_id", "uuid", true), ("proposed_by", "uuid", true), ("target_persona_id", "uuid", true), ("proposed_pr_gates", "jsonb", true), ("repository", "text", true), ("proposed_repo_cfg", "jsonb", true), ("summary", "text", false), ("state", "text", false), ("created_at", "timestamptz", false), ("decided_at", "timestamptz", true), ("proposed_gate_storage", "text", true), ("target_space_id", "uuid", true), ("proposed_space_pr_gates", "jsonb", true)]),

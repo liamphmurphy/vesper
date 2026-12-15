@@ -1,14 +1,16 @@
 //! Goal mode MCP tools (`propose_goal`, `get_goal`, `report_progress`,
-//! `declare_blocked`, `submit_goal_verdict`).
+//! `declare_blocked`, `submit_goal_verdict`) and the Wisp tools
+//! (`list_wisps`, `sleep_wisp`, `wake_wisp`) for standing goals.
 //!
 //! Exposed uniformly across every harness (Claude Code, Codex, Antigravity, and
 //! local Ollama/MLX models).
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
 use vesper_runner::runs::goals::{
     CriterionVerdict, GoalCriterion, GoalPauseOption, GoalProgressReport, GoalProposalInput,
-    GoalVerdictSubmission,
+    GoalVerdictSubmission, StandingGoalInput, WakeSourceInput,
 };
 
 use super::{ToolContext, ToolDef, ToolRegistry, require_chat};
@@ -17,7 +19,7 @@ use crate::error::McpError;
 pub fn register(reg: &mut ToolRegistry) {
     reg.register(ToolDef::new(
         "propose_goal",
-        "Suggest a Goal mode run (mode='suggestion') or open a pre-filled Goal contract card (mode='contract') for the person to review and start. Use only when a task has a checkable end state AND likely needs 3+ turns (or immediately with mode='contract' when the person says 'keep going until it's done'). Never starts the run on its own.",
+        "Suggest a Goal mode run (mode='suggestion') or open a pre-filled Goal contract card (mode='contract') for the person to review and start. Use only when a task has a checkable end state AND likely needs 3+ turns (or immediately with mode='contract' when the person says 'keep going until it's done'). For a standing errand with no end state (\"watch my PRs and tell me when CI fails\", \"every morning summarize my inbox\"), set lifetime='standing' with wake_sources and a notify_policy: that drafts a Wisp. Never starts the run on its own.",
         json!({
             "type": "object",
             "properties": {
@@ -69,6 +71,64 @@ pub fn register(reg: &mut ToolRegistry) {
                 "explicit_user_request": {
                     "type": "boolean",
                     "description": "Set true when the person explicitly asked for a Goal run or said 'keep going until done'"
+                },
+                "lifetime": {
+                    "type": "string",
+                    "enum": ["bounded", "standing"],
+                    "description": "'standing' for an ongoing errand that wakes, checks and parks instead of finishing (a Wisp). Defaults to 'bounded'."
+                },
+                "notify_policy": {
+                    "type": "string",
+                    "description": "Standing: when the person wants to hear about it, in their words (e.g. 'only if CI fails twice in a row')."
+                },
+                "budget_period": {
+                    "type": "string",
+                    "enum": ["total", "day", "week", "month"],
+                    "description": "Standing: max_spend_usd applies per period (default 'week')."
+                },
+                "worker_speed": {
+                    "type": "string",
+                    "enum": ["fast", "standard"],
+                    "description": "Standing: 'fast' runs each wake at low effort."
+                },
+                "wake_sources": {
+                    "type": "array",
+                    "description": "Standing: what wakes it. A schedule (frequency daily|weekly|monthly|cron with at_time 'HH:MM', timezone, weekdays 0=Sunday, month_day, cron), an interval (interval_sec >= 300), or a trigger (trigger_kind with the same filter keys a workflow trigger of that kind takes, e.g. pr_event {event_type: 'ci_failed', repo_contains: 'acme/'}).",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["schedule", "interval", "trigger"] },
+                            "label": { "type": "string" },
+                            "frequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "cron"] },
+                            "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 } },
+                            "month_day": { "type": "integer", "minimum": 1, "maximum": 31 },
+                            "at_time": { "type": "string" },
+                            "timezone": { "type": "string", "description": "IANA time zone, e.g. America/Los_Angeles" },
+                            "cron": { "type": "string" },
+                            "interval_sec": { "type": "integer", "minimum": 300 },
+                            "trigger_kind": {
+                                "type": "string",
+                                "enum": ["recording_finished", "calendar_upcoming", "calendar_ended", "mail_matched", "pr_event", "knowledge_updated"]
+                            },
+                            "filter": { "type": "object", "additionalProperties": { "type": "string" } }
+                        },
+                        "required": ["kind"]
+                    }
+                },
+                "side_effects": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Standing: anything it may do outside Vesper (each still approval-gated)."
+                },
+                "needs_setup": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Standing: what the person must connect or set up first (e.g. 'connect Mail')."
+                },
+                "ambiguities": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Standing: what you had to guess, so the person can correct it on the card."
                 }
             },
             "required": ["mode", "title"]
@@ -145,7 +205,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "submit_goal_verdict",
-        "Verifier-only: submit the authoritative verdict for the current Goal iteration after independently inspecting the diff, tests, and integrity flags.",
+        "Verifier-only: submit the authoritative verdict for the current Goal iteration after independently inspecting the diff, tests, and integrity flags. For a standing goal (a Wisp), also give `verdict` and `summary`.",
         json!({
             "type": "object",
             "properties": {
@@ -164,7 +224,16 @@ pub fn register(reg: &mut ToolRegistry) {
                 "integrity_assessment": { "type": "string" },
                 "done": {
                     "type": "boolean",
-                    "description": "True ONLY when every criterion is met and there are no unapproved integrity blockers."
+                    "description": "Bounded goals: true ONLY when every criterion is met and there are no unapproved integrity blockers. Standing goals use `verdict` instead."
+                },
+                "verdict": {
+                    "type": "string",
+                    "enum": ["quiet", "notify", "needs_you", "blocked", "done"],
+                    "description": "Standing goals only (required there): quiet = nothing worth the person's attention; notify = something matches the ping policy; needs_you = a decision only they can make; blocked = the errand cannot proceed; done = its purpose is complete and it should stop for good."
+                },
+                "summary": {
+                    "type": "string",
+                    "description": "Standing goals: one or two plain sentences the person will read about this wake."
                 },
                 "next_brief": {
                     "type": "string",
@@ -186,10 +255,56 @@ pub fn register(reg: &mut ToolRegistry) {
                     }
                 }
             },
-            "required": ["criteria_results", "done"]
+            "required": []
         }),
         false,
         submit_goal_verdict_tool,
+    ));
+
+    reg.register(ToolDef::new(
+        "list_wisps",
+        "List the person's Wisps (standing goals): each one's status (running, waiting_wake, paused, asleep), ping policy, budget and spend this period, quiet wakes held back, and last wake.",
+        json!({
+            "type": "object",
+            "properties": {
+                "include_finished": { "type": "boolean", "description": "Also list stopped and done Wisps" }
+            },
+            "additionalProperties": false
+        }),
+        true,
+        list_wisps_tool,
+    ));
+
+    reg.register(ToolDef::new(
+        "sleep_wisp",
+        "Put one of the person's Wisps to sleep when they ask: its wakes are skipped until it is woken. Nothing is lost; it keeps its contract.",
+        json!({
+            "type": "object",
+            "properties": {
+                "goal_id": { "type": "string", "description": "The Wisp's goal id from list_wisps" }
+            },
+            "required": ["goal_id"],
+            "additionalProperties": false
+        }),
+        false,
+        sleep_wisp_tool,
+    ));
+
+    reg.register(ToolDef::new(
+        "wake_wisp",
+        "Wake one of the person's sleeping or paused Wisps back into its wake loop when they ask; with run_now or a note, it also runs a wake straight away carrying that note.",
+        json!({
+            "type": "object",
+            "properties": {
+                "goal_id": { "type": "string", "description": "The Wisp's goal id from list_wisps" },
+                "run_now": { "type": "boolean" },
+                "note": { "type": "string", "description": "A steering note for the wake, in the person's words" }
+            },
+            "required": ["goal_id"],
+            "additionalProperties": false
+        }),
+        false,
+        wake_wisp_tool,
     ));
 }
 
@@ -223,6 +338,22 @@ struct ProposeGoalArgs {
     estimate_summary: String,
     #[serde(default)]
     explicit_user_request: bool,
+    #[serde(default)]
+    lifetime: Option<String>,
+    #[serde(default)]
+    notify_policy: Option<String>,
+    #[serde(default)]
+    budget_period: Option<String>,
+    #[serde(default)]
+    worker_speed: Option<String>,
+    #[serde(default)]
+    wake_sources: Vec<WakeSourceInput>,
+    #[serde(default)]
+    side_effects: Vec<String>,
+    #[serde(default)]
+    needs_setup: Vec<String>,
+    #[serde(default)]
+    ambiguities: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -275,6 +406,18 @@ async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
                 rationale_bullets: input.rationale_bullets,
                 estimate_summary: input.estimate_summary,
                 explicit_user_request: input.explicit_user_request,
+                standing: StandingGoalInput {
+                    lifetime: input.lifetime,
+                    notify_policy: input.notify_policy.map(Value::String),
+                    budget_period: input.budget_period,
+                    worker_speed: input.worker_speed,
+                    source: Some("mcp".to_owned()),
+                    wake_sources: input.wake_sources,
+                    ..StandingGoalInput::default()
+                },
+                side_effects: input.side_effects,
+                needs_setup: input.needs_setup,
+                ambiguities: input.ambiguities,
             },
         )
         .await?;
@@ -376,11 +519,16 @@ struct SubmitVerdictArgs {
     criteria_results: Vec<CriterionVerdict>,
     #[serde(default)]
     integrity_assessment: String,
+    #[serde(default)]
     done: bool,
     #[serde(default)]
     next_brief: String,
     #[serde(default)]
     pause_options: Vec<PauseOptionArg>,
+    #[serde(default)]
+    verdict: String,
+    #[serde(default)]
+    summary: String,
 }
 
 async fn submit_goal_verdict_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
@@ -415,10 +563,76 @@ async fn submit_goal_verdict_tool(ctx: ToolContext, args: Value) -> Result<Value
                 done: input.done,
                 next_brief: input.next_brief,
                 pause_options,
+                verdict: input.verdict,
+                summary: input.summary,
             },
         )
         .await?;
     serde_json::to_value(iter).map_err(|e| McpError::internal(e.to_string()))
+}
+
+#[derive(Deserialize)]
+struct ListWispsArgs {
+    #[serde(default)]
+    include_finished: bool,
+}
+
+async fn list_wisps_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    let input: ListWispsArgs = parse_args(args)?;
+    let scope = require_chat(&ctx.deps, &ctx.caller).await?;
+    let wisps = ctx
+        .deps
+        .runs
+        .list_standing_goals(
+            ctx.caller.agent.workspace_id,
+            scope.user_id,
+            input.include_finished,
+        )
+        .await?;
+    Ok(json!({ "wisps": wisps }))
+}
+
+#[derive(Deserialize)]
+struct WispArgs {
+    goal_id: Uuid,
+    #[serde(default)]
+    run_now: bool,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// A Wisp the chat's person owns; anyone else's is "not found".
+async fn owned_wisp(ctx: &ToolContext, args: Value) -> Result<(WispArgs, Uuid), McpError> {
+    let input: WispArgs = parse_args(args)?;
+    let scope = require_chat(&ctx.deps, &ctx.caller).await?;
+    let ws = ctx.caller.agent.workspace_id;
+    let owned = ctx
+        .deps
+        .runs
+        .list_standing_goals(ws, scope.user_id, true)
+        .await?
+        .iter()
+        .any(|g| g.id == input.goal_id);
+    if !owned {
+        return Err(McpError::not_found("no such Wisp"));
+    }
+    Ok((input, ws))
+}
+
+async fn sleep_wisp_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    let (input, ws) = owned_wisp(&ctx, args).await?;
+    let goal = ctx.deps.runs.sleep_goal(ws, input.goal_id).await?;
+    serde_json::to_value(goal).map_err(|e| McpError::internal(e.to_string()))
+}
+
+async fn wake_wisp_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    let (input, ws) = owned_wisp(&ctx, args).await?;
+    let goal = ctx
+        .deps
+        .runs
+        .wake_goal_now(ws, input.goal_id, input.run_now, input.note.as_deref())
+        .await?;
+    serde_json::to_value(goal).map_err(|e| McpError::internal(e.to_string()))
 }
 
 #[cfg(test)]
@@ -436,6 +650,9 @@ mod tests {
             "report_progress",
             "declare_blocked",
             "submit_goal_verdict",
+            "list_wisps",
+            "sleep_wisp",
+            "wake_wisp",
         ] {
             assert!(reg.get(name).is_some(), "missing MCP tool {name}");
             assert!(
@@ -446,5 +663,8 @@ mod tests {
         assert!(reg.get("get_goal").unwrap().read_only);
         assert!(!reg.get("propose_goal").unwrap().read_only);
         assert!(!reg.get("submit_goal_verdict").unwrap().read_only);
+        assert!(reg.get("list_wisps").unwrap().read_only);
+        assert!(!reg.get("sleep_wisp").unwrap().read_only);
+        assert!(!reg.get("wake_wisp").unwrap().read_only);
     }
 }

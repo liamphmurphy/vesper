@@ -486,6 +486,10 @@ pub struct AutomationOutboxRow {
     pub id: i64,
     pub kind: String,
     pub source_id: uuid::Uuid,
+    /// Which transition queued the row, when its kind has several (pr_event:
+    /// '' for an approval, else merged, closed, ci_failed, ci_passed or
+    /// review_comment).
+    pub detail: String,
 }
 
 /// ListAutomationOutbox returns the oldest queued events first.
@@ -493,10 +497,12 @@ pub async fn list_automation_outbox<'e>(
     db: impl sqlx::PgExecutor<'e>,
     limit: i64,
 ) -> sqlx::Result<Vec<AutomationOutboxRow>> {
-    sqlx::query_as("SELECT id, kind, source_id FROM automation_outbox ORDER BY id ASC LIMIT $1")
-        .bind(limit)
-        .fetch_all(db)
-        .await
+    sqlx::query_as(
+        "SELECT id, kind, source_id, detail FROM automation_outbox ORDER BY id ASC LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(db)
+    .await
 }
 
 /// DeleteAutomationOutbox removes handled queue rows.
@@ -628,6 +634,82 @@ pub async fn get_pr_approval_event_source<'e>(
         "SELECT workspace_id, id, repository, number, title, url, approver, approved_at
 FROM github_pr_approvals
 WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// A pushed pull request that merged or closed, for `pr_event`.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct PrStateEventSourceRow {
+    pub workspace_id: uuid::Uuid,
+    pub user_id: uuid::Uuid,
+    pub id: uuid::Uuid,
+    pub chat_id: uuid::Uuid,
+    pub repo_url: String,
+    pub branch: String,
+    pub title: String,
+    pub pr_url: String,
+    pub pr_number: Option<i32>,
+    pub pr_state: Option<String>,
+}
+
+/// GetPrStateEventSource loads a push request queued by the outbox.
+pub async fn get_pr_state_event_source<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    id: uuid::Uuid,
+) -> sqlx::Result<Option<PrStateEventSourceRow>> {
+    sqlx::query_as(
+        "SELECT workspace_id, user_id, id, chat_id, repo_url, branch, title, pr_url, pr_number, pr_state
+FROM push_requests
+WHERE id = $1 AND pr_url IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// A pull request's CI and review state, with the newest push request that
+/// opened it (for whose event it is), for `pr_event`.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct PrFeedbackEventSourceRow {
+    pub workspace_id: uuid::Uuid,
+    pub id: uuid::Uuid,
+    pub pr_url: String,
+    pub head_sha: String,
+    pub ci_state: String,
+    pub failed_checks: serde_json::Value,
+    pub unresolved_threads: i32,
+    pub review_threads: serde_json::Value,
+    pub ci_failed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub review_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub user_id: Option<uuid::Uuid>,
+    pub chat_id: Option<uuid::Uuid>,
+    pub repo_url: Option<String>,
+    pub branch: Option<String>,
+    pub title: Option<String>,
+    pub pr_number: Option<i32>,
+}
+
+/// GetPrFeedbackEventSource loads a pr_feedback row queued by the outbox.
+pub async fn get_pr_feedback_event_source<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    id: uuid::Uuid,
+) -> sqlx::Result<Option<PrFeedbackEventSourceRow>> {
+    sqlx::query_as(
+        "SELECT f.workspace_id, f.id, f.pr_url, f.head_sha, f.ci_state, f.failed_checks,
+       f.unresolved_threads, f.review_threads, f.ci_failed_at, f.review_updated_at,
+       p.user_id, p.chat_id, p.repo_url, p.branch, p.title, p.pr_number
+FROM pr_feedback f
+LEFT JOIN LATERAL (
+    SELECT user_id, chat_id, repo_url, branch, title, pr_number
+    FROM push_requests
+    WHERE workspace_id = f.workspace_id AND pr_url = f.pr_url
+    ORDER BY created_at DESC
+    LIMIT 1
+) p ON true
+WHERE f.id = $1",
     )
     .bind(id)
     .fetch_optional(db)
