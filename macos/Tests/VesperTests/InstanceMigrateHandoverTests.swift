@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VesperCore
 @testable import Vesper
 
 @MainActor
