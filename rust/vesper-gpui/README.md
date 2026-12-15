@@ -1,15 +1,17 @@
 # Vesper GPUI desktop prototype
 
-This standalone Cargo workspace opens a native GPUI window. It uses sample
-messages in memory. The blue arrow appends a local message. Closing the
-window discards the messages, drafts and Knowledge note. The prototype
-doesn't read the installed app's data or credentials.
+This standalone Cargo workspace runs alongside the SwiftUI clients. Launch it
+with in-memory samples or a disposable authenticated Vesper server. The server
+uses the repository's fake harness for scripted replies. No provider accounts,
+installed Vesper data or production credentials are needed.
 
-## Build and run
+See [the feasibility report](FEASIBILITY.md) for results and limitations.
+
+## Build on macOS
 
 Use Rust 1.100 or newer. The repository's 1.99.1 pin predates the
 `trim_prefix` API used by gpui-macros 0.3.0. With rustup, select stable
-for these commands only.
+for these commands only. Start at the repository root.
 
 ```sh
 cd rust/vesper-gpui
@@ -17,37 +19,67 @@ cargo +stable build --locked
 cargo +stable run --locked
 ```
 
-Tested on Apple Silicon with macOS 27.2.1 and rustc 1.100.1. The macOS
-platform needs the `font-kit` feature for text, even when icon rendering
-works. Runtime shaders avoid a separate Metal compiler invocation.
-Linux enables X11 and Wayland. Its native dependencies, build and window
-are still unverified.
+This opens the offline shell. Switch between the composer and Knowledge,
+edit text, and try Back, Forward, search and the inspector. The plus button
+opens another local tab. Dropping a file into the composer inserts only its
+name. The prototype never opens the dropped file. Closing the window
+discards drafts and notes.
 
-## Check the desktop shell
+## Run a live test chat
 
-1. Type a draft. Switch to Knowledge, select the text, paste and undo.
-   Use Back to return to the draft. The draft should still be editable.
-2. Click + and add a message containing fenced code. Its first line
-   becomes the tab title. Open the inspector to check the code block
-   count from Vesper's Markdown parser. The transcript itself uses GPUI
-   Component's selectable Markdown renderer.
-3. Use search to filter the sidebar by tab title. Check the active tab,
-   separate breadcrumb and composer when resizing the window.
+Use Python 3 and PostgreSQL 17 with `initdb` and `pg_ctl` on PATH and
+`pg_trgm` available. On a Mac with Nix, `nix shell nixpkgs#postgresql_17`
+provides the PostgreSQL tools. From the repository root, use the default
+Cargo target directories for both workspaces.
 
 ```sh
-cargo +stable test --locked --features snapshots
-cargo +stable clippy --locked --all-targets --features snapshots -- -D warnings
-VESPER_GPUI_SNAPSHOT=target/desktop.png cargo +stable run --locked --features snapshots
-VESPER_GPUI_NARROW=1 VESPER_GPUI_SNAPSHOT=target/narrow.png cargo +stable run --locked --features snapshots
+CARGO_PROFILE_DEV_DEBUG=0 cargo +stable build --locked --manifest-path rust/Cargo.toml \
+  -p vesper --bin vesper -p fake-harness --bin fake-harness
+cd rust/vesper-gpui
+cargo +stable build --locked --features snapshots
+python3 demo.py
 ```
 
-The snapshot commands open the sample window, save its GPUI scene, and
-quit. They omit the system traffic lights and window shadow. Check text
-in the tab strip, sidebar, code fence and composer at both 1160 and 760
-points wide. The dark colors come from the macOS preset in
-`vesper-client-shell/src/settings/palette_tokens.rs`.
+1. Wait for **Connected · scripted replies** in the first tab. Send
+   `persona: Atlas` as the first message. Watch the streamed Markdown and code.
+2. Approve the request. Check that the server records the decision and Atlas
+   joins. For the other path, close the window, start a fresh demo and decline.
+3. Open **Review planner**. Change the project name and sliders. Return to
+   the composer, scroll the transcript and switch tabs. The planner is
+   bundled HTML, available in the first tab on macOS.
+4. Close the window to stop the server, stop PostgreSQL and remove the
+   temporary data. The plus button still creates **offline** tabs.
 
-The input test uses GPUI's simulated keyboard and private test clipboard.
-It does not exercise a native input method, drag-and-drop or VoiceOver.
-Authenticated streaming, approvals, animated personas, tool activity
-and inline WebViews are still unimplemented.
+The launcher binds the API and database to loopback on temporary ports.
+It verifies HTTP 401 without a session, redeems a one-time sign-in code,
+creates a temporary persona and space, then passes only the session token to
+the client through stdin. The shared client creates the chat and owns the
+HTTP and SSE connections. The demo starts a fresh database every time.
+
+## Reproduce the checks
+
+From this directory, with the server and fake harness built as above, run the
+following. Each decision check starts its own disposable server. The automated
+checks drive the same send and decision handlers as the buttons.
+
+```sh
+cargo +stable fmt --check
+cargo +stable test --locked --features snapshots
+cargo +stable clippy --locked --all-targets --features snapshots -- -D warnings
+cargo +stable build --locked --features snapshots
+python3 demo.py --smoke
+VESPER_GPUI_NARROW=1 python3 demo.py --decline
+target/debug/vesper-gpui --web-check
+VESPER_GPUI_SNAPSHOT=target/desktop.png target/debug/vesper-gpui
+VESPER_GPUI_NARROW=1 VESPER_GPUI_SNAPSHOT=target/narrow.png target/debug/vesper-gpui
+```
+
+The live checks save GPUI scenes in `target/stream.png`, `target/approval.png`
+and `target/approved.png` or `target/declined.png`. Copy them between runs to
+compare sizes. The Metal scene omits system traffic lights, window shadow
+and native overlays. The separate macOS WebKit check saves
+`target/planner.tiff` directly from WebKit.
+
+For the shared Rust client, run `cargo +stable test --locked --manifest-path ../Cargo.toml -p vesper-app-core`.
+The demo and capture checks require a graphical session. Linux builds and
+native window behavior remain unverified.
