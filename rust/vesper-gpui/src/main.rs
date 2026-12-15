@@ -52,9 +52,9 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(700.), px(480.))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Vesper · GPUI prototype".into()),
+                        title: Some("Vesper GPUI".into()),
                         appears_transparent: true,
-                        traffic_light_position: Some(point(px(14.), px(15.))),
+                        traffic_light_position: Some(point(px(14.), px(19.))),
                     }),
                     ..Default::default()
                 },

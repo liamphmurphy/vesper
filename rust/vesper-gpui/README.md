@@ -83,3 +83,16 @@ and native overlays. The separate macOS WebKit check saves
 For the shared Rust client, run `cargo +stable test --locked --manifest-path ../Cargo.toml -p vesper-app-core`.
 The demo and capture checks require a graphical session. Linux builds and
 native window behavior remain unverified.
+
+## Side-by-side Mac development
+
+Run `./scripts/build-macos.sh` from this directory. Open
+`target/dev/Vesper GPUI.app` to use the offline client. The script signs the
+local build ad hoc and verifies it. Pass `--features snapshots` to enable the
+test-only capture and demo checks. Rebuild without that flag for daily use.
+
+The development bundle uses `dev.vesper.gpui.local`. It stays inside the
+ignored target tree and registers no URL handlers, updater or login items.
+The app keeps its current drafts and connections in memory. It neither starts
+the shipping service nor reads the installed client's profile. The demo script
+uses its own temporary server and database.
