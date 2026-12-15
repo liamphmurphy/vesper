@@ -294,8 +294,8 @@ struct TabContainerTests {
         #expect(!vcC.view.isHidden)
     }
 
-    @Test("separate-layout split-pane Cmd+W (closeActiveTab) closes only the focused pane instead of the whole window")
-    func separateLayoutSplitCloseActiveTabClosesOnlyFocusedPane() throws {
+    @Test("split-pane Cmd+W (closeActiveTab) closes only the focused pane instead of the whole window")
+    func splitCloseActiveTabClosesOnlyFocusedPane() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("vesper-split-close-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -304,7 +304,7 @@ struct TabContainerTests {
         let app = AppModel(dataDirectory: tempDir, stack: nil, devConnection: nil)
         let tabA = app.makeTab(kind: .vesper, path: "/chat")
         let tabB = app.makeTab(kind: .vesper, path: "/knowledge")
-        let windowController = MainWindowController(app: app, compact: false, tabs: [tabA])
+        let windowController = MainWindowController(app: app, tabs: [tabA])
         defer {
             windowController.window?.close()
             tabA.teardown()
@@ -317,7 +317,7 @@ struct TabContainerTests {
         #expect(windowController.content === tabB)
         #expect(windowController.tabs.list.count == 2)
 
-        // Simulate ⌘W in separate layout while split: must close only the focused pane (tabB),
+        // Simulate ⌘W while split: must close only the focused pane (tabB),
         // leaving the window open with tabA as the sole remaining tab.
         windowController.closeActiveTab()
 

@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VesperCore
 
-/// What the compact tab strip can ask of its window.
+/// What the tab strip can ask of its window.
 struct TabStripActions {
     var select: (WebContentController) -> Void
     var close: (WebContentController) -> Void
@@ -19,43 +19,32 @@ struct TabStripActions {
     var splitDown: ((WebContentController) -> Void)? = nil
 }
 
-/// Safari-style compact tabs for the toolbar: title, area icon, a close button on hover and on the
-/// active tab. Tabs shrink to fit, then scroll.
+/// Tabs grow up to their preferred width, then leave the rest of the bar free for dragging.
 struct TabStripView: View {
     let model: TabsModel
     let actions: TabStripActions
-
+    let compact: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.vesperTheme) private var theme
     @State private var dragging: ObjectIdentifier?
     @State private var overflow = TabStripLogic.Overflow()
 
-    /// The strip as a toolbar item's view: flexible width (at least 240 pt), 28 pt tall.
-    static func hostView(model: TabsModel, actions: TabStripActions) -> NSView {
-        let hosting = NSHostingView(rootView: TabStripView(model: model, actions: actions))
-        hosting.sizingOptions = []
-        hosting.translatesAutoresizingMaskIntoConstraints = false
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(hosting)
-        NSLayoutConstraint.activate([
-            hosting.topAnchor.constraint(equalTo: container.topAnchor),
-            hosting.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            hosting.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            container.heightAnchor.constraint(equalToConstant: 28),
-            container.widthAnchor.constraint(greaterThanOrEqualToConstant: 240),
-        ])
-        container.widthAnchor.constraint(lessThanOrEqualToConstant: 4000).isActive = true
-        return container
+    private static let spacing: CGFloat = 2
+    private static let addWidth: CGFloat = 28
+    private static let addSpacing: CGFloat = 4
+
+    private static func preferredWidth(compact: Bool) -> CGFloat { compact ? 180 : 220 }
+
+    static func tabWidth(available: CGFloat, count: Int, compact: Bool = false) -> CGFloat {
+        let preferred = preferredWidth(compact: compact)
+        guard count > 0 else { return preferred }
+        let fit = (available - spacing * CGFloat(count - 1)) / CGFloat(count)
+        return min(preferred, max(110, fit))
     }
 
-    private static let minTabWidth: CGFloat = 110
-    private static let maxTabWidth: CGFloat = 220
-    private static let spacing: CGFloat = 2
-
-    static func tabWidth(available: CGFloat, count: Int) -> CGFloat {
-        guard count > 0 else { return maxTabWidth }
-        let fit = (available - spacing * CGFloat(count - 1)) / CGFloat(count)
-        return min(maxTabWidth, max(minTabWidth, fit))
+    static func stripWidth(count: Int, compact: Bool) -> CGFloat {
+        let preferred = preferredWidth(compact: compact)
+        return preferred * CGFloat(count) + spacing * CGFloat(max(0, count - 1)) + addSpacing + addWidth
     }
 
     static func activityColor(for status: TabActivityStatus, theme: ThemeTokens) -> Color {
@@ -67,58 +56,64 @@ struct TabStripView: View {
     }
 
     var body: some View {
-        let activeTheme = model.list.active?.state.theme ?? ThemeTokens(mode: .dark)
-        HStack(spacing: 4) {
-            GeometryReader { geo in
-                let tabs = model.list.items
-                let width = Self.tabWidth(available: geo.size.width, count: tabs.count)
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: Self.spacing) {
-                            ForEach(tabs) { tab in
-                                TabCell(tab: tab, active: model.list.active === tab, actions: actions)
-                                    .frame(width: width)
-                                    .id(tab.id)
-                                    .onDrag {
-                                        dragging = tab.id
-                                        return NSItemProvider(object: "vesper-tab" as NSString)
-                                    }
-                                    .onDrop(of: [.text], delegate: TabDropDelegate(tab: tab, model: model, dragging: $dragging, move: actions.move))
+        let tabs = model.list.items
+        HStack(spacing: Self.addSpacing) {
+            if model.showsTabStrip {
+                GeometryReader { geo in
+                    let width = Self.tabWidth(available: geo.size.width, count: tabs.count, compact: compact)
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: Self.spacing) {
+                                ForEach(tabs) { tab in
+                                    TabCell(tab: tab, active: model.list.active === tab, actions: actions)
+                                        .frame(width: width)
+                                        .id(tab.id)
+                                        .onDrag {
+                                            dragging = tab.id
+                                            return NSItemProvider(object: "vesper-tab" as NSString)
+                                        }
+                                        .onDrop(of: [.text], delegate: TabDropDelegate(
+                                            tab: tab, model: model, dragging: $dragging, move: actions.move
+                                        ))
+                                }
                             }
                         }
-                        .frame(minWidth: geo.size.width, alignment: .leading)
-                    }
-                    .onScrollGeometryChange(for: TabStripLogic.Overflow.self) { scrollGeo in
-                        shNavTabStripOverflow(
-                            contentWidth: scrollGeo.contentSize.width,
-                            containerWidth: scrollGeo.containerSize.width,
-                            contentOffsetX: scrollGeo.contentOffset.x
-                        )
-                    } action: { _, next in
-                        if overflow != next {
-                            overflow = next
+                        .onScrollGeometryChange(for: TabStripLogic.Overflow.self) { scrollGeo in
+                            shNavTabStripOverflow(
+                                contentWidth: scrollGeo.contentSize.width,
+                                containerWidth: scrollGeo.containerSize.width,
+                                contentOffsetX: scrollGeo.contentOffset.x
+                            )
+                        } action: { _, next in
+                            if overflow != next { overflow = next }
+                        }
+                        .mask { edgeFadeMask(overflow: overflow, width: geo.size.width) }
+                        .onChange(of: model.list.active?.id, initial: true) { _, id in
+                            if let id {
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { proxy.scrollTo(id) }
+                            }
+                        }
+                        .onChange(of: geo.size.width) { _, _ in
+                            if let id = model.list.active?.id { proxy.scrollTo(id) }
                         }
                     }
-                    .mask {
-                        edgeFadeMask(overflow: overflow, width: geo.size.width)
-                    }
-                    .onChange(of: model.list.active?.id) { _, id in
-                        if let id { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) } }
-                    }
                 }
+            } else if let tab = model.list.active {
+                Text(tab.displayTitle).lineLimit(1).foregroundStyle(theme.palette.text)
             }
+
             Button(action: actions.newTab) {
                 Image(systemName: "plus")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(activeTheme.palette.secondaryText)
-                    .frame(width: 24, height: 24)
+                    .foregroundStyle(theme.palette.secondaryText)
+                    .frame(width: Self.addWidth, height: 30)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .hoverTooltip("New Tab", hint: "⌘T", highlightHover: true, cornerRadius: 6)
         }
-        .frame(height: 28)
-        .padding(.horizontal, 2)
-        .environment(\.vesperTheme, activeTheme)
+        .frame(height: 30)
+        .frame(maxWidth: Self.stripWidth(count: model.showsTabStrip ? tabs.count : 1, compact: compact), alignment: .leading)
     }
 
     private func edgeFadeMask(overflow: TabStripLogic.Overflow, width: CGFloat) -> some View {
@@ -141,6 +136,7 @@ private struct TabCell: View {
     let active: Bool
     let actions: TabStripActions
     @Environment(\.vesperTheme) private var theme
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var hovering = false
 
     private var iconName: String {
@@ -165,43 +161,63 @@ private struct TabCell: View {
             activity: tab.state.tabActivity,
             isActive: active
         )
-        HStack(spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: iconName)
-                    .font(.system(size: 11))
-                    .foregroundStyle(active ? p.text : p.secondaryText)
-                    .frame(width: 14, height: 14)
-                    .overlay(alignment: .topTrailing) {
-                        if let activity {
-                            TabActivityDot(status: activity)
-                                .offset(x: 3, y: -2)
+        HStack(spacing: 0) {
+            Button { actions.select(tab) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: iconName)
+                        .font(.system(size: 11))
+                        .foregroundStyle(active ? p.text : p.secondaryText)
+                        .frame(width: 14, height: 14)
+                        .overlay(alignment: .topTrailing) {
+                            if let activity {
+                                TabActivityDot(status: activity)
+                                    .offset(x: 3, y: -2)
+                            }
+                        }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(tab.displayTitle)
+                            .font(.system(size: 12, weight: active || activity == .unread ? .medium : .regular))
+                            .foregroundStyle(active || activity == .unread ? p.text : p.secondaryText)
+                        if let subtitle = tab.state.subtitle, !subtitle.isEmpty {
+                            Text(subtitle).font(.system(size: 10)).foregroundStyle(p.secondaryText)
                         }
                     }
-                Text(tab.displayTitle)
-                    .font(.system(size: 12, weight: activity == .unread ? .medium : .regular))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(active || activity == .unread ? p.text : p.secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, 10)
+                .frame(height: 30)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .hoverTooltip(tooltipText)
+            .accessibilityAddTraits(active ? .isSelected : [])
 
             Button { actions.close(tab) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(p.secondaryText)
-                    .frame(width: 16, height: 16)
+                    .opacity(active || hovering ? 1 : 0)
+                    .frame(width: 24, height: 26)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .opacity(active || hovering ? 1 : 0)
+            .padding(.trailing, 4)
             .help("Close Tab")
+            .accessibilityLabel("Close \(tab.displayTitle)")
         }
-        .padding(.horizontal, 8)
-        .frame(height: 24)
-        .background(RoundedRectangle(cornerRadius: 6).fill(active ? p.selected : hovering ? p.hover : .clear))
-        .contentShape(RoundedRectangle(cornerRadius: 6))
+        .background {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(active ? p.text.opacity(0.08) : hovering ? p.hover : .clear)
+                .overlay {
+                    if active && contrast == .increased {
+                        RoundedRectangle(cornerRadius: 6).strokeBorder(p.secondaryText)
+                    }
+                }
+        }
+        .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture { actions.select(tab) }
         .overlay(MiddleClickCatcher { actions.close(tab) })
         .contextMenu {
             Button("Close Tab") { actions.close(tab) }

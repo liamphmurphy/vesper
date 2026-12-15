@@ -9,6 +9,7 @@ import VesperCore
 @MainActor
 final class WindowRootController: NSViewController, NSUserInterfaceValidations {
     let split: NSSplitViewController
+    let toolbar: ToolbarController?
     private var rail: RailBarView?
     /// What the rail last showed. The tracked read re-fires on any change to the active tab's
     /// state (a chat publishes its chrome on every turn event), mostly with an identical rail.
@@ -31,7 +32,8 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
     var canToggleSidebar: (() -> Bool)?
     var canToggleInspector: (() -> Bool)?
 
-    init(split: NSSplitViewController) {
+    init(split: NSSplitViewController, toolbar: ToolbarController? = nil) {
+        self.toolbar = toolbar
         self.split = split
         super.init(nibName: nil, bundle: nil)
     }
@@ -44,9 +46,12 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
         addChild(split)
         split.view.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(split.view)
+        if let toolbar {
+            toolbar.install(in: root, contentLeading: split.splitViewItems[1].viewController.view.leadingAnchor)
+        }
 
         NSLayoutConstraint.activate([
-            split.view.topAnchor.constraint(equalTo: root.topAnchor),
+            split.view.topAnchor.constraint(equalTo: toolbar?.view?.bottomAnchor ?? root.topAnchor),
             split.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             split.view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
@@ -218,7 +223,7 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
         let trailing = split.view.trailingAnchor.constraint(equalTo: bar.leadingAnchor)
         splitTrailing = trailing
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: root.topAnchor),
+            bar.topAnchor.constraint(equalTo: split.view.topAnchor),
             bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             bar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             width,
@@ -238,7 +243,7 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
     private func attachPerfHUD(_ hud: PerfHUDView, to root: NSView) {
         root.addSubview(hud, positioned: .above, relativeTo: nil)
         NSLayoutConstraint.activate([
-            hud.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 10),
+            hud.topAnchor.constraint(equalTo: split.view.safeAreaLayoutGuide.topAnchor, constant: 10),
             hud.trailingAnchor.constraint(equalTo: split.view.trailingAnchor, constant: -12),
         ])
     }
@@ -246,7 +251,7 @@ final class WindowRootController: NSViewController, NSUserInterfaceValidations {
     private func attachConnectingPill(_ host: NSView, to root: NSView) {
         root.addSubview(host, positioned: .above, relativeTo: nil)
         NSLayoutConstraint.activate([
-            host.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 10),
+            host.topAnchor.constraint(equalTo: split.view.safeAreaLayoutGuide.topAnchor, constant: 10),
             host.centerXAnchor.constraint(equalTo: split.view.centerXAnchor),
         ])
     }

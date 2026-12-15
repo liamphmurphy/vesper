@@ -36,18 +36,13 @@ final class VesperSplitViewController: NSSplitViewController {
     }
 }
 
-/// A window: Mail-style split view (native sidebar + web content) and unified toolbar. In the
-/// separate layout it holds one tab (and the system groups windows into tabs); in the compact
-/// layout it holds several tabs, drawn in its toolbar, and shows the active one.
+/// Each main window owns one tab list and the split view showing its active page or panes.
 @MainActor
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarItemValidation {
-    static let tabbingIdentifier = "vesper"
+final class MainWindowController: NSWindowController, NSWindowDelegate {
     static let defaultSize = NSSize(width: 1280, height: 840)
     static let minSize = NSSize(width: 760, height: 540)
 
     let app: AppModel
-    /// Compact layout: several tabs in this window, drawn by us in the toolbar.
-    let compact: Bool
     let tabs = TabsModel()
     let split: NSSplitViewController = VesperSplitViewController()
     let toastStore = ToastStore()
@@ -64,11 +59,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var isAnimatingPinnedWidth = false
     /// Set while the sidebar is folded because the page asked (theater mode), so only that fold is undone.
     private var sidebarFoldedForPage = false
-    private var toolbarController: ToolbarController?
     private var lastContent: WebContentController
     /// Binary split-pane tiling state for this window (1–4 panes).
     private var paneLayout: SplitPaneLayout<UUID>
-    /// Set when the layout switch emptied and closed this window.
+    /// Set when a merge has moved all tabs out of this window.
     private(set) var retired = false
 
     /// The active tab. Everything that used to be "the window's page" goes through it.
@@ -135,10 +129,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         pb.setString(text, forType: .string)
     }
 
-    init(app: AppModel, compact: Bool, tabs initial: [WebContentController], activeIndex: Int = 0) {
+    init(app: AppModel, tabs initial: [WebContentController], activeIndex: Int = 0) {
         precondition(!initial.isEmpty)
         self.app = app
-        self.compact = compact
         let initialActive = initial[min(max(activeIndex, 0), initial.count - 1)]
         self.lastContent = initialActive
         self.paneLayout = SplitPaneLayout(content: initialActive.tabId)
@@ -150,83 +143,78 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.minSize = Self.minSize
-        window.tabbingIdentifier = Self.tabbingIdentifier
-        window.tabbingMode = compact ? .disallowed : .preferred
-        window.toolbarStyle = .unified
+        window.tabbingMode = .disallowed
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
         window.title = firstKind == .vesper ? "Vesper" : "Playground"
-        if compact { window.titleVisibility = .hidden }
         super.init(window: window)
         window.delegate = self
 
-        let hasNativeChrome = compact || firstKind == .vesper
-        if hasNativeChrome {
-            let sidebar = NSHostingController(rootView: SidebarHost(
-                tabs: tabs,
-                send: { [weak self] in self?.send($0) },
-                openInNewTab: { [weak self] path in self?.openInMain(path: path, newTab: true) }
-            ))
-            sidebar.sizingOptions = []
-            sidebar.view.wantsLayer = true
-            let item = NSSplitViewItem(sidebarWithViewController: sidebar)
-            item.allowsFullHeightLayout = true
-            if initialActive.kind == .vesper,
-               let screen = app.nativeRoutes.resolve(initialActive.pendingPath)?.screen,
-               screen == .chat || screen == .chatDetail {
-                item.preferredThicknessFraction = 244 / (Self.defaultSize.width - RailBarView.width)
-            }
-            item.minimumThickness = 185
-            item.maximumThickness = 400
-            item.canCollapse = true
-            split.addSplitViewItem(item)
-            sidebarItem = item
+        let sidebar = NSHostingController(rootView: SidebarHost(
+            tabs: tabs,
+            send: { [weak self] in self?.send($0) },
+            openInNewTab: { [weak self] path in self?.openInMain(path: path, newTab: true) }
+        ))
+        sidebar.sizingOptions = []
+        sidebar.view.wantsLayer = true
+        let item = NSSplitViewItem(sidebarWithViewController: sidebar)
+        item.allowsFullHeightLayout = true
+        if initialActive.kind == .vesper,
+           let screen = app.nativeRoutes.resolve(initialActive.pendingPath)?.screen,
+           screen == .chat || screen == .chatDetail {
+            item.preferredThicknessFraction = 244 / (Self.defaultSize.width - RailBarView.width)
         }
+        item.minimumThickness = 185
+        item.maximumThickness = 400
+        item.canCollapse = true
+        split.addSplitViewItem(item)
+        sidebarItem = item
         let contentItem = NSSplitViewItem(viewController: container)
         contentItem.minimumThickness = 380
         split.addSplitViewItem(contentItem)
 
-        if hasNativeChrome {
-            let inspector = InspectorViewController(
-                app: app,
-                tabs: tabs,
-                ownerWindow: { [weak self] in self },
-                send: { [weak self] in self?.send($0) },
-                navigate: { [weak self] path, newTab in self?.openInMain(path: path, newTab: newTab) },
-                openPlayground: { [weak self] url in self?.app.openPlayground(url: url, nextTo: self?.window) },
-                onPopOutChanged: { [weak self] poppedOut in self?.inspectorPopOutChanged(poppedOut) },
-                onClose: { [weak self] in self?.closeInspector() },
-                onPanelEvent: { [weak self] tabId, event, payloadJson in self?.handlePanelEvent(tabId: tabId, event: event, payloadJson: payloadJson) }
-            )
-            if let conn = app.connection { inspector.connect(conn) }
-            let inspItem = NSSplitViewItem(inspectorWithViewController: inspector)
-            inspItem.allowsFullHeightLayout = true
-            inspItem.minimumThickness = 280
-            inspItem.maximumThickness = 640
-            inspItem.canCollapse = true
-            inspItem.isCollapsed = true
-            // AppKit requires the inspector split item to be the final item in NSSplitViewController.
-            split.addSplitViewItem(inspItem)
-            inspectorItem = inspItem
-            inspectorController = inspector
+        let inspector = InspectorViewController(
+            app: app,
+            tabs: tabs,
+            ownerWindow: { [weak self] in self },
+            send: { [weak self] in self?.send($0) },
+            navigate: { [weak self] path, newTab in self?.openInMain(path: path, newTab: newTab) },
+            openPlayground: { [weak self] url in self?.app.openPlayground(url: url, nextTo: self?.window) },
+            onPopOutChanged: { [weak self] poppedOut in self?.inspectorPopOutChanged(poppedOut) },
+            onClose: { [weak self] in self?.closeInspector() },
+            onPanelEvent: { [weak self] tabId, event, payloadJson in self?.handlePanelEvent(tabId: tabId, event: event, payloadJson: payloadJson) }
+        )
+        if let conn = app.connection { inspector.connect(conn) }
+        let inspItem = NSSplitViewItem(inspectorWithViewController: inspector)
+        inspItem.allowsFullHeightLayout = true
+        inspItem.minimumThickness = 280
+        inspItem.maximumThickness = 640
+        inspItem.canCollapse = true
+        inspItem.isCollapsed = true
+        // AppKit requires the inspector split item to be the final item in NSSplitViewController.
+        split.addSplitViewItem(inspItem)
+        inspectorItem = inspItem
+        inspectorController = inspector
 
-            inspectorCollapseObservation = inspItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, change in
-                // Take the Sendable Bool from the change rather than capturing the (non-Sendable) split item.
-                let newCollapsed = change.newValue
-                MainActor.assumeIsolated {
-                    guard let self, !self.isSyncingInspector else { return }
-                    guard let collapsed = newCollapsed ?? self.inspectorItem?.isCollapsed else { return }
-                    let model = self.state.inspector
-                    let poppedOut = self.inspectorController?.isPoppedOut == true
-                    guard InspectorLogic.handlesToggleNatively(model: model, poppedOut: poppedOut) else { return }
-                    let actualOpen = !collapsed
-                    let expectedOpen = InspectorLogic.shouldShowNativeInspector(model: model, poppedOut: poppedOut)
-                    if actualOpen != expectedOpen {
-                        self.send(.inspectorVisibility(open: actualOpen))
-                    }
+        inspectorCollapseObservation = inspItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, change in
+            // Take the Sendable Bool from the change rather than capturing the (non-Sendable) split item.
+            let newCollapsed = change.newValue
+            MainActor.assumeIsolated {
+                guard let self, !self.isSyncingInspector else { return }
+                guard let collapsed = newCollapsed ?? self.inspectorItem?.isCollapsed else { return }
+                let model = self.state.inspector
+                let poppedOut = self.inspectorController?.isPoppedOut == true
+                guard InspectorLogic.handlesToggleNatively(model: model, poppedOut: poppedOut) else { return }
+                let actualOpen = !collapsed
+                let expectedOpen = InspectorLogic.shouldShowNativeInspector(model: model, poppedOut: poppedOut)
+                if actualOpen != expectedOpen {
+                    self.send(.inspectorVisibility(open: actualOpen))
                 }
             }
         }
 
-        let root = WindowRootController(split: split)
+        let root = WindowRootController(split: split, toolbar: ToolbarController(owner: self))
         root.installRail(
             tabs: tabs,
             isInspectorPoppedOut: { [weak self] in self?.inspectorController?.isPoppedOut ?? false },
@@ -262,21 +250,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             self.window?.makeFirstResponder(self.content.focusView)
         }
 
-        if hasNativeChrome {
-            toolbarController = ToolbarController(owner: self)
-            window.toolbar = toolbarController?.toolbar
-            track({ [weak self] in self?.state.pageMode }) { [weak self] mode in self?.applyPageMode(mode) }
-            track({ [weak self] in (self?.content.displayTitle, self?.state.subtitle) }) { [weak self] title, subtitle in
-                guard let self, let title else { return }
-                self.window?.title = title
-                self.window?.subtitle = self.compact ? "" : (subtitle ?? "")
-            }
-            track({ [weak self] in (self?.tabs.list.active.map { ObjectIdentifier($0) }, self?.state.inspector) }) { [weak self] tabId, model in
-                self?.syncInspectorVisibility(tabId: tabId, model: model)
-            }
-            track({ [weak self] in self?.state.sidebarHidden ?? false }) { [weak self] hidden in
-                self?.syncSidebarHidden(hidden)
-            }
+        track({ [weak self] in self?.state.pageMode }) { [weak self] mode in self?.applyPageMode(mode) }
+        track({ [weak self] in self?.content.displayTitle }) { [weak self] title in
+            if let title { self?.window?.title = title }
+        }
+        track({ [weak self] in (self?.tabs.list.active.map { ObjectIdentifier($0) }, self?.state.inspector) }) { [weak self] tabId, model in
+            self?.syncInspectorVisibility(tabId: tabId, model: model)
+        }
+        track({ [weak self] in self?.state.sidebarHidden ?? false }) { [weak self] hidden in
+            self?.syncSidebarHidden(hidden)
         }
     }
 
@@ -332,13 +314,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         } else {
             send(.command(.toggleCompanion))
         }
-    }
-
-    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-        if item.itemIdentifier == .toggleInspector {
-            return kind == .vesper && hasInspector
-        }
-        return true
     }
 
     private func handleRailCommand(_ command: NativeCommand) {
@@ -766,7 +741,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         app.windowClosed(self)
     }
 
-    /// The layout switch emptied this window (its tabs live in a new one): close it quietly.
+    /// A merge moved this window’s tabs to another window. Close it quietly.
     func retire() {
         retired = true
         window?.close()
@@ -837,6 +812,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     // MARK: Split-Pane Tiling
+
+    /// The focused tab already occupies a pane. Split it with a copy, as ⌘D does.
+    /// A background tab can join the split directly.
+    func splitFromTabMenu(_ tab: WebContentController, axis: SplitAxis) {
+        guard tab.host === self else { return }
+        splitPane(axis: axis, with: tab === content ? nil : tab)
+    }
 
     /// Splits the focused pane along `axis` with `tab` (or creates a companion tab when omitted).
     @discardableResult
@@ -915,17 +897,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             closeActiveTab()
             return
         }
-        guard let removedTabId = paneLayout.closePane(paneLayout.focusedPaneId) else { return }
-        // Keep the tab open in the tab strip if compact; in separate-window layout tear down the extra tab.
-        if !compact, let doomed = tabs.list.items.first(where: { $0.tabId == removedTabId }), tabs.list.count > 1 {
-            if let idx = tabs.list.items.firstIndex(where: { $0 === doomed }) {
-                tabs.list.remove(at: idx)
-            }
-            container.detach(doomed)
-            if doomed.host === self { doomed.host = nil }
-            app.recordClosed(url: doomed.currentURLString)
-            doomed.teardown()
-        }
+        // Leave the page available in the tab strip after closing its pane.
+        guard paneLayout.closePane(paneLayout.focusedPaneId) != nil else { return }
         syncFocusedTabFromLayout(focus: true)
     }
 
@@ -975,7 +948,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         container.updateFindTarget(tab.findTarget)
         window?.title = tab.displayTitle
-        window?.toolbar?.validateVisibleItems()
         if focus { window?.makeFirstResponder(tab.focusView) }
         app.scheduleSessionSave()
     }
@@ -983,18 +955,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// Closes one tab. A window's last tab closes the window, unless it is the app's only tab:
     /// then a new chat with the default persona takes its place, so ⌘W never quits Vesper.
     func closeTab(_ tab: WebContentController) {
-        if !compact && closeOutcome != .openNewChat { window?.performClose(nil); return }
         guard tabs.list.items.contains(where: { $0 === tab }) else { return }
-        if compact { selectTab(tab) }
         removeConfirmed(tab)
     }
 
-    func closeActiveTab() {
-        if paneLayout.isSplit {
-            closeFocusedPane()
-            return
+    /// ⌘W removes the focused tab. Detaching it also removes its pane if it was tiled.
+    func closeActiveTab() { closeTab(content) }
+
+    func showAllTabs() {
+        guard let bar = rootController?.toolbar?.view else { return }
+        let menu = NSMenu()
+        for tab in tabs.list.items {
+            let item = ClosureMenuItem(title: tab.displayTitle, handler: { [weak self, weak tab] _ in
+                if let tab { self?.selectTab(tab) }
+            }, id: tab.tabId.uuidString)
+            item.state = tab === content ? .on : .off
+            menu.addItem(item)
         }
-        closeTab(content)
+        menu.popUp(positioning: nil, at: NSPoint(x: bar.bounds.midX, y: bar.bounds.minY), in: bar)
     }
 
     func closeOtherTabs(than tab: WebContentController) {
@@ -1010,13 +988,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func closeTabs(_ doomed: [WebContentController]) {
         for tab in doomed {
             guard tabs.list.items.contains(where: { $0 === tab }) else { continue }
-            selectTab(tab)
             removeConfirmed(tab)
         }
     }
 
-    /// What closing one of this window's tabs does now. In the separate layout every tab is a
-    /// window, so the other windows include this tab's siblings.
     private var closeOutcome: TabCloseOutcome {
         TabCloseOutcome.decide(tabsInWindow: tabs.list.count,
                                otherWindows: app.windows.filter { $0 !== self && !$0.retired }.count)
@@ -1039,13 +1014,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func replaceWithNewChat(_ tab: WebContentController) {
         let path = shSetDockNewChatHref()
-        // A separate-layout playground window has no sidebar or toolbar to show Vesper in, so the
-        // chat opens in a Vesper window (tabbed onto this one) and this one closes.
-        guard hasSidebar else {
-            app.openVesperTab(path: path, nextTo: window)
-            window?.close()
-            return
-        }
         addTab(app.makeTab(kind: .vesper, path: path))
         remove(tab)
     }

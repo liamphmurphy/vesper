@@ -1,67 +1,50 @@
 import AppKit
 import Testing
+import VesperCore
 @testable import Vesper
 
-/// Each main window's toolbar must stand alone: AppKit mirrors inserts and removes across toolbars
-/// that share an identifier, by index, and the windows' items don't line up.
 @MainActor
-@Suite("Main window toolbars are not linked")
+@Suite("Main window toolbars are independent")
 struct ToolbarFamilyTests {
-    private final class Items: NSObject, NSToolbarDelegate {
-        let ids: [NSToolbarItem.Identifier]
-        init(_ names: [String]) { ids = names.map { NSToolbarItem.Identifier($0) } }
-
-        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { ids }
-        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { ids }
-        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
-                     willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = identifier.rawValue
-            return item
-        }
-    }
-
-    private func window(_ identifier: NSToolbar.Identifier, _ delegate: Items) -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let toolbar = NSToolbar(identifier: identifier)
-        toolbar.delegate = delegate
-        toolbar.allowsUserCustomization = false
-        toolbar.autosavesConfiguration = false
-        window.toolbar = toolbar
-        return window
-    }
-
-    private func names(_ toolbar: NSToolbar) -> [String] { toolbar.items.map { $0.itemIdentifier.rawValue } }
-
-    @Test("every window gets its own toolbar identifier, in both layouts")
-    func identifiersAreUnique() {
-        for compact in [false, true] {
-            let ids = (0..<4).map { _ in ToolbarController.makeToolbarIdentifier(compact: compact) }
-            #expect(Set(ids).count == ids.count)
-        }
-    }
-
-    @Test("removing and inserting items in one window leaves another window's toolbar alone")
+    @Test("Changing one window's page keeps the other window's buttons and action target")
     func editsStayInTheirWindow() throws {
-        // The second window has more items, so a mirrored remove would land in range and show up
-        // as a missing item here rather than as an exception.
-        let firstItems = Items(["a", "b"])
-        let secondItems = Items(["a", "b", "c", "d"])
-        let first = window(ToolbarController.makeToolbarIdentifier(compact: false), firstItems)
-        let second = window(ToolbarController.makeToolbarIdentifier(compact: false), secondItems)
-        defer { first.close(); second.close() }
-        let firstToolbar = try #require(first.toolbar)
-        let secondToolbar = try #require(second.toolbar)
-        #expect(names(secondToolbar) == ["a", "b", "c", "d"])
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = AppModel(dataDirectory: dir, stack: nil, devConnection: nil)
+        let a = app.makeTab(kind: .vesper, path: "/home")
+        let b = app.makeTab(kind: .vesper, path: "/home")
+        let first = app.makeWindow(tabs: [a])
+        let second = app.makeWindow(tabs: [b])
+        defer { first.window?.close(); second.window?.close() }
+        let firstBar = try #require((first.window?.contentViewController as? WindowRootController)?.toolbar)
+        let secondBar = try #require((second.window?.contentViewController as? WindowRootController)?.toolbar)
+        #expect(firstBar.view !== secondBar.view)
+        let menu = MenuItem(id: "recent", label: "Recent")
+        let open = ShellToolbarItem(id: "open", label: "Open", kind: .menu, menu: [menu], placement: .leading)
+        let save = ShellToolbarItem(id: "save", label: "Save", kind: .button)
+        let pinned = ShellToolbarItem(id: "pin", label: "Pinned", kind: .toggle, on: true)
+        let disabled = ShellToolbarItem(id: "delete", label: "Delete", kind: .button, disabled: true)
+        a.state.native = NativeChrome(toolbarItems: [save, pinned])
+        b.state.native = NativeChrome(titleMenu: [menu], toolbarItems: [save, open, pinned, disabled])
+        #expect(firstBar.pageItems == [save, pinned])
+        a.state.native = NativeChrome()
+        #expect(firstBar.pageItems.isEmpty)
+        #expect(secondBar.pageItems == [open, save, pinned, disabled])
+        #expect(secondBar.titleMenu == [menu])
 
-        firstToolbar.removeItem(at: 1)
-        #expect(names(firstToolbar) == ["a"])
-        #expect(names(secondToolbar) == ["a", "b", "c", "d"])
-
-        firstToolbar.insertItem(withItemIdentifier: NSToolbarItem.Identifier("b"), at: 1)
-        #expect(names(firstToolbar) == ["a", "b"])
-        #expect(names(secondToolbar) == ["a", "b", "c", "d"])
+        let host = try #require(b.children.compactMap { $0 as? NativeScreenHostController }.first)
+        var received: [NativeCommand] = []
+        host.context.onCommand = { received.append($0) }
+        secondBar.perform(save)
+        secondBar.perform(open, choice: menu.id)
+        secondBar.perform(pinned)
+        secondBar.perform(disabled)
+        secondBar.performTitleAction(menu.id)
+        #expect(received == [
+            .toolbarAction(itemId: "save"),
+            .toolbarAction(itemId: "open", menuItemId: "recent"),
+            .toolbarAction(itemId: "pin"),
+            .titleAction(menuItemId: "recent"),
+        ])
     }
 }
