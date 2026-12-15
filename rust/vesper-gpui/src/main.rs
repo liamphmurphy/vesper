@@ -25,6 +25,7 @@ fn main() {
                 | "--spaces"
                 | "--auth-check"
                 | "--web-check"
+                | "--scroll-bench"
                 | "--knowledge"
                 | "--relaunch"
         )
@@ -134,6 +135,10 @@ fn main() {
                         }
                         workspace
                     });
+                    #[cfg(feature = "snapshots")]
+                    if std::env::args().nth(1).as_deref() == Some("--scroll-bench") {
+                        view.update(cx, |view, cx| view.scroll_bench(window, cx));
+                    }
                     if let Some(startup) = startup {
                         view.update(cx, |view, cx| view.resume_desktop(startup, window, cx));
                     }

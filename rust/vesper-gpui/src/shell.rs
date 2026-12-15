@@ -23,6 +23,8 @@ pub use toolbar::install_menu;
 #[cfg(target_os = "macos")]
 mod embed;
 mod row;
+#[cfg(feature = "snapshots")]
+mod scroll_bench;
 mod search;
 mod session;
 mod sidebar;
