@@ -230,6 +230,24 @@ impl Workspace {
                                             .unwrap()
                                             .contains("Design day")
                                     );
+                                    let path = format!(
+                                        "/present/designs/{}",
+                                        field(h.data("Design"), "id")
+                                    );
+                                    s.hub_open(&path, w, cx)
+                                }
+                                27 => {
+                                    assert!(s.presentation_open());
+                                    s.hub_open("/recorder", w, cx)
+                                }
+                                28 => s.save_test_audio(w, cx),
+                                29 => {
+                                    assert_eq!(h.data("Recording")["status"], "ready");
+                                    assert!(n(h.data("Recording"), "audio_size") > 0);
+                                    assert!(
+                                        field(h.data("Recording"), "transcript_text")
+                                            .contains("Test transcript")
+                                    );
                                     println!("Connected destination checks passed");
                                     cx.quit();
                                     return true;

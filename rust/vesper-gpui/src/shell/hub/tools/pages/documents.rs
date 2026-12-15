@@ -70,6 +70,43 @@ impl DocumentView {
     }
 }
 impl Workspace {
+    pub(in crate::shell) fn presentation_key(
+        &mut self,
+        e: &KeyDownEvent,
+        _w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let Some(Route::Page(p @ (Slides | Designs))) = self.route() else {
+            return;
+        };
+        if self.searching
+            || self.account.showing
+            || self.hub.tools.form.is_some()
+            || e.keystroke.modifiers != Modifiers::default()
+        {
+            return;
+        }
+        let Some(doc) = self
+            .hub
+            .tools
+            .pages
+            .document
+            .as_mut()
+            .filter(|d| d.presenting)
+        else {
+            return;
+        };
+        match e.keystroke.key.as_str() {
+            "left" | "up" | "pageup" => doc.show(p, doc.index.saturating_sub(1)),
+            "space" | "right" | "down" | "pagedown" => doc.show(p, doc.index + 1),
+            "home" => doc.show(p, 0),
+            "end" => doc.show(p, usize::MAX),
+            "escape" => doc.presenting = false,
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify()
+    }
     fn meta(&self, p: Destination) -> &Value {
         self.hub
             .data(if p == Designs { "Design" } else { "Canvas" })
@@ -448,6 +485,30 @@ impl Workspace {
             )
         }
         if !doc.presenting {
+            for (direction, label) in [(-1isize, "Move earlier"), (1, "Move later")] {
+                let target = idx
+                    .checked_add_signed(direction)
+                    .filter(|&v| v < pages.len());
+                bar = bar.child(
+                    link(label, label, cx, move |s, w, cx| {
+                        let Some(dest) = target else { return };
+                        let Some(current) =
+                            s.hub.tools.pages.document.as_mut().filter(|d| d.seq == seq)
+                        else {
+                            return;
+                        };
+                        let mut updated = current.json.clone();
+                        if let Some(pages) = updated[page_key(p)].as_array_mut() {
+                            pages.swap(idx, dest);
+                            current.index = dest;
+                            if let Err(e) = s.save_version(p, seq, updated.to_string(), w, cx) {
+                                s.hub.notice = Some(e)
+                            }
+                        }
+                    })
+                    .disabled(target.is_none() || self.hub.busy),
+                )
+            }
             bar = bar.child(link(
                 "add-page",
                 if p == Slides { "+ Slide" } else { "+ Page" },
@@ -463,8 +524,9 @@ impl Workspace {
                 "Present"
             },
             cx,
-            |s, _, _| {
+            |s, w, cx| {
                 if let Some(d) = &mut s.hub.tools.pages.document {
+                    w.focus(&s.focus, cx);
                     d.presenting ^= true
                 }
             },
@@ -629,6 +691,14 @@ fn sample(p: Destination) -> Value {
 }
 #[cfg(feature = "snapshots")]
 impl Workspace {
+    pub(in crate::shell::hub::tools) fn presentation_open(&self) -> bool {
+        self.hub
+            .tools
+            .pages
+            .document
+            .as_ref()
+            .is_some_and(|d| d.presenting)
+    }
     pub(super) fn document_fixture(&mut self, p: Destination) {
         let v = json!({"id":"fixture","title":"Release planning","seq":1});
         let (key, _, list) = p.index();

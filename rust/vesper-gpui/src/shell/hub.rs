@@ -13,6 +13,7 @@ mod fixtures;
 mod home;
 mod library;
 mod mission;
+mod pdf;
 mod tools;
 use tools::Tools;
 pub(super) use tools::pages::Destination;
@@ -473,7 +474,8 @@ impl Workspace {
             ("spaces", Some("new")) => self.create_space(w, cx),
             ("pdf", _) => {
                 self.show_route(Route::Library, w, cx);
-                self.library_choose("document", false, w, cx)
+                self.library_choose("document", false, w, cx);
+                self.standalone_pdf(href, w, cx)
             }
             ("knowledge" | "wiki", Some(k @ ("graph" | "connect" | "bases" | "attachments"))) => {
                 self.knowledge_link(k, w, cx)

@@ -482,6 +482,15 @@ impl Render for Workspace {
             .when(route == Some(Route::Library), |v| {
                 v.on_key_down(cx.listener(Self::library_key))
             })
+            .when(
+                matches!(
+                    route,
+                    Some(Route::Page(
+                        hub::Destination::Slides | hub::Destination::Designs
+                    ))
+                ),
+                |v| v.on_key_down(cx.listener(Self::presentation_key)),
+            )
             .when(route == Some(Route::Mission), |v| {
                 v.on_key_down(cx.listener(Self::mission_key))
             })

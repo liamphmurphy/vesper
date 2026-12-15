@@ -355,3 +355,18 @@ impl Workspace {
         d
     }
 }
+
+#[cfg(feature = "snapshots")]
+impl Workspace {
+    pub(in crate::shell::hub::tools) fn save_test_audio(&mut self, w: &mut Window, cx: &mut Cx) {
+        // Only demo.py's temporary account. Exercise blob transfer and transcript
+        // writes without asking for device access or invoking the microphone helper.
+        self.hub.tools.pages.pending_audio = Some(Recording {
+            bytes: b"synthetic audio transfer fixture".to_vec(),
+            text: "Test transcript".into(),
+            duration: 1000,
+            id: String::new(),
+        });
+        self.save_audio(w, cx)
+    }
+}
