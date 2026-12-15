@@ -3,7 +3,7 @@
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{Extensions, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post, put};
@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 use vesper_proto::error::ErrorCode;
+use vesper_runner::runs::goal_wakes::WispCreateInput;
 use vesper_runner::runs::goals::{GoalRunCreateInput, ResolveGoalPauseInput};
 use vesper_runner::store::goals as qg;
 
@@ -31,6 +32,10 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("POST", "/goals/{goal_id}/steer"),
     ("POST", "/goals/{goal_id}/resolve-pause"),
     ("POST", "/goals/{goal_id}/rewind"),
+    ("GET", "/wisps"),
+    ("POST", "/wisps"),
+    ("POST", "/goals/{goal_id}/sleep"),
+    ("POST", "/goals/{goal_id}/wake"),
     ("POST", "/goal-proposals/{proposal_id}/dismiss"),
 ];
 
@@ -61,6 +66,9 @@ pub fn router() -> Router<AppState> {
             post(resolve_goal_pause),
         )
         .route("/api/v1/goals/{goal_id}/rewind", post(rewind_goal))
+        .route("/api/v1/wisps", get(list_wisps).post(create_wisp))
+        .route("/api/v1/goals/{goal_id}/sleep", post(sleep_goal))
+        .route("/api/v1/goals/{goal_id}/wake", post(wake_goal))
         .route(
             "/api/v1/goal-proposals/{proposal_id}/dismiss",
             post(dismiss_goal_proposal),
@@ -330,4 +338,65 @@ async fn dismiss_goal_proposal(
         .dismiss_goal_proposal(u.workspace_id, id, req.suppress_future)
         .await?;
     Ok(json_response(StatusCode::OK, &prop))
+}
+
+#[derive(Default, Deserialize)]
+struct ListWispsQuery {
+    #[serde(default)]
+    include_finished: bool,
+}
+
+async fn list_wisps(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Query(q): Query<ListWispsQuery>,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let wisps = state
+        .runs
+        .list_standing_goals(u.workspace_id, u.id, q.include_finished)
+        .await?;
+    Ok(json_response(StatusCode::OK, &json!({ "wisps": wisps })))
+}
+
+async fn create_wisp(State(state): State<AppState>, ext: Extensions, body: Body) -> Handled {
+    let u = acting_user(&ext)?;
+    let input: WispCreateInput = read_json(body).await?;
+    let bundle = state.runs.create_wisp(u.workspace_id, u.id, input).await?;
+    Ok(json_response(StatusCode::CREATED, &bundle))
+}
+
+async fn sleep_goal(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(goal_id): Path<String>,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let id = parse_uuid(&goal_id, "goal_id")?;
+    let goal = state.runs.sleep_goal(u.workspace_id, id).await?;
+    Ok(json_response(StatusCode::OK, &goal))
+}
+
+#[derive(Default, Deserialize)]
+struct WakeGoalReq {
+    #[serde(default)]
+    run_now: bool,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn wake_goal(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(goal_id): Path<String>,
+    body: Body,
+) -> Handled {
+    let u = acting_user(&ext)?;
+    let id = parse_uuid(&goal_id, "goal_id")?;
+    let req: WakeGoalReq = read_optional_json(body).await?;
+    let goal = state
+        .runs
+        .wake_goal_now(u.workspace_id, id, req.run_now, req.note.as_deref())
+        .await?;
+    Ok(json_response(StatusCode::OK, &goal))
 }
