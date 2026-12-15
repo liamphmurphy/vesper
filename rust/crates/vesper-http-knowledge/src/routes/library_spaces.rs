@@ -4813,6 +4813,19 @@ async fn sync_chat_space_branches(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let sp = own_space(&state, user.workspace_id, user.id, space_id).await?;
+    // Refresh the Space's open PRs from GitHub before listing. A GitHub
+    // failure is logged per PR inside the syncer and never fails the list.
+    let syncer = vesper_dev::githubpr::PrSyncer {
+        pool: state.pool.clone(),
+        secrets: std::sync::Arc::new(vesper_dev::githubpr::DbSecrets(
+            vesper_db::secrets::Service::new(state.pool.clone(), state.secret_box.clone()),
+        )),
+        github: std::sync::Arc::new(vesper_dev::githubpr::Service::default()),
+        min_age_secs: 0,
+    };
+    if let Err(err) = syncer.sync_space(user.workspace_id, user.id, sp.id).await {
+        tracing::warn!(space = %sp.id, error = %err, "space pr sync");
+    }
     let branches =
         list_space_branches_inner(&state, user.workspace_id, user.id, sp.id, &sp.name).await?;
     Ok(json_response(

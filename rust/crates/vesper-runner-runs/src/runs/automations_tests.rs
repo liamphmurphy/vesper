@@ -1473,6 +1473,124 @@ async fn write_driven_triggers_fire_from_the_outbox() {
 }
 
 #[tokio::test]
+async fn pr_sync_transitions_fire_pr_events() {
+    let Some(e) = env().await else { return };
+    let p = &e.svc.pool;
+    let wf = e.published_workflow("PR watcher").await;
+    for et in ["ci_failed", "ci_passed", "review_comment", "merged"] {
+        e.trigger(wf.id, et, TRIGGER_PR_EVENT, &[("event_type", et)], 0)
+            .await;
+    }
+    let chat = e
+        .svc
+        .start_chat(
+            e.ws,
+            e.user,
+            ChatInput {
+                title: "PR chat".into(),
+                ..ChatInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    let url = "https://github.com/liamphmurphy/vesper/pull/1048";
+    let push: Uuid = sqlx::query_scalar(
+        "INSERT INTO push_requests (workspace_id, user_id, chat_id, agent_id, repo_url, branch, title, state, pr_url, pr_number, pr_state)
+         VALUES ($1, $2, $3, $4, 'https://github.com/liamphmurphy/vesper.git', 'feat/wisps', 'Standing goals', 'pushed', $5, 1048, 'open')
+         RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.user)
+    .bind(chat.id)
+    .bind(chat.agent_id)
+    .bind(url)
+    .fetch_one(p)
+    .await
+    .unwrap();
+
+    // What the PR sync poller writes: a failing check, a review comment,
+    // then CI going green; a refresh with nothing new queues nothing.
+    sqlx::query(
+        "INSERT INTO pr_feedback (workspace_id, pr_url, head_sha, ci_state, failed_checks_count, failed_checks, ci_failed_at)
+         VALUES ($1, $2, 'sha1', 'failing', 1, '[{\"name\":\"ci/test\",\"conclusion\":\"failure\"}]', now())",
+    )
+    .bind(e.ws)
+    .bind(url)
+    .execute(p)
+    .await
+    .unwrap();
+    assert_eq!(e.svc.drain_automation_outbox().await.unwrap(), 1);
+    sqlx::query(
+        "UPDATE pr_feedback SET unresolved_threads = 1, review_updated_at = now(),
+            review_threads = '[{\"id\":\"t1\",\"path\":\"a.rs\",\"updated_at\":\"2026-12-15T00:00:00Z\",\"comments\":[{\"author\":\"julia\",\"body\":\"why?\",\"created_at\":\"2026-12-15T00:00:00Z\"}]}]'
+         WHERE pr_url = $1",
+    )
+    .bind(url)
+    .execute(p)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE pr_feedback SET updated_at = now() WHERE pr_url = $1")
+        .bind(url)
+        .execute(p)
+        .await
+        .unwrap();
+    assert_eq!(outbox_len(&e).await, 1);
+    assert_eq!(e.svc.drain_automation_outbox().await.unwrap(), 1);
+    sqlx::query(
+        "UPDATE pr_feedback SET ci_state = 'passing', failed_checks_count = 0, failed_checks = '[]', ci_failed_at = NULL
+         WHERE pr_url = $1",
+    )
+    .bind(url)
+    .execute(p)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE push_requests SET pr_state = 'merged' WHERE id = $1")
+        .bind(push)
+        .execute(p)
+        .await
+        .unwrap();
+    assert_eq!(e.svc.drain_automation_outbox().await.unwrap(), 2);
+
+    let fired = fired_events(&e).await;
+    let by_type = |et: &str| {
+        fired
+            .iter()
+            .find(|l| l.payload["event_type"] == et)
+            .unwrap_or_else(|| panic!("no {et} event in {fired:#?}"))
+    };
+    assert_eq!(fired.len(), 4, "{fired:#?}");
+    let failed = by_type("ci_failed");
+    assert_eq!(failed.payload["failed_checks"], json!(["ci/test"]));
+    assert_eq!(failed.payload["repo"], "liamphmurphy/vesper");
+    assert_eq!(failed.payload["pr_number"], 1048);
+    assert_eq!(failed.payload["branch"], "feat/wisps");
+    assert_eq!(failed.trigger_name, "ci_failed");
+    let review = by_type("review_comment");
+    assert_eq!(review.payload["reviewer"], "julia");
+    assert_eq!(review.payload["comment"], "why?");
+    assert_eq!(by_type("ci_passed").trigger_name, "ci_passed");
+    let merged = by_type("merged");
+    assert_eq!(merged.dedup_key, format!("pr_merged:{push}"));
+    assert_eq!(merged.payload["chat_id"], chat.id.to_string());
+
+    // A CI failure fixed before the worker ran is stale: dropped, not fired.
+    sqlx::query(
+        "UPDATE pr_feedback SET ci_state = 'failing', ci_failed_at = now() WHERE pr_url = $1",
+    )
+    .bind(url)
+    .execute(p)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE pr_feedback SET ci_state = 'pending' WHERE pr_url = $1")
+        .bind(url)
+        .execute(p)
+        .await
+        .unwrap();
+    assert_eq!(e.svc.drain_automation_outbox().await.unwrap(), 1);
+    assert_eq!(fired_events(&e).await.len(), 4);
+}
+
+#[tokio::test]
 async fn outbox_drops_gone_sources_and_never_fires_twice() {
     let Some(e) = env().await else { return };
     let p = &e.svc.pool;

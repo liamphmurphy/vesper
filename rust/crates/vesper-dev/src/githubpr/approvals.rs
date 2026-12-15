@@ -190,6 +190,16 @@ pub trait Revealer: Send + Sync {
     fn reveal(&self, ws: Uuid, name: &str) -> BoxFuture<'_, Result<String, GitHubPrError>>;
 }
 
+/// [`Revealer`] over the workspace secrets store.
+pub struct DbSecrets(pub vesper_db::secrets::Service);
+
+impl Revealer for DbSecrets {
+    fn reveal(&self, ws: Uuid, name: &str) -> BoxFuture<'_, Result<String, GitHubPrError>> {
+        let name = name.to_owned();
+        Box::pin(async move { self.0.reveal(ws, &name).await.map_err(GitHubPrError::from) })
+    }
+}
+
 /// Polls each workspace's GitHub token for approved pull requests the user
 /// authored and records them in `github_pr_approvals`.
 pub struct ApprovalSyncer {

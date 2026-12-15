@@ -452,7 +452,7 @@ pub fn register(reg: &mut ToolRegistry) {
                 },
                 "kind": {
                     "type": "string",
-                    "description": "recording_finished (a recording becomes ready), calendar_upcoming, calendar_ended, mail_matched (Mail Butler triages a message), pr_event (a GitHub PR you authored is approved; event_type is \"approved\"), knowledge_updated (the person saves a Knowledge page), or webhook"
+                    "description": "recording_finished (a recording becomes ready), calendar_upcoming, calendar_ended, mail_matched (Mail Butler triages a message), pr_event (a GitHub PR changes; event_type is \"approved\" for a PR you authored, or for PRs Vesper pushed \"ci_failed\", \"ci_passed\", \"review_comment\", \"merged\" or \"closed\"; filter with event_type and repo_contains), knowledge_updated (the person saves a Knowledge page), or webhook"
                 },
                 "filter": {
                     "type": "object",

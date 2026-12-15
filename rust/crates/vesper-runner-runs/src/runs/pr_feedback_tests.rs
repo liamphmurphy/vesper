@@ -107,6 +107,7 @@ fn decode_reads_the_stored_payloads() {
         ci_failed_at: None,
         review_updated_at: None,
         updated_at: chrono::Utc::now(),
+        id: Uuid::nil(),
     };
     let d = decode_pr_feedback(&row);
     assert_eq!(

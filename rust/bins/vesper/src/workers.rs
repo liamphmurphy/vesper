@@ -21,7 +21,7 @@ use uuid::Uuid;
 use vesper_core::blob;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
-use vesper_dev::githubpr::{self, ApprovalSyncer, GitHubPrError, Revealer};
+use vesper_dev::githubpr::{self, ApprovalSyncer, DbSecrets, PrSyncer, Revealer};
 use vesper_harness::agentdef::{HARNESS_LOCAL, HARNESSES, Mode, Resolved};
 use vesper_proto::runner_node::{
     NodePowerState, RepoCheckoutSpec, RunnerPolicyMode, ServerFrame, TurnJobKind, TurnJobRequest,
@@ -108,20 +108,6 @@ pub struct WorkerDeps {
     pub memory_consolidate_interval_secs: i64,
     pub enable_local_disk_folder_sync: bool,
     pub cancel: CancellationToken,
-}
-
-/// Adapts [`vesper_db::secrets::Service`] to `vesper-dev`'s [`Revealer`] seam.
-struct SecretsRevealer(vesper_db::secrets::Service);
-
-impl Revealer for SecretsRevealer {
-    fn reveal(
-        &self,
-        ws: Uuid,
-        name: &str,
-    ) -> githubpr::approvals::BoxFuture<'_, Result<String, GitHubPrError>> {
-        let name = name.to_owned();
-        Box::pin(async move { self.0.reveal(ws, &name).await.map_err(GitHubPrError::from) })
-    }
 }
 
 type SharedNodeJobs = Arc<StdRwLock<Option<Arc<NodeJobDispatcher>>>>;
@@ -495,17 +481,38 @@ impl AppWorkers {
         {
             let secrets_svc =
                 vesper_db::secrets::Service::new(deps.pool.clone(), deps.secret_box.clone());
+            let secrets: Arc<dyn Revealer> = Arc::new(DbSecrets(secrets_svc));
+            let github = Arc::new(githubpr::Service::default());
             let syncer = ApprovalSyncer {
                 pool: deps.pool.clone(),
-                secrets: Arc::new(SecretsRevealer(secrets_svc)),
-                github: Arc::new(githubpr::Service::default()),
+                secrets: Arc::clone(&secrets),
+                github: Arc::clone(&github),
             };
             let interval = Duration::from_secs(secs);
+            {
+                let cancel = cancel.clone();
+                tasks.push((
+                    "github-pr-approvals",
+                    tokio::spawn(async move {
+                        run_approvals_poller(syncer, interval, cancel).await;
+                    }),
+                ));
+            }
+
+            // 8b. Pull request state, CI and review threads of pushed
+            //     branches (`push_requests.pr_state`, `pr_feedback`). The
+            //     automation outbox turns its transitions into pr_events.
+            let pr_syncer = PrSyncer {
+                pool: deps.pool.clone(),
+                secrets,
+                github,
+                min_age_secs: i32::try_from(secs).unwrap_or(i32::MAX),
+            };
             let cancel = cancel.clone();
             tasks.push((
-                "github-pr-approvals",
+                "github-pr-sync",
                 tokio::spawn(async move {
-                    run_approvals_poller(syncer, interval, cancel).await;
+                    run_pr_syncer(pr_syncer, interval, cancel).await;
                 }),
             ));
         }
@@ -781,6 +788,25 @@ async fn run_approvals_poller(
         tokio::select! {
             () = cancel.cancelled() => return,
             _ = ticker.tick() => {}
+        }
+    }
+}
+
+async fn run_pr_syncer(syncer: PrSyncer, interval: Duration, cancel: CancellationToken) {
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            _ = ticker.tick() => {}
+        }
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            res = syncer.once() => {
+                if let Err(err) = res && !cancel.is_cancelled() {
+                    tracing::warn!(err = %err, "github pr sync");
+                }
+            }
         }
     }
 }

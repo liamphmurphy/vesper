@@ -6,11 +6,12 @@ pub mod approvals;
 pub mod ci_merge;
 pub mod guide;
 pub mod prereview;
+pub mod prsync;
 pub mod review_requests;
 pub mod review_store;
 pub mod workbench;
 
-pub use approvals::{ApprovalSyncer, Approved, Revealer};
+pub use approvals::{ApprovalSyncer, Approved, DbSecrets, Revealer};
 pub use ci_merge::{
     CI_STATE_FAILING, CI_STATE_NONE, CI_STATE_PASSING, CI_STATE_PENDING, MERGE_METHOD_MERGE,
     MERGE_METHOD_REBASE, MERGE_METHOD_SQUASH, MergeInput, MergeResult, PRCISummary, PRCommitStatus,
@@ -25,6 +26,7 @@ pub use guide::{
 pub use prereview::{
     DEFAULT_PRE_REVIEW_ANGLES, PreReviewFinding, PreReviewResult, run_parallel_pre_review,
 };
+pub use prsync::PrSyncer;
 pub use review_requests::{
     DEFAULT_BASE_URL, DEFAULT_TTL, Feed, GitHubPrError, ReviewRequest, Service,
 };
