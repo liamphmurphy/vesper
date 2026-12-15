@@ -11,7 +11,7 @@ publish = false
 resolver = "3"
 
 [features]
-snapshots = ["gpui_platform/test-support"]
+snapshots = ["gpui_platform/test-support", "dep:block2", "dep:objc2-app-kit"]
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 gpui = { version = "=0.3.0", default-features = false }
@@ -28,3 +28,9 @@ tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 
 [profile.dev]
 debug = 0
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKNavigation", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKPreferences", "objc2-app-kit", "objc2-core-foundation", "block2"] }
+block2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSView","NSResponder","NSWindow","NSImage"] }

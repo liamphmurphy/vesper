@@ -62,6 +62,11 @@ fn main() {
                         workspace
                     });
                     #[cfg(feature = "snapshots")]
+                    #[cfg(target_os = "macos")]
+                    if std::env::args().nth(1).as_deref() == Some("--web-check") {
+                        view.update(cx, |view, cx| view.web_check(window, cx));
+                    }
+                    #[cfg(feature = "snapshots")]
                     if let Some(path) = std::env::var_os("VESPER_GPUI_SNAPSHOT") {
                         capture(window, path, 8);
                     }

@@ -1,4 +1,6 @@
 mod character;
+#[cfg(target_os = "macos")]
+mod embed;
 mod session;
 #[cfg(feature = "snapshots")]
 mod smoke;
@@ -47,6 +49,8 @@ impl Tab {
 }
 
 pub struct Workspace {
+    #[cfg(target_os = "macos")]
+    embed: Option<embed::Embed>,
     session: Option<Session>,
     history: History,
     tabs: Vec<Tab>,
@@ -76,6 +80,8 @@ impl Workspace {
         Self {
             tabs,
             session: None,
+            #[cfg(target_os = "macos")]
+            embed: None,
             history: History::default(),
             search,
             inspector: false,
@@ -284,6 +290,14 @@ impl Workspace {
                             .child(TextView::markdown("stream",text.clone()).selectable(true))))
                 })
             });
+        #[cfg(target_os = "macos")]
+        let transcript = transcript
+            .when_some(self.embed.as_ref().filter(|_| index == 0), |v, app| {
+                v.child(div().mb_4().w_full().h(px(280.)).child(app.view.clone()))
+            });
+        let controls = div().flex().items_center().gap_2();
+        #[cfg(target_os = "macos")]
+        let controls = controls.when(index == 0, |row| row.child(self.app_toggle(cx)));
         let composer = div()
             .mx_5()
             .mb_4()
@@ -311,16 +325,20 @@ impl Workspace {
                         session.map_or("Local draft · no server connected", Session::status),
                     ))
                     .child(
-                        Button::new("send")
-                            .primary()
-                            .icon(IconName::ArrowUp)
-                            .accessibility_label(if session.is_some() {
-                                "Send message"
-                            } else {
-                                "Add local message"
-                            })
-                            .disabled(session.is_some_and(|s| !s.ready() || s.proposal.is_some()))
-                            .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
+                        controls.child(
+                            Button::new("send")
+                                .primary()
+                                .icon(IconName::ArrowUp)
+                                .accessibility_label(if session.is_some() {
+                                    "Send message"
+                                } else {
+                                    "Add local message"
+                                })
+                                .disabled(
+                                    session.is_some_and(|s| !s.ready() || s.proposal.is_some()),
+                                )
+                                .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
+                        ),
                     ),
             );
         div()
