@@ -96,3 +96,21 @@ ignored target tree and registers no URL handlers, updater or login items.
 The app keeps its current drafts and connections in memory. It neither starts
 the shipping service nor reads the installed client's profile. The demo script
 uses its own temporary server and database.
+
+## Compare the Mac conversation layout
+
+Run `./scripts/compare-macos.sh` from this directory on the Mac host. It
+builds the Swift test fixture in a temporary store and launches the signed
+GPUI capture build. The six pairs in `target/comparison` cover compact and
+standard tab widths at 1280, 860 and 760 points. They use the conversation
+from `ChatComposerLayoutTests.wholeWindow`, including the long title. The
+Swift side captures AppKit chrome. The GPUI scene omits system traffic
+lights and still lacks the Swift fixture's PR card, canvas controls, suggested
+prompts and model selectors. The second tab is a scratch note in GPUI.
+
+The sidebar filters in-memory pages. Command-K searches those pages, Return
+opens the first match in the current tab and Escape dismisses search. The
+bookmark button keeps a page in Saved pages for this session. Command-T opens
+a new tab, Command-Shift-T duplicates the current page, Command-W closes a
+tab and Command-Option-T reopens it. Tabs have independent history. Two tabs
+on the same page share a draft and scroll position.

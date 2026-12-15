@@ -48,7 +48,20 @@ fn main() {
             } else {
                 width
             };
-            let bounds = Bounds::centered(None, size(px(width), px(760.)), cx);
+            let height = 760.;
+            #[cfg(feature = "snapshots")]
+            let reference = std::env::var("VESPER_GPUI_REFERENCE")
+                .ok()
+                .filter(|_| demo.is_none() && std::env::var_os("VESPER_GPUI_SNAPSHOT").is_some());
+            #[cfg(feature = "snapshots")]
+            let (width, height) = match reference.as_deref() {
+                Some("1280") => (1280., 720.),
+                Some("860") => (860., 720.),
+                Some("760") => (760., 720.),
+                None => (width, height),
+                _ => panic!("Use 1280, 860 or 760 for VESPER_GPUI_REFERENCE"),
+            };
+            let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -60,9 +73,13 @@ fn main() {
                     }),
                     ..Default::default()
                 },
-                |window, cx| {
+                move |window, cx| {
                     let view = cx.new(|cx| {
                         let mut workspace = Workspace::new(window, cx);
+                        #[cfg(feature = "snapshots")]
+                        if reference.is_some() {
+                            workspace.reference(width == 760.);
+                        }
                         if let Some((port, token)) = demo {
                             workspace.connect(port, token, window, cx);
                         }

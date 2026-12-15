@@ -6,6 +6,7 @@ pub use toolbar::install_menu;
 mod embed;
 mod row;
 mod session;
+mod sidebar;
 #[cfg(feature = "snapshots")]
 mod smoke;
 use crate::model::{self, NOTE, Page};
@@ -20,7 +21,7 @@ use session::Session;
 
 // Dark macOS preset in vesper-client-shell/settings/palette_tokens.rs.
 const BG: u32 = 0x1e1e1e;
-const SIDE: u32 = 0x232323;
+const SIDE: u32 = 0x1d1d1d;
 const SURFACE: u32 = 0x262626;
 const BORDER: u32 = 0x424242;
 const TEXT: u32 = 0xf1f1f3;
@@ -30,10 +31,11 @@ struct Document {
     page: Page,
     editor: Entity<TextareaState>,
     scroll: ScrollHandle,
+    saved: bool,
 }
 
 impl Document {
-    fn new(page: Page, note: bool, window: &mut Window, cx: &mut App) -> Self {
+    fn new(page: Page, note: bool, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let editor = cx.new(|cx| {
             let state = TextareaState::new(window, cx);
             if note {
@@ -44,10 +46,12 @@ impl Document {
                 state.rows(2).placeholder("Message Judy…")
             }
         });
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         Self {
             page,
             editor,
             scroll: ScrollHandle::new(),
+            saved: false,
         }
     }
 }
@@ -59,6 +63,7 @@ pub struct Workspace {
     nav: Navigation,
     pages: Vec<Document>,
     strip: ScrollHandle,
+    area: sidebar::Area,
     sidebar_open: bool,
     compact: bool,
     focus: FocusHandle,
@@ -67,11 +72,11 @@ pub struct Workspace {
     search: Entity<InputState>,
 }
 
-fn tool(id: &'static str, icon: IconName) -> Button {
+fn tool(id: &'static str, icon: impl Into<gpui_component::Icon>) -> Button {
     Button::new(id)
         .icon(icon)
         .ghost()
-        .small()
+        .with_size(px(32.))
         .accessibility_label(id)
         .tooltip(id)
 }
@@ -94,6 +99,7 @@ impl Workspace {
             embed: None,
             nav: Navigation::new(),
             strip: ScrollHandle::new(),
+            area: sidebar::Area::Spaces,
             sidebar_open: true,
             compact: true,
             focus,
@@ -117,59 +123,6 @@ impl Workspace {
         cx.notify();
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = if self.searching {
-            self.search.read(cx).value().to_lowercase()
-        } else {
-            String::new()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .w(px(toolbar::SIDEBAR))
-            .flex_shrink_0()
-            .bg(rgb(SIDE))
-            .border_r_1()
-            .border_color(rgb(0x303030))
-            .p_3()
-            .gap_1()
-            .child(
-                div()
-                    .px_2()
-                    .py_2()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Vesper"),
-            )
-            .when(self.searching, |v| {
-                v.child(Input::new(&self.search).aria_label("Find a page"))
-            })
-            .child(
-                div()
-                    .id("sidebar")
-                    .tab_group()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .children(
-                        self.pages
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, t)| t.page.title.to_lowercase().contains(&query))
-                            .map(|(i, _)| self.sidebar_item(i, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .text_color(rgb(MUTED))
-                    .text_xs()
-                    .p_2()
-                    .child(if self.session.is_some() {
-                        "Local test server"
-                    } else {
-                        "Offline prototype"
-                    }),
-            )
-    }
-
     fn chat(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = &self.pages[index];
         let session = self.session.as_ref().filter(|_| index == 0);
@@ -180,7 +133,8 @@ impl Workspace {
             .overflow_y_scroll()
             .track_scroll(&tab.scroll)
             .px_6()
-            .py_4()
+            .pt(px(60.))
+            .pb_4()
             .children(
                 tab.page
                     .messages
@@ -233,11 +187,13 @@ impl Workspace {
                     });
                 }
             })
-            .mx_5()
-            .mb_4()
+            .w_full()
+            .max_w(px(768.))
+            .mb_5()
             .p_3()
-            .rounded(px(14.))
-            .bg(rgb(SURFACE))
+            .rounded(px(16.))
+            .shadow_md()
+            .bg(rgb(0x2c2c2c))
             .border_1()
             .border_color(rgb(BORDER))
             .child(
@@ -248,7 +204,7 @@ impl Workspace {
                         "Message Judy"
                     })
                     .appearance(false)
-                    .h(px(56.)),
+                    .h(px(50.)),
             )
             .child(
                 div()
@@ -261,6 +217,8 @@ impl Workspace {
                     .child(
                         controls.child(
                             Button::new("send")
+                                .rounded(px(18.))
+                                .with_size(px(36.))
                                 .primary()
                                 .icon(IconName::ArrowUp)
                                 .accessibility_label(if session.is_some() {
@@ -269,7 +227,9 @@ impl Workspace {
                                     "Add local message"
                                 })
                                 .disabled(
-                                    session.is_some_and(|s| !s.ready() || s.proposal.is_some()),
+                                    tab.editor.read(cx).value().trim().is_empty()
+                                        || session
+                                            .is_some_and(|s| !s.ready() || s.proposal.is_some()),
                                 )
                                 .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
                         ),
@@ -284,14 +244,15 @@ impl Workspace {
             .when_some(session, |v, s| {
                 v.when_some(s.proposal.as_ref(), |v, p| v.child(self.approval(s, p, cx)))
             })
-            .child(composer)
+            .child(div().flex().justify_center().px_6().child(composer))
     }
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let index = self.nav.current();
         let tab = &self.pages[index];
+        let narrow = window.viewport_size().width < px(820.) || self.inspector;
         let main = div()
             .flex()
             .flex_col()
@@ -302,19 +263,59 @@ impl Render for Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h(px(40.))
-                    .px_5()
+                    .h(px(43.))
+                    .flex_shrink_0()
+                    .px_4()
                     .border_b_1()
                     .border_color(rgb(0x303030))
-                    .child(div().text_color(rgb(MUTED)).child(
-                        if index == 0 && self.session.is_some() {
-                            "Desktop Lab"
-                        } else {
-                            "Vesper"
-                        },
-                    ))
-                    .child(IconName::ChevronRight)
-                    .child(div().truncate().child(tab.page.title.clone())),
+                    .when(!narrow, |v| {
+                        v.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .px_2()
+                                .py(px(3.))
+                                .rounded_full()
+                                .bg(rgb(SURFACE))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(div().size(px(7.)).rounded_full().bg(rgb(0x589efa)))
+                                .child(if index == 0 { self.space() } else { "Local" }),
+                        )
+                        .child(gpui_component::Icon::new(IconName::ChevronRight).size(px(12.)))
+                    })
+                    .when(narrow, |v| {
+                        v.child(
+                            gpui_component::Icon::new(gpui_kit_assets::IconName::Layers)
+                                .size(px(14.)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tab.page.title.clone()),
+                    )
+                    .child(
+                        tool(
+                            if tab.saved {
+                                "Remove from saved pages"
+                            } else {
+                                "Save page for this session"
+                            },
+                            gpui_kit_assets::IconName::Bookmark,
+                        )
+                        .when(tab.saved, |v| v.text_color(rgb(0x4197ff)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pages[index].saved = !this.pages[index].saved;
+                            cx.notify();
+                        })),
+                    ),
             )
             .when(index == NOTE, |v| {
                 v.child(
@@ -494,5 +495,32 @@ mod tests {
         });
         cx.simulate_keystrokes(handle.into(), "secondary-shift-t");
         assert_eq!(state(cx), (4, 3, 2));
+    }
+
+    #[gpui::test]
+    fn page_search_navigates_within_the_selected_tab(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.update(super::install_menu);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let current = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let nav = &view.read(cx).nav;
+                (nav.active(), nav.current())
+            })
+        };
+        cx.simulate_keystrokes(handle.into(), "secondary-k k n o w enter");
+        assert_eq!(current(cx), (0, NOTE));
+        cx.simulate_keystrokes(handle.into(), "secondary-[");
+        assert_eq!(current(cx), (0, 0));
+        cx.simulate_keystrokes(handle.into(), "secondary-]");
+        assert_eq!(current(cx), (0, NOTE));
+        cx.simulate_keystrokes(handle.into(), "secondary-k escape");
+        assert!(!cx.read(|cx| view.read(cx).searching));
     }
 }

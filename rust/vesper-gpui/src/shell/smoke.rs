@@ -4,6 +4,22 @@ use super::*;
 use std::time::Duration;
 
 impl Workspace {
+    /// Match the two messages and title from ChatComposerLayoutTests.wholeWindow.
+    /// Only the fixture data changes. Use production layout and controls.
+    pub fn reference(&mut self, narrow: bool) {
+        self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
+        let page = &mut self.pages[0].page;
+        page.title = if narrow {
+            "Chat redesign mockups with a very long title in a narrow window"
+        } else {
+            "Chat redesign mockups"
+        }
+        .into();
+        page.messages[0].body =
+            "Can we fix the header and move the model next to the microphone?".into();
+        page.messages[1].body = "**Chat now has its own header.**\n\nThe model and effort sit beside the microphone. Attachments and persona selection stay on the left.".into();
+    }
+
     pub(super) fn smoke(&self, approve: bool, window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let mut sent = false;

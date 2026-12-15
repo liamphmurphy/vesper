@@ -14,10 +14,6 @@ pub(super) fn message(
         .flex_shrink_0()
         .rounded_full();
     let avatar = match author {
-        "You" => badge
-            .bg(rgb(0x363636))
-            .child(IconName::CircleUser)
-            .into_any_element(),
         "Vesper" => badge
             .bg(rgb(0x363636))
             .child(IconName::Info)
@@ -35,10 +31,46 @@ pub(super) fn message(
     let text = div()
         .debug_selector(|| format!("body-{id}"))
         .child(TextView::markdown(("message", id), body.to_owned()).selectable(true));
-    div()
-        .mb_6()
+    let row = div()
         .flex()
-        .gap_3()
-        .child(avatar)
-        .child(div().flex_1().min_w_0().child(name).child(text))
+        .gap(px(10.))
+        .w_full()
+        .max_w(px(768.))
+        .text_size(px(15.));
+    let row = if author == "You" {
+        row.justify_end().child(
+            div()
+                .min_w_0()
+                .px_4()
+                .py(px(9.))
+                .rounded(px(16.))
+                .bg(rgb(0x303743))
+                .border_1()
+                .border_color(rgb(0x344960))
+                .child(text),
+        )
+    } else {
+        let markdown = body.to_owned();
+        row.child(avatar).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(name.text_size(px(13.)))
+                .child(text)
+                .when(!streaming, |v| {
+                    v.child(
+                        Button::new(("copy", id))
+                            .ghost()
+                            .small()
+                            .icon(IconName::Copy)
+                            .accessibility_label("Copy message")
+                            .tooltip("Copy message")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()))
+                            }),
+                    )
+                }),
+        )
+    };
+    div().mb_5().flex().justify_center().child(row)
 }

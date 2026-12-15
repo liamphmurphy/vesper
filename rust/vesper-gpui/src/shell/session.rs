@@ -54,6 +54,8 @@ impl Workspace {
                 .rows(2)
                 .placeholder("Message Nova…")
         });
+        cx.observe(&self.pages[0].editor, |_, _, cx| cx.notify())
+            .detach();
         self.session = Some(Session {
             commands,
             online: false,

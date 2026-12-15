@@ -169,6 +169,10 @@ impl Workspace {
         self.focus_document(w, cx);
     }
 
+    pub(super) fn open_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.command(Command::New, w, cx);
+    }
+
     fn new_chat(pages: &mut Vec<Document>, w: &mut Window, cx: &mut Context<Self>) -> usize {
         let page = pages.len();
         pages.push(Document::new(Page::chat("New chat"), false, w, cx));
@@ -379,10 +383,9 @@ impl Workspace {
             .h(px(30.))
             .px_2()
             .rounded(px(6.))
-            .when(active, |v| v.bg(rgb(0x363636)))
+            .when(active, |v| v.bg(rgb(0x000000)))
             .hover(|v| v.bg(rgb(BORDER)))
             .cursor_pointer()
-            .child(page_icon(index))
             .child(div().flex_1().truncate().child(title))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.searching = false;
