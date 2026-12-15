@@ -478,8 +478,12 @@ impl Workspace {
                                         .justify_start()
                                         .px_1()
                                         .gap_2()
-                                        .accessibility_label("Sign out…")
-                                        .tooltip(format!("{} · Sign out…", self.account.server))
+                                        .accessibility_label(if host::managed() {
+                                            "Settings"
+                                        } else {
+                                            "Sign out…"
+                                        })
+                                        .tooltip(self.account.server.clone())
                                         .child(
                                             div()
                                                 .size(px(26.))
@@ -499,8 +503,12 @@ impl Workspace {
                                                 .truncate()
                                                 .child(name.to_owned()),
                                         )
-                                        .on_click(cx.listener(|ws, _, _, cx| {
-                                            ws.desktop.sign_out = true;
+                                        .on_click(cx.listener(|ws, _, w, cx| {
+                                            if host::managed() {
+                                                ws.show_route(Route::Settings, w, cx);
+                                            } else {
+                                                ws.desktop.sign_out = true;
+                                            }
                                             cx.notify()
                                         })),
                                 ),

@@ -6,7 +6,7 @@ rust-version = "1.100"
 license = "MIT"
 publish = false
 
-# Keep the experimental GPU and windowing stack out of the shipping builds.
+# Keep the desktop GPU and windowing stack out of server-only builds.
 [workspace]
 resolver = "3"
 

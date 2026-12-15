@@ -199,6 +199,7 @@ impl Workspace {
                     view.account.error = None;
                     if !cfg!(feature = "snapshots")
                         && view.desktop.store.is_some()
+                        && !host::managed()
                         && !reconnecting
                         && view
                             .desktop
@@ -246,7 +247,21 @@ impl Workspace {
                     // Leave offline tabs and drafts in the scratch workspace.
                     let home = view.route_index(Route::Home, w, cx);
                     view.nav = Navigation::single(home);
+                    view.import_tabs(w, cx);
                     view.focus_document(w, cx);
+                }
+                view.desktop.legacy = None;
+                view.open_pending_links(w, cx);
+                #[cfg(feature = "snapshots")]
+                if host::managed()
+                    && let Some(path) = std::env::var_os("VESPER_BUNDLE_CAPTURE")
+                {
+                    assert_eq!(view.nav.len(), 2);
+                    assert_eq!(view.route(), Some(Route::Library));
+                    assert_eq!(view.nav.page(0), NOTE);
+                    assert!(view.compact);
+                    view.flush_desktop(cx);
+                    crate::capture(w, path, 25);
                 }
             });
         })

@@ -10,7 +10,12 @@ use std::{collections::HashMap, time::Duration};
 
 #[derive(Default)]
 pub(super) struct Desktop {
-    slot: u32,
+    pub(super) slot: u32,
+    pub(super) host_status: Option<String>,
+    pub(super) host_error: bool,
+    pub(super) embedded: bool,
+    pub(super) legacy: Option<Value>,
+    pub(super) links: Vec<String>,
     windows: std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<u32>>>,
     pub(super) store: Option<Store>,
     pub(super) login: Option<Login>,
@@ -106,7 +111,7 @@ impl Workspace {
                 .update(cx, |u, cx| u.set_value(login.profile.url.clone(), w, cx));
             self.desktop.login = Some(login.clone());
             self.begin(login.profile, false, w, cx);
-        } else {
+        } else if !host::managed() {
             self.restore_snapshot(LOCAL.into(), w, cx);
         }
         cx.spawn_in(w, async move |this, cx| {
@@ -396,7 +401,17 @@ impl Workspace {
             .gap_2()
             .text_xs()
             .bg(rgb(SURFACE));
-        if state.sign_out {
+        if let Some(status) = &state.host_status {
+            row = row.child(status.clone());
+            if state.host_error {
+                row = row.child(
+                    Button::new("restart-host")
+                        .small()
+                        .label("Restart server")
+                        .on_click(cx.listener(|_, _, _, cx| host::restart(cx))),
+                );
+            }
+        } else if state.sign_out {
             row = row
                 .child(
                     "Forget this device’s sign-in and quit? Drafts remain encrypted on this Mac.",
@@ -649,7 +664,7 @@ impl Workspace {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(700.), px(480.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Vesper GPUI".into()),
+                    title: Some(host::name().into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(14.), px(19.))),
                 }),
@@ -665,7 +680,14 @@ impl Workspace {
                     })
                     .detach();
                     if let Some(store) = store {
-                        ws.resume_desktop(Ok((store, login)), w, cx);
+                        ws.resume_desktop(
+                            Ok((store, if host::managed() { None } else { login })),
+                            w,
+                            cx,
+                        );
+                    }
+                    if host::managed() {
+                        ws.attach_host(w, cx);
                     }
                     ws
                 });

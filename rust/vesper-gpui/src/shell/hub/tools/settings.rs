@@ -389,12 +389,14 @@ impl Workspace {
         match page {
             "sign-in" | "security" => {
                 d = d.child(setting("Connected server", self.account.server.clone())).child(muted(
-                    "This GPUI profile uses its own Keychain entry on macOS. Sign out forgets the local credential and quits the app.",
+                    if crate::shell::host::managed() {"Vesper uses the active Mac profile. Drafts are encrypted separately for each account."} else {"Sign out forgets the local credential and quits the app."},
                 ));
                 for p in self.hub.rows("Profiles", "profiles") {
                     d = d.child(setting(field(p, "display_name"), string(p, "kind")))
                 }
-                if self.client.is_some() {
+                if crate::shell::host::managed() {
+                    d = d.child(setting("Connection", if self.desktop.embedded {"Local server"}else{"Remote profile"}));
+                } else if self.client.is_some() {
                     d = d.child(link("forget", "Sign out…", cx, |s, _, _| s.desktop.sign_out = true))
                 } else {
                     d = d.child(link("connect", "Connect…", cx, |s, _, _| s.account.showing = true))
@@ -447,7 +449,10 @@ impl Workspace {
                 if v.is_object() {
                     d = d.child(setting("Export encryption", if v["enabled"] == true { "Enabled" } else { "Disabled" }))
                 }
-                d = d.child(muted("Use the Mac app that owns the server to export, restore or change backup encryption."))
+                if crate::shell::host::managed() {
+                    d=d.child(link("export-instance","Export backup…",cx,|_,_,cx|crate::shell::host::send("export",cx)))
+                       .child(link("import-instance","Import backup…",cx,|_,_,cx|crate::shell::host::send("import",cx)));
+                } else { d=d.child(muted("Backups are managed on the server host.")); }
             }
             "files" => {
                 d = d
@@ -462,6 +467,10 @@ impl Workspace {
                     "Terminal & Editor",
                     "Open Desktops to attach to a running Linux terminal. Local editor and shell preferences use the system defaults.",
                 ))
+            }
+            "updates" if crate::shell::host::managed() => {
+                d=d.child(setting("Vesper",include_str!("../../../../../../VERSION").trim()))
+                   .child(link("check-updates","Check for updates…",cx,|_,_,cx|crate::shell::host::send("updates",cx)));
             }
             "updates" => {
                 d = d

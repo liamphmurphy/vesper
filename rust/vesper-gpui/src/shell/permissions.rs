@@ -203,9 +203,9 @@ impl Workspace {
             let confirmed = matches!(answer.await, Ok(1));
             #[cfg(target_os="macos")]
             let authorized = !confirmed || !desktop || cx.background_executor().spawn(async {
-                // The companion lives only in the development bundle. A missing helper,
+                // Only launch the signed sibling in a known application bundle. A missing helper,
                 // cancellation or launch failure cannot authorize a desktop tool.
-                std::env::current_exe().ok().filter(|p|p.ends_with("Vesper GPUI.app/Contents/MacOS/Vesper GPUI"))
+                std::env::current_exe().ok().filter(|p|host::managed() || p.ends_with("Vesper GPUI.app/Contents/MacOS/Vesper GPUI"))
                     .and_then(|exe|std::process::Command::new(exe.with_file_name("VesperConfirm")).status().ok())
                     .is_some_and(|status|status.success())
             }).await;

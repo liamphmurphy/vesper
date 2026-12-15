@@ -563,8 +563,7 @@ impl Workspace {
                 cx.open_url(href)
             }
             _ => {
-                self.hub.notice =
-                    Some("This destination still opens only in the SwiftUI app.".into());
+                self.hub.notice = Some("This destination is unavailable.".into());
                 cx.notify()
             }
         }

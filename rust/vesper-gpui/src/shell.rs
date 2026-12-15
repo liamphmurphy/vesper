@@ -6,6 +6,7 @@ mod activity;
 mod character;
 mod composer;
 mod history;
+pub mod host;
 mod hub;
 use hub::Route;
 mod inspector;
@@ -214,12 +215,16 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search spaces"));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        let pages = model::samples()
-            .into_iter()
-            .chain([Page::chat("Spaces")])
-            .enumerate()
-            .map(|(i, page)| Document::new(page, i == NOTE, window, cx))
-            .collect();
+        let pages = if host::managed() {
+            vec![Page::chat("New chat"), Page::chat("Knowledge")]
+        } else {
+            model::samples()
+        }
+        .into_iter()
+        .chain([Page::chat("Spaces")])
+        .enumerate()
+        .map(|(i, page)| Document::new(page, i == NOTE, window, cx))
+        .collect();
         cx.observe_window_activation(window, |view, w, cx| {
             if w.is_window_active() {
                 let i = view.nav.current();
@@ -404,6 +409,27 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if host::managed() && self.client.is_none() {
+            return self
+                .commands(div().track_focus(&self.focus), cx)
+                .size_full()
+                .bg(rgb(BG))
+                .text_color(rgb(TEXT))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(div().text_xl().child("Vesper"))
+                .child(self.desktop_status(cx))
+                .when_some(self.account.error, |d, e| d.child(e))
+                .child(
+                    Button::new("logs")
+                        .ghost()
+                        .label("Open logs")
+                        .on_click(cx.listener(|_, _, _, cx| host::send("logs", cx))),
+                );
+        }
         let index = self.nav.current();
         let tab = &self.pages[index];
         let route = tab.route;

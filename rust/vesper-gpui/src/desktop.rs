@@ -1,5 +1,4 @@
-//! Private state for the parallel development client. No discovery or reads of
-//! the shipping application's profile. Each account has its own sealed file.
+//! Each account has its own sealed file. The signed Mac host supplies shipping sessions.
 use gpui::{App, Bounds, Pixels, WindowBounds, point, px, size};
 use ring::{
     aead, digest,
@@ -49,7 +48,11 @@ mod vault {
     };
     #[cfg(not(test))]
     fn service() -> &'static str {
-        "dev.vesper.gpui.local"
+        if crate::shell::host::managed() {
+            "com.vesper.mac.gpui"
+        } else {
+            "dev.vesper.gpui.local"
+        }
     }
     #[cfg(test)]
     fn service() -> &'static str {
@@ -150,12 +153,20 @@ mod vault {
 pub use vault::{forget, remember};
 
 fn directory() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("VESPER_USER_DATA_DIR").filter(|s| !s.is_empty()) {
+        let dir = PathBuf::from(dir);
+        return dir.is_absolute().then(|| dir.join("gpui"));
+    }
     let home = PathBuf::from(std::env::var_os("HOME")?);
     if !home.is_absolute() {
         return None;
     }
     #[cfg(target_os = "macos")]
-    let dir = home.join("Library/Application Support/dev.vesper.gpui.local");
+    let dir = home.join(if crate::shell::host::managed() {
+        "Library/Application Support/vesper-desktop/gpui"
+    } else {
+        "Library/Application Support/dev.vesper.gpui.local"
+    });
     #[cfg(target_os = "linux")]
     let dir = home.join(".local/state/vesper-gpui");
     Some(dir)
@@ -191,6 +202,20 @@ pub struct Store {
 }
 impl Store {
     pub fn load() -> Result<(Self, Option<Login>)> {
+        if std::env::var_os("VESPER_USER_DATA_DIR").is_some_and(|v| !v.is_empty()) {
+            let secret = std::env::var("VESPER_SCRATCH_SECRETS_KEY")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .ok_or(KEY_ERROR)?;
+            let key = digest::digest(&digest::SHA256, secret.as_bytes());
+            return Ok((
+                Self::new(
+                    directory().ok_or(KEY_ERROR)?,
+                    key.as_ref().try_into().unwrap(),
+                )?,
+                None,
+            ));
+        }
         let (key, login) = vault::unlock()?;
         Ok((Self::new(directory().ok_or(KEY_ERROR)?, key)?, login))
     }

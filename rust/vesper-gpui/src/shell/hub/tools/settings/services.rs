@@ -133,10 +133,24 @@ impl Workspace {
                     )
                 }))
             } else {
-                d = d.child(setting(
-                    "Server ownership",
-                    "The SwiftUI app manages the local server and its power settings. Quitting GPUI leaves that server running.",
-                ))
+                if self.desktop.embedded {
+                    d = d
+                        .child(setting(
+                            "Local server",
+                            "Vesper starts and stops the server with this app.",
+                        ))
+                        .child(link("logs", "Open logs", cx, |_, _, cx| {
+                            crate::shell::host::send("logs", cx)
+                        }))
+                        .child(link("restart", "Restart local server", cx, |_, _, cx| {
+                            crate::shell::host::restart(cx)
+                        }));
+                } else {
+                    d = d.child(setting(
+                        "Server ownership",
+                        "This connection uses a separately managed server.",
+                    ));
+                }
             }
         }
         d
@@ -376,6 +390,14 @@ impl Workspace {
                                 "Companion disabled"
                             },
                         )));
+                if self.desktop.embedded {
+                    d = d.child(link(
+                        "pair",
+                        "Manage access and pair iPhone…",
+                        cx,
+                        |_, _, cx| crate::shell::host::send("companion", cx),
+                    ));
+                }
                 for (i, device) in array(v, "devices").iter().enumerate() {
                     d = d.child(
                         card().child(

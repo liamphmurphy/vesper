@@ -211,6 +211,11 @@ impl Workspace {
         );
     }
 
+    pub(in crate::shell) fn quick_capture(&mut self, w: &mut Window, cx: &mut Cx) {
+        let home = &mut self.knowledge.home;
+        home.capturing = true;
+        home.capture.update(cx, |s, cx| s.focus(w, cx));
+    }
     fn home_capture(&mut self, w: &mut Window, cx: &mut Cx) {
         let draft = self.knowledge.home.capture.read(cx).value();
         if let Some(input) = kn::capture_input(&draft) {

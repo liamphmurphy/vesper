@@ -712,9 +712,7 @@ impl Workspace {
 
 fn capture_button(cx: &mut Cx) -> Button {
     action("home-capture", "Quick capture", cx, |ws, w, cx| {
-        let home = &mut ws.knowledge.home;
-        home.capturing = true;
-        home.capture.update(cx, |s, cx| s.focus(w, cx));
+        ws.quick_capture(w, cx);
     })
     .icon(Glyph::Inbox)
 }

@@ -127,9 +127,16 @@ pub fn install_menu(cx: &mut App) {
         .unwrap()]);
     }
     cx.set_menus([
-        Menu::new("Vesper GPUI").items([
+        Menu::new(host::name()).items([
             MenuItem::action("Settings…", Settings),
-            MenuItem::action("Quit Vesper GPUI", Quit),
+            MenuItem::action(
+                if host::managed() {
+                    "Quit Vesper"
+                } else {
+                    "Quit Vesper GPUI"
+                },
+                Quit,
+            ),
         ]),
         Menu::new("File").items([
             MenuItem::action("New Window", NewWindow),

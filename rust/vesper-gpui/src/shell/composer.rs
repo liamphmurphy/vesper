@@ -31,7 +31,7 @@ impl Document {
             .into()
         })
     }
-    fn add_files(&mut self, paths: Vec<PathBuf>) {
+    pub(super) fn add_files(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
             if self.options.files.contains(&path) {
                 continue;

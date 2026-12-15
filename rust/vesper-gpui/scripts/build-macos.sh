@@ -52,29 +52,14 @@ bundle="$stage/Vesper GPUI.app"
 mkdir -p "$bundle/Contents/MacOS"
 cp "$plist" "$bundle/Contents/Info.plist"
 cp "$target/$profile/vesper-gpui" "$bundle/Contents/MacOS/Vesper GPUI"
-reader="$bundle/Contents/MacOS/VesperReader"
-xcrun swiftc -parse-as-library src/shell/hub/library/Reader.swift -o "$reader"
-codesign --force --sign - --timestamp=none "$reader"
-confirm="$bundle/Contents/MacOS/VesperConfirm"
-xcrun swiftc -parse-as-library src/shell/permissions/Confirm.swift -o "$confirm"
-codesign --force --sign - --timestamp=none "$confirm"
-# The microphone adapter and its responsible application need a privacy
-# description. Keep the original prototype plist and older SDK builds intact.
 if [[ $(xcrun --sdk macosx --show-sdk-version | cut -d. -f1) -ge 26 ]]; then
     plutil -insert NSMicrophoneUsageDescription -string \
         "Record a meeting or dictate a chat draft when you start recording." "$bundle/Contents/Info.plist"
-    recorder="$bundle/Contents/MacOS/VesperRecorder"
-    xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx26.0" \
-        src/shell/hub/tools/pages/Recorder.swift -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist \
-        -Xlinker "$bundle/Contents/Info.plist" -o "$recorder"
-    codesign --force --sign - --timestamp=none "$recorder"
-    helper="$bundle/Contents/MacOS/VesperDictation"
-    xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx26.0" \
-        src/shell/voice/Dictation.swift ../../macos/Sources/Vesper/Native/Chat/LiveSpeechRecognizer.swift \
-        -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$bundle/Contents/Info.plist" \
-        -o "$helper"
-    codesign --force --sign - --timestamp=none "$helper"
 fi
+bash scripts/compile-helpers.sh "$bundle"
+for helper in "$bundle"/Contents/MacOS/Vesper{Reader,Confirm,Recorder,Dictation}; do
+    if [[ -f "$helper" ]]; then codesign --force --sign - --timestamp=none "$helper"; fi
+done
 plutil -lint "$bundle/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$bundle"
 codesign --verify --strict --verbose=2 "$bundle"
