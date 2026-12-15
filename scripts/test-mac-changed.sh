@@ -94,7 +94,7 @@ resolve_swift_filter() {
       macos/Sources/VesperCore/*|macos/Tests/VesperCoreTests/*)
         touched_core=1
         ;;
-      macos/Sources/Vesper/*|macos/Tests/VesperTests/*)
+      macos/Sources/VesperHost/*|macos/Tests/VesperHostTests/*)
         touched_app=1
         ;;
       macos/Sources/VesperMatte/*|macos/Tests/VesperMatteTests/*)
@@ -182,9 +182,9 @@ resolve_swift_filter() {
   fi
 
   # Fallback when no specific suites matched: narrow to touched targets when
-  # VesperCore was NOT modified (since VesperTests depends on VesperCore).
+  # VesperCore was NOT modified (since VesperHostTests depends on VesperCore).
   if [ "$touched_core" = "0" ]; then
-    [ "$touched_app" = "1" ] && target_filters="${target_filters}${target_filters:+$'\n'}VesperTests"
+    [ "$touched_app" = "1" ] && target_filters="${target_filters}${target_filters:+$'\n'}VesperHostTests"
     target_filters="$(printf '%s\n' "$target_filters" | sed '/^$/d' | sort -u)"
     if [ -n "$target_filters" ]; then
       printf '%s' "$(printf '%s\n' "$target_filters" | paste -sd'|' -)"

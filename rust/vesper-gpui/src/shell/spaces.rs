@@ -1,0 +1,633 @@
+//! The Spaces directory, individual space hubs and their shared context.
+use super::*;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use vesper_app_core::{ChatSummary, SpaceSummary};
+use vesper_client_shell::workspace::spaces as logic;
+use vesper_transport::Method;
+
+mod forms;
+mod hub;
+mod resources;
+#[cfg(test)]
+mod tests;
+
+const API: &str = "/api/v1";
+type Cx<'a> = Context<'a, Workspace>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Chats,
+    Tasks,
+    Branches,
+    SharedContext,
+    Sources,
+    Memory,
+    Coordinator,
+    Settings,
+}
+use Tab::{Branches, Chats, Coordinator, Memory, Settings, SharedContext, Sources, Tasks};
+
+pub(super) struct Spaces {
+    pub(super) drafts: BTreeMap<String, usize>,
+    pub(super) id: Option<String>,
+    tab: Tab,
+    generation: u64,
+    data: BTreeMap<&'static str, Value>,
+    loading: BTreeSet<&'static str>,
+    failures: BTreeMap<&'static str, &'static str>,
+    saving: bool,
+    error: Option<&'static str>,
+    confirm: Option<String>,
+    search: Entity<InputState>,
+    filter: &'static str,
+    oldest: bool,
+    form: Option<forms::Form>,
+}
+
+fn input(label: &'static str, value: &str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
+    let field = cx.new(|cx| {
+        InputState::new(w, cx)
+            .placeholder(label)
+            .default_value(value.to_owned())
+    });
+    cx.observe(&field, |_, _, cx| cx.notify()).detach();
+    field
+}
+fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+fn num(v: &Value, key: &str) -> i64 {
+    v[key].as_i64().unwrap_or_default()
+}
+fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    v[key].as_array().map_or(&[], Vec::as_slice)
+}
+fn matches_query(query: &str, fields: &[&str]) -> bool {
+    query.split_whitespace().all(|word| {
+        fields
+            .iter()
+            .any(|f| f.to_lowercase().contains(&word.to_lowercase()))
+    })
+}
+fn summary(v: &Value) -> Option<SpaceSummary> {
+    serde_json::from_value::<SpaceSummary>(v.clone())
+        .ok()
+        .filter(|x| !x.id.is_empty())
+}
+fn upsert(spaces: &mut Vec<SpaceSummary>, space: SpaceSummary) {
+    if let Some(old) = spaces.iter_mut().find(|x| x.id == space.id) {
+        *old = space
+    } else {
+        spaces.push(space)
+    }
+}
+
+impl Spaces {
+    pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
+        Self {
+            drafts: BTreeMap::new(),
+            id: None,
+            tab: Chats,
+            generation: 0,
+            data: BTreeMap::new(),
+            loading: BTreeSet::new(),
+            failures: BTreeMap::new(),
+            saving: false,
+            error: None,
+            confirm: None,
+            search: input("Search", "", w, cx),
+            filter: "All",
+            oldest: false,
+            form: None,
+        }
+    }
+    fn get(&self, key: &str) -> &Value {
+        self.data.get(key).unwrap_or(&Value::Null)
+    }
+    fn rows(&self, key: &str) -> &[Value] {
+        list(self.get(key), key)
+    }
+    fn path(&self) -> String {
+        format!("/chat-spaces/{}", self.id.as_deref().unwrap_or_default())
+    }
+    fn endpoint(&self, key: &str, offset: usize) -> String {
+        let id = self.id.as_deref().unwrap_or("all");
+        match key {
+            "spaces" => "/chat-spaces".into(),
+            "space" => self.path(),
+            "items" if self.tab == Sources => format!("/library?offset={offset}"),
+            "canvases" => "/canvases".into(),
+            "items" => "/inbox".into(),
+            "connectors" => "/connectors".into(),
+            "chats" => format!("/chats?space={id}&persona_id=all&offset={offset}"),
+            "memories" => format!("/memories?space_id={id}&offset={offset}"),
+            "proposals" => format!("{}/memory-proposals?state=pending", self.path()),
+            "threads" => format!("{}/coordinator/threads", self.path()),
+            "branches" if self.id.is_none() => "/chat-spaces/branches".into(),
+            "links" => format!("{}/knowledge", self.path()),
+            _ => format!("{}/{key}", self.path()),
+        }
+    }
+}
+
+impl Workspace {
+    #[cfg(feature = "snapshots")]
+    pub(super) fn space_view_ready(&self) -> bool {
+        let v = &self.space_view;
+        assert!(v.failures.is_empty(), "{:?}", v.failures);
+        v.loading.is_empty() && !v.rows("chats").is_empty()
+    }
+    pub(super) fn create_space(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_spaces(None, w, cx);
+        self.edit_space(w, cx);
+    }
+    pub(super) fn show_spaces(
+        &mut self,
+        id: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.area = sidebar::Area::Spaces;
+        self.load_space_tab(id, Chats, w, cx);
+        self.navigate(super::SPACES, w, cx);
+    }
+
+    // A draft uses the normal chat editor and session. Only a send promotes
+    // it into history. Browsing a space never creates a chat on the server.
+    pub(super) fn ensure_space_draft(&mut self, w: &mut Window, cx: &mut Cx) {
+        let v = &self.space_view;
+        let Some(id) = v.id.clone() else { return };
+        if self.client.is_none()
+            || v.tab != Chats
+            || v.drafts.contains_key(&id)
+            || v.get("space")["id"].as_str() != Some(&id)
+        {
+            return;
+        }
+        let page = self.pages.len();
+        let mut draft = Document::new(Page::chat("New chat"), false, w, cx);
+        draft.space_id = Some(id.clone());
+        self.pages.push(draft);
+        self.space_view.drafts.insert(id, page);
+        self.attach_chat(page, w, cx);
+    }
+
+    pub(super) fn is_inline_draft(&self, i: usize) -> bool {
+        self.pages[i]
+            .space_id
+            .as_ref()
+            .is_some_and(|id| self.space_view.drafts.get(id) == Some(&i))
+    }
+
+    pub(super) fn composer_page(&self) -> usize {
+        let index = self.nav.current();
+        let v = &self.space_view;
+        if index == SPACES
+            && v.tab == Chats
+            && v.form.is_none()
+            && v.filter == "All"
+            && !v.saving
+            && self.client.is_some()
+            && let Some(id) = &v.id
+            && v.get("space")["id"].as_str() == Some(id)
+            && let Some(&draft) = v.drafts.get(id)
+        {
+            return draft;
+        }
+        index
+    }
+
+    pub(super) fn open_space_draft(&mut self, i: usize, w: &mut Window, cx: &mut Cx) {
+        self.space_view.drafts.retain(|_, page| *page != i);
+        self.archive_view = false;
+        self.area = sidebar::Area::Chats;
+        self.navigate(i, w, cx);
+    }
+
+    pub(super) fn restore_space(&mut self, id: Option<String>, w: &mut Window, cx: &mut Cx) {
+        self.load_space_tab(id, Chats, w, cx)
+    }
+    fn load_space_tab(&mut self, id: Option<String>, tab: Tab, w: &mut Window, cx: &mut Cx) {
+        let v = &mut self.space_view;
+        v.generation += 1;
+        v.id = id;
+        v.tab = tab;
+        v.data.clear();
+        v.failures.clear();
+        v.loading.clear();
+        v.saving = false;
+        v.error = None;
+        v.confirm = None;
+        v.form = None;
+        v.filter = "All";
+        v.oldest = false;
+        v.search.update(cx, |state, cx| state.set_value("", w, cx));
+        if self.client.is_some() {
+            let keys: &[&str] = if v.id.is_none() {
+                &["spaces", "items", "chats", "branches"]
+            } else {
+                match tab {
+                    Chats => &["space", "chats"],
+                    Tasks => &["space", "tasks"],
+                    Branches => &["space", "branches"],
+                    SharedContext => &["space", "repositories", "links", "connectors"],
+                    Sources => &["space", "sources"],
+                    Memory => &["space", "memories", "proposals"],
+                    Coordinator => &["space", "threads"],
+                    Settings => &["space", "connectors"],
+                }
+            };
+            for &key in keys {
+                self.read_spaces(key, false, w, cx)
+            }
+        }
+        cx.notify()
+    }
+
+    fn read_spaces(&mut self, key: &'static str, more: bool, w: &mut Window, cx: &mut Cx) {
+        let v = &mut self.space_view;
+        if self.client.is_none() || !v.loading.insert(key) {
+            return;
+        }
+        v.failures.remove(key);
+        let generation = v.generation;
+        let offset = if more { v.rows(key).len() } else { 0 };
+        let path = v.endpoint(key, offset);
+        self.request(
+            Method::GET,
+            format!("{API}{path}"),
+            None,
+            w,
+            cx,
+            move |this, result, w, cx| {
+                let v = &mut this.space_view;
+                if generation != v.generation || this.client.is_none() {
+                    return;
+                }
+                v.loading.remove(key);
+                match result {
+                    Ok(mut data)
+                        if (key == "space"
+                            && summary(&data).is_some()
+                            && data["id"].as_str() == v.id.as_deref())
+                            || (key != "space" && data[key].is_array()) =>
+                    {
+                        if more {
+                            let mut combined = v.rows(key).to_vec();
+                            combined.extend_from_slice(list(&data, key));
+                            data[key] = Value::Array(combined);
+                        }
+                        if key == "spaces" {
+                            this.spaces = list(&data, key).iter().filter_map(summary).collect();
+                        } else if key == "space"
+                            && let Some(space) = summary(&data)
+                        {
+                            upsert(&mut this.spaces, space)
+                        }
+                        v.data.insert(key, data);
+                    }
+                    Ok(_) => {
+                        v.failures.insert(key, "Unexpected response");
+                    }
+                    Err(message) => {
+                        v.failures.insert(key, message);
+                    }
+                }
+                if key == "space" {
+                    this.ensure_space_draft(w, cx);
+                }
+                cx.notify()
+            },
+        );
+        cx.notify()
+    }
+
+    // Only invoked by explicit submit, toggle, decision or confirmation controls.
+    fn write_space(
+        &mut self,
+        method: Method,
+        path: String,
+        body: Option<Value>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let v = &mut self.space_view;
+        if self.client.is_none() || v.saving {
+            return;
+        }
+        let generation = v.generation;
+        let root = path == "/chat-spaces" || path == v.path();
+        let delete = root && method == Method::DELETE;
+        let target = v.id.clone();
+        v.saving = true;
+        v.error = None;
+        cx.notify();
+        self.request(
+            method,
+            format!("{API}{path}"),
+            body,
+            w,
+            cx,
+            move |this, result, w, cx| {
+                if this.client.is_none() {
+                    return;
+                }
+                let v = &mut this.space_view;
+                let current = generation == v.generation;
+                if current {
+                    v.saving = false;
+                    cx.notify()
+                }
+                let data = match result {
+                    Err(e) => {
+                        if current {
+                            v.error = Some(e)
+                        }
+                        return;
+                    }
+                    Ok(data) => data,
+                };
+                let mut next = target.clone();
+                if delete {
+                    this.spaces.retain(|x| Some(&x.id) != target.as_ref());
+                    if let Some(i) = target.as_ref().and_then(|id| v.drafts.remove(id)) {
+                        let draft = &mut this.pages[i];
+                        if draft.editor.read(cx).value().is_empty()
+                            && draft.options.files.is_empty()
+                            && draft.options.context_refs.is_empty()
+                        {
+                            draft.deleted = true;
+                            draft.session = None;
+                        } else {
+                            draft.page.title = "Draft from deleted space".into();
+                            draft.notice = Some(
+                                "Space deleted. Review the draft and context before sending."
+                                    .into(),
+                            );
+                        }
+                    }
+                    for page in &mut this.pages {
+                        if page.space_id == target {
+                            page.space_id = None
+                        }
+                    }
+                    next = None;
+                } else if root {
+                    let Some(space) = summary(&data) else {
+                        if current {
+                            v.error =
+                                Some("Couldn’t read the saved space. Refresh to check the result.")
+                        }
+                        return;
+                    };
+                    next = Some(space.id.clone());
+                    upsert(&mut this.spaces, space);
+                }
+                if current {
+                    let tab = if root { Chats } else { v.tab };
+                    this.load_space_tab(next, tab, w, cx);
+                } else {
+                    cx.notify()
+                }
+            },
+        )
+    }
+}
+
+fn stack() -> Div {
+    div().flex().flex_col().gap_3().min_w_0()
+}
+fn line() -> Div {
+    div().flex().flex_wrap().items_center().gap_2()
+}
+fn panel() -> Div {
+    stack()
+        .p_4()
+        .rounded_lg()
+        .bg(rgb(SURFACE))
+        .border_1()
+        .border_color(rgb(BORDER))
+}
+fn hint(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_sm()
+        .text_color(rgb(MUTED))
+        .child(Into::<SharedString>::into(text))
+}
+fn heading(text: impl Into<SharedString>) -> Div {
+    div()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(Into::<SharedString>::into(text))
+}
+fn button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    cx: &mut Cx,
+    action: impl Fn(&mut Workspace, &mut Window, &mut Cx) + 'static,
+) -> Button {
+    let id: SharedString = id.into();
+    Button::new(id)
+        .small()
+        .label(label)
+        .on_click(cx.listener(move |this, _, w, cx| action(this, w, cx)))
+}
+fn selected(b: Button, on: bool) -> Button {
+    if on { b.primary() } else { b.ghost() }
+}
+fn tint(color: &str) -> Rgba {
+    let hex = logic::sh_ws_spaces_color_hex(color.into());
+    rgb(u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(TEXT))
+}
+
+impl Workspace {
+    fn upload_source(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(id) = self.space_view.id.clone() else {
+            return;
+        };
+        let generation = self.space_view.generation;
+        let pick = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Upload to space".into()),
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let Ok(Ok(Some(files))) = pick.await else {
+                return;
+            };
+            let Some(path) = files.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, w, cx| {
+                if this.space_view.generation == generation && !this.space_view.saving {
+                    this.submit_source(id, path, w, cx);
+                }
+            });
+        })
+        .detach();
+    }
+    fn submit_source(&mut self, id: String, path: std::path::PathBuf, w: &mut Window, cx: &mut Cx) {
+        let Some(client) = &self.client else {
+            return;
+        };
+        let generation = self.space_view.generation;
+        self.space_view.saving = true;
+        self.space_view.error = None;
+        let rx = client.source(id.clone(), path);
+        cx.spawn_in(w, async move |this, cx| {
+            let result = rx.recv().await.unwrap_or(Err("Connection closed"));
+            let _ = this.update_in(cx, |this, w, cx| {
+                if generation != this.space_view.generation {
+                    return;
+                }
+                this.space_view.saving = false;
+                match result {
+                    Ok(_) => this.load_space_tab(Some(id), Sources, w, cx),
+                    Err(err) => this.space_view.error = Some(err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    pub(super) fn spaces_screen(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let v = &self.space_view;
+        let mut screen = stack().w_full().max_w(px(1040.)).px_6().pt(px(60.)).pb_6();
+        let space = v.get("space");
+        let mut top = line();
+        if v.id.is_some() || v.form.is_some() {
+            top = top.child(
+                button("all-spaces", "‹ All spaces", cx, |this, w, cx| {
+                    this.show_spaces(None, w, cx)
+                })
+                .ghost()
+                .disabled(v.saving),
+            );
+        }
+        let title = if v.id.is_some() {
+            s(space, "name")
+        } else if v.form.is_some() {
+            "New space"
+        } else {
+            "All spaces"
+        };
+        top = top.child(heading(title.to_owned()).text_xl().flex_1());
+        if self.client.is_none() {
+            screen = screen
+                .child(heading("Spaces"))
+                .child(hint("Connect to Vesper to open your spaces."));
+        } else {
+            if v.form.is_none() {
+                if v.tab == Sources && v.id.is_some() {
+                    top = top.child(
+                        button("source-upload", "Upload file…", cx, Self::upload_source)
+                            .tooltip("Up to 20 MB")
+                            .disabled(v.saving),
+                    );
+                }
+                top = top.child(
+                    button("refresh-spaces", "Refresh", cx, |this, w, cx| {
+                        let v = &this.space_view;
+                        this.load_space_tab(v.id.clone(), v.tab, w, cx)
+                    })
+                    .disabled(v.saving),
+                );
+                if let Some(id) = v.id.clone() {
+                    top = top.child(
+                        button("space-new-chat", "New chat", cx, move |this, w, cx| {
+                            this.new_in_space(Some(id.clone()), w, cx)
+                        })
+                        .primary()
+                        .disabled(space.is_null() || v.saving),
+                    );
+                } else {
+                    top = top.child(
+                        button("create-space", "New space", cx, |this, w, cx| {
+                            this.edit_space(w, cx)
+                        })
+                        .primary(),
+                    );
+                }
+            }
+            screen = screen.child(top);
+            if !space.is_null() && v.form.is_none() {
+                if !s(space, "description").is_empty() {
+                    screen = screen.child(hint(s(space, "description").to_owned()))
+                }
+                let mut tabs = line();
+                for (tab, name) in [
+                    (Chats, "Chats"),
+                    (Tasks, "Tasks"),
+                    (Branches, "Branches"),
+                    (SharedContext, "Context"),
+                    (Sources, "Sources"),
+                    (Memory, "Memory"),
+                    (Coordinator, "Coordinator"),
+                    (Settings, "Settings"),
+                ] {
+                    if tab == Coordinator && s(space, "coordinator_chat_id").is_empty() {
+                        continue;
+                    }
+                    tabs = tabs.child(
+                        selected(
+                            button(format!("tab-{name}"), name, cx, move |this, w, cx| {
+                                if tab == Settings {
+                                    this.edit_space(w, cx)
+                                } else {
+                                    this.load_space_tab(this.space_view.id.clone(), tab, w, cx)
+                                }
+                            }),
+                            tab == v.tab,
+                        )
+                        .disabled(v.saving),
+                    );
+                }
+                screen = screen.child(tabs);
+            }
+            if v.saving {
+                screen = screen.child(hint("Saving…"))
+            }
+            if !v.loading.is_empty() {
+                screen = screen.child(hint("Loading…"))
+            }
+            if let Some(e) = v.error {
+                screen = screen.child(hint(e).text_color(rgb(0xff938a)))
+            }
+            for (&key, &msg) in &v.failures {
+                screen = screen.child(
+                    line()
+                        .child(hint(format!("Couldn’t load {key} · {msg}")))
+                        .child(button(
+                            format!("retry-{key}"),
+                            "Retry",
+                            cx,
+                            move |this, w, cx| {
+                                this.read_spaces(key, !this.space_view.rows(key).is_empty(), w, cx)
+                            },
+                        )),
+                );
+            }
+            if let Some(form) = &v.form {
+                screen = screen.child(self.space_form(form, cx));
+            } else if v.id.is_none() {
+                screen = screen.child(self.space_directory(cx));
+            } else if !space.is_null() {
+                screen = screen.child(if v.tab == Chats {
+                    self.space_chats(narrow, cx)
+                } else {
+                    self.space_resources(cx)
+                });
+            }
+        }
+        div()
+            .id(("spaces-body", v.generation as usize))
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .text_color(rgb(TEXT))
+            .child(screen)
+    }
+}

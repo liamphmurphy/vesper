@@ -1,0 +1,181 @@
+//! Closed, bundled example only. Never load chat HTML or forward credentials.
+use super::*;
+use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
+use objc2_foundation::{NSRect, NSString};
+use objc2_web_kit::{WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
+use std::ptr::NonNull;
+use vesper_client_scenes::embeds::em_app_document;
+
+pub(super) struct Embed {
+    pub view: NativeView,
+    #[cfg(feature = "snapshots")]
+    web: Retained<WKWebView>,
+}
+
+impl Embed {
+    fn new(window: &mut Window, cx: &mut App) -> Option<Self> {
+        let main = MainThreadMarker::new()?;
+        let html = NSString::from_str(&em_app_document(include_str!("app.html").to_owned()));
+        // SAFETY: All WebKit objects are created on the main thread. This is a
+        // fresh, unattached NSView. NativeView retains it and owns its layout.
+        unsafe {
+            let config = WKWebViewConfiguration::new(main);
+            config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(main));
+            config
+                .preferences()
+                .setJavaScriptCanOpenWindowsAutomatically(false);
+            let web: Retained<WKWebView> = WKWebView::initWithFrame_configuration(
+                WKWebView::alloc(main),
+                NSRect::default(),
+                &config,
+            );
+            let view = NativeView::new(NonNull::from(&*web).cast(), window, cx).ok()?;
+            web.loadHTMLString_baseURL(&html, None)?;
+            Some(Self {
+                view,
+                #[cfg(feature = "snapshots")]
+                web,
+            })
+        }
+    }
+}
+
+impl Workspace {
+    fn toggle_embed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.embed.take().is_none() {
+            self.embed = Embed::new(w, cx);
+            self.pages[0].scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn app_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        Button::new("inline")
+            .small()
+            .ghost()
+            .label(if self.embed.is_some() {
+                "Close app"
+            } else {
+                "Review planner"
+            })
+            .on_click(cx.listener(|this, _, w, cx| this.toggle_embed(w, cx)))
+    }
+}
+
+#[cfg(feature = "snapshots")]
+impl Embed {
+    fn focused(&self) -> bool {
+        self.web
+            .window()
+            .and_then(|w| w.firstResponder())
+            .and_then(|r| r.downcast::<objc2_app_kit::NSView>().ok())
+            .is_some_and(|r| r.isDescendantOf(&self.web))
+    }
+
+    fn probe(&self, done: std::rc::Rc<std::cell::Cell<bool>>) {
+        use block2::RcBlock;
+        use objc2_app_kit::NSImage;
+        use objc2_foundation::NSError;
+        // SAFETY: WebKit invokes this block on the main thread with a borrowed
+        // NSImage for the duration of the call. Copy the data before returning.
+        unsafe {
+            let snapshot = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+                if let Some(data) = image.as_ref().and_then(NSImage::TIFFRepresentation) {
+                    done.set(std::fs::write("target/planner.tiff", data.to_vec()).is_ok());
+                }
+            });
+            self.web
+                .takeSnapshotWithConfiguration_completionHandler(None, &snapshot);
+            assert!(!self.web.configuration().websiteDataStore().isPersistent());
+            // A data URL would succeed without connect-src. No network is contacted.
+            let probe = NSString::from_str(
+                r#"
+                changes.value=7; changes.dispatchEvent(new Event('input',{bubbles:true}));
+                if(total.textContent.includes('56 min') && !window.webkit?.messageHandlers){
+                    fetch('data:text/plain,probe').then(()=>document.title='allowed',
+                                                        ()=>document.title='blocked');
+                }
+            "#,
+            );
+            self.web.evaluateJavaScript_completionHandler(&probe, None);
+        }
+    }
+}
+
+#[cfg(feature = "snapshots")]
+impl Workspace {
+    pub(crate) fn web_check(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        use std::{cell::Cell, rc::Rc, time::Duration};
+        self.pages[0].page.post(&"Scroll test\n\n".repeat(20));
+        self.toggle_embed(w, cx);
+        cx.spawn_in(w, async move |this, cx| {
+            let done = Rc::new(Cell::new(false));
+            let mut step = 0;
+            for _ in 0..80 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                let finished = this
+                    .update_in(cx, |view, w, cx| {
+                        let app = view.embed.as_ref().unwrap();
+                        let scroll = &view.pages[0].scroll;
+                        let height = app.web.visibleRect().size.height;
+                        match step {
+                            0 => {
+                                // SAFETY: GPUI executes this on the WebKit main thread.
+                                if unsafe { app.web.isLoading() } || height < 270. {
+                                    return false;
+                                }
+                                app.probe(done.clone());
+                                w.focus(&app.view.focus_handle(cx), cx);
+                            }
+                            1 => {
+                                // SAFETY: web is retained by the visible embed on this thread.
+                                let title = unsafe { app.web.title() }.map(|s| s.to_string());
+                                if !done.get() || title.as_deref() != Some("blocked") {
+                                    return false;
+                                }
+                                println!(
+                                    "App responded, storage ephemeral, fetch blocked, web focus {}",
+                                    app.focused()
+                                );
+                                assert!(app.focused());
+                                view.pages[0].editor.update(cx, |s, cx| s.focus(w, cx));
+                                scroll.state.scroll_by(px(-160.));
+                                cx.notify();
+                            }
+                            2 => {
+                                println!(
+                                    "Scrolled planner visible height {height}, web focus {}",
+                                    app.focused()
+                                );
+                                assert!(!app.focused());
+                                assert!(height > 0. && height < 270.);
+                                view.navigate(NOTE, w, cx);
+                            }
+                            3 => {
+                                assert!(app.web.isHiddenOrHasHiddenAncestor());
+                                view.navigate(0, w, cx);
+                                view.pages[0].scroll.scroll_to_bottom();
+                            }
+                            _ => {
+                                assert!(!app.web.isHiddenOrHasHiddenAncestor() && height >= 270.);
+                                println!("Tab switch hid and restored the native view");
+                                view.check_custom_app(w, cx);
+                                return true;
+                            }
+                        }
+                        step += 1;
+                        cx.notify();
+                        false
+                    })
+                    .unwrap();
+                if finished {
+                    return;
+                }
+            }
+            panic!("WebKit check timed out at step {step}");
+        })
+        .detach();
+    }
+}

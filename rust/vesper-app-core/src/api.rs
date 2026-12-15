@@ -163,10 +163,7 @@ impl VesperApi {
     }
 
     pub async fn list_chats(&self, space_id: Option<&str>) -> Result<Vec<ChatSummary>> {
-        let path = match space_id {
-            Some(sid) if !sid.is_empty() => format!("/api/v1/chats?space_id={sid}"),
-            _ => "/api/v1/chats".to_string(),
-        };
+        let path = chat_list_path(space_id);
         let val: Value = self
             .http
             .request_json(Method::GET, &path, Option::<&()>::None, &[])
@@ -275,53 +272,18 @@ impl VesperApi {
             .await?;
         Ok(extract_list(&val, &["messages", "items"])
             .into_iter()
-            .filter_map(|v| {
-                let id = v.get("id")?.as_str()?.to_string();
-                let role = v
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .unwrap_or("assistant")
-                    .to_string();
-                let body_md = v
-                    .get("body_md")
-                    .or_else(|| v.get("body"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let persona_name = v
-                    .get("persona_name")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let run_id = v.get("run_id").and_then(Value::as_str).map(str::to_string);
-                let created_at = v
-                    .get("created_at")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                Some(ChatMessageItem {
-                    id,
-                    role,
-                    body_md,
-                    persona_name,
-                    run_id,
-                    created_at,
-                })
-            })
+            .filter_map(|v| parse_chat_message(&v))
             .collect())
     }
 
     pub async fn post_message(&self, chat_id: &str, body_md: &str) -> Result<Option<String>> {
         let path = format!("/api/v1/chats/{chat_id}/messages");
-        let payload = json!({ "body_md": body_md });
+        let payload = message_payload(body_md);
         let val: Value = self
             .http
             .request_json(Method::POST, &path, Some(&payload), &[])
             .await?;
-        Ok(val
-            .get("run_id")
-            .or_else(|| val.get("run").and_then(|r| r.get("id")))
-            .and_then(Value::as_str)
-            .map(str::to_string))
+        Ok(posted_run_id(&val))
     }
 
     pub async fn cancel_run(&self, run_id: &str) -> Result<()> {
@@ -602,7 +564,41 @@ pub(crate) fn extract_list(val: &Value, keys: &[&str]) -> Vec<Value> {
     Vec::new()
 }
 
-pub(crate) fn parse_chat_summary(v: Value) -> Option<ChatSummary> {
+pub fn parse_chat_message(v: &Value) -> Option<ChatMessageItem> {
+    let id = v.get("id")?.as_str()?.to_string();
+    let role = v
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("assistant")
+        .to_string();
+    let body_md = v
+        .get("body_md")
+        .or_else(|| v.get("body"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let persona_name = v
+        .get("persona_name")
+        .or_else(|| v.pointer("/persona/name"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let run_id = v.get("run_id").and_then(Value::as_str).map(str::to_string);
+    let created_at = v
+        .get("created_at")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Some(ChatMessageItem {
+        id,
+        role,
+        body_md,
+        persona_name,
+        run_id,
+        created_at,
+    })
+}
+
+pub fn parse_chat_summary(v: Value) -> Option<ChatSummary> {
     let id = v.get("id")?.as_str()?.to_string();
     let title = v
         .get("title")
@@ -615,14 +611,17 @@ pub(crate) fn parse_chat_summary(v: Value) -> Option<ChatSummary> {
         title,
         space_id: v
             .get("space_id")
+            .or_else(|| v.pointer("/space/id"))
             .and_then(Value::as_str)
             .map(str::to_string),
         persona_id: v
             .get("persona_id")
+            .or_else(|| v.pointer("/persona/id"))
             .and_then(Value::as_str)
             .map(str::to_string),
         persona_name: v
             .get("persona_name")
+            .or_else(|| v.pointer("/persona/name"))
             .and_then(Value::as_str)
             .map(str::to_string),
         harness: v.get("harness").and_then(Value::as_str).map(str::to_string),
@@ -634,8 +633,63 @@ pub(crate) fn parse_chat_summary(v: Value) -> Option<ChatSummary> {
             .map(str::to_string),
         active_run_id: v
             .get("active_run_id")
+            .or_else(|| (v["state"] == "running").then(|| &v["current_run_id"]))
             .or_else(|| v.get("run_id"))
             .and_then(Value::as_str)
             .map(str::to_string),
     })
+}
+
+// GET /chats uses "space". The create payload uses "space_id".
+// With no explicit space, preserve the server's unscoped chat defaults.
+fn chat_list_path(space: Option<&str>) -> String {
+    match space {
+        Some(id) if !id.is_empty() => format!("/api/v1/chats?space={id}&persona_id=all"),
+        _ => "/api/v1/chats".to_string(),
+    }
+}
+
+// NewChatMessage takes body. Only the stored ChatMessage uses body_md.
+pub(crate) fn message_payload(text: &str) -> Value {
+    json!({ "body": text })
+}
+
+fn posted_run_id(response: &Value) -> Option<String> {
+    response
+        .pointer("/message/run_id")
+        .or_else(|| response.pointer("/chat/current_run_id"))
+        .or_else(|| response.get("run_id"))
+        .or_else(|| response.pointer("/run/id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_lists_use_the_space_filter_from_the_get_contract() {
+        assert_eq!(chat_list_path(None), "/api/v1/chats");
+        assert_eq!(chat_list_path(Some("")), "/api/v1/chats");
+        assert_eq!(
+            chat_list_path(Some("lab")),
+            "/api/v1/chats?space=lab&persona_id=all"
+        );
+    }
+
+    #[test]
+    fn chat_message_wire_contract() {
+        assert_eq!(message_payload("hello"), json!({"body":"hello"}));
+        let mut chat = json!({"id":"chat","space":{"id":"lab"},"persona":{"id":"p","name":"Nova"},
+            "state":"running","current_run_id":"run"});
+        let response = json!({"chat":chat,"message":{"run_id":"run","body_md":"hello"}});
+        assert_eq!(posted_run_id(&response).as_deref(), Some("run"));
+        let summary = parse_chat_summary(chat.clone()).unwrap();
+        assert_eq!(summary.active_run_id.as_deref(), Some("run"));
+        assert_eq!(summary.persona_name.as_deref(), Some("Nova"));
+        assert_eq!(summary.space_id.as_deref(), Some("lab"));
+        chat["state"] = json!("idle");
+        assert_eq!(parse_chat_summary(chat).unwrap().active_run_id, None);
+    }
 }

@@ -1,0 +1,324 @@
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Run {
+    pub cursor: u64,
+    pub active: Option<u64>,
+    pub elapsed: HashMap<u64, f64>,
+    pub turns: HashMap<u64, Vec<Step>>,
+    pub failed: bool,
+    pub loading: bool,
+}
+
+pub(super) struct Step {
+    id: String,
+    tool: String,
+    target: String,
+    summary: String,
+    pub scene: (&'static str, &'static str, State),
+    pub done: Option<bool>,
+}
+
+pub(super) fn count(n: usize) -> String {
+    format!("{n} tool call{}", if n == 1 { "" } else { "s" })
+}
+
+pub(super) fn summary(calls: &[Step]) -> String {
+    if let [one] = calls {
+        return one.description();
+    }
+    let mut groups = Vec::<(&str, usize)>::new();
+    for call in calls {
+        if let Some((_, n)) = groups
+            .iter_mut()
+            .find(|(name, _)| *name == call.tool.as_str())
+        {
+            *n += 1;
+        } else {
+            groups.push((&call.tool, 1));
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(name, n)| {
+            if n == 1 {
+                name.into()
+            } else {
+                format!("{name} ×{n}")
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(" · ")
+}
+
+fn call_id(p: &Value) -> &str {
+    p["id"]
+        .as_str()
+        .or_else(|| p["call_id"].as_str())
+        .unwrap_or_default()
+}
+
+fn short(v: &Value, keys: &[&str]) -> String {
+    keys.iter()
+        .find_map(|k| v[*k].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("")
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(160)
+        .collect()
+}
+
+impl Step {
+    fn new(p: &Value) -> Self {
+        let tool = short(p, &["tool", "name"]);
+        let tool = tool
+            .strip_prefix("mcp__vesper__")
+            .or_else(|| tool.strip_prefix("vesper."))
+            .unwrap_or(&tool)
+            .to_string();
+        let input = &p["input"];
+        Self {
+            id: call_id(p).to_owned(),
+            scene: classify(&tool, input),
+            tool,
+            target: short(
+                input,
+                &[
+                    "description",
+                    "title",
+                    "file_path",
+                    "path",
+                    "query",
+                    "pattern",
+                    "url",
+                    "command",
+                    "cmd",
+                    "name",
+                    "prompt",
+                ],
+            ),
+            summary: short(p, &["summary", "description"]),
+            done: None,
+        }
+    }
+    pub fn description(&self) -> String {
+        if self.target.is_empty() {
+            self.tool.clone()
+        } else {
+            format!("{} · {}", self.tool, self.target)
+        }
+    }
+    pub fn row(&self) -> Div {
+        let (mark, color) = match self.done {
+            Some(true) => ("✓", 0x61ca92),
+            Some(false) => ("×", 0xf37779),
+            None => ("•", MUTED),
+        };
+        let mut text = div().flex_1().min_w_0().flex().flex_col().child(
+            div()
+                .truncate()
+                .text_color(rgb(TEXT))
+                .child(self.description()),
+        );
+        if !self.summary.is_empty() && self.summary != self.target {
+            text = text.child(div().truncate().child(self.summary.clone()));
+        }
+        div()
+            .flex()
+            .gap_2()
+            .pl_3()
+            .py_1()
+            .child(div().text_color(rgb(color)).child(mark))
+            .child(text)
+    }
+}
+
+// The API serializes UTC instants with variable fractional precision.
+fn instant(raw: &str) -> (&str, u32) {
+    let seconds = raw.get(..19).unwrap_or(raw);
+    let mut digits = raw
+        .get(19..)
+        .and_then(|s| s.strip_prefix('.'))
+        .unwrap_or("")
+        .chars()
+        .take_while(char::is_ascii_digit);
+    let mut nanos = 0;
+    for _ in 0..9 {
+        nanos = nanos * 10 + digits.next().and_then(|c| c.to_digit(10)).unwrap_or(0);
+    }
+    (seconds, nanos)
+}
+
+impl Run {
+    pub fn ingest(&mut self, data: &Value) {
+        self.failed = false;
+        for turn in data["turns"].as_array().into_iter().flatten() {
+            let time = |k: &str| turn[k].as_str()?.parse::<jiff::Timestamp>().ok();
+            if let (Some(seq), Some(start), Some(end)) = (
+                turn["seq"].as_u64(),
+                time("started_at"),
+                time("finished_at").or_else(|| time("ended_at")),
+            ) && end >= start
+            {
+                self.elapsed.insert(
+                    seq,
+                    (end.as_millisecond() - start.as_millisecond()) as f64 / 1000.,
+                );
+            }
+        }
+        let mut windows = data["turns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                Some((
+                    instant(t["started_at"].as_str()?),
+                    t["seq"].as_u64()?,
+                    t["status"].as_str(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        windows.sort_unstable();
+        self.active = windows
+            .iter()
+            .rev()
+            .find(|t| matches!(t.2, Some("running" | "pending")))
+            .map(|t| t.1);
+        for e in data["events"].as_array().into_iter().flatten() {
+            let Some(seq) = e["seq"].as_u64().filter(|s| *s > self.cursor) else {
+                continue;
+            };
+            self.cursor = seq;
+            let p = &e["payload"];
+            let turn = e["turn_seq"]
+                .as_u64()
+                .or_else(|| p["turn_seq"].as_u64())
+                .or_else(|| {
+                    let time = instant(e["at"].as_str()?);
+                    let end = windows.partition_point(|t| t.0 <= time);
+                    windows[..end].last().map(|t| t.1)
+                });
+            let Some(turn) = turn else { continue };
+            match e["type"].as_str() {
+                Some("tool_call") => {
+                    let step = Step::new(p);
+                    if !step.tool.is_empty() {
+                        self.turns.entry(turn).or_default().push(step);
+                    }
+                }
+                Some("tool_result") => {
+                    let id = call_id(p);
+                    if let Some(call) = self
+                        .turns
+                        .get_mut(&turn)
+                        .and_then(|v| v.iter_mut().rev().find(|s| s.id == id && s.done.is_none()))
+                    {
+                        call.done = Some(p["is_error"] != true);
+                        let summary = short(p, &["summary", "error", "output"]);
+                        if !summary.is_empty() {
+                            call.summary = summary;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn classify(tool: &str, input: &Value) -> (&'static str, &'static str, State) {
+    use State::*;
+    let lower = tool.to_ascii_lowercase();
+    let has = |s: &str| lower.contains(s);
+    match lower.as_str() {
+        "bash" | "shell" | "exec_command" | "run_command" | "terminal" | "shell_command" => {
+            let cmd = short(input, &["command", "cmd"]);
+            let words = cmd.split_whitespace().collect::<Vec<_>>();
+            if words
+                .iter()
+                .any(|s| matches!(*s, "test" | "pytest" | "nextest" | "test-rust"))
+            {
+                ("tests", "Running tests", Coding)
+            } else if words.contains(&"build") {
+                ("build", "Building", Coding)
+            } else if words.contains(&"commit") {
+                ("commit", "Committing changes", Coding)
+            } else if words.contains(&"push") {
+                ("push", "Pushing changes", Coding)
+            } else if words.contains(&"rg") {
+                ("searching-code", "Searching code", Reading)
+            } else if matches!(words.first().copied(), Some("cat" | "head" | "sed" | "ls")) {
+                ("reading-code", "Reading code", Reading)
+            } else {
+                ("terminal", "Running a command", Coding)
+            }
+        }
+        "read" | "read_file" | "list_files" | "list_directory" | "view_file" => {
+            ("reading-code", "Reading code", Reading)
+        }
+        "grep" | "glob" | "search_files" | "search_code" => {
+            ("searching-code", "Searching code", Reading)
+        }
+        "edit" | "write" | "multiedit" | "apply_patch" | "write_file" | "edit_file" => {
+            ("writing-code", "Writing code", Coding)
+        }
+        "run_script" => ("script", "Running a script", Coding),
+        "task" | "spawn_agent" | "wait_agent" => ("subagent", "Coordinating agents", Thinking),
+        "set_plan" | "update_plan" | "todowrite" => {
+            ("next-step", "Planning the next step", Thinking)
+        }
+        "read_page" | "list_pages" | "search_knowledge" | "read_artifact" => {
+            ("wiki", "Looking through the wiki", Reading)
+        }
+        "view_image" | "read_image" => ("image-view", "Viewing an image", Reading),
+        "webfetch" | "fetch_url" => ("web-page", "Reading a web page", Reading),
+        _ if has("web") => ("web", "Searching the web", Reading),
+        _ if has("test") => ("tests", "Running tests", Coding),
+        _ if has("canvas") => ("canvas", "Working on a canvas", Creating),
+        _ if has("image") => ("image", "Creating an image", Creating),
+        _ if has("design") => ("design", "Working on a design", Creating),
+        _ if has("video") => ("video", "Working on a video", Creating),
+        _ if has("pdf") => ("pdf", "Working on a PDF", Creating),
+        _ if has("memory") => ("memory", "Checking memory", Thinking),
+        _ if has("persona") => ("persona", "Working on a persona", Creating),
+        _ if has("ticket") => ("ticket-lookup", "Checking tickets", Reading),
+        _ if has("pull_request") => ("pull-request", "Working on a pull request", Coding),
+        _ if has("github") => ("github", "Checking GitHub", Coding),
+        _ if has("playground") => ("playground", "Working in a playground", Coding),
+        _ if has("codegraph") => ("searching-code", "Exploring code", Reading),
+        _ if has("calendar") => ("calendar", "Checking the calendar", Reading),
+        _ if has("mail") => ("mail", "Checking mail", Reading),
+        _ if has("sheet") => ("sheets", "Working with a spreadsheet", Reading),
+        _ => ("machine", "Using a tool", Working),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Run;
+    use serde_json::json;
+
+    #[test]
+    fn parallel_calls_are_paired_within_their_turn_and_replays_ignored() {
+        let data = json!({"turns":[
+            {"seq":1,"started_at":"2026-01-01T00:00:00Z","status":"done"},
+            {"seq":2,"started_at":"2026-01-01T00:00:01.01Z","status":"running"}],
+            "events":[
+            {"seq":1,"at":"2026-01-01T00:00:00.5Z","type":"tool_call","payload":{"id":"a","tool":"Read"}},
+            {"seq":2,"at":"2026-01-01T00:00:01.020Z","type":"tool_call","payload":{"id":"a","tool":"Bash","input":{"command":"cargo test"}}},
+            {"seq":3,"turn_seq":2,"type":"tool_call","payload":{"id":"b","tool":"Edit"}},
+            {"seq":4,"turn_seq":2,"type":"tool_result","payload":{"id":"a","is_error":true,"summary":"failed"}}]});
+        let mut r = Run::default();
+        r.ingest(&data);
+        r.ingest(&data);
+        assert_eq!(r.active, Some(2));
+        assert_eq!(r.turns[&1][0].done, None);
+        assert_eq!(r.turns[&2].len(), 2);
+        assert_eq!(super::summary(&r.turns[&2]), "Bash · Edit");
+        assert_eq!(r.turns[&2][0].scene.0, "tests");
+        assert_eq!(r.turns[&2][0].done, Some(false));
+        assert_eq!(r.turns[&2][1].done, None);
+    }
+}

@@ -1,0 +1,677 @@
+use super::*;
+use gpui_component::input::InputEvent;
+use vesper_client_shell::workspace::mission_control::*;
+mod data;
+mod tray;
+type Item = ShWsMissionQueueRow;
+const LANES: [(&str, &str); 5] = [
+    ("all", "All that needs you"),
+    ("unblock", "Unblock agents"),
+    ("review", "Reviews"),
+    ("mail", "Mail triage"),
+    ("later", "Later"),
+];
+pub(super) struct Mission {
+    badge: usize,
+    query: Entity<InputState>,
+    steer: Entity<InputState>,
+    target: Option<String>,
+    queue: Option<ShWsMissionQueueResult>,
+    fleet: Vec<ShWsMissionFleetItem>,
+    lane: usize,
+    inbox: Option<bool>,
+    mail: &'static str,
+    selected: usize,
+    pub(super) scroll: UniformListScrollHandle,
+    pub(super) cleared: Value,
+    tray: bool,
+    updates: bool,
+    rules: bool,
+}
+impl Mission {
+    pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
+        let query = input("Filter", w, cx);
+        cx.subscribe_in(&query, w, |ws, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                ws.rebuild_mission(cx);
+                cx.notify()
+            }
+        })
+        .detach();
+        Self {
+            badge: 0,
+            query,
+            steer: input("Steer this chat…", w, cx),
+            target: None,
+            queue: None,
+            fleet: vec![],
+            lane: 0,
+            inbox: None,
+            mail: "all",
+            selected: 0,
+            scroll: UniformListScrollHandle::new(),
+            cleared: Value::Null,
+            tray: false,
+            updates: false,
+            rules: false,
+        }
+    }
+    fn items(&self) -> &[Item] {
+        self.queue.as_ref().map_or(&[], |q| q.items.as_slice())
+    }
+}
+impl Workspace {
+    pub(super) fn update_badge(&mut self) {
+        if self.hub.appearance.hide_badge {
+            self.hub.mission.badge = 0;
+            return;
+        }
+        self.hub.mission.badge = self
+            .hub
+            .rows("Inbox", "items")
+            .iter()
+            .filter(|r| r["read"] == false && r["resolved"] == false && r["needs_you"] == true)
+            .count();
+    }
+    pub(super) fn rebuild_mission(&mut self, cx: &mut Cx) {
+        if self.route() != Some(Route::Mission) {
+            return;
+        }
+        let m = &self.hub.mission;
+        let old = m.items().get(m.selected).map(|r| &r.id);
+        let filter = if m.inbox.is_some() {
+            "inbox"
+        } else if m.lane == 3 {
+            "mail"
+        } else {
+            "all"
+        };
+        let mut q = self.hub.queue(
+            filter,
+            (m.lane != 0).then_some(LANES[m.lane].0),
+            m.mail,
+            m.query.read(cx).value().to_string(),
+        );
+        if let Some(needs) = m.inbox {
+            q.items.retain(|it| (it.lane == "unblock") == needs)
+        }
+        let ix = q
+            .items
+            .iter()
+            .position(|r| Some(&r.id) == old)
+            .unwrap_or_else(|| m.selected.min(q.items.len().saturating_sub(1)));
+        self.hub.mission.fleet = self.hub.fleet();
+        self.hub.mission.selected = ix;
+        self.hub.mission.queue = Some(q);
+    }
+    pub(super) fn choose_lane(
+        &mut self,
+        lane: usize,
+        inbox: Option<bool>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let m = &mut self.hub.mission;
+        m.rules = false;
+        m.lane = lane;
+        m.inbox = inbox;
+        m.mail = "all";
+        m.selected = 0;
+        m.query.update(cx, |s, cx| s.set_value("", w, cx));
+        m.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.hub.confirmation = None;
+        self.rebuild_mission(cx);
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+    pub(super) fn mission_cleared(&mut self, res: Value) {
+        self.hub.notice = Some(format!("Cleared {} items", n(&res, "cleared_total")));
+        self.hub.mission.cleared = res;
+    }
+    pub(super) fn mission_side(&self, cx: &mut Cx) -> Div {
+        let m = &self.hub.mission;
+        let counts = m
+            .queue
+            .as_ref()
+            .map(|q| {
+                let l = &q.counts.lanes;
+                [q.counts.all, l.unblock, l.review, l.mail, l.later]
+            })
+            .unwrap_or_default();
+        stack()
+            .child(muted("QUEUE").mb_1())
+            .children(LANES.iter().enumerate().map(|(i, (_, name))| {
+                Button::new(("lane", i))
+                    .small()
+                    .ghost()
+                    .w_full()
+                    .h(px(31.))
+                    .px_1()
+                    .accessibility_label(*name)
+                    .when(m.lane == i && m.inbox.is_none() && !m.rules, |b| {
+                        b.bg(rgb(0x090909))
+                    })
+                    .child(
+                        row()
+                            .flex_1()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb([BLUE, 0xf5b971, BLUE, 0x82c395, MUTED][i])),
+                            )
+                            .child(div().flex_1().truncate().text_size(px(12.)).child(*name))
+                            .child(muted(counts[i].to_string())),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| s.choose_lane(i, None, w, cx)))
+            }))
+            .child(
+                side_item("mail-rules", "Mail rules", m.rules)
+                    .icon(Icon::new(Glyph::Inbox))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.hub.mission.rules = true;
+                        cx.notify()
+                    })),
+            )
+            .child(muted("INBOX").mt_5())
+            .children(
+                [(true, "Needs you"), (false, "Updates")]
+                    .into_iter()
+                    .map(|(flag, name)| {
+                        side_item(name, name, m.inbox == Some(flag)).on_click(
+                            cx.listener(move |s, _, w, cx| s.choose_lane(0, Some(flag), w, cx)),
+                        )
+                    }),
+            )
+            .when(m.lane == 3, |v| {
+                v.child(muted("MAIL").mt_5()).children(
+                    [
+                        ("all", "All"),
+                        ("moved", "Moved"),
+                        ("kept", "Kept"),
+                        ("dryRun", "Dry run"),
+                        ("undone", "Undone"),
+                    ]
+                    .into_iter()
+                    .map(|(key, title)| {
+                        side_item(title, title, m.mail == key).on_click(cx.listener(
+                            move |s, _, _, cx| {
+                                s.hub.mission.mail = key;
+                                s.rebuild_mission(cx);
+                                cx.notify()
+                            },
+                        ))
+                    }),
+                )
+            })
+    }
+    fn mission_do(&mut self, item: &Item, action: &str, w: &mut Window, cx: &mut Cx) {
+        if self.hub.busy || self.hub.confirmation.is_some() {
+            return;
+        }
+        let id = &item.payload_id;
+        let value = self.hub.payload(item);
+        match action {
+            "enter" => {
+                let chat = field(value, "chat_id");
+                if valid(chat) {
+                    self.hub_open(&format!("/chat/{chat}"), w, cx)
+                } else if let Some(href) = &item.open_href {
+                    self.hub_open(href, w, cx)
+                }
+            }
+            "a" | "d" => {
+                if let Some((path, body)) = self.hub.decision(item, action == "a") {
+                    let verb = if action == "d" {
+                        "Decline"
+                    } else if item.payload_kind == "pushRequest" {
+                        "Push"
+                    } else {
+                        "Approve"
+                    };
+                    self.ask(
+                        format!("{verb} “{}”?  {}", item.title, item.subtitle),
+                        Method::POST,
+                        path,
+                        body,
+                        cx,
+                    );
+                }
+            }
+            "e" if item.payload_kind == "inbox" => self.hub_write(
+                Method::POST,
+                "inbox/read".into(),
+                Some(json!({"id":id})),
+                w,
+                cx,
+            ),
+            "e" if item.payload_kind == "followup" && valid(id) => self.hub_write(
+                Method::PATCH,
+                format!("mail/followups/{id}"),
+                Some(json!({"status":"dismissed"})),
+                w,
+                cx,
+            ),
+            "u" | "pin" if item.can_undo && valid(id) => self.ask(
+                format!(
+                    "Undo the mail move for “{}”{}?",
+                    item.title,
+                    if action == "pin" {
+                        " and always keep this sender"
+                    } else {
+                        ""
+                    }
+                ),
+                Method::POST,
+                format!("mail/triage-log/{id}/undo"),
+                Some(json!({"pin_sender":action=="pin"})),
+                cx,
+            ),
+            _ => {}
+        }
+    }
+    pub(in crate::shell) fn mission_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        let m = &mut self.hub.mission;
+        let key = e.keystroke.key.as_str();
+        if key == "escape" {
+            w.focus(&self.focus, cx);
+            self.hub.confirmation = None;
+            m.target = None;
+            cx.notify();
+            return;
+        }
+        if m.rules
+            || self.searching
+            || self.account.showing
+            || e.keystroke.modifiers != Modifiers::default()
+            || m.query.read(cx).focus_handle(cx).is_focused(w)
+            || m.steer.read(cx).focus_handle(cx).is_focused(w)
+        {
+            return;
+        }
+        match key {
+            "/" => m.query.update(cx, |s, cx| s.focus(w, cx)),
+            "1" | "2" | "3" | "4" | "5" => {
+                self.choose_lane((key.as_bytes()[0] - b'1') as usize, None, w, cx)
+            }
+            "j" | "down" | "k" | "up" => {
+                m.selected = m
+                    .selected
+                    .saturating_add_signed(if matches!(key, "j" | "down") { 1 } else { -1 })
+                    .min(m.items().len().saturating_sub(1));
+                m.scroll.scroll_to_item(m.selected, ScrollStrategy::Center);
+            }
+            "enter" | "a" | "d" | "u" | "e" => {
+                if let Some(item) = m.items().get(m.selected).cloned() {
+                    self.mission_do(&item, key, w, cx)
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify()
+    }
+    fn fleet_card(&self, i: usize, item: &ShWsMissionFleetItem, cx: &mut Cx) -> Div {
+        let id = item.source_id.clone();
+        let chat = item.kind == "chat";
+        let href = if chat {
+            item.href.clone()
+        } else {
+            format!("/workflows/runs/{id}")
+        };
+        let title = item.title.clone();
+        row()
+            .rounded_lg()
+            .bg(rgb(SURFACE))
+            .px_3()
+            .py_2()
+            .flex_shrink_0()
+            .child(
+                stack()
+                    .w(px(190.))
+                    .id(("fleet", i))
+                    .cursor_pointer()
+                    .child(label(title.clone()).truncate())
+                    .child(muted(format!("{} · {}", item.status_label, item.subtitle)).truncate())
+                    .on_click(cx.listener(move |ws, _, w, cx| ws.hub_open(&href, w, cx))),
+            )
+            .when(chat && valid(&id), |v| {
+                let id = id.clone();
+                v.child(
+                    button(("steer", i), "Steer").on_click(cx.listener(move |ws, _, w, cx| {
+                        let m = &mut ws.hub.mission;
+                        m.target = Some(id.clone());
+                        m.steer.update(cx, |s, cx| {
+                            s.set_value("", w, cx);
+                            s.focus(w, cx)
+                        });
+                        cx.notify()
+                    })),
+                )
+            })
+            .when(valid(&id), |v| {
+                v.child(
+                    button(("stop", i), "Stop").on_click(cx.listener(move |s, _, _, cx| {
+                        let path = if chat {
+                            format!("chats/{id}/cancel")
+                        } else {
+                            format!("workflow-runs/{id}/stop")
+                        };
+                        s.ask(format!("Stop “{title}”?"), Method::POST, path, None, cx)
+                    })),
+                )
+            })
+    }
+    fn mission_row(&self, i: usize, width: f32, cx: &mut Cx) -> Div {
+        let m = &self.hub.mission;
+        let Some(item) = m.items().get(i) else {
+            return div();
+        };
+        let mut actions = row().gap_1().flex_shrink_0();
+        for (key, caption, visible) in [
+            ("a", "Approve", self.hub.decision(item, true).is_some()),
+            ("d", "Deny", self.hub.decision(item, false).is_some()),
+            ("u", "Undo", item.can_undo),
+            ("pin", "Undo & pin", item.can_undo && width > 700.),
+            (
+                "e",
+                "Done",
+                matches!(item.payload_kind.as_str(), "inbox" | "followup"),
+            ),
+            (
+                "enter",
+                "Open",
+                item.open_href.is_some() && item.payload_kind != "followup"
+                    || valid(field(self.hub.payload(item), "chat_id")),
+            ),
+        ] {
+            if visible {
+                let it = item.clone();
+                actions = actions.child(
+                    button((key, i), caption)
+                        .disabled(self.hub.busy)
+                        .when(key == "a", |b| b.primary())
+                        .on_click(cx.listener(move |s, _, w, cx| s.mission_do(&it, key, w, cx))),
+                );
+            }
+        }
+        let details = stack()
+            .flex_1()
+            .gap_1()
+            .child(
+                muted(format!(
+                    "{}  ·  {}   {}",
+                    item.lane.to_uppercase(),
+                    item.kind_label,
+                    item.scope
+                ))
+                .truncate(),
+            )
+            .child(label(item.title.clone()).truncate())
+            .child(muted(item.subtitle.clone()).truncate());
+        let block = if width < 660. {
+            stack().gap_1().child(details).child(actions)
+        } else {
+            row().child(details).child(actions)
+        };
+        div()
+            .px_4()
+            .py_1()
+            .h(px(if width < 660. { 126. } else { 94. }))
+            .child(
+                block
+                    .id(("queue-item", i))
+                    .size_full()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(rgb(if m.selected == i { 0x243446 } else { SURFACE }))
+                    .cursor_pointer()
+                    .hover(|v| v.bg(rgb(0x33383e)))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.hub.mission.selected = i;
+                        w.focus(&s.focus, cx);
+                        cx.notify()
+                    })),
+            )
+    }
+    pub(super) fn mission_screen(&self, width: f32, cx: &mut Cx) -> Div {
+        let m = &self.hub.mission;
+        if m.rules {
+            return self.rules_screen(cx);
+        }
+        let headline = m.queue.as_ref().map(|q| {
+            sh_ws_mission_headline(
+                q.counts.lanes.clone(),
+                jiff::Timestamp::now().as_second() as f64,
+            )
+        });
+        let mut root = stack().flex_1();
+        let clearable = m.items().iter().any(|i| i.payload_kind != "followup");
+        let head = if m.inbox.is_some() {
+            if m.inbox == Some(true) {
+                "Needs you"
+            } else {
+                "Updates"
+            }
+        } else if m.lane > 0 {
+            LANES[m.lane].1
+        } else {
+            headline
+                .as_ref()
+                .map_or("Mission Control", |h| h.title.as_str())
+        };
+        root = root.child(
+            row()
+                .px_4()
+                .h(px(52.))
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(rgb(BORDER))
+                .child(label(head.to_owned()).text_size(px(20.)).truncate())
+                .child(
+                    muted(if width > 810. {
+                        headline
+                            .as_ref()
+                            .map_or_else(String::new, |h| h.detail.clone())
+                    } else {
+                        String::new()
+                    })
+                    .flex_1()
+                    .truncate(),
+                )
+                .when(clearable, |v| {
+                    v.child(button("clear-all", "Clear all").on_click(cx.listener(
+                        |s, _, _, cx| {
+                            if let Some((text, body)) = s.hub.plan(s.hub.mission.items()) {
+                                s.ask(text, Method::POST, "mission/clear".into(), Some(body), cx)
+                            } else {
+                                s.hub.notice = Some(
+                                    "No clearable items or too many selected. Narrow the filter."
+                                        .into(),
+                                );
+                                cx.notify()
+                            }
+                        },
+                    )))
+                })
+                .child(
+                    div().w(px(if width < 700. { 128. } else { 210. })).child(
+                        Input::new(&m.query)
+                            .small()
+                            .aria_label("Filter Mission Control"),
+                    ),
+                )
+                .child(
+                    button("refresh-queue", "↻")
+                        .tooltip("Refresh")
+                        .on_click(cx.listener(|s, _, w, cx| s.refresh_hub(w, cx))),
+                ),
+        );
+        for (name, key, path) in [
+            ("Restore inbox", "inbox_cleared_ids", "inbox/unread-all"),
+            (
+                "Restore mail",
+                "mail_triage_cleared_ids",
+                "mail/triage-log/restore",
+            ),
+        ] {
+            if !array(&m.cleared, key).is_empty() {
+                root = root.child(
+                    button(name, name).on_click(cx.listener(move |ws, _, w, cx| {
+                        let ids = ws.hub.mission.cleared[key].clone();
+                        ws.hub_write(Method::POST, path.into(), Some(json!({"ids":ids})), w, cx)
+                    })),
+                )
+            }
+        }
+        if !m.fleet.is_empty() {
+            root = root.child(
+                row()
+                    .flex_shrink_0()
+                    .p_3()
+                    .id("fleet")
+                    .overflow_x_scroll()
+                    .children(
+                        m.fleet
+                            .iter()
+                            .enumerate()
+                            .map(|(i, it)| self.fleet_card(i, it, cx)),
+                    ),
+            );
+        }
+        if let Some(id) = m.target.clone() {
+            let title = m
+                .fleet
+                .iter()
+                .find(|r| r.source_id == id)
+                .map(|r| r.title.clone())
+                .unwrap_or_default();
+            root = root.child(
+                row()
+                    .px_4()
+                    .child(label(title).truncate())
+                    .child(Input::new(&m.steer))
+                    .child(button("send-steer", "Send").on_click(cx.listener(
+                        move |s, _, w, cx| {
+                            let body = s.hub.mission.steer.read(cx).value().to_string();
+                            if !body.trim().is_empty()
+                                && s.hub.mission.fleet.iter().any(|r| r.source_id == id)
+                            {
+                                s.hub.mission.target = None;
+                                s.hub_write(
+                                    Method::POST,
+                                    format!("chats/{id}/steer"),
+                                    Some(json!({"body":body})),
+                                    w,
+                                    cx,
+                                )
+                            }
+                        },
+                    )))
+                    .child(
+                        button("stop-steer", "Cancel").on_click(cx.listener(|s, _, _, cx| {
+                            s.hub.mission.target = None;
+                            cx.notify()
+                        })),
+                    ),
+            );
+        }
+        if m.items().is_empty() {
+            let empty = if !self.hub.pending.is_empty() {
+                "Loading…"
+            } else if self
+                .hub
+                .failed
+                .iter()
+                .any(|k| !matches!(*k, "Apps" | "Personas" | "Home" | "App"))
+            {
+                "Some sources are unavailable"
+            } else if m.lane == 0 && m.query.read(cx).value().is_empty() {
+                "All clear"
+            } else {
+                "No matches"
+            };
+            root = root.child(
+                stack()
+                    .items_center()
+                    .justify_center()
+                    .flex_1()
+                    .gap_2()
+                    .child(label("✓").text_color(rgb(GREEN)).text_size(px(26.)))
+                    .child(label(empty))
+                    .child(muted("No matching approvals, reviews, mail or follow-ups.")),
+            );
+        } else {
+            let owner = cx.entity();
+            root = root.child(
+                uniform_list("mission-queue", m.items().len(), move |range, _, cx| {
+                    owner.update(cx, |s, cx| {
+                        range.map(|i| s.mission_row(i, width, cx)).collect()
+                    })
+                })
+                .track_scroll(&m.scroll)
+                .flex_1()
+                .min_h_0(),
+            )
+        }
+        root.child(muted("J K  move     A  approve     D  deny     E  done     U  undo     ↵  open     /  filter     1–5  lists").truncate().border_t_1().border_color(rgb(BORDER)).px_4().py_2())
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+mod tests {
+    use super::*;
+    use gpui_component::Root;
+
+    #[gpui::test]
+    fn lane_shortcuts_and_bulk_clear_use_only_visible_open_items(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.update(install_menu);
+        let mut view = None;
+        let window = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let ws = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(ws.clone());
+            Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        view.update(cx,|s,_|{
+            s.hub.data.insert("Inbox",json!({"items":[
+                {"id":"approval:one","title":"First","kind":"approval","needs_you":true,"read":false,"resolved":false},
+                {"id":"approval:two","title":"Read","kind":"approval","needs_you":true,"read":true,"resolved":false},
+                {"id":"merged:pr","title":"Update","kind":"merged","needs_you":false,"resolved":false,"read":false}
+            ]}));
+            s.hub.data.insert("Pushes",json!({"requests":[{"id":"push-one","state":"pending","gate_report":{"status":"failed"}}]}));
+            s.hub.data.insert("Reviews",json!({"reviews":[{"id":"v","page_id":"page","changes":[{"index":3,"state":"pending"},{"index":1,"state":"accepted"}]}]}));
+            s.update_badge();assert_eq!(s.hub.mission.badge,1);
+        });
+        cx.simulate_keystrokes(window.into(), "secondary-0 2");
+        view.update(cx,|ws,_|{
+            let hub=&ws.hub;
+            let items=hub.mission.items();
+            assert_eq!(items.len(),2);
+            let (_,plan)=hub.plan(items).unwrap();
+            assert_eq!(plan,json!({"scope":"all","inbox_ids":["approval:one"],"push_request_ids":["push-one"],"knowledge_review_ids":[],"mail_triage_ids":[]}));
+            let push=items.iter().find(|it|it.payload_kind=="pushRequest").unwrap();
+            assert!(hub.decision(push,true).is_none());
+            assert!(hub.decision(push,false).is_some());
+        });
+        cx.simulate_keystrokes(window.into(), "3 a");
+        view.update(cx, |ws, _| {
+            let action = ws
+                .hub
+                .confirmation
+                .as_ref()
+                .expect("decision requires confirmation");
+            assert_eq!(action.path, "knowledge/pages/page/reviews/v/resolve");
+            assert_eq!(
+                action.body,
+                Some(json!({"decisions":[{"index":3,"accept":true}]}))
+            );
+            assert!(!ws.hub.busy);
+        });
+        cx.simulate_keystrokes(window.into(), "escape secondary-[");
+        assert_eq!(cx.read(|cx| view.read(cx).nav.current()), 0);
+    }
+}

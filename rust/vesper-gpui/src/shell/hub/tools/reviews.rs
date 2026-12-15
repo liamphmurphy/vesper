@@ -1,0 +1,953 @@
+use super::*;
+use vesper_client_workbenches::engineering::{
+    pr::{diff_reading, guide, merge, workbench},
+    tools::run_files::{DiffRow, parse_patch},
+};
+pub(super) struct Review {
+    query: Entity<InputState>,
+    scope: &'static str,
+    target: String,
+    panel: &'static str,
+    file: usize,
+    order: Vec<usize>,
+    rows: Vec<DiffRow>,
+    paired: Vec<diff_reading::SplitRowIndices>,
+    pub(in crate::shell::hub) scroll: UniformListScrollHandle,
+    split: bool,
+    log: Option<i64>,
+    filename: String,
+    patch_hash: String,
+}
+pub(super) fn target(a: &str, b: &str, n: &str) -> bool {
+    valid(a)
+        && !b.is_empty()
+        && b != "."
+        && b != ".."
+        && b.len() < 180
+        && b.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        && n.bytes().all(|b| b.is_ascii_digit())
+        && n.parse::<u32>().is_ok_and(|n| n > 0)
+}
+fn slug(p: &Value) -> String {
+    format!(
+        "{}/{}/{}",
+        field(p, "owner"),
+        field(p, "repo"),
+        n(p, "number")
+    )
+}
+impl Review {
+    pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
+        Self {
+            query: search("Filter or paste a GitHub PR URL", w, cx),
+            scope: "all",
+            target: String::new(),
+            panel: "Files",
+            file: 0,
+            order: vec![],
+            rows: vec![],
+            paired: vec![],
+            scroll: UniformListScrollHandle::new(),
+            split: false,
+            log: None,
+            filename: String::new(),
+            patch_hash: String::new(),
+        }
+    }
+    pub(super) fn open(&mut self, id: String) {
+        self.target = id;
+        self.panel = "Files";
+        self.file = 0;
+        self.log = None;
+        self.filename.clear();
+        self.patch_hash.clear();
+        self.rows.clear();
+        self.order.clear();
+        self.paired.clear();
+        self.scroll = UniformListScrollHandle::new()
+    }
+    pub(super) fn keys(&self) -> Keys {
+        if self.target.is_empty() {
+            return vec![(
+                "Pull requests",
+                format!(
+                    "github/prs?scope={}",
+                    vesper_client_workbenches::engineering::pr::workbench::scope_meta(self.scope)
+                        .api_scope
+                ),
+            )];
+        }
+        let mut k = vec![("PR detail", format!("github/prs/{}", self.target))];
+        if let Some(id) = self.log {
+            k.push((
+                "Check log",
+                format!("github/prs/{}/checks/{id}/log", self.target),
+            ))
+        }
+        k
+    }
+    fn file_rows(&mut self, v: &Value, idx: usize) {
+        self.file = idx;
+        let file = &v["pr"]["files"][idx];
+        let name = field(file, "filename");
+        let hash = array(&v["guide"], "files")
+            .iter()
+            .find(|g| g["path"] == name)
+            .map(|g| field(g, "patch_hash"))
+            .unwrap_or_default();
+        // A viewed-state update can reorder files without changing the current diff.
+        if !hash.is_empty() && self.filename == name && self.patch_hash == hash {
+            return;
+        }
+        self.filename = name.into();
+        self.patch_hash = hash.into();
+        self.rows = parse_patch(field(file, "patch"));
+        self.paired =
+            diff_reading::split_rows(&self.rows.iter().map(|r| r.kind.clone()).collect::<Vec<_>>());
+
+        self.scroll = UniformListScrollHandle::new();
+    }
+}
+fn readiness(p: &Value) -> merge::EnPrMergeReadiness {
+    merge::readiness(&merge::EnPrMergeInput {
+        merged: p["merged"] == true,
+        state: string(p, "state"),
+        draft: p["draft"] == true,
+        viewer_can_merge: p["viewer_can_merge"].as_bool(),
+        repository: string(p, "repository"),
+        head_ref: string(p, "head_ref"),
+        base_ref: string(p, "base_ref"),
+        mergeable_state: string(p, "mergeable_state"),
+        merge_methods: lines(p, "merge_methods"),
+        ci: serde_json::from_value(p["ci"].clone()).unwrap_or_default(),
+    })
+}
+impl Workspace {
+    pub(super) fn prepare_diff(&mut self) {
+        let Some(d) = self.hub.data.get("PR detail") else {
+            return;
+        };
+        let pr = &mut self.hub.tools.pr;
+        if slug(&d["pr"]) != pr.target {
+            return;
+        }
+        let names = array(&d["pr"], "files")
+            .iter()
+            .map(|v| string(v, "filename"))
+            .collect::<Vec<_>>();
+        let g = serde_json::from_value::<guide::EnPrGuide>(d["guide"].clone()).ok();
+        pr.order = guide::reading_order(&names, g.as_ref());
+        let idx = names
+            .iter()
+            .position(|n| n == &pr.filename)
+            .or_else(|| pr.order.first().copied())
+            .unwrap_or_default();
+        pr.file_rows(d, idx)
+    }
+    pub(super) fn pr_written(&mut self, path: &str, res: &Value) {
+        if path.ends_with("/merge") {
+            self.hub.notice = Some(if res["merged"] == true {
+                "Merged".into()
+            } else {
+                format!("Merge did not complete. {}", field(res, "message"))
+            })
+        } else if path.ends_with("/fix-loop") && valid(field(res, "chat_id")) {
+            self.hub.notice = Some("Follow-up chat started".into())
+        } else if path.ends_with("/comments") || path.ends_with("/prereview") {
+            self.hub.tools.pr.panel = "Review"
+        }
+    }
+    pub(super) fn pr_side(&self, cx: &Cx) -> Div {
+        let pr = &self.hub.tools.pr;
+        let mut d = stack().gap_1().child(muted("PULL REQUESTS").mt_4());
+        for (k, name) in [
+            ("all", "All"),
+            ("review_requested", "Needs my review"),
+            ("authored", "Authored by me"),
+            ("failing_ci", "Failing CI"),
+        ] {
+            d = d.child(
+                side_item(k, name, pr.scope == k && pr.target.is_empty()).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        s.hub.tools.pr.scope = k;
+                        s.hub.tools.pr.open(String::new());
+                        s.choose_tool(Route::Reviews, w, cx)
+                    },
+                )),
+            )
+        }
+        if !pr.target.is_empty() {
+            let v = self.hub.data("PR detail");
+            d = d.child(muted("FILES BY RISK").mt_3());
+            for &i in &pr.order {
+                let name = string(&v["pr"]["files"][i], "filename");
+                let short = name.rsplit('/').next().unwrap_or_default().to_owned();
+                d = d.child(
+                    side_item(("pr-file", i), short, i == pr.file)
+                        .tooltip(name)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(v) = s.hub.data.get("PR detail") {
+                                s.hub.tools.pr.file_rows(v, i);
+                                s.hub.tools.pr.panel = "Files";
+                                cx.notify()
+                            }
+                        })),
+                )
+            }
+        }
+        d
+    }
+    fn queue(&self, cx: &Cx) -> Div {
+        let data = self.hub.data("Pull requests");
+        let p = &self.hub.tools.pr;
+        let raw = p.query.read(cx).value();
+        let query = raw.to_lowercase();
+        let mut d = stack().child(
+            row()
+                .child(heading("Pull requests"))
+                .child(div().w(px(245.)).child(Input::new(&p.query))),
+        );
+        let mut groups = row().flex_wrap();
+        for (key, name) in [
+            ("all", "All"),
+            ("review_requested", "To Review"),
+            ("authored", "Authored"),
+            ("failing_ci", "Failing CI"),
+        ] {
+            groups = groups.child(tab(format!("scope-{key}"), name, p.scope == key).on_click(
+                cx.listener(move |s, _, w, cx| {
+                    s.hub.tools.pr.scope = key;
+                    s.choose_tool(Route::Reviews, w, cx)
+                }),
+            ))
+        }
+        d = d.child(groups);
+        if let Some(path) = workbench::workbench_path_from_github_url(raw.trim()) {
+            d = d.child(link(
+                "open-url",
+                format!("Open {}", path.trim_start_matches("/prs/")),
+                cx,
+                move |s, w, cx| {
+                    s.hub
+                        .tools
+                        .pr
+                        .query
+                        .update(cx, |e, cx| e.set_value("", w, cx));
+                    s.hub_open(&path, w, cx)
+                },
+            ));
+            return body("queue", d);
+        }
+        if data["configured"] == false {
+            d = d.child(
+                card()
+                    .child(label("Connect GitHub to review pull requests."))
+                    .child(link("creds", "Open credentials", cx, |s, w, cx| {
+                        s.hub_open("/settings/secrets", w, cx)
+                    })),
+            )
+        }
+        let mut count = 0;
+        for (i, v) in array(data, "items").iter().enumerate() {
+            if p.scope == "failing_ci" && v["ci_state"] != "failing" {
+                continue;
+            }
+            let path = slug(v);
+            let title = string(v, "title");
+            if !format!(
+                "{path} {title} {} {}",
+                field(v, "author_login"),
+                field(v, "head_ref")
+            )
+            .to_lowercase()
+            .contains(&query)
+            {
+                continue;
+            }
+            count += 1;
+            d = d.child(
+                card()
+                    .cursor_pointer()
+                    .hover(|v| v.border_color(rgb(BLUE)))
+                    .child(row().child(label(title).flex_1()).child(status(
+                        if v["draft"] == true {
+                            "draft"
+                        } else {
+                            field(v, "state")
+                        },
+                    )))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(
+                                muted(format!(
+                                    "{}  #{}    ·    {}",
+                                    field(v, "repository"),
+                                    n(v, "number"),
+                                    field(v, "author_login")
+                                ))
+                                .flex_1(),
+                            )
+                            .child(chip(format!("+{}", n(v, "additions")), GREEN))
+                            .child(chip(format!("−{}", n(v, "deletions")), RED)),
+                    )
+                    .id(("pr", i))
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.hub_open(&format!("/prs/{path}"), w, cx)),
+                    ),
+            )
+        }
+        if count == 0 && data["configured"] == true {
+            d = d.child(muted("No matching pull requests."))
+        }
+        for (i, p) in array(data, "pending_reviews").iter().enumerate() {
+            let path = format!(
+                "/prs/{}/{}/{}",
+                field(p, "repo_owner"),
+                field(p, "repo_name"),
+                n(p, "pr_number")
+            );
+            d = d.child(link(
+                ("pending", i),
+                format!("Review proposed · {}", field(p, "title")),
+                cx,
+                move |s, w, cx| s.hub_open(&path, w, cx),
+            ))
+        }
+        body("queue", d)
+    }
+    pub(super) fn pr_screen(&self, cx: &Cx) -> Div {
+        let rev = &self.hub.tools.pr;
+        if rev.target.is_empty() {
+            return self.queue(cx);
+        }
+        let v = self.hub.data("PR detail");
+        let p = &v["pr"];
+        if slug(p) != rev.target {
+            return stack()
+                .p_5()
+                .child(muted("Waiting for pull request details…"));
+        }
+        let mut tabs = row()
+            .flex_wrap()
+            .child(link("queue", "‹ Queue", cx, |s, w, cx| {
+                s.hub.tools.pr.open(String::new());
+                s.choose_tool(Route::Reviews, w, cx)
+            }));
+        for mode in ["Files", "Review", "Checks", "Threads", "Merge"] {
+            tabs = tabs.child(tab(mode, mode, mode == rev.panel).on_click(cx.listener(
+                move |s, _, _, cx| {
+                    s.hub.tools.pr.panel = mode;
+                    cx.notify()
+                },
+            )))
+        }
+        let files = n(p, "changed_files");
+        let header = stack()
+            .p_3()
+            .gap_1()
+            .child(
+                row()
+                    .child(
+                        label(format!("#{}   {}", n(p, "number"), field(p, "title")))
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .child(status(field(&p["ci"], "state"))),
+            )
+            .child(
+                muted(format!(
+                    "{}   ·   {} → {}   ·   {files} {}   +{}  −{}",
+                    field(p, "repository"),
+                    field(p, "head_ref"),
+                    field(p, "base_ref"),
+                    if files == 1 { "file" } else { "files" },
+                    n(p, "additions"),
+                    n(p, "deletions")
+                ))
+                .truncate(),
+            )
+            .child(tabs);
+        let inner = match rev.panel {
+            "Files" => self.reader(v, cx),
+            "Review" => body("reviews", self.reviews(v, cx)),
+            "Checks" => body("checks", self.checks(p, cx)),
+            "Threads" => body("threads", self.threads(p, cx)),
+            _ => body("merge", self.merge_pr(p, cx)),
+        };
+        stack().flex_1().child(header).child(inner)
+    }
+    fn reader(&self, v: &Value, cx: &Cx) -> Div {
+        let rev = &self.hub.tools.pr;
+        let file = &v["pr"]["files"][rev.file];
+        let name = string(file, "filename");
+        let g = array(&v["guide"], "files")
+            .iter()
+            .find(|g| g["path"] == name)
+            .unwrap_or(&Value::Null);
+        let viewed = g["view"] == "viewed";
+        let patch = string(g, "patch_hash");
+        let path = format!("github/prs/{}/viewed", rev.target);
+        let mut bar = row()
+            .flex_wrap()
+            .p_2()
+            .bg(rgb(SURFACE))
+            .child(label(name.clone()).truncate().flex_1())
+            .child(status(field(g, "level")));
+        for (delta, text) in [(-1, "‹"), (1, "›")] {
+            bar = bar.child(link(text, text, cx, move |s, _, _| {
+                let pr = &mut s.hub.tools.pr;
+                if let Some(idx) = pr
+                    .order
+                    .iter()
+                    .position(|i| *i == pr.file)
+                    .and_then(|i| i.checked_add_signed(delta))
+                    .and_then(|i| pr.order.get(i))
+                    && let Some(data) = s.hub.data.get("PR detail")
+                {
+                    pr.file_rows(data, *idx)
+                }
+            }))
+        }
+        bar = bar
+            .child(link(
+                "split",
+                if rev.split { "Unified" } else { "Split" },
+                cx,
+                |s, _, _| {
+                    let p = &mut s.hub.tools.pr;
+                    p.split = !p.split;
+                    p.scroll = UniformListScrollHandle::new()
+                },
+            ))
+            .child(
+                link(
+                    "viewed",
+                    if viewed { "✓ Viewed" } else { "Mark viewed" },
+                    cx,
+                    move |s, w, cx| {
+                        s.hub_write(
+                            Method::PUT,
+                            path.clone(),
+                            Some(json!({"path":name,"patch_hash":patch,"viewed":!viewed})),
+                            w,
+                            cx,
+                        )
+                    },
+                )
+                .disabled(field(g, "patch_hash").is_empty()),
+            );
+        let mut root = stack().flex_1().child(bar);
+        let split = rev.split;
+        let count = if split {
+            rev.paired.len()
+        } else {
+            rev.rows.len()
+        };
+        if count == 0 {
+            return root.child(muted("No text patch available for this file.").p_5());
+        }
+        let owner = cx.entity();
+        root = root.child(
+            uniform_list("pr-patch", count, move |range, _, cx| {
+                owner.update(cx, |s, cx| {
+                    range
+                        .map(|i| {
+                            let pr = &s.hub.tools.pr;
+                            let mut line = row().gap_0().w_full().h(px(24.)).overflow_hidden();
+                            if split {
+                                if let Some(pair) = pr.paired.get(i) {
+                                    line = line
+                                        .child(s.code_cell(pair.left_index, true, cx))
+                                        .child(s.code_cell(pair.right_index, false, cx))
+                                }
+                            } else {
+                                line = line.child(s.code_cell(Some(i), false, cx))
+                            }
+                            line
+                        })
+                        .collect()
+                })
+            })
+            .track_scroll(&rev.scroll)
+            .flex_1()
+            .min_h_0(),
+        );
+        root.child(
+            muted("Select a line to read it in full or add an inline comment.")
+                .px_3()
+                .py_1(),
+        )
+    }
+    fn code_cell(&self, idx: Option<usize>, left: bool, cx: &Cx) -> Div {
+        let cell = row()
+            .gap_1()
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            .font_family("Menlo")
+            .text_size(px(12.));
+        let pr = &self.hub.tools.pr;
+        let Some(i) = idx else { return cell };
+        let Some(line) = pr.rows.get(i) else {
+            return cell;
+        };
+        let (bg, sign) = match line.kind.as_str() {
+            "addition" => (0x153525, "+"),
+            "deletion" => (0x402326, "−"),
+            "hunk" => (0x1c2f46, "@"),
+            _ => (BG, " "),
+        };
+        let (side, no) = if left || line.new_line.is_none() {
+            ("LEFT", line.old_line)
+        } else {
+            ("RIGHT", line.new_line)
+        };
+        let c = cell
+            .bg(rgb(bg))
+            .child(
+                muted(no.map(|x| x.to_string()).unwrap_or_default())
+                    .w(px(46.))
+                    .text_right(),
+            )
+            .child(muted(sign))
+            .child(div().flex_1().truncate().child(line.text.clone()));
+        let Some(no) = no else { return c };
+        div().flex_1().min_w_0().h_full().child(
+            c.child(muted("+").px_2())
+                .id((if left { "left" } else { "right" }, i))
+                .cursor_pointer()
+                .hover(|v| v.bg(rgb(0x28415c)))
+                .on_click(cx.listener(move |s, _, w, cx| s.inline(i, side, no, w, cx))),
+        )
+    }
+    fn inline(&mut self, i: usize, side: &'static str, no: i64, w: &mut Window, cx: &mut Cx) {
+        let pr = &self.hub.tools.pr;
+        let p = &self.hub.data("PR detail")["pr"];
+        let file = string(&p["files"][pr.file], "filename");
+        let head = string(p, "head_sha");
+        let path = format!("github/prs/{}/comments", pr.target);
+        let Some(line) = pr.rows.get(i) else { return };
+        self.form(
+            format!("{file} · {no}"),
+            "Save comment",
+            vec![area("Selected line", line.text.clone()), area("Comment", "")],
+            w,
+            cx,
+            move |s, v, w, cx| {
+                s.hub_write(
+                    Method::POST,
+                    path.clone(),
+                    Some(json!({"path":file,"line":no,"side":side,"head_sha":head,"body":required(&v["Comment"])?})),
+                    w,
+                    cx,
+                );
+                Ok(())
+            },
+        )
+    }
+    fn reviews(&self, v: &Value, cx: &Cx) -> Div {
+        let p = &v["pr"];
+        let a = &v["active_review"];
+        let base = format!("github/prs/{}", slug(p));
+        let draft = &a["draft"];
+        let mut bar = row().flex_wrap().child(link("ai", "Run pre-review…", cx, {
+            let path = format!("{base}/prereview");
+            move |s, _, cx| {
+                s.ask(
+                    "Start a four-angle pre-review?".into(),
+                    Method::POST,
+                    path.clone(),
+                    Some(json!({})),
+                    cx,
+                )
+            }
+        }));
+        for (event, title) in [
+            ("COMMENT", "Comment"),
+            ("APPROVE", "Approve"),
+            ("REQUEST_CHANGES", "Request changes"),
+        ] {
+            let path = format!("{base}/review");
+            let text = string(draft, "draft_body");
+            let head = string(p, "head_sha");
+            let base = string(p, "base_sha");
+            let title_pr = string(p, "title");
+            let url = string(p, "url");
+            bar = bar.child(link(event, title, cx, move |s, w, cx| {
+                let (path, head, base, title_pr, url) = (path.clone(), head.clone(), base.clone(), title_pr.clone(), url.clone());
+                s.form(format!("Draft · {title}"), "Save draft", vec![area("Review", text.clone())], w, cx, move |s, v, w, cx| {
+                    s.hub_write(
+                        Method::PUT,
+                        path.clone(),
+                        Some(json!({"head_sha":head,"base_sha":base,"title":title_pr,"pr_url":url,"event":event,"body":v["Review"]})),
+                        w,
+                        cx,
+                    );
+                    Ok(())
+                })
+            }))
+        }
+        let mut d = stack().child(bar).child(
+            card()
+                .child(label("Description"))
+                .child(div().child(string(p, "body"))),
+        );
+        let latest = &a["latest_prereview"];
+        if latest.is_object() {
+            d = d.child(
+                card()
+                    .child(label("Pre-review"))
+                    .child(status(field(latest, "status")))
+                    .child(div().child(string(latest, "summary_md"))),
+            )
+        }
+        for (i, r) in std::iter::once(draft)
+            .chain(array(a, "pending_reviews"))
+            .filter(|r| valid(field(r, "id")))
+            .enumerate()
+        {
+            let path = format!("github/prs/reviews/{}", field(r, "id"));
+            let reject = format!("{path}/reject");
+            let event = string(r, "draft_event");
+            let head = string(r, "head_sha");
+            let stale = head.is_empty() || head != field(p, "head_sha");
+            let target = slug(p);
+            let mut c = card()
+                .child(label(format!("{}   ·   {}", field(r, "status"), event)))
+                .child(div().child(string(r, "draft_body")));
+            if stale {
+                c = c.child(
+                    muted("The head changed. Recheck the diff and save a new draft.")
+                        .text_color(rgb(GOLD)),
+                )
+            }
+            let count = array(a, "comments")
+                .iter()
+                .filter(|comment| {
+                    comment["review_id"] == r["id"]
+                        && matches!(field(comment, "status"), "draft" | "promoted")
+                })
+                .count();
+            let submit = link(("submit", i), "Submit to GitHub…", cx, move |s, _, cx| {
+                let title = format!(
+                    "Submit {event} with {count} inline comments to GitHub for {target} at {head}?"
+                );
+                s.ask(
+                    title,
+                    Method::POST,
+                    format!("{path}/submit"),
+                    Some(json!({"commit_id":head})),
+                    cx,
+                )
+            })
+            .disabled(stale);
+            let reject = link(("reject", i), "Reject…", cx, move |s, _, cx| {
+                s.ask(
+                    "Reject this review?".into(),
+                    Method::POST,
+                    reject.clone(),
+                    None,
+                    cx,
+                )
+            });
+            d = d.child(c.child(row().child(submit).child(reject)))
+        }
+        for (i, c) in array(a, "comments").iter().enumerate() {
+            let mut card = card()
+                .child(
+                    row()
+                        .child(label(format!("{} · {}", field(c, "path"), n(c, "line"))))
+                        .child(status(field(c, "status"))),
+                )
+                .child(div().child(string(c, "body")));
+            if matches!(field(c, "status"), "draft" | "promoted") && valid(field(c, "id")) {
+                let path = format!("github/prs/comments/{}", field(c, "id"));
+                let delete = path.clone();
+                let text = string(c, "body");
+                let edit = link(("edit-comment", i), "Edit…", cx, move |s, w, cx| {
+                    let path = path.clone();
+                    s.form(
+                        "Edit inline comment",
+                        "Save",
+                        vec![area("Comment", text.clone())],
+                        w,
+                        cx,
+                        move |s, v, w, cx| {
+                            let body = required(&v["Comment"])?;
+                            s.hub_write(
+                                Method::PATCH,
+                                path.clone(),
+                                Some(json!({"body":body})),
+                                w,
+                                cx,
+                            );
+                            Ok(())
+                        },
+                    )
+                });
+                let remove = link(("delete-comment", i), "Delete…", cx, move |s, _, cx| {
+                    s.ask(
+                        "Delete this draft comment?".into(),
+                        Method::DELETE,
+                        delete.clone(),
+                        None,
+                        cx,
+                    )
+                });
+                card = card.child(row().child(edit).child(remove));
+            }
+            for act in ["promote", "dismiss"] {
+                let path = format!("github/prs/comments/{}/{act}", field(c, "id"));
+                if c["status"] == "suggested" && valid(field(c, "id")) {
+                    card = card.child(link((act, i), act, cx, move |s, w, cx| {
+                        s.hub_write(Method::POST, path.clone(), Some(json!({})), w, cx)
+                    }))
+                }
+            }
+            d = d.child(card)
+        }
+        d
+    }
+    fn threads(&self, p: &Value, cx: &Cx) -> Div {
+        let mut d = stack().child(heading("Conversations"));
+        for (i, t) in array(p, "threads").iter().enumerate() {
+            let root = n(t, "root_id");
+            let path = format!("github/prs/{}/threads", slug(p));
+            let rp = format!("{path}/reply");
+            let id = string(t, "thread_node_id");
+            let resolved = t["resolved"] == true;
+            let mut c = card().child(label(format!(
+                "{}   ·   {}",
+                field(t, "path"),
+                n(t, "line")
+            )));
+            for comment in array(t, "comments") {
+                c = c
+                    .child(muted(string(comment, "author_login")))
+                    .child(div().child(string(comment, "body")))
+            }
+            d = d.child(
+                c.child(
+                    row()
+                        .child(link(("reply", i), "Reply…", cx, move |s, w, cx| {
+                            let path = rp.clone();
+                            s.form(
+                                "Reply on GitHub",
+                                "Post reply",
+                                vec![area("Reply", "")],
+                                w,
+                                cx,
+                                move |s, v, w, cx| {
+                                    s.hub_write(
+                                        Method::POST,
+                                        path.clone(),
+                                        Some(json!({
+                                            "in_reply_to_id":root,
+                                            "body":required(&v["Reply"])?
+                                        })),
+                                        w,
+                                        cx,
+                                    );
+                                    Ok(())
+                                },
+                            )
+                        }))
+                        .child(
+                            link(
+                                ("resolve", i),
+                                if resolved { "Reopen…" } else { "Resolve…" },
+                                cx,
+                                move |s, _, cx| {
+                                    s.ask(
+                                        "Update this conversation on GitHub?".into(),
+                                        Method::POST,
+                                        format!("{path}/resolve"),
+                                        Some(json!({"thread_node_id":id,"resolved":!resolved})),
+                                        cx,
+                                    )
+                                },
+                            )
+                            .disabled(field(t, "thread_node_id").is_empty()),
+                        ),
+                ),
+            )
+        }
+        d.when(array(p, "threads").is_empty(), |v| {
+            v.child(muted("No review conversations yet."))
+        })
+    }
+    fn checks(&self, p: &Value, cx: &Cx) -> Div {
+        let mut d = stack().child(heading("Checks"));
+        for (i, c) in array(p, "check_runs").iter().enumerate() {
+            let id = n(c, "id");
+            let mut view = card()
+                .child(
+                    row()
+                        .child(label(string(c, "name")).flex_1())
+                        .child(status(field(c, "conclusion")))
+                        .child(link(("check", i), "Log", cx, move |s, w, cx| {
+                            s.hub.tools.pr.log = Some(id);
+                            s.hub.data.remove("Check log");
+                            s.refresh_hub(w, cx)
+                        })),
+                )
+                .child(muted(string(c, "summary")));
+            let log = self.hub.data("Check log");
+            if self.hub.tools.pr.log == Some(id) && n(log, "check_run_id") == id {
+                view = view.child(
+                    div()
+                        .font_family("Menlo")
+                        .text_xs()
+                        .child(string(log, "log")),
+                )
+            }
+            d = d.child(view)
+        }
+        for mode in ["ci", "review"] {
+            let path = format!("github/prs/{}/fix-loop", slug(p));
+            d = d.child(link(
+                mode,
+                format!("Start {mode} follow-up…"),
+                cx,
+                move |s, _, cx| {
+                    s.ask(
+                        "Start a chat to address this pull request?".into(),
+                        Method::POST,
+                        path.clone(),
+                        Some(json!({"mode":mode})),
+                        cx,
+                    )
+                },
+            ))
+        }
+        d
+    }
+    fn merge_pr(&self, p: &Value, cx: &Cx) -> Div {
+        let state = readiness(p);
+        let head = string(p, "head_sha");
+        let mut d = stack()
+            .child(heading(state.headline))
+            .child(muted(state.detail));
+        for method in merge::methods(&lines(p, "merge_methods")) {
+            let path = format!("github/prs/{}/merge", slug(p));
+            let target = slug(p);
+            let sha = head.clone();
+            d = d.child(
+                link(method.clone(), merge::method_label(&method), cx, move |s, _, cx| {
+                    s.ask(
+                        format!("Merge {target} with {method} at {sha}?"),
+                        Method::POST,
+                        path.clone(),
+                        Some(json!({"method":method,"expected_head_sha":sha,"allow_non_green":false})),
+                        cx,
+                    )
+                })
+                .disabled(!state.can_merge || head.is_empty()),
+            )
+        }
+        d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_links_require_one_repository_and_a_positive_pr_number() {
+        assert!(target("team", "some.project-1", "7"));
+        for (a, b, c) in [
+            ("..", "repo", "1"),
+            ("org", "repo/name", "1"),
+            ("org", "..", "1"),
+            ("org", "repo", "0"),
+            ("org", "repo", "+9"),
+        ] {
+            assert!(!target(a, b, c))
+        }
+    }
+
+    #[test]
+    fn merge_respects_branch_protection_and_access() {
+        let mut p = json!({"state":"open","mergeable_state":"clean","viewer_can_merge":true,"ci":{"state":"passing"}});
+        assert!(readiness(&p).can_merge);
+        for k in ["dirty", "behind", "blocked"] {
+            p["mergeable_state"] = json!(k);
+            assert!(!readiness(&p).can_merge)
+        }
+        p["mergeable_state"] = json!("clean");
+        p["viewer_can_merge"] = json!(false);
+        assert!(!readiness(&p).can_merge)
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn refresh_preserves_the_diff_and_merge_requires_confirmation_at_the_displayed_head(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1100.), px(760.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut s = Workspace::new(w, cx);
+                s.show_route(Route::Reviews, w, cx);
+                s.tool_fixture(Route::Reviews, 1000, cx);
+                let pr = &s.hub.tools.pr;
+                let old = pr.scroll.clone();
+                assert_eq!(pr.rows[2].old_line, Some(2));
+                assert_eq!(pr.rows[3].new_line, Some(2));
+                assert!(
+                    pr.paired
+                        .iter()
+                        .any(|p| p.left_index == Some(2) && p.right_index == Some(3))
+                );
+                let v = s.hub.data.get_mut("PR detail").unwrap();
+                let p = &mut v["pr"];
+                p["mergeable_state"] = json!("clean");
+                p["viewer_can_merge"] = json!(true);
+                p["merge_methods"] = json!(["squash"]);
+                p["files"]
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, json!({"filename":"aaa.rs"}));
+                v["active_review"] =
+                    json!({"draft":{"id":"draft","head_sha":"older","draft_event":"APPROVE"}});
+                s.prepare_diff();
+                assert_eq!(s.hub.tools.pr.file, 1);
+                assert!(std::rc::Rc::ptr_eq(&old.0, &s.hub.tools.pr.scroll.0));
+                s
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        for name in [
+            "hub-Review",
+            "hub-Submit to GitHub…",
+            "hub-Merge",
+            "hub-Squash and merge",
+        ] {
+            let point = ui.debug_bounds(name).expect(name).center();
+            ui.simulate_click(point, Default::default());
+            ui.run_until_parked();
+            ui.read(|cx| {
+                let hub = &view.read(cx).hub;
+                assert!(!hub.busy);
+                if name == "hub-Squash and merge" {
+                    let action = hub.confirmation.as_ref().unwrap();
+                    assert_eq!(action.path, "github/prs/studio/project/42/merge");
+                    assert_eq!(
+                        action.body.as_ref().unwrap(),
+                        &json!({"method":"squash","expected_head_sha":"1234","allow_non_green":false})
+                    );
+                } else {
+                    assert!(hub.confirmation.is_none());
+                }
+            })
+        }
+    }
+}

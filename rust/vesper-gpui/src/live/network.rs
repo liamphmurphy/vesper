@@ -1,0 +1,645 @@
+//! Every authenticated request stays on the existing session's Tokio runtime.
+use super::*;
+use std::path::PathBuf;
+use vesper_app_core::{PersonaSummary, RepositorySummary, SpaceSummary};
+use vesper_client_api::client::api_auth_header;
+use vesper_transport::{Profile, TransportError};
+
+pub struct Directory {
+    pub user: String,
+    pub spaces: Vec<SpaceSummary>,
+    pub personas: Vec<PersonaSummary>,
+    pub repos: Vec<RepositorySummary>,
+    pub name: String,
+    pub chats: Vec<Value>,
+    pub models: Value,
+}
+
+pub enum Login {
+    Verify(String),
+    Ready(Profile),
+    Failed(&'static str),
+}
+
+pub fn origin(raw: &str) -> Result<String> {
+    let url = url::Url::parse(raw.trim()).map_err(|_| "Enter the full server URL")?;
+    if url.path() != "/"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.host().is_none()
+    {
+        return Err("Enter the server origin without credentials, path or query");
+    }
+    if !(url.scheme() == "https"
+        || (url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))))
+    {
+        return Err("Use HTTPS or a loopback address");
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+pub fn login(base: String) -> Receiver<Login> {
+    let (tx, rx) = async_channel::bounded(2);
+    std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        rt.block_on(async {
+            let auth = vesper_transport::browser_link_login(
+                &base,
+                "Vesper GPUI",
+                std::env::consts::OS,
+                Duration::from_secs(1),
+                Duration::from_secs(300),
+                |start| {
+                    // Construct on the selected origin, including when a reverse proxy
+                    // returns a verification link with a different scheme.
+                    if !start.code.is_empty()
+                        && start
+                            .code
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                    {
+                        let _ =
+                            tx.try_send(Login::Verify(format!("{base}/auth/cli/{}", start.code)));
+                    }
+                },
+            );
+            let result = tokio::select! {
+                _ = tx.closed() => return,
+                result = timeout(Duration::from_secs(310),auth) => result,
+            };
+            let _ = tx
+                .send(match result {
+                    Ok(Ok(profile)) => Login::Ready(profile),
+                    Ok(Err(TransportError::AuthDenied)) => Login::Failed("Sign-in declined"),
+                    _ => {
+                        Login::Failed("Sign-in failed or expired. Check the server and try again.")
+                    }
+                })
+                .await;
+        });
+    });
+    rx
+}
+
+pub(super) enum Work {
+    Console(console::Connection),
+    Watch(Sender<Change>),
+    Recording(String, Option<Vec<u8>>, Sender<Result<Vec<u8>>>),
+    LibraryUpload(PathBuf, Sender<Result<Value>>),
+    LibraryBytes(String, Sender<Result<Vec<u8>>>),
+    AssetUpload(PathBuf, Sender<Result<Value>>),
+    Artwork(bool, String, Vec<String>, Sender<Result<Artwork>>),
+    AssetBytes(String, Sender<Result<Vec<u8>>>),
+    Open(Conversation),
+    Preview(String, Sender<Result<media::Preview>>),
+    Source(String, PathBuf, Sender<Result<String>>),
+    Request(Method, String, Option<Value>, Sender<Result<Value>>),
+}
+
+pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<Directory>>) {
+    let (history, recent) = async_channel::bounded(1);
+    let (tx, requests) = async_channel::unbounded();
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        runtime.block_on(async {
+            let app = VesperHttpClient::from_profile(&profile)
+                .ok()
+                .and_then(|http| {
+                    VesperAppRuntime::with_in_memory_stores(http, Default::default()).ok()
+                });
+            let Some(app) = app else {
+                return;
+            };
+            let result = timeout(Duration::from_secs(20), directory(&app, demo))
+                .await
+                .unwrap_or(Err("Server timed out"));
+            if result.is_err() {
+                let _ = history.send(result).await;
+                return;
+            }
+            app.start_sse();
+            if history.send(result).await.is_err() {
+                app.stop_sse().await;
+                return;
+            }
+            while let Ok(work) = requests.recv().await {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    match work {
+                        Work::Console(connection) => connection.run(&app).await,
+                        Work::Recording(id, data, tx) => {
+                            let result =
+                                timeout(Duration::from_secs(120), recording_audio(&app, id, data))
+                                    .await
+                                    .unwrap_or(Err("Audio transfer timed out"));
+                            let _ = tx.send(result).await;
+                        }
+                        Work::LibraryUpload(path, tx) => {
+                            let result = timeout(
+                                Duration::from_secs(90),
+                                multipart(&app, path, 25 * 1024 * 1024, "library"),
+                            )
+                            .await
+                            .unwrap_or(Err("Upload timed out"));
+                            let _ = tx.send(result).await;
+                        }
+                        Work::LibraryBytes(id, tx) => {
+                            let result =
+                                timeout(Duration::from_secs(90), asset_bytes(&app, id, true))
+                                    .await
+                                    .unwrap_or(Err("Download timed out"));
+                            let _ = tx.send(result).await;
+                        }
+                        Work::Watch(tx) => watch(&app, tx).await,
+                        Work::AssetUpload(path, reply) => {
+                            let _ = reply
+                                .send(
+                                    timeout(Duration::from_secs(90), asset_upload(&app, path))
+                                        .await
+                                        .unwrap_or(Err("Upload timed out")),
+                                )
+                                .await;
+                        }
+                        Work::Artwork(slides, id, assets, reply) => {
+                            let result =
+                                timeout(Duration::from_secs(90), artwork(&app, slides, id, assets))
+                                    .await
+                                    .unwrap_or(Err("Loading images timed out"));
+                            let _ = reply.send(result).await;
+                        }
+                        Work::AssetBytes(id, reply) => {
+                            let _ = reply
+                                .send(
+                                    timeout(Duration::from_secs(60), asset_bytes(&app, id, false))
+                                        .await
+                                        .unwrap_or(Err("Download timed out")),
+                                )
+                                .await;
+                        }
+                        Work::Open(Conversation {
+                            existing,
+                            commands,
+                            events,
+                        }) => {
+                            if let Err(message) =
+                                conversation(&app, existing, commands, &events).await
+                            {
+                                let _ = events.send(Update::Connection(false)).await;
+                                let _ = events.send(Update::Failed(message)).await;
+                            }
+                        }
+                        Work::Preview(path, reply) => {
+                            let result =
+                                timeout(Duration::from_secs(20), media::preview(&app, &path))
+                                    .await
+                                    .unwrap_or(Err("Preview timed out"));
+                            let _ = reply.send(result).await;
+                        }
+                        Work::Source(id, file, reply) => {
+                            let result =
+                                timeout(Duration::from_secs(60), upload(&app, file, Some(id)))
+                                    .await
+                                    .unwrap_or(Err("Upload timed out. Refresh to check."));
+                            let _ = reply.send(result).await;
+                        }
+                        Work::Request(method, path, body, reply) => {
+                            let _ = reply
+                                .send(request(&app, method, &path, body.as_ref()).await)
+                                .await;
+                        }
+                    }
+                });
+            }
+            app.stop_sse().await;
+        });
+    });
+    (Client(tx), recent)
+}
+
+async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
+    let mut events = app.subscribe_sse();
+    let mut disconnected = false;
+    let mut dirty = false;
+    let mut hub_dirty = true;
+    let mut hub_tick = tokio::time::interval(Duration::from_millis(1200));
+    hub_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut next = tokio::time::interval(Duration::from_millis(450));
+    next.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut check = tokio::time::interval(Duration::from_secs(30));
+    check.tick().await;
+    loop {
+        let change = tokio::select! {
+            _=tx.closed()=>return,
+            _=check.tick(),if disconnected=>{
+                if matches!(request(app,Method::GET,"/api/v1/me",None).await,Err(EXPIRED)){Some(Change::Expired)}else{None}
+            }
+            _=hub_tick.tick(),if hub_dirty=>{hub_dirty=false;Some(Change::Hub)}
+            _=next.tick(), if dirty=>{dirty=false;Some(Change::Knowledge)}
+            event=events.recv()=>match event {
+                Ok(SseEvent::Disconnected{..})=>{disconnected=true;Some(Change::Online(false))}
+                Ok(SseEvent::Connected{reconnected})=>{disconnected=false;dirty|=reconnected;hub_dirty|=reconnected;Some(Change::Online(true))}
+                Ok(SseEvent::Server(ev))=>{
+                    hub_dirty |= ["reset","inbox","chat.","chat_","workflow","mail","knowledge","wiki","push","approval","home","calendar","reminder","custom_app","artifact","library"].iter().any(|prefix| ev.event_type.starts_with(prefix)) && !ev.event_type.contains("delta");
+                    dirty|=ev.event_type=="reset"||["knowledge","artifact","wiki"].iter().any(|prefix|ev.event_type.starts_with(prefix));
+                    None
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{dirty=true;hub_dirty=true;None}
+                Err(_)=>return,
+            }
+        };
+        if let Some(change) = change
+            && tx.send(change).await.is_err()
+        {
+            break;
+        }
+    }
+}
+
+pub const EXPIRED: &str = "Session expired. Sign in again.";
+async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
+    let me = request(app, Method::GET, "/api/v1/me", None).await?;
+    let user = me["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("Missing user identity")?
+        .to_owned();
+    let spaces = app.api().list_spaces().await.map_err(classify)?;
+    let scope = if demo {
+        &spaces
+            .iter()
+            .find(|s| s.name == "Desktop Lab")
+            .ok_or("Missing demo space")?
+            .id
+    } else {
+        "all"
+    };
+    // Retain last_message_at for local-day grouping, which ChatSummary omits.
+    let path = format!("/api/v1/chats?space={scope}&persona_id=all");
+    let (chats, personas, repos, models) = tokio::join!(
+        request(app, Method::GET, &path, None),
+        app.api().list_personas(),
+        app.api().list_repositories(),
+        timeout(
+            Duration::from_secs(6),
+            request(app, Method::GET, "/api/v1/chat-models", None)
+        )
+    );
+    Ok(Directory {
+        user,
+        spaces,
+        name: me["name"].as_str().unwrap_or_default().to_owned(),
+        chats: {
+            let mut v = chats?;
+            let items = v
+                .get_mut("chats")
+                .map(Value::take)
+                .or_else(|| v.get_mut("items").map(Value::take))
+                .unwrap_or(v);
+            if let Value::Array(rows) = items {
+                rows
+            } else {
+                return Err("Missing chat history");
+            }
+        },
+        personas: personas.unwrap_or_default(),
+        repos: repos.unwrap_or_default(),
+        models: models.ok().and_then(|r| r.ok()).unwrap_or_default(),
+    })
+}
+
+fn classify(e: TransportError) -> &'static str {
+    match e {
+        TransportError::Unauthorized { .. } => EXPIRED,
+        TransportError::HttpStatus { status: 409, .. } => {
+            "This changed on the server. Refresh and try again."
+        }
+        TransportError::HttpStatus { status: 422, .. } => {
+            "The server could not accept those settings."
+        }
+        TransportError::HttpStatus { status: 404, .. } => "Item no longer available",
+        TransportError::HttpStatus { status: 403, .. } => "Permission denied",
+        _ => "Server request failed",
+    }
+}
+
+pub(super) async fn request(
+    app: &VesperAppRuntime,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value> {
+    if !path.starts_with("/api/v1/") {
+        return Err("Invalid API path");
+    }
+    let bytes = timeout(
+        Duration::from_secs(20),
+        app.http().request_bytes(method, path, body, &[]),
+    )
+    .await
+    .map_err(|_| "Request timed out. Check server state before retrying.")?
+    .map_err(classify)?;
+    if bytes.is_empty() {
+        Ok(Value::Null)
+    } else {
+        serde_json::from_slice(&bytes).map_err(|_| "Unexpected response")
+    }
+}
+
+// Files stay on disk until the person sends. Restrict reads to regular files
+// and recheck size after opening to bound memory if a file changes.
+pub(super) async fn upload(
+    app: &VesperAppRuntime,
+    path: PathBuf,
+    space: Option<String>,
+) -> Result<String> {
+    let (limit, endpoint) = match space {
+        None => (25 * 1024 * 1024, "chat-attachments".to_owned()),
+        Some(id)
+            if !id.is_empty()
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) =>
+        {
+            (20 * 1024 * 1024, format!("chat-spaces/{id}/sources/upload"))
+        }
+        _ => return Err("Invalid space"),
+    };
+    let info = multipart(app, path, limit, &endpoint).await?;
+    info["id"]
+        .as_str()
+        .map(String::from)
+        .ok_or("Missing attachment id")
+}
+
+async fn multipart(
+    app: &VesperAppRuntime,
+    path: PathBuf,
+    limit: u64,
+    endpoint: &str,
+) -> Result<Value> {
+    let (name, bytes) = file_bytes(path, limit).await?;
+    let http = app.http();
+    let header = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
+    let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
+    let url = format!(
+        "{}/api/v1/{endpoint}",
+        http.base_url().trim_end_matches('/')
+    );
+    let response = http
+        .raw_client()
+        .post(url)
+        .header(header.name, header.value)
+        .multipart(reqwest::multipart::Form::new().part("file", part))
+        .send()
+        .await
+        .map_err(|_| "Attachment upload failed")?;
+    if !response.status().is_success() {
+        return Err("Attachment rejected. Check type and size.");
+    }
+    let info: Value = response
+        .json()
+        .await
+        .map_err(|_| "Invalid attachment response")?;
+    Ok(info)
+}
+async fn file_bytes(path: PathBuf, limit: u64) -> Result<(String, Vec<u8>)> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid file name")?
+            .to_owned();
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= limit)
+        {
+            return Err("Choose a regular file within the upload limit");
+        }
+        let mut data = vec![];
+        std::fs::File::open(path)
+            .map_err(|_| "Cannot open attachment")?
+            .take(limit + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| "Cannot read attachment")?;
+        if data.is_empty() || data.len() as u64 > limit {
+            return Err("Empty or oversized attachment");
+        }
+        Ok((name, data))
+    })
+    .await
+    .map_err(|_| "Attachment failed")?
+}
+const MAX_ASSET: u64 = 64 * 1024 * 1024;
+async fn asset_upload(app: &VesperAppRuntime, path: PathBuf) -> Result<Value> {
+    let (name, bytes) = file_bytes(path, MAX_ASSET).await?;
+    let http = app.http();
+    let auth = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
+    let url = format!(
+        "{}/api/v1/knowledge/assets",
+        http.base_url().trim_end_matches('/')
+    );
+    let url = url::Url::parse_with_params(&url, [("filename", name)])
+        .map_err(|_| "Invalid attachment URL")?;
+    let res = http
+        .raw_client()
+        .post(url)
+        .header(auth.name, auth.value)
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|_| "Could not upload attachment")?;
+    if !res.status().is_success() {
+        return Err("Attachment rejected");
+    }
+    res.json().await.map_err(|_| "Invalid upload response")
+}
+async fn recording_audio(
+    app: &VesperAppRuntime,
+    id: String,
+    data: Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("Invalid recording");
+    }
+    let http = app.http();
+    let auth = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
+    let url = format!(
+        "{}/api/v1/recordings/{id}/audio",
+        http.base_url().trim_end_matches('/')
+    );
+    let upload = data.is_some();
+    let request = match data {
+        Some(bytes) => http
+            .raw_client()
+            .put(url)
+            .header("Content-Type", "audio/mp4")
+            .body(bytes),
+        None => http.raw_client().get(url),
+    };
+    let mut response = request
+        .header(auth.name, auth.value)
+        .send()
+        .await
+        .map_err(|_| "Audio transfer failed")?;
+    if !response.status().is_success() {
+        return Err("Could not transfer recording audio");
+    }
+    let mut buffer = vec![];
+    if !upload {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "Audio transfer interrupted")?
+        {
+            if buffer.len() + chunk.len() > 128 * 1024 * 1024 {
+                return Err("Audio exceeds 128 MB");
+            }
+            buffer.extend_from_slice(&chunk)
+        }
+    }
+    Ok(buffer)
+}
+async fn asset_bytes(app: &VesperAppRuntime, id: String, library: bool) -> Result<Vec<u8>> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("Invalid asset identifier");
+    }
+    let http = app.http();
+    let base = http.base_url().trim_end_matches('/');
+    let url = if library {
+        format!("{base}/api/v1/library/{id}/content")
+    } else {
+        format!("{base}/api/v1/knowledge/assets/{id}")
+    };
+    download_asset(app, url).await
+}
+
+fn image_path(slides: bool, id: &str, key: &str) -> Result<String> {
+    let Some(suffix) = key.strip_prefix("a_") else {
+        return Err("Invalid image reference");
+    };
+    if id.is_empty()
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !(1..=40).contains(&suffix.len())
+        || !suffix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err("Invalid image reference");
+    }
+    let kind = if slides { "slides" } else { "designs" };
+    Ok(format!("/api/v1/{kind}/{id}/assets/{key}"))
+}
+
+async fn artwork(
+    app: &VesperAppRuntime,
+    slides: bool,
+    id: String,
+    keys: Vec<String>,
+) -> Result<Artwork> {
+    if keys.len() > 128 {
+        return Err("Too many embedded images");
+    }
+    let mut result = Artwork::new();
+    let mut budget = MAX_ASSET as usize;
+    for key in keys {
+        let path = image_path(slides, &id, &key)?;
+        let url = format!("{}{}", app.http().base_url().trim_end_matches('/'), path);
+        let bytes = download_asset(app, url).await?;
+        budget = budget
+            .checked_sub(bytes.len())
+            .ok_or("Document images exceed 64 MB")?;
+        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .map_err(|_| "Unreadable image")?;
+        let jpeg = match reader.format() {
+            Some(image::ImageFormat::Jpeg) => true,
+            Some(image::ImageFormat::Png) => false,
+            _ => return Err("Only JPEG and PNG images are supported"),
+        };
+        let (width, height) = reader.into_dimensions().map_err(|_| "Unreadable image")?;
+        if width.saturating_mul(height) > 24_000_000 {
+            return Err("Image dimensions too large");
+        }
+        result.insert(
+            key,
+            Raster {
+                bytes: std::sync::Arc::new(bytes),
+                jpeg,
+                width,
+                height,
+            },
+        );
+    }
+    Ok(result)
+}
+async fn download_asset(app: &VesperAppRuntime, url: String) -> Result<Vec<u8>> {
+    let http = app.http();
+    let auth = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
+    let mut res = http
+        .raw_client()
+        .get(url)
+        .header(auth.name, auth.value)
+        .send()
+        .await
+        .map_err(|_| "Cannot load attachment")?;
+    if !res.status().is_success() {
+        return Err("Attachment unavailable");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| "Download interrupted")? {
+        if bytes.len() + chunk.len() > MAX_ASSET as usize {
+            return Err("Attachment exceeds 64 MB");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn artwork_keys_are_confined_to_the_canvas() {
+        assert_eq!(
+            image_path(true, "c-1", "a_1_f").unwrap(),
+            "/api/v1/slides/c-1/assets/a_1_f"
+        );
+        assert!(image_path(false, "../x", "a_1").is_err());
+        for k in ["", "x", "a_", "a_%2F", "a_../", "https://example.org"] {
+            assert!(image_path(false, "c", k).is_err())
+        }
+    }
+    #[test]
+    fn only_server_origins_can_receive_sign_in_requests() {
+        assert_eq!(
+            origin("http://127.0.0.1:8765/").unwrap(),
+            "http://127.0.0.1:8765"
+        );
+        assert_eq!(
+            origin("https://example.org/").unwrap(),
+            "https://example.org"
+        );
+        for value in [
+            "http://example.org",
+            "https://user@example.org",
+            "https://example.org/path",
+            "file:///a",
+            "https://example.org?code=123",
+        ] {
+            assert!(origin(value).is_err());
+        }
+    }
+}

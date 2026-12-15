@@ -1,0 +1,608 @@
+use super::*;
+use crate::live::{Intent, Proposal, Update};
+use crate::model::Message;
+impl Document {
+    pub(super) fn rebuild(&mut self) {
+        if let Some(time) = self
+            .meta
+            .last()
+            .and_then(|v| v["created_at"].as_str()?.parse::<jiff::Timestamp>().ok())
+        {
+            self.last_activity = Some(time);
+        }
+        self.scroll.invalidate();
+        self.page.messages = self
+            .items
+            .iter()
+            .map(|m| Message {
+                author: match m.role.as_str() {
+                    "user" => "You".into(),
+                    "assistant" => m.persona_name.clone().unwrap_or_else(|| "Assistant".into()),
+                    _ => "Vesper".into(),
+                },
+                body: m.body_md.clone(),
+            })
+            .collect();
+    }
+}
+
+pub(super) struct Session {
+    commands: async_channel::Sender<Intent>,
+    online: bool,
+    syncing: bool,
+    pub(super) busy: bool,
+    pub(super) error: Option<&'static str>,
+    pub(super) proposal: Option<Proposal>,
+    pub(super) partial: Option<String>,
+}
+
+impl Session {
+    #[cfg(feature = "snapshots")]
+    pub(super) fn fixture() -> Self {
+        Self {
+            commands: async_channel::bounded(1).0,
+            online: true,
+            syncing: false,
+            busy: false,
+            error: None,
+            proposal: None,
+            partial: None,
+        }
+    }
+    pub(super) fn status(&self) -> &'static str {
+        if let Some(error) = self.error {
+            error
+        } else if !self.online {
+            "Connecting…"
+        } else if self.proposal.is_some() {
+            "Waiting for your decision"
+        } else if self.busy {
+            ""
+        } else if self.syncing {
+            "Refreshing…"
+        } else {
+            "Connected · scripted replies"
+        }
+    }
+
+    pub(super) fn activity(&self, unread: bool, active: bool) -> Option<String> {
+        vesper_client_shell::nav::tab_list::sh_nav_chat_tab_activity(
+            self.busy.then(|| "running".into()),
+            i64::from(unread),
+            self.proposal.is_some() || self.error.is_some(),
+            active,
+        )
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.online && !self.busy && !self.syncing
+    }
+
+    pub(super) fn submit(&mut self, command: Intent) {
+        if !self.ready() {
+            return;
+        }
+        self.enqueue(command)
+    }
+
+    // A brand new conversation subscribes asynchronously. Queue the explicit
+    // Home send now. The transport checks connectivity and never retries it.
+    pub(super) fn enqueue(&mut self, command: Intent) {
+        let syncing = matches!(command, Intent::Refresh);
+        let queued = self.commands.try_send(command).is_ok();
+        self.busy = queued && !syncing;
+        self.syncing = queued && syncing;
+        self.error = (!queued).then_some("Session closed");
+    }
+}
+
+impl Workspace {
+    pub(super) fn mark_read(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let d = &mut self.pages[i];
+        let (Some(id), Some(seq)) = (
+            d.existing.clone(),
+            d.meta.last().and_then(|m| m["seq"].as_u64()),
+        ) else {
+            return;
+        };
+        if self.nav.current() != i
+            || !w.is_window_active()
+            || seq <= d.read_seq
+            || d.archived
+            || d.deleted
+            || !d.scroll.at_end()
+        {
+            return;
+        }
+        d.read_seq = seq;
+        self.request(
+            vesper_transport::Method::POST,
+            format!("/api/v1/chats/{id}/read"),
+            Some(serde_json::json!({"seq":seq})),
+            w,
+            cx,
+            move |this, result, _, _| {
+                if result.is_err() && this.pages[i].read_seq == seq {
+                    this.pages[i].read_seq = 0;
+                }
+            },
+        );
+    }
+    pub fn connect(
+        &mut self,
+        port: u16,
+        token: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use vesper_transport::{AuthConfig, Profile};
+        self.begin(
+            Profile {
+                url: format!("http://127.0.0.1:{port}"),
+                auth: AuthConfig::Cookie {
+                    cookie_name: "vesper_session".into(),
+                    token,
+                },
+                ..Default::default()
+            },
+            true,
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(feature = "snapshots")]
+    pub(super) fn check_demo(&self, window: &Window, cx: &mut Context<Self>) {
+        match std::env::args().nth(3).as_deref() {
+            Some(mode @ ("--smoke" | "--decline")) => self.smoke(mode == "--smoke", window, cx),
+            Some("--destinations") => self.destination_check(window, cx),
+            Some("--engineering") => self.engineering_check(window, cx),
+            Some("--pages") => self.hub_check(window, cx),
+            Some("--multi") => self.multi_check(window, cx),
+            Some("--spaces") => self.spaces_check(window, cx),
+            Some("--interrupt") => self.interrupt_check(window, cx),
+            Some("--workflows") => self.workflows(window, cx),
+            Some("--resume") => self.resume_check(window, cx),
+            _ => {}
+        }
+    }
+
+    pub(super) fn attach_chat(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = &self.client else {
+            return;
+        };
+        let epoch = self.account.epoch;
+        let (commands, updates) = client.conversation(self.pages[page].existing.clone());
+        let tab = &mut self.pages[page];
+        if self.account.demo && tab.existing.is_none() {
+            tab.options.harness = Some("claude-code".into());
+        }
+        let placeholder = format!(
+            "Message {}… (/ for commands, @ for personas)",
+            tab.persona.as_deref().unwrap_or(if self.account.demo {
+                "Nova"
+            } else {
+                "Assistant"
+            })
+        );
+        tab.editor = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(2)
+                .placeholder(placeholder)
+        });
+        cx.observe(&tab.editor, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &tab.editor,
+            window,
+            move |this, editor, event: &gpui_component::input::InputEvent, w, cx| {
+                if matches!(event, gpui_component::input::InputEvent::Change)
+                    && this.pages[page].editor == *editor
+                {
+                    this.observe_draft(page, w, cx);
+                }
+            },
+        )
+        .detach();
+        tab.session = Some(Session {
+            commands,
+            online: false,
+            syncing: false,
+            busy: false,
+            error: None,
+            proposal: None,
+            partial: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(update) = updates.recv().await {
+                if this
+                    .update_in(cx, |view, window, cx| {
+                        if view.account.epoch == epoch {
+                            view.receive(page, update, window, cx)
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn receive(
+        &mut self,
+        page: usize,
+        update: Update,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = &mut self.pages[page];
+        if tab.deleted {
+            return;
+        }
+        if let Update::Opened(chat) = update {
+            let first = tab.existing.is_none();
+            tab.adopt(chat);
+            let label = format!(
+                "Message {}… (/ for commands, @ for personas)",
+                tab.speaker(self.account.demo)
+            );
+            tab.editor
+                .update(cx, |s, cx| s.set_placeholder(label, window, cx));
+            if first {
+                #[cfg(target_os = "macos")]
+                self.bind_spoken_chat(page, cx);
+                self.refresh_context(page, window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        let Some(session) = tab.session.as_mut() else {
+            return;
+        };
+
+        let mut follow = tab.scroll.at_end();
+        let sync = matches!(
+            update,
+            Update::Running | Update::Accepted(..) | Update::Settled(..) | Update::Failed(..)
+        );
+        let settled = matches!(update, Update::Settled(..));
+        match update {
+            Update::Connection(connected) => session.online = connected,
+            Update::Opened(_) => unreachable!(),
+            Update::Invalidated => {
+                if !tab.deleted
+                    && !tab.mutating
+                    && (session.error.is_none()
+                        || session.error == Some("Could not load conversation"))
+                {
+                    session.submit(Intent::Refresh);
+                }
+            }
+            Update::Running => session.busy = true,
+            Update::Accepted(text, edit) => {
+                if edit && let Some(i) = tab.page.messages.iter().rposition(|m| m.author == "You") {
+                    tab.page.messages.truncate(i);
+                    tab.items.truncate(i);
+                    tab.meta.truncate(i);
+                }
+                let retry = edit && !tab.editing;
+                tab.editing = false;
+                if !retry {
+                    tab.options.files.clear();
+                    tab.options.context_refs.clear();
+                    tab.options.research = false;
+                }
+                tab.dismissed = false;
+                if !retry && tab.editor.read(cx).value().as_ref() == text {
+                    tab.editor.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                tab.page.messages.push(Message {
+                    author: "You".into(),
+                    body: text,
+                });
+                follow = true;
+            }
+            Update::Partial(text) => session.partial = Some(text),
+            Update::Settled(messages, proposal) => {
+                // Sending or editing can advance the chat revision. Never
+                // PATCH using the pre-turn value while refresh_context is
+                // still fetching the matching server version.
+                if let Some(extra) = tab.extra.as_object_mut() {
+                    extra.remove("revision");
+                }
+                tab.unread = self.nav.current() != page
+                    && (tab.unread
+                        || session.busy
+                        || (!tab.items.is_empty()
+                            && tab.items.last().map(|m| &m.id)
+                                != messages.items.last().map(|m| &m.id)));
+                session.syncing = false;
+                session.busy = false;
+                session.proposal = proposal;
+                session.partial = None;
+                // Preserve earlier pages only when the fresh window overlaps them.
+                let keep = if messages.more {
+                    messages
+                        .items
+                        .first()
+                        .and_then(|first| tab.items.iter().position(|m| m.id == first.id))
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                if keep == 0 {
+                    tab.more = messages.more;
+                }
+                tab.meta.truncate(keep);
+                tab.items.truncate(keep);
+                tab.meta.extend(messages.meta);
+                tab.items.extend(messages.items);
+                tab.rebuild();
+            }
+            Update::Failed(error) => {
+                session.error = Some(error);
+                session.partial = None;
+                session.syncing = false;
+                session.busy = false;
+            }
+        }
+        if follow {
+            tab.scroll.scroll_to_bottom();
+        }
+        if sync {
+            self.sync_activity(page, window, cx);
+            self.sync_permissions(page, window, cx);
+        }
+        if settled {
+            self.reveal_match(page, window, cx);
+            self.preview_recent(page, window, cx);
+            self.refresh_context(page, window, cx);
+            if follow {
+                self.mark_read(page, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.composer_page();
+        if index == SPACES {
+            return;
+        }
+        let inline = self.nav.current() == SPACES;
+        let tab = &mut self.pages[index];
+        let text = tab.editor.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        if let Some(session) = &mut tab.session {
+            if session.proposal.is_some() {
+                return;
+            }
+            if tab.deleted || tab.archived || tab.mutating || !session.ready() {
+                return;
+            }
+            let mut options = tab.options.clone();
+            options.space = tab.space_id.clone();
+            session.submit(Intent::Send {
+                text,
+                options: Box::new(options),
+                edit: tab.editing,
+            });
+            if inline && session.busy {
+                self.open_space_draft(index, window, cx);
+            }
+        } else if tab.page.post(&text) {
+            tab.editor.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.focus(window, cx);
+            });
+            tab.scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
+    // An explicit Live Voice session can post only to the same active, empty composer.
+    #[cfg(target_os = "macos")]
+    pub(super) fn send_spoken(
+        &mut self,
+        i: usize,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !w.is_window_active()
+            || self.nav.current() != i
+            || text.trim().is_empty()
+            || self.searching
+            || self.account.showing
+        {
+            return false;
+        }
+        let d = &mut self.pages[i];
+        if d.archived
+            || d.deleted
+            || d.mutating
+            || d.editing
+            || d.prompt.is_some()
+            || d.notice.is_some()
+            || d.options.research
+            || !d.options.files.is_empty()
+            || !d.options.context_refs.is_empty()
+            || !d.editor.read(cx).value().is_empty()
+            || d.permissions.needs_attention()
+        {
+            return false;
+        }
+        let Some(session) = d
+            .session
+            .as_mut()
+            .filter(|s| s.ready() && s.proposal.is_none() && s.error.is_none())
+        else {
+            return false;
+        };
+        let mut options = d.options.clone();
+        options.space = d.space_id.clone();
+        options.voice = true;
+        session.submit(Intent::Send {
+            text,
+            options: Box::new(options),
+            edit: false,
+        });
+        cx.notify();
+        session.busy
+    }
+    pub(super) fn decide(&mut self, approve: bool, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.pages[self.nav.current()].session
+            && let Some(p) = &session.proposal
+        {
+            session.submit(Intent::Decide {
+                id: p.id.clone(),
+                approve,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn approval(
+        &self,
+        session: &Session,
+        p: &Proposal,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .mx_5()
+            .mb_3()
+            .p_3()
+            .bg(rgb(0x242e3c))
+            .rounded_lg()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(character::nova(usize::MAX - 1, false, true))
+            .child(
+                div()
+                    .flex_1()
+                    .child(format!("Add {} to this chat?", p.name))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(p.detail.clone()),
+                    ),
+            )
+            .child(
+                Button::new("decline")
+                    .label("Decline")
+                    .disabled(!session.ready())
+                    .on_click(cx.listener(|this, _, _, cx| this.decide(false, cx))),
+            )
+            .child(
+                Button::new("approve")
+                    .primary()
+                    .label("Approve")
+                    .disabled(!session.ready())
+                    .on_click(cx.listener(|this, _, _, cx| this.decide(true, cx))),
+            )
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+mod interaction_tests {
+    use super::{Session, Update, Workspace};
+    use gpui::{
+        AppContext, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
+    };
+    #[gpui::test]
+    fn settled_turn_invalidates_old_revision_before_a_rename(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.open_window(size(px(960.), px(700.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            view.update(cx, |v, cx| {
+                let d = &mut v.pages[0];
+                d.session = Some(Session::fixture());
+                d.extra = serde_json::json!({"revision":7,"effort":"high"});
+                let fresh =
+                    crate::live::Transcript::parse(&serde_json::json!({"messages":[]})).unwrap();
+                v.receive(0, Update::Settled(fresh, None), w, cx);
+                assert!(v.pages[0].extra.get("revision").is_none());
+                assert_eq!(v.pages[0].extra["effort"], "high");
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+    }
+
+    #[gpui::test]
+    fn reading_position_and_selection_survive_stream_updates(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(960.), px(700.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut view = Workspace::new(w, cx);
+                view.pages[0].session = Some(Session {
+                    commands: async_channel::bounded(1).0,
+                    online: true,
+                    syncing: false,
+                    busy: true,
+                    error: None,
+                    proposal: None,
+                    partial: None,
+                });
+                for _ in 0..22 {
+                    view.pages[0].page.post("More history");
+                }
+                view
+            });
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let scroll = cx.read(|cx| view.read(cx).pages[0].scroll.clone());
+        assert!(!scroll.at_end());
+        let body = visual.debug_bounds("body-0").unwrap();
+        let start = body.origin + point(px(1.), px(9.));
+        let end = start + point(px(135.), px(0.));
+        visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        let before = scroll.state.logical_scroll_top();
+        let update = |text: &str, visual: &mut VisualTestContext| {
+            visual.update(|w, cx| {
+                view.update(cx, |v, cx| {
+                    v.receive(0, Update::Partial(text.into()), w, cx)
+                })
+            });
+            visual.run_until_parked();
+        };
+        update("New reply", &mut visual);
+        update("New reply with a second line\n\nAnd another.", &mut visual);
+        assert_eq!(scroll.state.logical_scroll_top(), before);
+        visual.simulate_keystrokes("secondary-c");
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default();
+        assert!(copied.contains("How"), "Clipboard contained {copied:?}");
+        scroll.scroll_to_bottom();
+        visual.update(|w, _| w.refresh());
+        visual.run_until_parked();
+        update(&"Next paragraph\n\n".repeat(10), &mut visual);
+        assert!(scroll.at_end());
+        let state = &scroll.state;
+        let tail = state.bounds_for_item(state.item_count() - 1).unwrap();
+        assert!((tail.bottom() - state.viewport_bounds().bottom()).abs() <= px(1.));
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[test]
+fn activity_dock_owns_running_status_but_errors_stay_visible() {
+    let mut s = Session::fixture();
+    s.busy = true;
+    assert_eq!(s.status(), "");
+    s.error = Some("Connection lost");
+    assert_eq!(s.status(), "Connection lost");
+}

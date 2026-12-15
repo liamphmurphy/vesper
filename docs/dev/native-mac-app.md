@@ -1,11 +1,49 @@
-# Native macOS app (Swift shell)
+# Native macOS app
 
-Status: the Mac app. It replaced the earlier Electron app (`desktop/`, since removed); the person
-signed off on it against real data. Related: [mac-native-features.md](mac-native-features.md),
-[mac-power.md](mac-power.md), [mac-updates.md](mac-updates.md).
+The Mac build launches [Vesper in GPUI](../../rust/vesper-gpui/README.md).
+The signed sibling process in [VesperHost](../../macos/Sources/VesperHost)
+owns the local server, saved profile lookup, Keychain access for server credentials,
+Apple integrations and utility panels. It sends session credentials through a
+child pipe and stops its stack when the parent closes the control pipe.
+The iPhone companion still uses Swift and the shared VesperCore package.
 
-Sections below record the port from the web app. Paths under `web/` and the `.ts`/`.tsx`
-names they mention refer to that removed web app. They are kept as migration history.
+## Build and test without installing
+
+Use Xcode, rustup with the stable toolchain and the normal [Mac prerequisites](../../macos/README.md).
+From the repository root, run the following on Apple Silicon.
+
+```sh
+make -C macos dmg
+bash rust/vesper-gpui/scripts/check-bundle.sh
+bash rust/vesper-gpui/scripts/capture-upgrade.sh
+```
+
+The app and DMG are in `macos/build`. Use `SKIP_STAGE=1` only with up-to-date
+staged resources. The first script checks signing and exercises server startup,
+restart, shutdown and crash cleanup with disposable data. The second captures
+isolated upgrade and relaunch scenes under `rust/vesper-gpui/target`. These tests
+disable the VM runner and bypass real credentials and system integrations.
+
+## Upgrade and fallback
+
+The existing Mac data directory and profile remain in use. The first window
+imports supported session paths and compact tabs when no GPUI workspace exists.
+New encrypted workspace state lives in the gpui subdirectory. The legacy session
+file remains available. Nested view state, split geometry and individual Mac
+preferences require manual comparison. See the [parity inventory](../../rust/vesper-gpui/PARITY.md).
+
+Before a signed upgrade, back up the instance and retain the previous signed app.
+Quit it completely before opening the new build. Never run two local stacks on
+the same directory. For a rollback, quit the new build, confirm the stack stopped
+and use the previous app with a compatible backup. A UI rollback does not undo
+database migrations. For reference builds use a detached checkout of `697795fb`
+and disposable data. Verify Keychain access, notification permissions, saved
+remote accounts, guest VMs and signed updates on a release candidate.
+
+## Historical SwiftUI port
+
+The following records the retired SwiftUI desktop and its earlier web migration.
+File names, checklists and build instructions below describe that revision.
 
 ## Where it stands
 

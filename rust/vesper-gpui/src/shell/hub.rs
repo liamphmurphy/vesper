@@ -1,0 +1,699 @@
+//! Connected destinations share the window's navigation, account and transport.
+//! Keep document indices dynamic so older saved tabs still identify the same chats.
+use super::*;
+use gpui_component::Icon;
+use gpui_kit_assets::IconName as Glyph;
+use serde_json::json;
+use std::collections::HashMap;
+use vesper_transport::Method;
+#[cfg(target_os = "macos")]
+mod custom;
+#[cfg(feature = "snapshots")]
+mod fixtures;
+mod home;
+mod library;
+mod mission;
+mod pdf;
+mod tools;
+use tools::Tools;
+pub(super) use tools::pages::Destination;
+
+type Cx<'a> = Context<'a, Workspace>;
+const BLUE: u32 = 0x4197ff;
+const GREEN: u32 = 0x48cd65;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum Route {
+    Home,
+    Mission,
+    Library,
+    Workflows,
+    Reviews,
+    War,
+    Settings,
+    Page(Destination),
+}
+impl Route {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Mission => "Mission Control",
+            Self::Library => "Library",
+            Self::Workflows => "Workflows",
+            Self::Reviews => "PR Workbench",
+            Self::War => "War Room",
+            Self::Settings => "Settings",
+            Self::Page(p) => p.name(),
+        }
+    }
+    pub(super) fn icon(self) -> Glyph {
+        match self {
+            Self::Home => Glyph::House,
+            Self::Mission => Glyph::Inbox,
+            Self::Library => Glyph::Images,
+            Self::Workflows => Glyph::Workflow,
+            Self::Reviews => Glyph::GitPullRequest,
+            Self::War => Glyph::Users,
+            Self::Settings => Glyph::Settings,
+            Self::Page(p) => p.icon(),
+        }
+    }
+}
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Appearance {
+    pub font: u8,
+    pub avatar: u8,
+    pub contrast: bool,
+    pub wide: bool,
+    pub hide_badge: bool,
+    pub still: bool,
+}
+pub(super) struct Hub {
+    pub(super) appearance: Appearance,
+    tools: Tools,
+    home: home::Home,
+    #[cfg(target_os = "macos")]
+    custom: Option<custom::Runtime>,
+    mission: mission::Mission,
+    library: library::Library,
+    data: HashMap<&'static str, Value>,
+    pending: HashMap<&'static str, u64>,
+    failed: Vec<&'static str>,
+    serial: u64,
+    dirty: bool,
+    notice: Option<String>,
+    busy: bool,
+    confirmation: Option<Confirm>,
+}
+#[derive(Clone)]
+struct Confirm {
+    title: String,
+    method: Method,
+    path: String,
+    body: Option<Value>,
+}
+impl Hub {
+    pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
+        Self {
+            appearance: Appearance::default(),
+            tools: Tools::new(w, cx),
+            home: home::Home::new(),
+            #[cfg(target_os = "macos")]
+            custom: None,
+            mission: mission::Mission::new(w, cx),
+            library: library::Library::new(w, cx),
+            data: HashMap::new(),
+            pending: HashMap::new(),
+            failed: vec![],
+            serial: 0,
+            dirty: false,
+            notice: None,
+            busy: false,
+            confirmation: None,
+        }
+    }
+    pub(super) fn preferences(&self) -> (String, bool, String) {
+        (
+            self.home.lens.into(),
+            self.library.projects,
+            self.library.kind.into(),
+        )
+    }
+    pub(super) fn restore_preferences(&mut self, (lens, projects, kind): (String, bool, String)) {
+        self.home.lens = ["all", "personal", "engineering"]
+            .into_iter()
+            .find(|l| *l == lens)
+            .unwrap_or("all");
+        let choices = if projects {
+            &library::PROJECTS[..]
+        } else {
+            &library::KINDS[..]
+        };
+        self.library.projects = projects;
+        self.library.kind = choices
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .unwrap_or(&choices[0])
+            .0;
+    }
+    #[cfg(feature = "snapshots")]
+    pub(super) fn home_ready(&self) -> bool {
+        self.data("Home")["lens"].is_string()
+    }
+    fn data(&self, key: &str) -> &Value {
+        self.data.get(key).unwrap_or(&Value::Null)
+    }
+    fn rows(&self, key: &str, list: &str) -> &[Value] {
+        array(self.data(key), list)
+    }
+}
+fn array<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+    v[k].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn field<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+fn string(v: &Value, k: &str) -> String {
+    field(v, k).to_owned()
+}
+fn n(v: &Value, k: &str) -> i64 {
+    v[k].as_i64().unwrap_or_default()
+}
+fn valid(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 180
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+fn stack() -> Div {
+    div().flex().flex_col().min_w_0().min_h_0()
+}
+fn row() -> Div {
+    div().flex().items_center().gap_2().min_w_0()
+}
+fn muted(s: impl Into<SharedString>) -> Div {
+    div()
+        .text_color(rgb(MUTED))
+        .text_size(px(12.))
+        .child(s.into())
+}
+fn label(s: impl Into<SharedString>) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(s.into())
+}
+fn card() -> Div {
+    stack()
+        .gap_2()
+        .p_4()
+        .rounded_xl()
+        .bg(rgb(SURFACE))
+        .border_1()
+        .border_color(rgb(BORDER))
+}
+fn side_item(id: impl Into<ElementId>, title: impl Into<SharedString>, selected: bool) -> Button {
+    let text = title.into();
+    Button::new(id)
+        .ghost()
+        .small()
+        .w_full()
+        .h(px(31.))
+        .justify_start()
+        .when(selected, |b| b.bg(rgb(0x0b0b0b)))
+        .accessibility_label(text.clone())
+        .child(div().flex_1().min_w_0().truncate().child(text))
+}
+fn button(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Button {
+    let title = title.into();
+    let button = Button::new(id).small().ghost().label(title.clone());
+    #[cfg(all(test, feature = "snapshots"))]
+    let button = button.debug_selector(move || format!("hub-{title}"));
+    button
+}
+fn input(hint: &'static str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
+    cx.new(|cx| InputState::new(w, cx).placeholder(hint))
+}
+
+impl Workspace {
+    pub(super) fn route(&self) -> Option<Route> {
+        self.pages[self.nav.current()].route
+    }
+    pub(super) fn route_index(&mut self, r: Route, w: &mut Window, cx: &mut Cx) -> usize {
+        if let Some(i) = self.pages.iter().position(|p| p.route == Some(r)) {
+            return i;
+        }
+        let mut doc = Document::new(Page::chat(r.name()), false, w, cx);
+        doc.route = Some(r);
+        if r == Route::Home {
+            doc.editor = cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .rows(1)
+                    .placeholder("Ask Vesper anything, capture a note, or kick off a run…")
+            });
+            cx.observe(&doc.editor, |_, _, cx| cx.notify()).detach();
+        }
+        self.pages.push(doc);
+        self.pages.len() - 1
+    }
+    pub(super) fn show_route(&mut self, r: Route, w: &mut Window, cx: &mut Cx) {
+        self.searching = false;
+        if r == Route::Home {
+            self.hub.home.app = None;
+            self.hub.home.calendar = false;
+        }
+        let i = self.route_index(r, w, cx);
+        self.navigate(i, w, cx)
+    }
+    pub(super) fn enter_route(&mut self, r: Route, w: &mut Window, cx: &mut Cx) {
+        self.area = if r == Route::Library {
+            sidebar::Area::Library
+        } else {
+            sidebar::Area::Home
+        };
+        self.hub.pending.remove("Document version");
+        self.hub.tools.enter(r);
+        self.hub.confirmation = None;
+        self.hub.notice = None;
+        if r == Route::Mission {
+            self.rebuild_mission(cx)
+        }
+        w.focus(&self.focus, cx);
+        self.refresh_hub(w, cx);
+        cx.notify()
+    }
+    pub(super) fn hub_changed(&mut self, w: &mut Window, cx: &mut Cx) {
+        if !self.hub.pending.is_empty() {
+            self.hub.dirty = true;
+            return;
+        }
+        if self.route() == Some(Route::Library) {
+            self.fetch_hub("Inbox", "inbox".into(), w, cx);
+        } else {
+            self.refresh_hub(w, cx)
+        }
+    }
+    pub(super) fn refresh_hub(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.client.is_none() {
+            return;
+        }
+        let paths: &[(&str, &str)] = match self.route() {
+            Some(Route::Home) => {
+                if let Some(slug) = self.hub.home.app.clone() {
+                    self.fetch_hub("App", format!("custom-apps/{slug}"), w, cx);
+                }
+                self.fetch_hub(
+                    "Home",
+                    format!("home/summary?lens={}", self.hub.home.lens),
+                    w,
+                    cx,
+                );
+                &[
+                    ("Apps", "custom-apps"),
+                    ("Personas", "personas"),
+                    ("Inbox", "inbox"),
+                ]
+            }
+            Some(Route::Mission) => &[
+                ("Inbox", "inbox"),
+                ("Chats", "chats?archived=false&space=all&persona_id=all"),
+                ("Rules", "mail/rules"),
+                ("Workflows", "workflow-runs"),
+                ("Pushes", "mission/push-requests"),
+                ("Reviews", "knowledge/reviews"),
+                ("Mail", "mail/triage-log?limit=100"),
+                ("Follow-ups", "mail/followups/due?limit=20"),
+            ],
+            Some(Route::Library) => {
+                self.library_load(false, w, cx);
+                return;
+            }
+            Some(r) => return self.refresh_tool(r, w, cx),
+            None => &[("Inbox", "inbox")],
+        };
+        for &(key, path) in paths {
+            self.fetch_hub(key, path.to_owned(), w, cx)
+        }
+    }
+    fn fetch_hub(&mut self, key: &'static str, path: String, w: &mut Window, cx: &mut Cx) {
+        self.hub.serial += 1;
+        let token = self.hub.serial;
+        self.hub.pending.insert(key, token);
+        self.request(
+            Method::GET,
+            format!("/api/v1/{path}"),
+            None,
+            w,
+            cx,
+            move |ws, result, w, cx| {
+                if ws.hub.pending.get(key) != Some(&token) {
+                    return;
+                }
+                ws.hub.pending.remove(key);
+                ws.hub.failed.retain(|k| *k != key);
+                match result {
+                    Ok(data) => {
+                        ws.hub.data.insert(key, data);
+                        ws.tool_loaded(key, w, cx);
+                    }
+                    Err(_) => {
+                        ws.hub.failed.push(key);
+                        ws.hub.data.remove(key);
+                    }
+                }
+                if key == "Inbox" {
+                    ws.update_badge()
+                }
+                if ws.hub.pending.is_empty() {
+                    ws.rebuild_mission(cx);
+                    if std::mem::take(&mut ws.hub.dirty) {
+                        ws.hub_changed(w, cx)
+                    }
+                }
+            },
+        );
+    }
+    fn ask(
+        &mut self,
+        title: String,
+        method: Method,
+        path: String,
+        body: Option<Value>,
+        cx: &mut Cx,
+    ) {
+        if self.hub.busy {
+            return;
+        }
+        self.hub.confirmation = Some(Confirm {
+            title,
+            method,
+            path,
+            body,
+        });
+        cx.notify()
+    }
+    fn hub_write(
+        &mut self,
+        method: Method,
+        path: String,
+        body: Option<Value>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.hub.busy || self.client.is_none() {
+            return;
+        }
+        self.hub.busy = true;
+        self.hub.notice = None;
+        let library = path.starts_with("library") || path.starts_with("memories");
+        let moment = path == "memories";
+        let reader = path.starts_with("reader/annotations");
+        let undo = match path.as_str() {
+            "inbox/unread-all" => Some("inbox_cleared_ids"),
+            "mail/triage-log/restore" => Some("mail_triage_cleared_ids"),
+            _ => None,
+        };
+        let active_item = self.hub.library.detail.as_ref().map(|it| string(it, "id"));
+        let generation = self.hub.library.generation;
+        let origin = self.route();
+        let revision = self.hub.tools.serial;
+        let action = path.clone();
+        let clear = path == "mission/clear";
+        self.request(
+            method,
+            format!("/api/v1/{path}"),
+            body,
+            w,
+            cx,
+            move |ws, result, w, cx| {
+                ws.hub.busy = false;
+                if origin.is_some_and(Route::tool)
+                    && (origin != ws.route() || revision != ws.hub.tools.serial)
+                {
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(res) => {
+                        if origin.is_some_and(Route::tool) {
+                            ws.tool_written(&action, &res, w, cx);
+                            return;
+                        }
+                        if let Some(k) = undo {
+                            ws.hub.mission.cleared[k] = Value::Null;
+                        }
+                        if (reader || library)
+                            && (generation != ws.hub.library.generation
+                                || active_item
+                                    != ws.hub.library.detail.as_ref().map(|it| string(it, "id")))
+                        {
+                            return;
+                        }
+                        if reader {
+                            ws.read_link(w, cx);
+                            return;
+                        }
+                        if moment {
+                            ws.moment_saved(w, cx)
+                        }
+                        if library {
+                            ws.library_after_write(w, cx);
+                        }
+                        if clear {
+                            ws.mission_cleared(res);
+                        } else {
+                            ws.hub.notice = Some("Saved".into());
+                        }
+                        if !library || ws.route() != Some(Route::Library) {
+                            ws.refresh_hub(w, cx)
+                        }
+                    }
+                    Err(e) => ws.hub.notice = Some(e.into()),
+                }
+            },
+        );
+        cx.notify();
+    }
+    pub(super) fn hub_open(&mut self, href: &str, w: &mut Window, cx: &mut Cx) {
+        let path = href.split(['?', '#']).next().unwrap_or("");
+        let mut parts = path.trim_start_matches('/').split('/');
+        let area = parts.next().unwrap_or("");
+        let id = parts.next().filter(|s| valid(s));
+        match (area, id) {
+            _ if Destination::parse(area).is_some() => self.tool_link(path, w, cx),
+            ("" | "home", _) | ("apps", None | Some("slides" | "designs"))
+                if parts.clone().next().is_none() =>
+            {
+                self.show_route(Route::Home, w, cx)
+            }
+            ("apps" | "present", Some("slides" | "designs")) => self.tool_link(path, w, cx),
+            ("chat" | "chats", None) => self.open_chat(w, cx),
+            ("setup", _) => {
+                self.account.showing = true;
+                self.account.url.update(cx, |s, cx| s.focus(w, cx));
+                cx.notify()
+            }
+            ("spaces", Some("new")) => self.create_space(w, cx),
+            ("print", Some(kind @ ("knowledge" | "artifacts"))) => {
+                if let Some(id) = parts.next().filter(|id| valid(id)) {
+                    self.print_remote(kind, id, w, cx)
+                }
+            }
+            ("pdf", _) => {
+                self.show_route(Route::Library, w, cx);
+                self.library_choose("document", false, w, cx);
+                self.standalone_pdf(href, w, cx)
+            }
+            ("knowledge" | "wiki", Some(k @ ("graph" | "connect" | "bases" | "attachments"))) => {
+                self.knowledge_link(k, parts.next().filter(|id| valid(id)), w, cx)
+            }
+            ("mail", _) => {
+                self.show_route(Route::Mission, w, cx);
+                self.choose_lane(3, None, w, cx)
+            }
+            ("workflows" | "workflow-runs" | "prs" | "settings" | "war-room", _) => {
+                self.tool_link(path, w, cx)
+            }
+            ("mission" | "inbox", _) => self.show_route(Route::Mission, w, cx),
+            ("library", Some(id)) => {
+                self.show_route(Route::Library, w, cx);
+                let id = id.to_owned();
+                self.request(
+                    Method::GET,
+                    format!("/api/v1/library/{id}"),
+                    None,
+                    w,
+                    cx,
+                    move |s, res, w, cx| {
+                        if s.route() != Some(Route::Library) {
+                            return;
+                        }
+                        match res {
+                            Ok(v) if v["id"] == id => s.open_library_item(v, w, cx),
+                            _ => s.hub.notice = Some("Library item unavailable".into()),
+                        }
+                    },
+                )
+            }
+            ("library", _) => self.show_route(Route::Library, w, cx),
+            ("spaces", id) => self.show_spaces(id.map(str::to_owned), w, cx),
+            ("knowledge" | "wiki", Some(id)) => self.open_note(id.into(), w, cx),
+            ("knowledge" | "wiki", _) => self.navigate(NOTE, w, cx),
+            ("chat" | "chats", Some(id)) => {
+                if let Some(i) = self
+                    .pages
+                    .iter()
+                    .position(|p| !p.deleted && p.existing.as_deref() == Some(id))
+                {
+                    self.navigate(i, w, cx);
+                    return;
+                }
+                let id = id.to_owned();
+                let from = self.nav.current();
+                let new_tab = self.wants_tab(w, cx);
+                self.request(
+                    Method::GET,
+                    format!("/api/v1/chats/{id}"),
+                    None,
+                    w,
+                    cx,
+                    move |ws, r, w, cx| {
+                        if from != ws.nav.current() {
+                            return;
+                        }
+                        if let Some(chat) = r
+                            .ok()
+                            .and_then(vesper_app_core::api::parse_chat_summary)
+                            .filter(|c| c.id == id)
+                        {
+                            let i = ws.register_chat(chat, w, cx);
+                            ws.navigate_to(i, new_tab, w, cx)
+                        } else {
+                            ws.hub.notice = Some("Could not open this chat.".into());
+                        }
+                    },
+                )
+            }
+            ("apps", Some(slug)) => self.home_app(slug, w, cx),
+            _ if url::Url::parse(href).is_ok_and(|u| {
+                matches!(u.scheme(), "https" | "http")
+                    && u.host().is_some()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+            }) =>
+            {
+                cx.open_url(href)
+            }
+            _ => {
+                self.hub.notice = Some("This destination is unavailable.".into());
+                cx.notify()
+            }
+        }
+    }
+    pub(super) fn hub_sidebar(&self, cx: &mut Cx) -> Div {
+        let r = if self.area == sidebar::Area::Library {
+            Route::Library
+        } else if let Some(route) = self.route() {
+            route
+        } else {
+            Route::Home
+        };
+        let title = if r == Route::Home {
+            format!(
+                "Home · {}",
+                vesper_client_shell::workspace::home::sh_ws_home_lens_label(
+                    self.hub.home.lens.into()
+                )
+            )
+        } else {
+            r.name().to_owned()
+        };
+        let base = stack().gap_1().flex_1().child(label(title).mt_2().mb_1());
+        let inner = match r {
+            Route::Home => self.home_side(cx),
+            Route::Mission => self.mission_side(cx),
+            Route::Library => self.library_side(cx),
+            _ => self.tool_side(r, cx),
+        };
+        base.child(
+            stack()
+                .id("hub-navigation")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(inner.flex_shrink_0()),
+        )
+        .when(self.client.is_none(), |v| {
+            v.child(
+                button("hub-connect", "Connect to Vesper").on_click(cx.listener(|ws, _, w, cx| {
+                    ws.account.showing = true;
+                    ws.account.url.update(cx, |s, cx| s.focus(w, cx));
+                    cx.notify()
+                })),
+            )
+        })
+    }
+    pub(super) fn hub_screen(&self, r: Route, cx: &mut Cx) -> Div {
+        let width = self.pane_width;
+        let mut root = stack().flex_1().overflow_hidden();
+        if let Some(c) = &self.hub.confirmation {
+            root =
+                root.child(
+                    card().child(label(c.title.clone())).child(
+                        row()
+                            .child(button("cancel-hub", "Cancel").on_click(cx.listener(
+                                |s, _, _, cx| {
+                                    s.hub.confirmation = None;
+                                    cx.notify()
+                                },
+                            )))
+                            .child(button("confirm-hub", "Confirm").primary().on_click(
+                                cx.listener(|s, _, w, cx| {
+                                    if let Some(c) = s.hub.confirmation.take() {
+                                        s.hub_write(c.method, c.path, c.body, w, cx)
+                                    }
+                                }),
+                            )),
+                    ),
+                );
+        }
+        let mut notice = self.hub.notice.clone();
+        let failed = self
+            .hub
+            .failed
+            .iter()
+            .filter(|k| match r {
+                Route::Home => matches!(**k, "Apps" | "Personas" | "Home" | "App"),
+                Route::Mission => matches!(
+                    **k,
+                    "Inbox"
+                        | "Chats"
+                        | "Rules"
+                        | "Workflows"
+                        | "Pushes"
+                        | "Reviews"
+                        | "Mail"
+                        | "Follow-ups"
+                ),
+                _ if r.tool() => self.tool_keys(r).iter().any(|(key, _)| key == *k),
+                _ => false,
+            })
+            .copied()
+            .collect::<Vec<_>>();
+        if !failed.is_empty() && notice.is_none() {
+            notice = Some(format!("Could not refresh {}", failed.join(", ")))
+        }
+        if self.client.is_none() && !cfg!(feature = "snapshots") {
+            notice = Some("Connect to Vesper to load your workspace.".into())
+        }
+        if self.hub.busy {
+            notice = Some("Saving…".into())
+        }
+        if let Some(text) = notice {
+            root = root.child(
+                row()
+                    .px_4()
+                    .py_1()
+                    .bg(rgb(SURFACE))
+                    .child(muted(text).flex_1().truncate())
+                    .child(
+                        button("hub-reload", "Refresh").on_click(cx.listener(|s, _, w, cx| {
+                            s.hub.notice = None;
+                            s.refresh_hub(w, cx);
+                            cx.notify()
+                        })),
+                    )
+                    .child(
+                        button("dismiss-hub", "×").on_click(cx.listener(|s, _, _, cx| {
+                            s.hub.notice = None;
+                            cx.notify()
+                        })),
+                    ),
+            );
+        }
+        root.child(match r {
+            Route::Home => self.home_screen(width, cx),
+            Route::Mission => self.mission_screen(width, cx),
+            Route::Library => self.library_screen(width, cx),
+            _ => self.tool_screen(r, width, cx),
+        })
+    }
+}

@@ -1,0 +1,383 @@
+use super::*;
+use gpui_kit_assets::IconName as Glyph;
+use vesper_transport::Method;
+
+impl Workspace {
+    pub(super) fn chat_info(&self, i: usize, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let d = &self.pages[i];
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .text_color(rgb(MUTED))
+            .when_some(d.execution["backend"].as_str(), |v, s| {
+                v.child(self.execution_menu(i, s, cx))
+            })
+            .when_some(d.extra["context_tokens"].as_u64(), |v, t| {
+                if narrow {
+                    return v.child(
+                        div()
+                            .size(px(14.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(rgb(BORDER))
+                            .id("compact-context")
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(format!("{t} context tokens"))
+                                    .build(w, cx)
+                            }),
+                    );
+                }
+                let label = |n: u64| {
+                    if n >= 1000 {
+                        format!("{}k", n / 1000)
+                    } else {
+                        n.to_string()
+                    }
+                };
+                if let Some(cap) = d.extra["effective_auto_rollover_tokens"]
+                    .as_u64()
+                    .filter(|n| *n > 0)
+                {
+                    v.child(
+                        div()
+                            .w(px(32.))
+                            .h(px(5.))
+                            .rounded_full()
+                            .bg(rgb(BORDER))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(rgb(0x4197ff))
+                                    .w(relative((t as f32 / cap as f32).min(1.))),
+                            ),
+                    )
+                    .child(format!("{} / {}", label(t), label(cap)))
+                } else {
+                    v.child(format!("{} tokens", label(t)))
+                }
+            })
+            .when(!d.canvases.is_empty(), |v| {
+                v.child(
+                    Button::new("canvases")
+                        .ghost()
+                        .small()
+                        .text_color(rgb(0x4197ff))
+                        .icon(Glyph::Layers)
+                        .tooltip("Canvases")
+                        .when(!narrow, |v| {
+                            v.label(format!("Canvases · {}", d.canvases.len()))
+                        })
+                        .disabled(d.existing.is_none())
+                        .on_click(cx.listener(|this, _, w, cx| this.inspect_chat(false, w, cx))),
+                )
+            })
+    }
+    pub(super) fn message_row(
+        &self,
+        i: usize,
+        n: usize,
+        m: &model::Message,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let d = &self.pages[i];
+        let meta = d.meta.get(n).unwrap_or(&Value::Null);
+        let live = d.items.get(n).is_some() && d.existing.is_some();
+        let editable = live
+            && !d.archived
+            && !d.mutating
+            && d.session
+                .as_ref()
+                .is_some_and(|s| s.ready() && s.proposal.is_none());
+        let last_user = editable
+            && d.items[n].role == "user"
+            && !d.items[n + 1..].iter().any(|it| it.role == "user");
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .max_w(px(758.))
+            .text_xs()
+            .text_color(rgb(MUTED))
+            .when(m.author == "You", |v| v.justify_end())
+            .when(m.author != "You", |v| v.pl(px(46.)));
+        let text = m.body.clone();
+        let action = |label: &'static str| {
+            Button::new((label, n))
+                .small()
+                .ghost()
+                .tooltip(label)
+                .accessibility_label(label)
+        };
+        actions = actions.child(action("Copy message").icon(IconName::Copy).on_click(
+            move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
+        ));
+        if live {
+            let bookmarked = meta["bookmarked"] == true;
+            actions = actions
+                .child(
+                    action(if bookmarked {
+                        "Remove bookmark"
+                    } else {
+                        "Bookmark message"
+                    })
+                    .icon(Glyph::Bookmark)
+                    .when(bookmarked, |v| v.text_color(rgb(0x589efa)))
+                    .on_click(cx.listener(move |this, _, w, cx| this.toggle_bookmark(i, n, w, cx))),
+                )
+                .child(
+                    action("Fork conversation here")
+                        .icon(Glyph::GitBranch)
+                        .disabled(!editable)
+                        .on_click(cx.listener(move |this, _, w, cx| this.fork_at(i, n, w, cx))),
+                )
+                .when(last_user, |v| {
+                    v.child(
+                        action("Edit last message")
+                            .label("Edit")
+                            .on_click(cx.listener(move |this, _, w, cx| this.edit_last(i, w, cx))),
+                    )
+                })
+                .when(
+                    editable && n + 1 == d.items.len() && d.items[n].role == "assistant",
+                    |v| {
+                        v.child(
+                            action("Retry turn")
+                                .icon(Glyph::RotateCcw)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pages[i].prompt = Some(actions::Prompt::Retry);
+                                    cx.notify();
+                                })),
+                        )
+                    },
+                );
+        }
+        let mut row = div()
+            .group("chat-message")
+            .when(m.author == "You", |v| v.mb(px(-1.)))
+            .when(m.author != "You", |v| v.mb_4())
+            .flex()
+            .flex_col()
+            .items_center()
+            .w_full()
+            .child(row::message(
+                n,
+                &m.author,
+                &m.body,
+                false,
+                meta,
+                self.hub.appearance,
+            ));
+        for file in meta["attachments"].as_array().into_iter().flatten() {
+            row = row.child(self.attachment(file, false, cx));
+        }
+        for (k, pr) in d
+            .pushes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| meta["id"].is_string() && p["message_id"] == meta["id"])
+        {
+            let sum = |key: &str| {
+                pr["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f[key].as_u64())
+                    .sum::<u64>()
+            };
+            let label = pr["pr_number"]
+                .as_u64()
+                .map(|n| format!("PR #{n}"))
+                .unwrap_or_else(|| "Push request".into());
+            row = row.child(
+                div()
+                    .flex()
+                    .w_full()
+                    .max_w(px(768.))
+                    .pl(px(46.))
+                    .py_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .px_3()
+                            .py_2()
+                            .gap_2()
+                            .bg(rgb(SURFACE))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .rounded_lg()
+                            .flex_wrap()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .when(pr["state"] == "pushed", |v| v.text_color(rgb(0x51cd65)))
+                                    .flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .when(pr["state"] == "pushed", |v| {
+                                        v.child(
+                                            gpui_component::Icon::new(Glyph::CircleCheck)
+                                                .size(px(14.)),
+                                        )
+                                    })
+                                    .child(
+                                        match pr["state"].as_str() {
+                                            Some("pushed") => "Pushed",
+                                            Some(s) => s,
+                                            None => "Review",
+                                        }
+                                        .to_owned(),
+                                    ),
+                            )
+                            .child(div().text_color(rgb(0x69aafa)).child(label))
+                            .when_some(pr["files"].as_array(), |v, f| {
+                                v.child(gpui_component::Icon::new(Glyph::FileText).size(px(13.)))
+                                    .child(format!(
+                                        "{} file{}",
+                                        f.len(),
+                                        if f.len() == 1 { "" } else { "s" }
+                                    ))
+                            })
+                            .child(
+                                div()
+                                    .text_color(rgb(0x57d888))
+                                    .child(format!("+{}", sum("additions"))),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0xf37779))
+                                    .child(format!("−{}", sum("deletions"))),
+                            )
+                            .when(live, |v| {
+                                v.child(div().flex_1()).child(
+                                    Button::new(("review-pr", k))
+                                        .small()
+                                        .ghost()
+                                        .text_color(rgb(0x4197ff))
+                                        .label("View changes ›")
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.inspect_chat(true, w, cx)
+                                        })),
+                                )
+                            }),
+                    ),
+            );
+        }
+        row.child(self.turn_steps(i, n, cx))
+            .child(self.research_controls(i, n, cx))
+            .child(
+                actions
+                    .child(self.media_actions(i, n, cx))
+                    .when(m.author == "You", |v| {
+                        v.opacity(0.)
+                            .group_hover("chat-message", |v| v.opacity(1.))
+                            .in_focus(|v| v.opacity(1.))
+                    }),
+            )
+            .child(self.reply_controls(i, n, cx))
+    }
+    pub(super) fn edit_last(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let d = &mut self.pages[i];
+        if !d.options.files.is_empty()
+            || !d.options.context_refs.is_empty()
+            || !d.editor.read(cx).value().is_empty()
+        {
+            d.notice = Some("Clear the current draft before editing a message.".into());
+        } else if let Some(m) = d.items.iter().rev().find(|m| m.role == "user") {
+            d.editing = true;
+            d.editor.update(cx, |s, cx| {
+                s.set_value(m.body_md.clone(), w, cx);
+                s.focus(w, cx);
+            });
+        }
+        cx.notify();
+    }
+    pub(super) fn remove_queued(
+        &mut self,
+        i: usize,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = &self.pages[i].existing else {
+            return;
+        };
+        self.request(
+            Method::DELETE,
+            format!("/api/v1/chats/{chat}/followups/{id}"),
+            None,
+            w,
+            cx,
+            move |this, result, w, cx| {
+                if let Err(e) = result {
+                    this.pages[i].notice = Some(e.into());
+                }
+                this.refresh_context(i, w, cx);
+            },
+        );
+    }
+    pub(super) fn rail(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let d = &self.pages[i];
+        let mut bar = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .px_6()
+            .gap_1()
+            .text_xs();
+        if d.deleted {
+            return bar;
+        }
+        if let Some(n) = &d.notice {
+            bar = bar.child(
+                Button::new("notice")
+                    .small()
+                    .ghost()
+                    .label(n.clone())
+                    .icon(IconName::Close)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pages[i].notice = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        for (k, q) in d.followups.iter().enumerate() {
+            let (Some(id), Some(body)) = (q["id"].as_str(), q["body"].as_str()) else {
+                continue;
+            };
+            let id = id.to_owned();
+            bar = bar.child(
+                Button::new(("queued", k))
+                    .small()
+                    .label(format!(
+                        "Queued · {}",
+                        body.chars().take(60).collect::<String>()
+                    ))
+                    .icon(IconName::Close)
+                    .tooltip("Remove follow-up")
+                    .on_click(cx.listener(move |this, _, w, cx| this.remove_queued(i, &id, w, cx))),
+            );
+        }
+        if d.existing.is_some() && !d.page.messages.is_empty() && !d.scroll.at_end() {
+            bar = bar.child(
+                Button::new("latest")
+                    .mb(px(22.))
+                    .rounded(px(14.))
+                    .small()
+                    .icon(IconName::ArrowDown)
+                    .label("Latest")
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.pages[i].scroll.scroll_to_bottom();
+                        this.mark_read(i, w, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        bar
+    }
+}

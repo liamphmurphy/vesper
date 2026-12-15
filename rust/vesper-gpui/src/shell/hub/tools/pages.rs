@@ -1,0 +1,540 @@
+//! The shell keeps route-specific selections separate. Opening a different kind of
+//! document must not apply outstanding writes or a previous detail to the new page.
+use super::*;
+mod agenda;
+mod console;
+mod documents;
+mod learning;
+mod recorder;
+mod studios;
+use Destination::*;
+
+macro_rules! destinations {
+    ($($variant:ident, $slug:literal, $name:literal, $icon:ident, $key:literal, $path:literal, $list:literal;)+) => {
+        #[derive(Debug,Clone,Copy,PartialEq,Eq,Hash,serde::Serialize,serde::Deserialize)]
+        pub(in crate::shell) enum Destination { $($variant),+ }
+        impl Destination {
+            pub(in crate::shell) const ALL:&[Self]=&[$($variant),+];
+            pub(in crate::shell) fn name(self)->&'static str{ match self {$($variant=>$name),+} }
+            pub(in crate::shell) fn icon(self)->Glyph{ match self {$($variant=>Glyph::$icon),+} }
+            pub(in crate::shell) fn parse(s:&str)->Option<Self>{Some(match s{
+                $($slug=>$variant,)+
+                "costs"=>Reports,"scheduled-tasks"=>Scheduled,"recordings"=>Recorder,"courses"=>Learn,
+                "desktop"=>Desktops,"docs"=>Canvases,"decks"=>Slides,"artifact"=>Artifacts,_=>return None})}
+            pub(in crate::shell) fn slug(self)->&'static str{match self {$($variant=>$slug),+}}
+            fn index(self)->(&'static str,&'static str,&'static str){match self {$($variant=>($key,$path,$list)),+}}
+        }
+    }
+}
+destinations! {
+ Calendar,"calendar","Calendar",Calendar,"Events","calendar/events","events";
+ Scheduled,"scheduled","Scheduled",Clock,"Schedules","scheduled-tasks","tasks";
+ Reports,"reports","Reports",Activity,"Costs","costs","days";
+ Recorder,"recorder","Recorder",Mic,"Recordings","recordings","recordings";
+ Learn,"learn","Learn",BookOpen,"Courses","learn/courses","";
+ Artifacts,"artifacts","Artifacts",FileText,"Artifacts","artifacts","artifacts";
+ Canvases,"canvases","Canvases",LayoutGrid,"Canvases","canvases","canvases";
+ Slides,"slides","Slides",Presentation,"Slides","slides","decks";
+ Designs,"designs","Designs",PenTool,"Designs","designs","designs";
+ Evals,"evals","Eval Studio",Target,"Suites","evals/suites","suites";
+ Http,"http","HTTP Client",Braces,"HTTP workspaces","http/workspaces","workspaces";
+ Desktops,"desktops","Desktops",Cpu,"Desktops","desktops","desktops";
+}
+#[derive(Default)]
+pub(super) struct State {
+    selected: HashMap<Destination, String>,
+    sub: HashMap<Destination, String>,
+    section: HashMap<Destination, usize>,
+    period: usize,
+    by_model: bool,
+    feedback: Option<(Destination, Value)>,
+    reveal: bool,
+    document: Option<documents::DocumentView>,
+    pub(super) present: bool,
+    console: Option<console::Console>,
+    capture: bool,
+    confirm_discard: bool,
+    pending_audio: Option<recorder::Recording>,
+}
+fn title(v: &Value) -> String {
+    ["title", "name", "topic", "filename", "label", "id"]
+        .iter()
+        .map(|k| field(v, k))
+        .find(|s| !s.is_empty())
+        .unwrap_or("Untitled")
+        .into()
+}
+fn when(v: &Value, k: &str) -> String {
+    let raw = field(v, k);
+    raw.parse::<jiff::Timestamp>()
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%b %-d  %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| raw.into())
+}
+fn lines_view(s: impl Into<String>) -> Div {
+    div().min_w_0().text_sm().child(s.into())
+}
+fn read_json(v: &str) -> Result<Value, String> {
+    serde_json::from_str(v).map_err(|e| e.to_string())
+}
+fn initial(v: &Value, k: &str, default: &str) -> String {
+    v[k].as_str().unwrap_or(default).into()
+}
+fn change(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    cx: &Cx,
+    question: String,
+    method: Method,
+    path: String,
+    body: Option<Value>,
+) -> Button {
+    link(id, label, cx, move |s, _, cx| {
+        s.ask(
+            question.clone(),
+            method.clone(),
+            path.clone(),
+            body.clone(),
+            cx,
+        )
+    })
+}
+fn clear(id: impl Into<ElementId>, path: String, v: &Value, cx: &Cx) -> Button {
+    change(
+        id,
+        "Delete…",
+        cx,
+        format!("Delete {} from this workspace?", title(v)),
+        Method::DELETE,
+        path,
+        None,
+    )
+    .text_color(rgb(RED))
+}
+fn chat(id: String, cx: &Cx) -> Button {
+    link("discussion", "Open chat", cx, move |s, w, cx| {
+        s.hub_open(&format!("/chat/{id}"), w, cx)
+    })
+}
+impl Workspace {
+    fn selected(&self, p: Destination) -> &str {
+        self.hub
+            .tools
+            .pages
+            .selected
+            .get(&p)
+            .map(String::as_str)
+            .unwrap_or_default()
+    }
+    fn sub(&self, p: Destination) -> &str {
+        self.hub
+            .tools
+            .pages
+            .sub
+            .get(&p)
+            .map(String::as_str)
+            .unwrap_or_default()
+    }
+    fn section(&self, p: Destination) -> usize {
+        self.hub
+            .tools
+            .pages
+            .section
+            .get(&p)
+            .copied()
+            .unwrap_or_default()
+    }
+    fn feedback(&self, p: Destination) -> &Value {
+        self.hub
+            .tools
+            .pages
+            .feedback
+            .as_ref()
+            .filter(|(k, _)| *k == p)
+            .map(|(_, v)| v)
+            .unwrap_or(&Value::Null)
+    }
+    pub(in crate::shell) fn scoped_pages(&self) -> Vec<(String, String)> {
+        if let Some(Route::Page(p)) = self.route() {
+            return self
+                .entries(p)
+                .iter()
+                .filter(|v| valid(field(v, "id")))
+                .map(|v| (title(v), format!("/{}/{}", p.slug(), field(v, "id"))))
+                .collect();
+        }
+        if self.route() == Some(Route::Settings) {
+            return super::settings::PANES
+                .iter()
+                .map(|(slug, name, _)| (name.to_string(), format!("/settings/{slug}")))
+                .collect();
+        }
+        if self.nav.current() == SPACES {
+            return self
+                .spaces
+                .iter()
+                .map(|s| (s.name.clone(), format!("/spaces/{}", s.id)))
+                .collect();
+        }
+        vec![]
+    }
+    fn entries(&self, p: Destination) -> &[Value] {
+        let (key, _, list) = p.index();
+        if list.is_empty() {
+            self.hub
+                .data(key)
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        } else {
+            self.hub.rows(key, list)
+        }
+    }
+    fn current(&self, p: Destination) -> &Value {
+        self.entries(p)
+            .iter()
+            .find(|v| v["id"] == self.selected(p))
+            .unwrap_or(&Value::Null)
+    }
+    fn set_page_id(&mut self, p: Destination, id: &str) {
+        self.detach_console();
+        if matches!(p, Slides | Designs | Canvases) {
+            self.hub.pending.remove("Document version");
+            self.hub.tools.pages.present = false;
+            self.hub.tools.pages.document = None;
+        }
+        let state = &mut self.hub.tools.pages;
+        state.selected.insert(p, id.into());
+        state.sub.remove(&p);
+        state.section.remove(&p);
+        state.feedback = None;
+        state.reveal = false;
+    }
+    pub(in crate::shell::hub::tools) fn open_page(
+        &mut self,
+        p: Destination,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if !id.is_empty() && !valid(id) {
+            return;
+        }
+        self.set_page_id(p, id);
+        self.choose_tool(Route::Page(p), w, cx)
+    }
+    fn page_tabs(&self, p: Destination, names: &[&'static str], cx: &Cx) -> Div {
+        let mut group = row().flex_wrap();
+        for (i, &name) in names.iter().enumerate() {
+            group = group.child(tab(("section", i), name, i == self.section(p)).on_click(
+                cx.listener(move |s, _, w, cx| {
+                    s.hub.tools.pages.section.insert(p, i);
+                    s.hub.tools.pages.reveal = false;
+                    s.choose_tool(Route::Page(p), w, cx)
+                }),
+            ))
+        }
+        group
+    }
+    pub(super) fn page_keys(&self, p: Destination) -> Keys {
+        let (key, path, _) = p.index();
+        let mut keys = vec![(key, path.to_owned())];
+        let id = self.selected(p);
+        match p {
+            Reports => return self.report_keys(),
+            Calendar => keys.extend([
+                ("Reminders", "calendar/reminders".into()),
+                ("Calendar proposals", "calendar/proposals".into()),
+            ]),
+            Learn if id.is_empty() => keys.push(("Study queue", "retention/queue".into())),
+            _ => {}
+        }
+        if valid(id) {
+            match p {
+                Recorder => keys.push(("Recording", format!("recordings/{id}"))),
+                Learn => keys.push(("Course", format!("learn/courses/{id}"))),
+                Http => {
+                    keys.push(("Collection", format!("http/workspaces/{id}")));
+                    keys.push(("History", format!("http/workspaces/{id}/executions")));
+                }
+                Desktops => keys.push(("Desktop", format!("desktops/{id}"))),
+                Evals => {
+                    keys.push(("Suite", format!("evals/suites/{id}")));
+                    keys.push(("Evaluations", format!("evals/suites/{id}/runs")));
+                    let run = self.sub(p);
+                    if valid(run) {
+                        keys.push(("Evaluation", format!("evals/runs/{run}")))
+                    }
+                }
+                Artifacts => keys.push(("Artifact", format!("artifacts/{id}"))),
+                Designs => {
+                    keys.push(("Design", format!("designs/{id}")));
+                    keys.push(("Proposals", format!("designs/{id}/proposals")))
+                }
+                Slides | Canvases => keys.push(("Canvas", format!("canvases/{id}"))),
+                _ => {}
+            }
+        }
+        keys
+    }
+    pub(super) fn page_written(
+        &mut self,
+        p: Destination,
+        path: &str,
+        v: &Value,
+        _w: &mut Window,
+        _cx: &mut Cx,
+    ) {
+        let (_, root, _) = p.index();
+        if path == root {
+            let id = match p {
+                Learn => field(&v["summary"], "id"),
+                Http => field(&v["workspace"], "id"),
+                _ => field(v, "id"),
+            };
+            if valid(id) {
+                self.set_page_id(p, id)
+            }
+        } else if v.is_null() && path == format!("{root}/{}", self.selected(p)) {
+            self.set_page_id(p, "")
+        }
+        if p == Evals && path.ends_with("/runs") && valid(field(&v["run"], "id")) {
+            self.hub.tools.pages.sub.insert(p, string(&v["run"], "id"));
+        }
+        if path.ends_with("/attempts")
+            || path.ends_with("/grade")
+            || path.ends_with("/run")
+            || path.ends_with("/tutor")
+            || path.ends_with("/extract-commitments")
+            || path.ends_with("/export-knowledge")
+        {
+            self.hub.tools.pages.feedback = Some((p, v.clone()));
+        }
+    }
+    pub(in crate::shell::hub) fn destination_links(
+        &self,
+        selected: Option<Destination>,
+        cx: &Cx,
+    ) -> Div {
+        let mut nav = stack();
+        for &p in Destination::ALL {
+            if p == Calendar && selected.is_none() {
+                continue;
+            }
+            if matches!(p, Scheduled | Artifacts | Evals) {
+                nav = nav.child(
+                    muted(match p {
+                        Scheduled => "PERSONAL",
+                        Artifacts => "DOCUMENTS",
+                        _ => "DEVELOPER",
+                    })
+                    .mt_3()
+                    .mb_1(),
+                )
+            }
+            nav = nav.child(
+                side_item(p.name(), p.name(), Some(p) == selected)
+                    .icon(Icon::new(p.icon()))
+                    .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx))),
+            )
+        }
+        nav
+    }
+    fn visible_entry(&self, p: Destination, v: &Value) -> bool {
+        match (p, self.section(p)) {
+            (Scheduled, 1) => v["enabled"] == true,
+            (Scheduled, 2) => v["enabled"] != true,
+            (Desktops, 1) => v["state"] == "running" || v["status"] == "running",
+            (Desktops, 2) => v["os"] == "linux",
+            (Desktops, 3) => v["os"] == "macos",
+            _ => true,
+        }
+    }
+    pub(super) fn page_side(&self, p: Destination, cx: &Cx) -> Div {
+        let mut nav = stack().gap_1();
+        if !matches!(p, Reports | Calendar) {
+            nav = nav.child(
+                side_item(
+                    "all",
+                    match p {
+                        Learn => "Modules",
+                        Recorder => "New recording",
+                        Scheduled => "All tasks",
+                        Http => "Workspaces",
+                        Evals => "Suites",
+                        Desktops => "Fleet",
+                        _ => p.name(),
+                    },
+                    self.selected(p).is_empty(),
+                )
+                .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx))),
+            );
+            for (i, v) in self
+                .entries(p)
+                .iter()
+                .filter(|v| self.visible_entry(p, v))
+                .enumerate()
+                .take(100)
+            {
+                let id = string(v, "id");
+                nav = nav.child(
+                    side_item(("entry", i), title(v), id == self.selected(p))
+                        .tooltip(title(v))
+                        .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, &id, w, cx))),
+                )
+            }
+        }
+        nav
+    }
+    fn index_cards(&self, p: Destination, cx: &Cx) -> Div {
+        let mut d = stack().gap_2();
+        let mut rows = self
+            .entries(p)
+            .iter()
+            .filter(|v| self.visible_entry(p, v))
+            .peekable();
+        if rows.peek().is_none() && !self.hub.data(p.index().0).is_null() {
+            d = d.child(card().child(label(match p {
+                Scheduled => "No tasks in this view",
+                Learn => "No modules yet",
+                Http => "No workspaces yet",
+                Evals => "No suites yet",
+                _ => "No items to show",
+            })))
+        }
+        for (i, v) in rows.enumerate() {
+            let id = string(v, "id");
+            let summary = [
+                "summary",
+                "description",
+                "goal",
+                "chat_title",
+                "build_note",
+                "instructions",
+            ]
+            .iter()
+            .map(|k| field(v, k))
+            .find(|s| !s.is_empty())
+            .unwrap_or("");
+            let state = ["state", "status", "kind", "type"]
+                .iter()
+                .map(|k| field(v, k))
+                .find(|s| !s.is_empty())
+                .unwrap_or("");
+            let mut c = card().child(
+                row()
+                    .child(label(title(v)).flex_1())
+                    .when(!state.is_empty(), |r| r.child(status(state)))
+                    .when(p == Scheduled, |r| {
+                        r.child(status(if v["enabled"] == true {
+                            "enabled"
+                        } else {
+                            "paused"
+                        }))
+                    }),
+            );
+            if !summary.is_empty() {
+                c = c.child(muted(summary.to_owned()).truncate())
+            }
+            if p == Learn {
+                c = c.child(muted(format!(
+                    "{} of {} lessons complete",
+                    n(v, "complete"),
+                    n(v, "lessons")
+                )))
+            }
+            if p == Scheduled {
+                c = c.child(muted(format!(
+                    "{}   ·   {} {}   ·   Next {}",
+                    field(v, "frequency"),
+                    field(v, "at_time"),
+                    field(v, "timezone"),
+                    when(v, "next_run_at")
+                )))
+            }
+            if v["updated_at"].is_string() {
+                c = c.child(muted(when(v, "updated_at")))
+            }
+            d = d.child(
+                c.id(("open", i))
+                    .cursor_pointer()
+                    .hover(|d| d.border_color(rgb(BLUE)))
+                    .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, &id, w, cx))),
+            )
+        }
+        d
+    }
+    pub(super) fn page_screen(&self, p: Destination, width: f32, cx: &Cx) -> Div {
+        let mut d = stack().gap_3().w_full().max_w(px(1080.));
+        if !self.selected(p).is_empty() {
+            d = d.child(row().child(link(
+                "back-index",
+                format!("‹ {}", p.name()),
+                cx,
+                move |s, w, cx| s.open_page(p, "", w, cx),
+            )))
+        }
+        let content = match p {
+            Scheduled => self.schedules(cx),
+            Calendar => self.calendar_page(cx),
+            Reports => self.report_page(cx),
+            Learn => self.learn_page(cx),
+            Evals => self.evals_page(cx),
+            Recorder => self.record_page(cx),
+            Http => self.http_page(cx),
+            Desktops => self.desktops_page(cx),
+            _ => self.document_page(p, width, cx),
+        };
+        body(
+            SharedString::from(format!(
+                "{}-{}-{}",
+                p.name(),
+                self.selected(p),
+                self.section(p)
+            )),
+            stack().items_center().child(d.child(content)),
+        )
+    }
+}
+#[cfg(feature = "snapshots")]
+impl Workspace {
+    pub(super) fn page_fixture(&mut self, p: Destination) {
+        if std::env::var_os("VESPER_GPUI_EMPTY").is_some() {
+            return;
+        }
+        if matches!(p, Slides | Designs) {
+            self.document_fixture(p);
+            return;
+        }
+        let (key, _, list) = p.index();
+        let row = json!({"id":"fixture","title":"Release planning","name":"Release planning","topic":"Release planning","instructions":"Summarize changes and open questions.","frequency":"daily","at_time":"09:00","timezone":"UTC","enabled":true,"kind":"prompt","state":"ready","description":"Review the latest work and decide what comes next."});
+        let v = match p {
+            Reports => {
+                let days=(0..7).map(|i|{
+                 let a=[750000,1400000,500000,950000,2300000,1600000,680000][i];
+                 let b=[330000,450000,1230000,700000,920000,1800000,970000][i];
+                 let series=json!([{"key":"Judy","cost_micros":a},{"key":"Iris","cost_micros":b}]);
+                 json!({"date":format!("2026-12-{:02}",i+9),"runs":4,"cost_micros":a+b,"agents":series,"models":[{"key":"Assistant","cost_micros":a+b}]})
+                }).collect::<Vec<_>>();
+                json!({"days":days,"total":{"runs":28,"tokens":215000,"cost_micros":14580000},"agents":[{"key":"Judy","label":"Judy","runs":15,"cost_micros":8180000},{"key":"Iris","label":"Iris","runs":13,"cost_micros":6400000}],"models":[{"label":"Assistant","runs":28,"cost_micros":14580000}]})
+            }
+            Calendar => {
+                json!({"events":[{"id":"one","title":"Design review","start_at":"2026-12-16T17:30:00Z","end_at":"2026-12-16T18:30:00Z","location":"Studio"},{"id":"two","title":"Weekly planning","start_at":"2026-12-16T19:00:00Z","end_at":"2026-12-16T20:00:00Z"}]})
+            }
+            Desktops => {
+                json!({"capabilities":{"available":true,"note":"Linux desktops available"},"desktops":[{"id":"one","name":"Design studio","os":"linux","state":"running"},{"id":"two","name":"Build machine","os":"linux","state":"stopped"}]})
+            }
+            Recorder => {
+                json!({"recordings":[{"id":"one","title":"Weekly team sync","status":"ready","summary":"Review the latest milestones and choose the next release date."}]})
+            }
+            Learn => {
+                json!([{"id":"fixture","topic":"Color and contrast","lessons":7,"complete":3,"goal":"Build an accessible color system for a desktop app.","state":"ready"}])
+            }
+            _ => json!({(list):[row]}),
+        };
+        self.hub.data.insert(key, v);
+    }
+}

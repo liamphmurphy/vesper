@@ -1,0 +1,722 @@
+//! Small diagrams are constructed once when Markdown is parsed. Only numeric
+//! geometry and fixed colors enter the SVG. All labels stay in GPUI.
+use super::*;
+use special::*;
+use std::{collections::HashMap, fmt::Write as _};
+use vesper_client_rich_blocks::graphs::*;
+pub(super) const COLORS: [u32; 8] = [BLUE, GREEN, GOLD, VIOLET, RED, 0x71dbea, 0xff93cc, 0xb7d76d];
+pub(super) fn color(i: usize) -> u32 {
+    COLORS[i % COLORS.len()]
+}
+pub(super) struct Diagram {
+    image: Arc<Image>,
+    labels: Vec<(f64, f64, String)>,
+    legend: Vec<(u32, String)>,
+    title: Option<String>,
+    subtitle: Option<String>,
+}
+impl Diagram {
+    fn new(title: Option<String>, subtitle: Option<String>, body: String) -> Self {
+        Self {
+            title,
+            subtitle,
+            labels: vec![],
+            legend: vec![],
+            image: svg(&body),
+        }
+    }
+    pub(super) fn render(&self, base: Div) -> Div {
+        let mut plot = surface(&self.image);
+        for (x, y, label) in &self.labels {
+            plot = plot.child(
+                div()
+                    .absolute()
+                    .left(relative(*x as f32))
+                    .top(relative(*y as f32))
+                    .ml(px(-11.))
+                    .mt(px(-11.))
+                    .w(px(22.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(0x354258))
+                    .rounded_full()
+                    .text_xs()
+                    .child(label.clone()),
+            );
+        }
+        title(base, &self.title)
+            .children(self.subtitle.clone().map(muted))
+            .child(plot)
+            .child(
+                row().children(
+                    self.legend
+                        .iter()
+                        .map(|(color, label)| pill(label.clone(), *color)),
+                ),
+            )
+    }
+}
+pub(super) fn svg(body: &str) -> Arc<Image> {
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='480' viewBox='0 0 640 240'>{body}</svg>"
+    );
+    Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+}
+pub(super) fn surface(image: &Arc<Image>) -> Div {
+    div()
+        .relative()
+        .rounded_lg()
+        .bg(rgb(0x19191c))
+        .w_full()
+        .aspect_ratio(640. / 240.)
+        .overflow_hidden()
+        .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
+}
+fn grid() -> String {
+    let mut path = String::new();
+    for i in 1..10 {
+        let _ = write!(path, "M{} 0v240 ", 64 * i);
+    }
+    for i in 1..6 {
+        let _ = write!(path, "M0 {}h640 ", 40 * i);
+    }
+    format!("<path d='{path}' stroke='#34353a'/>")
+}
+pub(super) fn graph(v: RbGraphSpec) -> Diagram {
+    let mut body = String::new();
+    let mut positions = HashMap::new();
+    let mut labels = vec![];
+    let mut legend = vec![];
+    for (i, node) in v.nodes.iter().enumerate() {
+        let angle = std::f64::consts::TAU * i as f64 / v.nodes.len() as f64;
+        let radius = if v.nodes.len() == 1 {
+            0.
+        } else if v.nodes.len() > 16 {
+            0.45 + 0.55 * (i % 3) as f64 / 2.
+        } else {
+            1.
+        };
+        let x = 320. + 275. * angle.sin() * radius;
+        let y = 120. - 90. * angle.cos() * radius;
+        let group = node
+            .group
+            .as_ref()
+            .and_then(|g| v.groups.iter().position(|s| s == g))
+            .unwrap_or(i);
+        positions.insert(node.id.clone(), (x, y, i));
+        legend.push((color(group), format!("{} · {}", i + 1, node.label)));
+        labels.push((x / 640., y / 240., (i + 1).to_string()));
+    }
+    for e in &v.edges {
+        let (Some(&(x, y, a)), Some(&(u, w, b))) = (positions.get(&e.from), positions.get(&e.to))
+        else {
+            continue;
+        };
+        let _ = write!(
+            body,
+            "<path d='M{x} {y}L{u} {w}' stroke='#8298b9' stroke-width='2'/>"
+        );
+        if e.directed {
+            let theta = (w - y).atan2(u - x);
+            let _ = write!(
+                body,
+                "<path d='M0 0L-10 -5V5Z' fill='#a6c8ff' transform='translate({} {}) rotate({})'/>",
+                u - 22. * theta.cos(),
+                w - 22. * theta.sin(),
+                theta.to_degrees()
+            );
+        }
+        legend.push((
+            MUTED,
+            format!(
+                "{} {} {}  {}",
+                a + 1,
+                if e.directed { "→" } else { "↔" },
+                b + 1,
+                e.label.as_deref().unwrap_or_default()
+            ),
+        ));
+    }
+    for (i, node) in v.nodes.iter().enumerate() {
+        let (x, y, _) = positions[&node.id];
+        let _ = write!(
+            body,
+            "<circle cx='{x}' cy='{y}' r='{}' fill='#{:06x}'/>",
+            14. + node.size * 3.,
+            legend[i].0
+        );
+    }
+    Diagram {
+        labels,
+        legend,
+        ..Diagram::new(v.title, v.subtitle, body)
+    }
+}
+pub(super) fn map(v: charts::RbMapSpec) -> Diagram {
+    let mut body = grid();
+    let mut labels = vec![];
+    let mut legend = vec![];
+    let points = v
+        .pins
+        .iter()
+        .map(|p| (p.lon, p.lat))
+        .chain(
+            v.routes
+                .iter()
+                .flat_map(|r| r.points.iter().map(|p| (p.lon, p.lat))),
+        )
+        .collect::<Vec<_>>();
+    let (west, east) = bounds(points.iter().map(|p| p.0));
+    let (south, north) = bounds(points.iter().map(|p| p.1));
+    let scale = (580. / (east - west)).min(195. / (north - south));
+    let project = |lon: f64, lat: f64| {
+        (
+            320. + (lon - (west + east) / 2.) * scale,
+            120. - (lat - (south + north) / 2.) * scale,
+        )
+    };
+    for (i, r) in v.routes.iter().enumerate() {
+        let mut line = String::new();
+        for point in &r.points {
+            let (x, y) = project(point.lon, point.lat);
+            let _ = write!(line, "{x:.2},{y:.2} ");
+        }
+        let _ = write!(
+            body,
+            "<polyline points='{line}' fill='none' stroke='#{:06x}' stroke-width='3'/>",
+            color(i)
+        );
+        legend.push((color(i), r.label.clone()));
+    }
+    for (i, p) in v.pins.iter().enumerate() {
+        let (x, y) = project(p.lon, p.lat);
+        labels.push((x / 640., y / 240., (i + 1).to_string()));
+        legend.push((
+            BLUE,
+            format!(
+                "{} · {}  {:.4}, {:.4}  {}",
+                i + 1,
+                p.label,
+                p.lat,
+                p.lon,
+                p.detail.as_deref().unwrap_or_default()
+            ),
+        ));
+    }
+    Diagram {
+        labels,
+        legend,
+        ..Diagram::new(v.title, v.subtitle, body)
+    }
+}
+fn bounds(points: impl Iterator<Item = f64>) -> (f64, f64) {
+    let (lo, hi) = points
+        .filter(|y| y.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), y| {
+            (a.min(y), b.max(y))
+        });
+    if !lo.is_finite() {
+        (-1., 1.)
+    } else if lo == hi {
+        (lo - 0.0001, hi + 0.0001)
+    } else {
+        (lo, hi)
+    }
+}
+fn sample(
+    ast: &RbMathExpression,
+    x: f64,
+    params: &[RbPlotParameter],
+    values: &mut Vec<f64>,
+) -> f64 {
+    use RbMathBinaryOp::*;
+    use RbMathNode::*;
+    values.clear();
+    for node in &ast.nodes {
+        let at = |i: u32| values.get(i as usize).copied().unwrap_or(f64::NAN);
+        let value = match node {
+            Number { value } => *value,
+            Variable { name } => match name.as_str() {
+                "x" | "X" => x,
+                "pi" | "π" | "PI" => std::f64::consts::PI,
+                "e" | "E" => std::f64::consts::E,
+                "tau" => std::f64::consts::TAU,
+                _ => params
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(name))
+                    .map_or(f64::NAN, |p| p.value),
+            },
+            UnaryMinus { operand } => -at(*operand),
+            Binary { op, lhs, rhs } => {
+                let (l, r) = (at(*lhs), at(*rhs));
+                match op {
+                    Add => l + r,
+                    Sub => l - r,
+                    Mul => l * r,
+                    Div if r == 0. => f64::NAN,
+                    Div => l / r,
+                    Pow => l.powf(r),
+                }
+            }
+            Call { name, args } => {
+                let a = at(args[0]);
+                match name.as_str() {
+                    "sin" => a.sin(),
+                    "cos" => a.cos(),
+                    "tan" => a.tan(),
+                    "asin" => a.asin(),
+                    "acos" => a.acos(),
+                    "atan" => a.atan(),
+                    "sinh" => a.sinh(),
+                    "cosh" => a.cosh(),
+                    "tanh" => a.tanh(),
+                    "sqrt" => a.sqrt(),
+                    "abs" => a.abs(),
+                    "ln" => a.ln(),
+                    "log" | "log10" => a.log10(),
+                    "log2" => a.log2(),
+                    "exp" => a.exp(),
+                    "floor" => a.floor(),
+                    "ceil" => a.ceil(),
+                    "round" => a.round(),
+                    "sign" if a == 0. => 0.,
+                    "sign" => a.signum(),
+                    "min" => a.min(at(args[1])),
+                    "max" => a.max(at(args[1])),
+                    _ => f64::NAN,
+                }
+            }
+        };
+        values.push(value)
+    }
+    values[ast.root as usize]
+}
+pub(super) fn plot(v: RbPlotSpec) -> Diagram {
+    let mut values = vec![];
+    let mut body = grid();
+    let mut legend = vec![];
+    let curves = v
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            legend.push((
+                color(i),
+                if let Some(e) = &f.error {
+                    format!("{} · {e}", f.label)
+                } else if f.label == f.expr {
+                    f.label.clone()
+                } else {
+                    format!("{} · {}", f.label, f.expr)
+                },
+            ));
+            let Some(ast) = &f.ast else { return vec![] };
+            (0..=400)
+                .map(|k| {
+                    sample(
+                        ast,
+                        v.x_min + (v.x_max - v.x_min) * (k as f64 / 400.),
+                        &v.parameters,
+                        &mut values,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let (lo, hi) = bounds(curves.iter().flatten().copied());
+    let (lo, hi) = (v.y_min.unwrap_or(lo), v.y_max.unwrap_or(hi));
+    let scale = |y: f64| 228. - 216. * (y - lo) / (hi - lo);
+    let y = scale(0.);
+    let x = 20. - 600. * v.x_min / (v.x_max - v.x_min);
+    let _ = write!(body, "<path d='M0 {y}h640 M{x} 0v240' stroke='#888990'/>");
+    for (i, curve) in curves.iter().enumerate() {
+        let mut path = String::new();
+        let mut previous = None;
+        for (k, value) in curve.iter().enumerate() {
+            let y = scale(*value);
+            if !y.is_finite() || !(-240.0..480.0).contains(&y) {
+                previous = None;
+                continue;
+            }
+            let command = if previous.is_some_and(|last: f64| (last - y).abs() < 225.) {
+                'L'
+            } else {
+                'M'
+            };
+            let _ = write!(path, "{command}{} {y:.2}", 20. + 1.5 * k as f64);
+            previous = Some(y)
+        }
+        let _ = write!(
+            body,
+            "<path d='{path}' fill='none' stroke='#{:06x}' stroke-width='2.5'/>",
+            color(i)
+        );
+    }
+    legend.push((
+        MUTED,
+        format!("x  {} … {}    y  {:.3} … {:.3}", v.x_min, v.x_max, lo, hi),
+    ));
+    legend.extend(
+        v.parameters
+            .iter()
+            .map(|p| (MUTED, format!("{} = {}", p.name, p.value))),
+    );
+    Diagram {
+        legend,
+        ..Diagram::new(v.title, v.subtitle, body)
+    }
+}
+pub(super) fn timeline(base: Div, v: &comparisons::RbTimelineSpec) -> Div {
+    let mut base = title(base, &v.title)
+        .children(v.subtitle.clone().map(muted))
+        .child(
+            row()
+                .justify_between()
+                .children(v.axis_ticks(4).into_iter().map(|t| muted(t.label))),
+        );
+    for (i, lane) in v.lanes.iter().enumerate() {
+        if !lane.is_empty() {
+            base = base.child(strong(lane.clone()))
+        }
+        for item in v.items.iter().filter(|event| event.lane == *lane) {
+            let start = v.fraction(item.start);
+            let end = v.fraction(item.end.unwrap_or(item.start));
+            base = base.child(
+                stack()
+                    .gap_1()
+                    .child(
+                        row()
+                            .child(item.label.clone())
+                            .children(item.annotation.clone().map(muted)),
+                    )
+                    .child(
+                        div().relative().h(px(9.)).bg(rgb(BG)).rounded_full().child(
+                            div()
+                                .absolute()
+                                .left(relative(start.min(0.985) as f32))
+                                .w(relative((end - start).max(0.015) as f32))
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(color(i))),
+                        ),
+                    ),
+            );
+        }
+    }
+    base
+}
+// Precompute the dense geometry so scrolling never re-samples the data.
+pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
+    use charts::RbChartType::*;
+    let mut body = grid();
+    let mut legend = vec![];
+    match v.chart_type {
+        Scatter => {
+            let points = || v.series.iter().flat_map(|s| &s.points);
+            let (left, right) = bounds(points().map(|p| p.x));
+            let (lo, hi) = bounds(points().map(|p| p.y));
+            for (i, s) in v.series.iter().enumerate() {
+                legend.push((color(i), s.name.clone()));
+                for p in &s.points {
+                    let x = 18. + 604. * (p.x - left) / (right - left);
+                    let y = 222. - 204. * (p.y - lo) / (hi - lo);
+                    let _ = write!(
+                        body,
+                        "<circle cx='{x:.2}' cy='{y:.2}' r='4' fill='#{:06x}' opacity='.84'/>",
+                        color(i)
+                    );
+                }
+            }
+            legend.push((MUTED, format!("x  {left} … {right}    y  {lo} … {hi}")));
+        }
+        Histogram => {
+            let max = v.histogram_bins.iter().map(|b| b.count).max()?.max(1);
+            let step = 620. / v.histogram_bins.len() as f64;
+            for (i, b) in v.histogram_bins.iter().enumerate() {
+                let h = 212. * f64::from(b.count) / f64::from(max);
+                let _ = write!(
+                    body,
+                    "<rect x='{}' y='{}' width='{}' height='{h}' rx='2' fill='#79b5ff'/>",
+                    10. + i as f64 * step,
+                    228. - h,
+                    step * 0.94
+                );
+            }
+            legend.push((
+                BLUE,
+                format!(
+                    "{} … {}   ·   Peak {max}",
+                    v.histogram_bins.first()?.lower,
+                    v.histogram_bins.last()?.upper
+                ),
+            ));
+        }
+        Heatmap | CalendarHeatmap => {
+            body.clear();
+            let mut cell = |i: usize, j: usize, cols: usize, rows: usize, strength: f64| {
+                let w = 636. / cols as f64;
+                let h = 236. / rows as f64;
+                let _ = write!(
+                    body,
+                    "<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='#66d8b2' opacity='{}'/>",
+                    2. + i as f64 * w,
+                    2. + j as f64 * h,
+                    w * 0.93,
+                    h * 0.93,
+                    0.12 + 0.88 * strength.clamp(0., 1.)
+                );
+            };
+            let range = if let Some(m) = &v.heatmap {
+                for (j, r) in m.matrix.iter().enumerate() {
+                    for (i, n) in r.iter().enumerate() {
+                        if let Some(n) = n {
+                            cell(
+                                i,
+                                j,
+                                r.len(),
+                                m.matrix.len(),
+                                (n - m.min_value) / (m.max_value - m.min_value).max(f64::EPSILON),
+                            )
+                        }
+                    }
+                }
+                legend.push((
+                    MUTED,
+                    format!(
+                        "{} → {}    ·    {} ↓ {}",
+                        m.x_labels.first()?,
+                        m.x_labels.last()?,
+                        m.y_labels.first()?,
+                        m.y_labels.last()?
+                    ),
+                ));
+                (m.min_value, m.max_value)
+            } else {
+                let mut dates = v
+                    .calendar_days
+                    .iter()
+                    .filter_map(|d| Some((d.date.parse::<jiff::civil::Date>().ok()?, d.value)))
+                    .collect::<Vec<_>>();
+                dates.sort_by_key(|d| d.0);
+                let start = dates.first()?.0;
+                let end = dates.last()?.0;
+                let pos = |d: jiff::civil::Date| {
+                    ((d - start).get_days() as usize)
+                        + start.weekday().to_monday_zero_offset() as usize
+                };
+                let (lo, hi) = bounds(dates.iter().map(|d| d.1));
+                for (date, n) in dates {
+                    cell(
+                        pos(date) / 7,
+                        pos(date) % 7,
+                        1 + pos(end) / 7,
+                        7,
+                        (n - lo) / (hi - lo),
+                    )
+                }
+                legend.push((MUTED, format!("{start} → {end}   ·   Mon – Sun")));
+                (lo, hi)
+            };
+            legend.push((
+                GREEN,
+                format!(
+                    "{} … {}",
+                    v.formatted_value(range.0),
+                    v.formatted_value(range.1)
+                ),
+            ));
+        }
+        Waterfall => {
+            let (lo, hi) = bounds(
+                v.waterfall_items
+                    .iter()
+                    .flat_map(|e| [e.start_y, e.end_y])
+                    .chain([0.]),
+            );
+            let step = 620. / v.waterfall_items.len() as f64;
+            let y = |n: f64| 228. - 216. * (n - lo) / (hi - lo);
+            for (i, e) in v.waterfall_items.iter().enumerate() {
+                let color = if e.kind != charts::RbChartWaterfallKind::Delta {
+                    BLUE
+                } else if e.value < 0. {
+                    RED
+                } else {
+                    GREEN
+                };
+                let x = 10. + i as f64 * step;
+                let (from, to) = (y(e.start_y), y(e.end_y));
+                let _ = write!(
+                    body,
+                    "<rect x='{x}' y='{}' width='{}' height='{}' fill='#{color:06x}' rx='2'/>",
+                    from.min(to),
+                    step * 0.8,
+                    (from - to).abs().max(1.)
+                );
+                if i + 1 < v.waterfall_items.len() {
+                    let _ = write!(
+                        body,
+                        "<path d='M{} {to}h{}' stroke='#aaa'/>",
+                        x + 0.8 * step,
+                        0.2 * step
+                    );
+                }
+                legend.push((
+                    color,
+                    format!("{} · {}", e.label, v.formatted_value(e.value)),
+                ));
+            }
+        }
+        Radar => {
+            body.clear();
+            let n = v.categories.len();
+            let polar = |i: usize, r: f64| {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                format!(
+                    "{:.2},{:.2} ",
+                    320. + 111. * a.sin() * r,
+                    120. - 111. * a.cos() * r
+                )
+            };
+            for ring in 1..=4 {
+                let poly = (0..n)
+                    .map(|i| polar(i, ring as f64 / 4.))
+                    .collect::<String>();
+                let _ = write!(
+                    body,
+                    "<polygon points='{poly}' stroke='#53545b' fill='none'/>"
+                );
+            }
+            let max = v
+                .radar_max
+                .unwrap_or_else(|| {
+                    v.series
+                        .iter()
+                        .flat_map(|s| s.values.iter().flatten().copied())
+                        .fold(0., f64::max)
+                })
+                .max(f64::EPSILON);
+            for (j, s) in v.series.iter().enumerate() {
+                let poly = s
+                    .values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| polar(i, n.unwrap_or_default() / max))
+                    .collect::<String>();
+                let c = color(j);
+                let _ = write!(
+                    body,
+                    "<polygon points='{poly}' stroke='#{c:06x}' stroke-width='2' fill='#{c:06x}' fill-opacity='.18'/>"
+                );
+                legend.push((c, s.name.clone()))
+            }
+            legend.push((MUTED, format!("Clockwise · {}", v.categories.join(" · "))));
+        }
+        Line | Area | StackedArea | StackedBar | Bar => {
+            let n = v.categories.len();
+            if n == 0 {
+                return None;
+            }
+            let stack = matches!(v.chart_type, StackedArea | StackedBar);
+            let mut pos = vec![0.; n];
+            let mut neg = pos.clone();
+            let layers = v
+                .series
+                .iter()
+                .map(|s| {
+                    s.values
+                        .iter()
+                        .enumerate()
+                        .map(|(i, value)| {
+                            let value = (*value)?;
+                            let sum = if value < 0. {
+                                neg.get_mut(i)?
+                            } else {
+                                pos.get_mut(i)?
+                            };
+                            let start = if stack { *sum } else { 0. };
+                            *sum = start + value;
+                            Some((start, *sum))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            let (lo, hi) = bounds(layers.iter().flatten().flatten().flat_map(|p| [p.0, p.1]));
+            let y = |value: f64| 224. - 208. * (value - lo) / (hi - lo);
+            let _ = write!(body, "<path d='M10 {}h620' stroke='#888'/>", y(0.));
+            let step = 620. / n as f64;
+            for (j, layer) in layers.iter().enumerate() {
+                let c = color(j);
+                legend.push((c, v.series[j].name.clone()));
+                if matches!(v.chart_type, StackedBar | Bar) {
+                    let width = step * 0.78 / if stack { 1. } else { layers.len() as f64 };
+                    for (i, part) in layer.iter().enumerate() {
+                        let Some((a, b)) = part else { continue };
+                        let x = 10.
+                            + step * (i as f64 + 0.11)
+                            + if stack { 0. } else { width * j as f64 };
+                        let _ = write!(
+                            body,
+                            "<rect x='{x}' y='{}' width='{}' height='{}' rx='1' fill='#{c:06x}'/>",
+                            y(a.max(*b)),
+                            width * 0.96,
+                            (y(*a) - y(*b)).abs()
+                        );
+                    }
+                } else {
+                    let mut previous = None;
+                    for (i, part) in layer.iter().enumerate() {
+                        let Some((a, b)) = part else {
+                            previous = None;
+                            continue;
+                        };
+                        let x = 10. + step * (i as f64 + 0.5);
+                        let (top, bottom) = (y(*b), y(*a));
+                        if let Some((u, w, z)) = previous {
+                            if v.chart_type != Line {
+                                let _ = write!(
+                                    body,
+                                    "<path d='M{u} {w}L{x} {top}V{bottom}L{u} {z}Z' fill='#{c:06x}' opacity='.38'/>"
+                                );
+                            }
+                            let _ = write!(
+                                body,
+                                "<path d='M{u} {w}L{x} {top}' stroke='#{c:06x}' stroke-width='2.6'/>"
+                            );
+                        }
+                        let _ = write!(body, "<circle cx='{x}' cy='{top}' r='3' fill='#{c:06x}'/>");
+                        previous = Some((x, top, bottom));
+                    }
+                }
+            }
+            legend.push((
+                MUTED,
+                format!(
+                    "{} → {}    ·    {} … {}",
+                    v.categories.first()?,
+                    v.categories.last()?,
+                    v.formatted_value(lo),
+                    v.formatted_value(hi)
+                ),
+            ));
+        }
+        _ => return None,
+    }
+    Some(Diagram {
+        legend,
+        ..Diagram::new(None, None, body)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn curves_use_the_parsed_arena_and_break_at_poles() {
+        let ast = parse_rb_math_expression("sin(pi/2)+2x^2".into()).unwrap();
+        assert_eq!(sample(&ast, 3., &[], &mut vec![]), 19.);
+        let pole = parse_rb_math_expression("1/x".into()).unwrap();
+        assert!(sample(&pole, 0., &[], &mut vec![]).is_nan());
+    }
+}

@@ -47,12 +47,14 @@ if [[ -n "${provisioning_profile}" ]]; then
   [[ -f "${provisioning_profile}" ]] || { echo "Missing provisioning profile: ${provisioning_profile}" >&2; exit 1; }
 fi
 
-# 1. Swift executable, after the Rust client core it links (skips when current).
+# 1. The GPUI executable and its native service host.
+desktop="${repo_root}/rust/vesper-gpui"
+(cd "$desktop" && cargo +stable build --locked --release --target-dir "$desktop/target" --bin vesper-gpui)
 "${repo_root}/scripts/build-rust-apple.sh" --macos-only
 log "swift build -c release"
-(cd "${macos_dir}" && swift build -c release --product Vesper)
+(cd "${macos_dir}" && swift build -c release --product VesperHost)
 bin_dir="$(cd "${macos_dir}" && swift build -c release --show-bin-path)"
-[[ -x "${bin_dir}/Vesper" ]] || { echo "Missing ${bin_dir}/Vesper" >&2; exit 1; }
+[[ -x "${bin_dir}/VesperHost" ]] || { echo "Missing ${bin_dir}/VesperHost" >&2; exit 1; }
 # VesperCore's resources (Shiki for code blocks; CodeHighlighter.bundledScript finds them in Resources).
 core_bundle="${bin_dir}/Vesper_VesperCore.bundle"
 [[ -d "${core_bundle}" ]] || { echo "Missing ${core_bundle}" >&2; exit 1; }
@@ -76,7 +78,8 @@ done
 log "assembling ${app}"
 rm -rf "${app}"
 mkdir -p "${contents}/MacOS" "${contents}/Resources/tray"
-cp "${bin_dir}/Vesper" "${contents}/MacOS/Vesper"
+cp "$desktop/target/release/vesper-gpui" "${contents}/MacOS/Vesper"
+cp "${bin_dir}/VesperHost" "${contents}/MacOS/VesperHost"
 chmod 0755 "${contents}/MacOS/Vesper"
 ditto "${core_bundle}" "${contents}/Resources/Vesper_VesperCore.bundle"
 ditto "${math_bundle}" "${contents}/Resources/Vesper_SwiftMath.bundle"
@@ -90,6 +93,7 @@ version="$(tr -d '[:space:]' < "${repo_root}/VERSION")"
 build="$(git -C "${repo_root}" rev-list --count HEAD 2>/dev/null || echo 1)"
 sed -e "s/@VERSION@/${version}/g" -e "s/@BUILD@/${build}/g" "${macos_dir}/Resources/Info.plist" > "${contents}/Info.plist"
 plutil -lint "${contents}/Info.plist" >/dev/null
+bash "$desktop/scripts/compile-helpers.sh" "${app}"
 printf 'APPL????' > "${contents}/PkgInfo"
 
 # 5. Optional provisioning profile (enables macOS Data Protection Keychain).
@@ -166,6 +170,12 @@ for helper in vesper-matte vesper-pdf vesper-sandbox vesper-codegraph; do
   if [[ -x "${contents}/Resources/bin/${helper}" ]]; then
     sign_macho "${contents}/Resources/bin/${helper}" 2>&1 | grep -v 'replacing existing signature' || true
   fi
+done
+for helper in VesperHost VesperReader VesperConfirm VesperRecorder VesperDictation; do
+  case "$helper" in
+    VesperHost|VesperRecorder|VesperDictation) sign_macho --entitlements "$effective_app_entitlements" "$contents/MacOS/$helper" ;;
+    *) sign_macho "$contents/MacOS/$helper" ;;
+  esac
 done
 sign_bundle "${contents}/Resources/Vesper_VesperCore.bundle" 2>&1 | grep -v 'replacing existing signature' || true
 sign_bundle "${contents}/Resources/Vesper_SwiftMath.bundle" 2>&1 | grep -v 'replacing existing signature' || true

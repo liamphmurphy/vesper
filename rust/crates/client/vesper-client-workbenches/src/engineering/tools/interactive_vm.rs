@@ -3,7 +3,7 @@
 //! Interactive VMs are full UEFI guests installed from an ISO and driven by a
 //! person through a native display console, as opposed to the headless coding
 //! microVMs the runner boots from a Vesper kernel. The macOS shell
-//! (`macos/Sources/Vesper/Native/VirtualMachines/`) owns the
+//! (`macos/Sources/VesperHost/`) owns the
 //! `Virtualization.framework` objects and the AppKit console; everything here
 //! is a pure transform it calls at coarse points (create, edit, load, save,
 //! window resize, snapshot), never per keystroke or per mouse move.

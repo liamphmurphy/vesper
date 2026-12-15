@@ -1,0 +1,291 @@
+use super::*;
+use gpui_component::text::{
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast::Node,
+};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, LazyLock};
+use vesper_client_rich_blocks::{
+    RbError, cards, charts, comparisons, data, engineering, interactive, planning, streaming,
+    tabletop,
+};
+
+mod card;
+mod checks;
+mod controls;
+mod displays;
+mod plans;
+mod replies;
+#[cfg(any(test, feature = "snapshots"))]
+pub(super) mod samples;
+mod special;
+mod story;
+mod visual;
+use replies::Reply;
+#[cfg(test)]
+mod tests;
+
+// Preserve a single selection surface and a stable parser revision across repaints.
+static BASIC: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+    MarkdownExtensions::default()
+        .raw_html(false)
+        .plugin(ImageLabel)
+});
+static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+    BASIC
+        .clone()
+        .block_parser(|node, context| {
+            if let Some(checks) = checks::parse(node) {
+                return Some(
+                    MarkdownNode::new("checks", Arc::new(checks))
+                        .markdown(context.node_source(node)?.to_owned()),
+                );
+            }
+            let Node::Code(code) = node else { return None };
+            let language = code.lang.as_deref()?;
+            if language.eq_ignore_ascii_case("followups") {
+                return Some(MarkdownNode::new("silent", ()));
+            }
+            let card = card::parse(language, code.meta.as_deref(), &code.value)?;
+            Some(
+                MarkdownNode::new("vesper", Arc::new(card))
+                    .text(code.value.clone())
+                    .markdown(context.node_source(node).unwrap_or(&code.value).to_owned()),
+            )
+        })
+        .block_renderer("silent", |_, _, _| div())
+});
+
+struct ImageLabel;
+impl MarkdownPlugin for ImageLabel {
+    fn name(&self) -> &str {
+        "image-label"
+    }
+    fn parse(&self, node: &Node, context: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let alt = match node {
+            Node::Image(image) => &image.alt,
+            Node::ImageReference(image) => &image.alt,
+            _ => return None,
+        };
+        Some(
+            MarkdownNode::new(self.name(), ())
+                .text(if alt.is_empty() {
+                    "[Image]".to_owned()
+                } else {
+                    format!("[Image · {alt}]")
+                })
+                .markdown(context.node_source(node).unwrap_or_default().to_owned()),
+        )
+    }
+}
+
+fn safe_link(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+        || url.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '\\' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // Reuse the transport's URL parser for host/port validation only.
+    !authority.is_empty()
+        && !authority.contains(['@', '%'])
+        && vesper_transport::http_to_ws_url(url).is_ok()
+}
+
+fn copy(id: impl Into<ElementId>, label: &'static str, value: String) -> Button {
+    Button::new(id)
+        .small()
+        .ghost()
+        .icon(IconName::Copy)
+        .accessibility_label(label)
+        .tooltip(label)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        })
+}
+
+fn markdown_view(
+    id: impl Into<ElementId>,
+    text: String,
+    extensions: MarkdownExtensions,
+) -> TextView {
+    TextView::markdown(id, text)
+        .style(
+            gpui_component::text::TextViewStyle {
+                is_dark: true,
+                highlight_theme: gpui_component::highlighter::HighlightTheme::default_dark(),
+                ..Default::default()
+            }
+            .table_head(
+                StyleRefinement::default()
+                    .bg(rgb(0x343436))
+                    .text_color(rgb(TEXT))
+                    .font_weight(FontWeight::SEMIBOLD),
+            ),
+        )
+        .selectable(true)
+        .markdown_extensions(extensions)
+        .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+        .link(|link, _| safe_link(&link.url).then(|| link.clone()))
+        .link_tooltip(|url, window, cx| {
+            gpui_component::tooltip::Tooltip::new(url.clone()).build(window, cx)
+        })
+        .on_link_click(|url, _, _, cx| {
+            if safe_link(url) {
+                cx.open_url(url);
+            }
+        })
+        .code_block_actions(|block, _, _| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .children(block.lang())
+                .child(copy("code", "Copy code", block.code().to_string()))
+        })
+        .table_actions(|table, _, _| copy("table", "Copy Markdown table", table.markdown.clone()))
+}
+
+fn nested(text: String) -> TextView {
+    // Rich content cannot recursively install more interactive fences.
+    markdown_view("content", text, BASIC.clone())
+}
+
+fn panel() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .min_w_0()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(SURFACE))
+        .p_3()
+        .text_size(px(14.))
+}
+
+fn muted(text: String) -> Div {
+    div().text_color(rgb(MUTED)).text_size(px(12.)).child(text)
+}
+
+fn prepare(
+    markdown: &str,
+    streaming: bool,
+) -> (String, Option<streaming::RbStreamingPendingRichBlock>) {
+    if streaming {
+        let display = streaming::rb_streaming_prepare_for_display(markdown.to_owned());
+        (display.markdown, display.pending_rich_block)
+    } else {
+        (markdown.to_owned(), None)
+    }
+}
+
+pub(super) fn body(id: usize, markdown: &str, streaming: bool) -> impl IntoElement + use<> {
+    Body {
+        id,
+        markdown: markdown.to_owned(),
+        streaming,
+    }
+}
+
+#[derive(IntoElement)]
+struct Body {
+    id: usize,
+    markdown: String,
+    streaming: bool,
+}
+
+impl RenderOnce for Body {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            markdown,
+            streaming,
+        } = self;
+        let (mut text, pending) = if streaming {
+            prepare(&markdown, true)
+        } else {
+            (markdown, None)
+        };
+        let reply =
+            if streaming || !(text.contains("~~~") || text.contains("```") || text.contains('[')) {
+                None
+            } else {
+                Reply::for_body(id, &text, window, cx)
+            };
+        let checklist = reply
+            .as_ref()
+            .and_then(|r| r.checklist(&mut text, window, cx));
+        let extensions = CHAT
+            .clone()
+            .block_renderer("checks", |node, _, _| {
+                div()
+                    .id(("checklist", node.source_range().map_or(0, |r| r.start)))
+                    .children(
+                        node.data::<Arc<checks::Checks>>()
+                            .map(|v| checks::render(v, node.as_markdown().to_string())),
+                    )
+            })
+            .block_renderer("vesper", move |node, _, _| {
+                let offset = node.source_range().map_or(0, |r| r.start);
+                let mut hash = DefaultHasher::new();
+                (&reply, offset, node.as_markdown()).hash(&mut hash);
+                div()
+                    .id(("fence", hash.finish() as usize))
+                    .min_w_0()
+                    .children(
+                        node.data::<Arc<card::Card>>()
+                            .cloned()
+                            .map(|card| card::View(card, reply.clone())),
+                    )
+            });
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_2()
+            .when(!text.is_empty(), |v| {
+                let view = markdown_view(("message", id), text, extensions).stream_fade(streaming);
+                v.child(if let Some(tasks) = checklist {
+                    view.on_task_toggle(move |event, w, cx| {
+                        cx.stop_propagation();
+                        tasks.toggle(event.marker_range().start, event.checked(), w, cx);
+                    })
+                } else {
+                    view
+                })
+            })
+            .children(pending.map(|p| {
+                let label = streaming::rb_streaming_badge_label(p.kind);
+                panel()
+                    .child(muted(format!(
+                        "{label} · {} lines · {} bytes",
+                        p.line_count, p.byte_count
+                    )))
+                    .children(p.title)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(p.chips.into_iter().map(|chip| {
+                                muted(chip.label)
+                                    .rounded_md()
+                                    .bg(rgb(BG))
+                                    .px_2()
+                                    .when(chip.is_parsed, |v| v.text_color(rgb(0x84d6b6)))
+                            })),
+                    )
+            }))
+    }
+}

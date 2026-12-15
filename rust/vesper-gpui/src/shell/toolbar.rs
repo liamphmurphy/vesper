@@ -1,0 +1,763 @@
+use super::*;
+pub(super) mod palette;
+use gpui_component::{
+    Icon,
+    menu::{ContextMenuExt, PopupMenuItem},
+};
+
+pub(super) const SIDEBAR: f32 = 220.;
+
+#[derive(Clone, Copy, PartialEq, Action)]
+#[action(namespace = vesper, no_json)]
+enum Command {
+    New,
+    Close,
+    Duplicate,
+    Reopen,
+    Back,
+    Forward,
+    Next,
+    Previous,
+    Number(i64),
+    Sidebar,
+    Inspector,
+    Print,
+    Search,
+    Scoped,
+    Find,
+    FindNext(bool),
+    AllTabs,
+    SearchMessages,
+    Compact,
+    Settings,
+    Workflows,
+    Reviews,
+    War,
+    Mission,
+    SaveNote,
+    SwitchNote,
+    Destination(Route),
+    Split(bool),
+    Focus(bool, bool),
+    Swap,
+    Zoom,
+    Unsplit,
+    Reload,
+    NewWindow,
+    CloseWindow,
+    ZoomWindow,
+    Minimize,
+    Fullscreen,
+    Quit,
+}
+
+fn routes() -> impl Iterator<Item = Route> {
+    [
+        Route::Home,
+        Route::Mission,
+        Route::Library,
+        Route::Workflows,
+        Route::Reviews,
+        Route::War,
+        Route::Settings,
+    ]
+    .into_iter()
+    .chain(hub::Destination::ALL.iter().copied().map(Route::Page))
+}
+pub fn install_menu(cx: &mut App) {
+    use Command::*;
+    for (key, action) in [
+        ("secondary-,", Settings),
+        ("secondary-0", Mission),
+        ("secondary-s", SaveNote),
+        ("secondary-o", SwitchNote),
+        ("secondary-t", New),
+        ("secondary-w", Close),
+        ("secondary-shift-t", Duplicate),
+        ("secondary-alt-t", Reopen),
+        ("secondary-[", Back),
+        ("secondary-]", Forward),
+        ("ctrl-tab", Next),
+        ("ctrl-shift-tab", Previous),
+        ("secondary-shift-]", Next),
+        ("secondary-shift-[", Previous),
+        (
+            if cfg!(target_os = "macos") {
+                "ctrl-cmd-s"
+            } else {
+                "ctrl-shift-s"
+            },
+            Sidebar,
+        ),
+        ("secondary-\\", Inspector),
+        ("secondary-p", Print),
+        ("secondary-k", Search),
+        ("secondary-shift-k", Scoped),
+        ("secondary-f", Find),
+        ("secondary-g", FindNext(true)),
+        ("secondary-shift-g", FindNext(false)),
+        ("secondary-alt-f", SearchMessages),
+        ("secondary-d", Split(false)),
+        ("secondary-shift-d", Split(true)),
+        ("secondary-ctrl-h", Focus(false, false)),
+        ("secondary-ctrl-l", Focus(false, true)),
+        ("secondary-ctrl-k", Focus(true, false)),
+        ("secondary-ctrl-j", Focus(true, true)),
+        ("secondary-ctrl-shift-s", Swap),
+        ("secondary-ctrl-z", Zoom),
+        ("secondary-alt-w", Unsplit),
+        ("secondary-r", Reload),
+        ("secondary-n", NewWindow),
+        ("secondary-shift-w", CloseWindow),
+        ("secondary-m", Minimize),
+        ("secondary-ctrl-f", Fullscreen),
+        ("secondary-q", Quit),
+    ] {
+        cx.bind_keys([KeyBinding::load(key, Box::new(action), None, false, None, cx).unwrap()]);
+    }
+    for number in 1..=9 {
+        cx.bind_keys([KeyBinding::load(
+            &format!("secondary-{number}"),
+            Box::new(Number(number)),
+            None,
+            false,
+            None,
+            cx,
+        )
+        .unwrap()]);
+    }
+    cx.set_menus([
+        Menu::new(host::name()).items([
+            MenuItem::action("Settings…", Settings),
+            MenuItem::action(
+                if host::managed() {
+                    "Quit Vesper"
+                } else {
+                    "Quit Vesper GPUI"
+                },
+                Quit,
+            ),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New Window", NewWindow),
+            MenuItem::action("Print…", Print),
+            MenuItem::action("New Tab", New),
+            MenuItem::action("New Tab from Current Page", Duplicate),
+            MenuItem::action("Reopen Closed Tab", Reopen),
+            MenuItem::action("Close Tab", Close),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
+        Menu::new("Go").items(routes().map(|r| MenuItem::action(r.name(), Destination(r)))),
+        Menu::new("View").items([
+            MenuItem::action("Split Pane Right", Split(false)),
+            MenuItem::action("Split Pane Down", Split(true)),
+            MenuItem::action("Focus Pane Left", Focus(false, false)),
+            MenuItem::action("Focus Pane Right", Focus(false, true)),
+            MenuItem::action("Focus Pane Up", Focus(true, false)),
+            MenuItem::action("Focus Pane Down", Focus(true, true)),
+            MenuItem::action("Swap Split Panes", Swap),
+            MenuItem::action("Zoom Split Pane", Zoom),
+            MenuItem::action("Close Split Pane", Unsplit),
+            MenuItem::action("Reload", Reload),
+            MenuItem::action("Mission Control", Mission),
+            MenuItem::action("Workflows", Workflows),
+            MenuItem::action("PR Workbench", Reviews),
+            MenuItem::action("War Room", War),
+            MenuItem::action("Command Palette…", Search),
+            MenuItem::action("Search Current View…", Scoped),
+            MenuItem::action("Find…", Find),
+            MenuItem::action("Find Next", FindNext(true)),
+            MenuItem::action("Find Previous", FindNext(false)),
+            MenuItem::action("Search Messages…", SearchMessages),
+            MenuItem::action("Show All Tabs", AllTabs),
+            MenuItem::action("Toggle Sidebar", Sidebar),
+            MenuItem::action("Toggle Inspector", Inspector),
+            MenuItem::action("Toggle Compact Tabs", Compact),
+        ]),
+        Menu::new("History").items([
+            MenuItem::action("Back", Back),
+            MenuItem::action("Forward", Forward),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", ZoomWindow),
+            MenuItem::action("Toggle Full Screen", Fullscreen),
+            MenuItem::action("Show Next Tab", Next),
+            MenuItem::action("Show Previous Tab", Previous),
+        ]),
+    ]);
+}
+
+#[derive(Clone, Copy)]
+enum TabAction {
+    Close,
+    Others,
+    Right,
+    Duplicate,
+    Reopen,
+}
+
+struct DragTab {
+    index: usize,
+    title: String,
+}
+impl Render for DragTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(rgb(SURFACE))
+            .text_color(rgb(TEXT))
+            .child(self.title.clone())
+    }
+}
+
+fn page_icon(page: usize) -> Icon {
+    Icon::new(if page == SPACES {
+        gpui_kit_assets::IconName::Layers
+    } else if page == NOTE {
+        gpui_kit_assets::IconName::BookOpen
+    } else {
+        gpui_kit_assets::IconName::MessageCircle
+    })
+    .size(px(14.))
+}
+
+fn divider() -> Div {
+    div()
+        .h(px(22.))
+        .w(px(1.))
+        .mx_2()
+        .bg(rgb(BORDER))
+        .flex_shrink_0()
+}
+
+impl Workspace {
+    // Use the same compact decision for rendering and every toggle entry point.
+    pub(super) fn sidebar_overlays(&self, width: f32) -> bool {
+        let index = self.nav.current();
+        (width <= 1060.
+            && self.inspector
+            && self.route().is_none()
+            && !matches!(index, NOTE | SPACES))
+            || (width < 950. && index == NOTE && self.client.is_some() && self.note_panel_visible())
+            || ((900. ..1160.).contains(&width)
+                && self.split.is_some_and(|s| !s.zoom && !s.vertical))
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_overlays(f32::from(w.viewport_size().width)) {
+            self.overlay_sidebar ^= true;
+        } else {
+            self.sidebar_open ^= true;
+        }
+        self.searching = false;
+        if self.search.focus_handle(cx).is_focused(w) {
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
+        root.on_action(cx.listener(|this, command: &Command, w, cx| this.command(*command, w, cx)))
+    }
+
+    fn command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
+        use Command::*;
+        match command {
+            SaveNote if self.nav.current() != NOTE || self.client.is_none() => {
+                cx.propagate();
+                return;
+            }
+            Print => return self.print_current(w, cx),
+            SaveNote => return self.save_note(w, cx),
+            SwitchNote if self.nav.current() != NOTE || self.client.is_none() => {
+                return self.show_palette(palette::Mode::All, w, cx);
+            }
+            SwitchNote => {
+                self.sidebar_open = true;
+                self.area = sidebar::Area::Knowledge;
+                return self.quick_switch(w, cx);
+            }
+            Inspector if self.nav.current() == NOTE && self.client.is_some() => {
+                return self.toggle_note_panel(w, cx);
+            }
+            Settings => return self.show_route(Route::Settings, w, cx),
+            Workflows => return self.show_route(Route::Workflows, w, cx),
+            Reviews => return self.show_route(Route::Reviews, w, cx),
+            War => return self.show_route(Route::War, w, cx),
+            Mission => return self.show_route(Route::Mission, w, cx),
+            Destination(r) => return self.show_route(r, w, cx),
+            Split(vertical) => return self.split_pane(vertical, w, cx),
+            Focus(vertical, second) => {
+                if self
+                    .split
+                    .is_some_and(|p| p.vertical == vertical && p.reversed != second)
+                {
+                    self.switch_pane(w, cx)
+                }
+                return;
+            }
+            Swap | Zoom | Unsplit => {
+                if let Some(split) = &mut self.split {
+                    match command {
+                        Swap => split.reversed ^= true,
+                        Zoom => split.zoom ^= true,
+                        _ => self.split = None,
+                    }
+                    cx.notify()
+                }
+                return;
+            }
+            NewWindow => return self.new_window(cx),
+            CloseWindow => {
+                if self.flush_desktop(cx)
+                    && (cx.windows().len() > 1 || !host::request_close("last-window", cx))
+                {
+                    w.remove_window()
+                }
+                return;
+            }
+            ZoomWindow => return w.zoom_window(),
+            Minimize => return w.minimize_window(),
+            Fullscreen => return w.toggle_fullscreen(),
+            Reload => {
+                if self.route().is_some() {
+                    self.refresh_hub(w, cx)
+                } else if self.nav.current() == NOTE && self.client.is_some() {
+                    self.reload_note(w, cx)
+                } else if let Some(session) = &mut self.pages[self.nav.current()].session {
+                    session.submit(crate::live::Intent::Refresh);
+                }
+                return;
+            }
+            Quit => {
+                if !host::request_close("quit", cx) {
+                    cx.quit();
+                }
+                return;
+            }
+            Sidebar => return self.toggle_sidebar(w, cx),
+            Inspector => {
+                self.inspector ^= true;
+                self.overlay_sidebar = false;
+                let i = self.nav.current();
+                if self.inspector && self.route().is_none() && !matches!(i, NOTE | SPACES) {
+                    self.refresh_inspector(i, w, cx);
+                }
+                cx.notify();
+                return;
+            }
+            Compact => self.compact = !self.compact,
+            Search => return self.show_palette(palette::Mode::All, w, cx),
+            Scoped => return self.show_palette(palette::Mode::Scoped, w, cx),
+            AllTabs => return self.show_palette(palette::Mode::Tabs, w, cx),
+            Find => return self.show_palette(palette::Mode::Current, w, cx),
+            FindNext(next) => return self.step_hit(next, cx),
+            SearchMessages => {
+                self.searching = !self.searching;
+                if self.searching {
+                    for route in routes() {
+                        self.route_index(route, w, cx);
+                    }
+                    self.sidebar_open = true;
+                    self.search.update(cx, |s, cx| {
+                        s.set_placeholder("Find a page", w, cx);
+                        s.focus(w, cx);
+                    });
+                    cx.notify();
+                    return;
+                }
+            }
+            New => {
+                let page = Self::new_chat(&mut self.pages, w, cx);
+                self.pages[page].space_id = self.default_space();
+                self.attach_chat(page, w, cx);
+                self.nav.open(page);
+            }
+            Duplicate => self.nav.open(self.nav.current()),
+            Reopen => self.nav.reopen(),
+            Close => self.close(self.nav.active(), w, cx),
+            Next | Previous => self.nav.cycle(command == Next),
+            Number(number) => self.nav.numbered(number),
+            Back | Forward => self.nav.step(command == Back),
+        }
+        self.focus_document(w, cx);
+    }
+
+    pub(super) fn open_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.command(Command::New, w, cx);
+    }
+
+    fn new_chat(pages: &mut Vec<Document>, w: &mut Window, cx: &mut Context<Self>) -> usize {
+        let page = pages.len();
+        pages.push(Document::new(Page::chat("New chat"), false, w, cx));
+        page
+    }
+
+    fn close(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let page = self.pages.len();
+        self.nav
+            .close(index, || Self::new_chat(&mut self.pages, w, cx));
+        if page < self.pages.len() {
+            self.pages[page].space_id = self.default_space();
+            self.attach_chat(page, w, cx);
+        }
+    }
+
+    fn tab_action(
+        &mut self,
+        index: usize,
+        action: TabAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.nav.len() {
+            return;
+        }
+        match action {
+            TabAction::Close => self.close(index, w, cx),
+            TabAction::Others | TabAction::Right => {
+                for i in (0..self.nav.len()).rev() {
+                    if i > index || (i < index && matches!(action, TabAction::Others)) {
+                        self.close(i, w, cx);
+                    }
+                }
+            }
+            TabAction::Duplicate => self.nav.open(self.nav.page(index)),
+            TabAction::Reopen => self.nav.reopen(),
+        }
+        self.focus_document(w, cx);
+    }
+
+    fn tab(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let page = self.nav.page(index);
+        let active = self.nav.active() == index;
+        let title = self.document_title(index);
+        let doc = &self.pages[page];
+        let activity = doc
+            .session
+            .as_ref()
+            .and_then(|s| s.activity(doc.unread, active));
+        let label = vesper_client_shell::nav::tab_list::sh_nav_tab_strip_tooltip(
+            title.clone(),
+            activity.clone(),
+            active,
+        );
+        let dot = match activity.as_deref() {
+            Some("running") => Some(0x4197ff),
+            Some("needsAttention") => Some(0xff9f0a),
+            Some("unread") => Some(0xbf5af2),
+            _ => None,
+        };
+        let workspace = cx.weak_entity();
+        let can_reopen = self.nav.can_reopen();
+        let count = self.nav.len();
+        div()
+            .id(("tab", index))
+            .group("tab")
+            .role(Role::Tab)
+            .aria_label(label.clone())
+            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label.clone()).build(w, cx))
+            .aria_selected(active)
+            .tab_index(0)
+            .debug_selector(move || format!("tab-{index}"))
+            .flex()
+            .items_center()
+            .h(px(30.))
+            .pl(px(10.))
+            .pr_1()
+            .gap(px(6.))
+            .w(px(if self.compact || active { 174. } else { 136. }))
+            .min_w(px(110.))
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .text_color(rgb(if active { TEXT } else { MUTED }))
+            .when(active, |v| {
+                v.bg(rgb(0x39393b)).font_weight(FontWeight::MEDIUM)
+            })
+            .hover(|v| v.bg(rgb(0x383838)))
+            .cursor_pointer()
+            .child(
+                div()
+                    .relative()
+                    .child(if let Some(route) = self.pages[page].route {
+                        Icon::new(route.icon()).size(px(14.))
+                    } else {
+                        page_icon(if self.pages[page].space_id.is_some() {
+                            SPACES
+                        } else {
+                            page
+                        })
+                    })
+                    .when_some(dot, |v, color| {
+                        v.child(
+                            div()
+                                .absolute()
+                                .top(px(-2.))
+                                .right(px(-3.))
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(rgb(color)),
+                        )
+                    }),
+            )
+            .child({
+                let folder = if page == NOTE && self.client.is_some() {
+                    self.note_folder()
+                } else {
+                    String::new()
+                };
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().line_height(px(14.)).child(title.clone()))
+                    .when(!folder.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.))
+                                .line_height(px(11.))
+                                .text_color(rgb(MUTED))
+                                .child(folder),
+                        )
+                    })
+            })
+            .child(
+                div()
+                    .id(("tab-close", index))
+                    .role(Role::Button)
+                    .aria_label(format!("Close {title}"))
+                    .tab_index(0)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .rounded_md()
+                    .when(!active, |v| {
+                        v.opacity(0.)
+                            .group_hover("tab", |v| v.opacity(1.))
+                            .focus(|v| v.opacity(1.))
+                    })
+                    .hover(|v| v.bg(rgb(BORDER)))
+                    .child(Icon::new(IconName::Close).size(px(12.)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.tab_action(index, TabAction::Close, w, cx);
+                    })),
+            )
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if event.is_middle_click() {
+                    this.tab_action(index, TabAction::Close, w, cx);
+                }
+            }))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.nav.select(index);
+                this.focus_document(w, cx);
+            }))
+            .on_drag(DragTab { index, title }, |drag, _, _, cx| {
+                cx.new(|_| DragTab {
+                    index: drag.index,
+                    title: drag.title.clone(),
+                })
+            })
+            .on_drop(cx.listener(move |this, drag: &DragTab, w, cx| {
+                this.nav.reorder(drag.index, index);
+                this.focus_document(w, cx);
+            }))
+            .context_menu(move |mut menu, _, _| {
+                use TabAction::*;
+                for (name, action, disabled) in [
+                    ("Close Tab", Close, false),
+                    ("Close Other Tabs", Others, count < 2),
+                    ("Close Tabs to the Right", Right, index + 1 == count),
+                    ("Duplicate Tab", Duplicate, false),
+                    ("Reopen Closed Tab", Reopen, !can_reopen),
+                ] {
+                    let workspace = workspace.clone();
+                    menu = menu.item(PopupMenuItem::new(name).disabled(disabled).on_click(
+                        move |_, w, cx| {
+                            let _ = workspace
+                                .update(cx, |this, cx| this.tab_action(index, action, w, cx));
+                        },
+                    ));
+                }
+                menu
+            })
+    }
+
+    pub(super) fn navbar(&self, side_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        use Command::*;
+        let button = |title, icon, command| {
+            tool(title, icon)
+                .on_click(cx.listener(move |this, _, w, cx| this.command(command, w, cx)))
+        };
+        let drag = || {
+            div()
+                .h_full()
+                .flex_1()
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+        };
+        div()
+            .flex()
+            .items_center()
+            .h(px(49.))
+            .flex_shrink_0()
+            .pr_2()
+            .bg(rgb(0x252526))
+            .border_b_1()
+            .border_color(rgb(0x151516))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h_full()
+                    .w(px(side_width))
+                    .flex_shrink_0()
+                    .pr_3()
+                    .mr_2()
+                    .border_r_1()
+                    .border_color(rgb(BORDER))
+                    .child(drag())
+                    .child(button("Toggle Sidebar", IconName::PanelLeft, Sidebar)),
+            )
+            .child(button("Back", IconName::ChevronLeft, Back).disabled(!self.nav.can_step(true)))
+            .child(
+                button("Forward", IconName::ChevronRight, Forward)
+                    .disabled(!self.nav.can_step(false)),
+            )
+            .child(divider())
+            .child(
+                div()
+                    .id("tabs")
+                    .role(Role::TabList)
+                    .aria_label("Open tabs")
+                    .tab_group()
+                    .flex()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .overflow_x_scroll()
+                    .track_scroll(&self.strip)
+                    .children((0..self.nav.len()).map(|i| self.tab(i, cx))),
+            )
+            .child(button("New Tab", IconName::Plus, New))
+            .child(drag())
+            .when(self.nav.current() == NOTE && self.client.is_some(), |v| {
+                v.child(self.note_actions(cx))
+            })
+            .when(self.client.is_some(), |v| v.child(self.needs_button(cx)))
+            .child(
+                Button::new("global-search")
+                    .ghost()
+                    .small()
+                    .accessibility_label("Command palette")
+                    .tooltip("Command palette")
+                    .icon(IconName::Search)
+                    .child(
+                        div()
+                            .text_xs()
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .rounded(px(5.))
+                            .px_1()
+                            .child(if cfg!(target_os = "macos") {
+                                "⌘K"
+                            } else {
+                                "Ctrl K"
+                            }),
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| s.command(Search, w, cx))),
+            )
+            .child(divider())
+            .when(self.pages[self.nav.current()].route.is_none(), |v| {
+                v.child(button("Toggle Inspector", IconName::PanelRight, Inspector))
+            })
+    }
+
+    pub(super) fn sidebar_item(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let title = self.pages[index].page.title.clone();
+        let active = self.nav.current() == index;
+        div()
+            .id(("side", index))
+            .debug_selector(move || format!("side-{index}"))
+            .role(Role::Button)
+            .aria_label(title.clone())
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .h(px(37.))
+            .px(px(9.))
+            .gap(px(10.))
+            .text_size(px(13.5))
+            .rounded(px(7.))
+            .text_color(rgb(0xdddde1))
+            .when(active, |v| {
+                v.bg(rgb(0x1f3048))
+                    .text_color(rgb(0xe2efff))
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .when(!active, |v| v.hover(|v| v.bg(rgb(0x2a2a2c))))
+            .child(style::icon(
+                if index == NOTE {
+                    gpui_kit_assets::IconName::BookOpen
+                } else if index == SPACES {
+                    gpui_kit_assets::IconName::Layers
+                } else {
+                    gpui_kit_assets::IconName::MessageSquare
+                },
+                if active { style::BLUE } else { style::SOFT },
+                15.,
+            ))
+            .cursor_pointer()
+            .child(div().flex_1().truncate().child(title))
+            .when(self.pages[index].unread && !active, |d| {
+                d.child(div().size(px(6.)).rounded_full().bg(rgb(style::BLUE)))
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                this.searching = false;
+                this.navigate_to(index, event.modifiers().secondary(cx), w, cx);
+            }))
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn sidebar_toggles_preserve_every_destination(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(800.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    for route in routes() {
+        for open in [false, true] {
+            handle
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |ws, cx| {
+                        let index = ws.route_index(route, w, cx);
+                        ws.nav.visit(index);
+                        let doc = ws.pages[index].editor.entity_id();
+                        ws.command(Command::Sidebar, w, cx);
+                        assert_eq!(ws.nav.current(), index);
+                        assert_eq!(ws.pages[index].editor.entity_id(), doc);
+                        assert_eq!(ws.sidebar_open, open);
+                    });
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.read(|cx| assert_eq!(view.read(cx).side_slide.target(), open));
+        }
+    }
+}

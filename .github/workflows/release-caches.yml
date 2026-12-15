@@ -87,7 +87,7 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
-      - name: Build the app (release)
+      - name: Build the native service host (release)
         if: steps.build.outputs.cache-hit != 'true'
         working-directory: macos
-        run: ../scripts/build-rust-apple.sh && swift build -c release --product Vesper
+        run: ../scripts/build-rust-apple.sh && swift build -c release --product VesperHost

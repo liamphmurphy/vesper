@@ -1,0 +1,530 @@
+use super::*;
+use controls::{State, chip};
+
+pub(super) struct Table {
+    title: Option<String>,
+    subtitle: Option<String>,
+    headers: Vec<String>,
+    rows: Vec<Vec<String>>,
+    numbers: Vec<Vec<Option<f64>>>,
+}
+
+impl Table {
+    pub(super) fn new(
+        title: Option<String>,
+        subtitle: Option<String>,
+        headers: &[&str],
+        rows: Vec<Vec<String>>,
+    ) -> Self {
+        Self {
+            title,
+            subtitle,
+            headers: headers.iter().map(|h| h.to_string()).collect(),
+            rows,
+            numbers: vec![],
+        }
+    }
+
+    fn order(&self, sort: Option<(usize, bool)>) -> Vec<usize> {
+        let mut ids: Vec<_> = (0..self.rows.len()).collect();
+        if let Some((col, desc)) = sort {
+            let text = |i: usize| {
+                self.rows[i]
+                    .get(col)
+                    .map(String::as_str)
+                    .unwrap_or_default()
+            };
+            let number = |i: usize| {
+                self.numbers
+                    .get(i)
+                    .and_then(|r| r.get(col))
+                    .copied()
+                    .flatten()
+                    .or_else(|| text(i).parse::<f64>().ok())
+            };
+            ids.sort_by(|&a, &b| {
+                let order = match (number(a), number(b)) {
+                    (Some(a), Some(b)) => a.total_cmp(&b),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    _ => text(a).cmp(text(b)),
+                };
+                if desc { order.reverse() } else { order }
+            });
+        }
+        ids
+    }
+
+    fn csv(&self, order: &[usize]) -> String {
+        let row = |cells: &Vec<String>| {
+            cells
+                .iter()
+                .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        std::iter::once(row(&self.headers))
+            .chain(order.iter().map(|i| row(&self.rows[*i])))
+            .collect::<Vec<_>>()
+            .join("\r\n")
+    }
+}
+
+fn cell(
+    value: &data::RbDataTableCellValue,
+    col: &data::RbDataTableColumn,
+) -> (String, Option<f64>) {
+    use data::{RbDataTableCellValue as V, RbDataTableColumnType as T};
+    let n = match value {
+        V::Number { value } => *value,
+        V::Text { value } if !value.is_empty() => return (value.clone(), None),
+        V::Bool { value } => return ((if *value { "Yes" } else { "No" }).into(), None),
+        _ => return ("—".into(), None),
+    };
+    let text = match col.column_type {
+        T::Currency => format!(
+            "{}{}{:.2}",
+            if n < 0. { "-" } else { "" },
+            col.currency_symbol,
+            n.abs()
+        ),
+        T::Percent => format!(
+            "{}%",
+            charts::rb_compact_number(if n.abs() < 1. { n * 100. } else { n })
+        ),
+        T::Duration if n.abs() >= 60000. => format!("{:.1}m", n / 60000.),
+        T::Duration if n.abs() >= 1000. => format!("{:.2}s", n / 1000.),
+        T::Duration => format!("{}ms", n.round()),
+        _ => charts::rb_compact_number(n),
+    };
+    (text, Some(n))
+}
+
+pub(super) fn datatable(v: data::RbDataTableSpec) -> Table {
+    let (rows, numbers) = v
+        .rows
+        .iter()
+        .map(|r| {
+            v.columns
+                .iter()
+                .map(|c| {
+                    r.cells
+                        .iter()
+                        .find(|x| x.key == c.key)
+                        .map_or_else(|| ("—".into(), None), |x| cell(&x.value, c))
+                })
+                .unzip::<_, _, Vec<_>, Vec<_>>()
+        })
+        .unzip();
+    Table {
+        title: v.title,
+        subtitle: v.subtitle,
+        headers: v.columns.into_iter().map(|c| c.label).collect(),
+        rows,
+        numbers,
+    }
+}
+
+pub(super) fn compare(v: comparisons::RbCompareSpec) -> Table {
+    let mut headers = vec!["Criterion".to_owned()];
+    headers.extend(v.options.iter().map(|o| {
+        if o.recommended {
+            format!("★ {}", o.name)
+        } else {
+            o.name.clone()
+        }
+    }));
+    let rows = v
+        .criteria
+        .into_iter()
+        .map(|c| {
+            let mut row = vec![c.name];
+            row.extend(v.options.iter().map(|o| {
+                let value = c
+                    .values
+                    .get(&o.id)
+                    .cloned()
+                    .or_else(|| c.scores.get(&o.id).map(ToString::to_string))
+                    .unwrap_or_default();
+                if c.winner.as_ref() == Some(&o.id) {
+                    format!("✓ {value}")
+                } else {
+                    value
+                }
+            }));
+            row
+        })
+        .collect();
+    Table {
+        title: v.title,
+        subtitle: v.subtitle,
+        headers,
+        rows,
+        numbers: vec![],
+    }
+}
+
+const PAGE: usize = 15;
+pub(super) fn table(base: Div, t: &Table, state: &Entity<State>, s: &State) -> Div {
+    let order = t.order(s.sort);
+    let start = (s.page * PAGE).min(order.len().saturating_sub(1));
+    let end = (start + PAGE).min(order.len());
+    let width = px(if t.headers.len() <= 2 { 210. } else { 145. });
+    let column = || div().w(width).flex_shrink_0().px_1().py_1();
+    let headers = div()
+        .flex()
+        .children(t.headers.iter().enumerate().map(|(i, h)| {
+            let suffix = match s.sort {
+                Some((col, true)) if col == i => " ↓",
+                Some((col, false)) if col == i => " ↑",
+                _ => "",
+            };
+            column().child(chip(
+                ("column", i),
+                format!("{h}{suffix}"),
+                !suffix.is_empty(),
+                state,
+                move |s| {
+                    s.sort = Some((i, s.sort == Some((i, false))));
+                    s.page = 0;
+                },
+            ))
+        }));
+    base.children(t.title.clone())
+        .children(t.subtitle.clone().map(muted))
+        .child(
+            div()
+                .id("rows")
+                .overflow_x_scroll()
+                .child(headers)
+                .children(order[start..end].iter().map(|&i| {
+                    div().flex().children(t.rows[i].iter().map(|v| {
+                        column()
+                            .border_t_1()
+                            .border_color(rgb(BORDER))
+                            .child(v.clone())
+                    }))
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(muted(format!("{} rows", order.len())).flex_1())
+                .when(start > 0, |r| {
+                    r.child(chip("back", "Previous", false, state, |s| {
+                        s.page = s.page.saturating_sub(1)
+                    }))
+                })
+                .when(order.len() > PAGE, |r| {
+                    r.child(muted(format!("{}–{end}", start + 1)))
+                })
+                .when(end < order.len(), |r| {
+                    r.child(chip("more", "Next", false, state, |s| s.page += 1))
+                })
+                .child(copy("csv", "Copy CSV", t.csv(&order)).label("CSV")),
+        )
+}
+
+pub(super) struct Tree {
+    title: Option<String>,
+    roots: Vec<u32>,
+    nodes: Vec<(String, Vec<u32>)>,
+}
+
+pub(super) fn json(title: Option<String>, v: data::RbJsonTree) -> Tree {
+    Tree {
+        title,
+        roots: vec![v.root],
+        nodes: v
+            .nodes
+            .into_iter()
+            .map(|n| {
+                let key = n.key.unwrap_or_else(|| "JSON".into());
+                let val = n
+                    .scalar_display
+                    .unwrap_or_else(|| format!("{:?} ({})", n.kind, n.children.len()));
+                (format!("{key} · {val}"), n.children)
+            })
+            .collect(),
+    }
+}
+
+pub(super) fn files(v: comparisons::RbTreeSpec) -> Tree {
+    Tree {
+        title: v.title,
+        roots: v.roots,
+        nodes: v
+            .nodes
+            .into_iter()
+            .map(|n| {
+                let mut label = n.label;
+                if let Some(note) = n.annotation {
+                    label.push_str(" · ");
+                    label.push_str(&note);
+                }
+                (label, n.children)
+            })
+            .collect(),
+    }
+}
+
+pub(super) fn tree(base: Div, v: &Tree, state: &Entity<State>, s: &State) -> Div {
+    let mut stack: Vec<_> = v.roots.iter().rev().map(|&i| (i, 0usize)).collect();
+    let mut rows = div().id("tree").max_h(px(390.)).overflow_y_scroll();
+    while let Some((id, depth)) = stack.pop() {
+        let i = id as usize;
+        let Some((label, children)) = v.nodes.get(i) else {
+            continue;
+        };
+        let open = (depth == 0) ^ s.toggled.contains(&i);
+        let row = div().pl(px(14. * depth.min(18) as f32)).py_1();
+        rows = rows.child(if children.is_empty() {
+            row.child(label.clone())
+        } else {
+            if open {
+                stack.extend(children.iter().rev().map(|&id| (id, depth + 1)));
+            }
+            row.child(chip(
+                ("branch", i),
+                format!("{} {label}", if open { "▾" } else { "▸" }),
+                false,
+                state,
+                move |s| {
+                    if !s.toggled.insert(i) {
+                        s.toggled.remove(&i);
+                    }
+                },
+            ))
+        });
+    }
+    base.children(v.title.clone()).child(rows)
+}
+
+fn bar(fraction: f64, color: u32) -> Div {
+    div().h(px(6.)).rounded_full().bg(rgb(BORDER)).child(
+        div()
+            .h_full()
+            .rounded_full()
+            .w(relative(fraction.clamp(0., 1.) as f32))
+            .bg(rgb(color)),
+    )
+}
+
+fn trend(index: usize, name: String, points: Vec<(String, f64)>, compact: bool) -> Div {
+    let line = gpui_component::chart::LineChart::new(points)
+        .id(("trend", index))
+        .name(name.clone())
+        .accessibility_label(name)
+        .x(|p: &(String, f64)| p.0.clone())
+        .y(|p| p.1)
+        .linear()
+        .stroke(rgb([0x7aafff, 0x66caad, 0xc395ee][index % 3]))
+        .x_axis(!compact)
+        .y_axis(!compact)
+        .x_tick_count(4)
+        .grid(!compact);
+    div()
+        .w_full()
+        .h(px(if compact { 48. } else { 170. }))
+        .child(line)
+}
+
+fn sparkline(index: usize, name: String, values: &[f64]) -> Div {
+    let points = values
+        .iter()
+        .enumerate()
+        .map(|(i, n)| ((i + 1).to_string(), *n))
+        .collect();
+    trend(index, name, points, true)
+}
+
+pub(super) fn chart(
+    base: Div,
+    v: &charts::RbChartSpec,
+    diagram: Option<&visual::Diagram>,
+    state: &Entity<State>,
+    s: &State,
+) -> Div {
+    let spark = v.chart_type == charts::RbChartType::Sparkline && v.sparkline_values.len() > 1;
+    let show = spark || diagram.is_some() || v.sankey.is_some();
+    let base = base
+        .children(v.title.clone())
+        .children(v.subtitle.clone().map(muted))
+        .when(show, |b| {
+            b.child(chip(
+                "mode",
+                if s.expanded == Some(true) {
+                    "Show chart"
+                } else {
+                    "Show data"
+                },
+                false,
+                state,
+                |s| s.expanded = Some(!s.expanded.unwrap_or_default()),
+            ))
+        });
+    if !show || s.expanded == Some(true) {
+        let data = v.table_rows();
+        return table(
+            base,
+            &Table {
+                title: None,
+                subtitle: None,
+                headers: data.headers,
+                rows: data.rows,
+                numbers: vec![],
+            },
+            state,
+            s,
+        );
+    }
+    if spark {
+        return base
+            .child(sparkline(
+                0,
+                v.title.clone().unwrap_or_else(|| "Trend".into()),
+                &v.sparkline_values,
+            ))
+            .children(v.sparkline_delta.clone());
+    }
+    if let Some(data) = &v.sankey {
+        use gpui_component::{chart::SankeyChart, plot::shape::SankeyLink};
+        let index = |id: &str| data.nodes.iter().position(|n| n.id == id);
+        let links = data
+            .links
+            .iter()
+            .filter_map(|l| Some(SankeyLink::new(index(&l.from)?, index(&l.to)?, l.value)));
+        let chart = SankeyChart::new(data.nodes.iter().map(|n| n.label.clone()), links)
+            .id("flow")
+            .node_label(|s| s.clone().into())
+            .appear(false);
+        return base.child(div().w_full().h(px(245.)).child(chart));
+    }
+    if let Some(graph) = diagram {
+        return graph.render(base);
+    }
+    base
+}
+
+pub(super) fn stats(base: Div, v: &charts::RbStatsSpec) -> Div {
+    base.children(v.title.clone())
+        .children(v.subtitle.clone().map(muted))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(v.items.iter().map(|i| {
+                    panel()
+                        .bg(rgb(BG))
+                        .flex_grow_1()
+                        .child(muted(i.label.clone()))
+                        .child(
+                            div()
+                                .text_size(px(21.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(i.value.clone()),
+                        )
+                        .when((2..=500).contains(&i.sparkline.len()), |b| {
+                            b.child(sparkline(i.id as usize, i.label.clone(), &i.sparkline))
+                        })
+                        .children(i.delta.clone().map(|d| {
+                            div()
+                                .text_color(rgb(match i.tone.as_deref() {
+                                    Some("positive") => 0x84d6b6,
+                                    Some("negative") => 0xe48a88,
+                                    _ => MUTED,
+                                }))
+                                .child(d)
+                        }))
+                        .children(i.subtitle.clone().map(muted))
+                })),
+        )
+}
+
+pub(super) fn gauge(base: Div, v: &planning::RbGauge) -> Div {
+    base.children(v.title.clone())
+        .children(v.items.iter().map(|i| {
+            div()
+                .child(i.label.clone())
+                .child(muted(i.progress_text()))
+                .child(bar(i.fraction(), if i.met() { 0x84d6b6 } else { 0x7aafff }))
+                .children(i.note.clone().map(muted))
+        }))
+}
+
+pub(super) fn palette(base: Div, v: &planning::RbPalette) -> Div {
+    base.children(v.title.clone())
+        .children(v.colors.iter().enumerate().map(|(i, c)| {
+            let hex = c.rgb_in(true).hex();
+            let color = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(BG);
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().size(px(26.)).rounded_md().bg(rgb(color)))
+                .child(c.name_or_hex())
+                .children(c.role.clone().map(muted))
+                .child(copy(("hex", i), "Copy color", hex.clone()).label(hex))
+        }))
+}
+
+pub(super) fn diff(base: Div, v: &comparisons::RbDiffSpec) -> Div {
+    use comparisons::RbDiffLineKind::*;
+    base.children(v.title.clone())
+        .children(v.filename.clone())
+        .child(muted(format!("+{}  −{}", v.additions, v.deletions)))
+        .child(
+            div()
+                .id("diff")
+                .max_h(px(410.))
+                .overflow_scroll()
+                .font_family("Menlo")
+                .text_size(px(12.))
+                .children(v.lines.iter().map(|l| {
+                    let (symbol, bg, fg) = match l.kind {
+                        Added => ("+", 0x19382d, 0xa1edc4),
+                        Removed => ("-", 0x43262b, 0xffacaa),
+                        HunkHeader => (" ", 0x253347, 0x99c8ff),
+                        Context => (" ", BG, TEXT),
+                    };
+                    let num = |n: Option<i64>| n.map(|v| v.to_string()).unwrap_or_default();
+                    div()
+                        .bg(rgb(bg))
+                        .text_color(rgb(fg))
+                        .whitespace_nowrap()
+                        .child(format!(
+                            "{:>4} {:>4} {symbol} {}",
+                            num(l.old_line),
+                            num(l.new_line),
+                            l.text
+                        ))
+                })),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn formatted_cells_keep_numeric_order_and_pad_short_rows() {
+        let t=datatable(data::parse_rb_data_table(r#"{"columns":[{"key":"cost","type":"currency","currency":"€"},{"key":"ms","type":"duration"}],"rows":[[12,1500],[2],[-5,60000]]}"#.into()).unwrap());
+        assert_eq!(t.rows[1], ["€2.00", "—"]);
+        assert_eq!(t.rows[2], ["-€5.00", "1.0m"]);
+        assert_eq!(t.order(Some((0, false))), [2, 1, 0]);
+        assert_eq!(t.order(Some((0, true))), [0, 1, 2]);
+    }
+
+    #[test]
+    fn csv_quotes_and_uses_display_order() {
+        let t = Table::new(
+            None,
+            None,
+            &["Name"],
+            vec![vec!["a, b".into()], vec!["\"c\"".into()]],
+        );
+        assert_eq!(t.csv(&[1, 0]), "\"Name\"\r\n\"\"\"c\"\"\"\r\n\"a, b\"");
+    }
+}

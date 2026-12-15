@@ -1,0 +1,331 @@
+//! Pending chat permissions. Only a user action can initiate a decision.
+use super::*;
+use std::{rc::Rc, time::Duration};
+use vesper_transport::Method;
+
+mod requests;
+mod ui;
+use requests::{Card, Choice, KINDS, Kind};
+
+#[derive(Default)]
+pub(super) struct Permissions {
+    chat: String,
+    epoch: Rc<()>,
+    rows: [Vec<Value>; KINDS.len()],
+    remaining: usize,
+    dirty: bool,
+    deciding: bool,
+    failures: [Option<&'static str>; KINDS.len()],
+    retried: bool,
+    error: Option<String>,
+}
+
+impl Permissions {
+    #[cfg(target_os = "macos")]
+    pub(super) fn needs_attention(&self) -> bool {
+        self.failures.iter().any(Option::is_some)
+            || self.error.is_some()
+            || self.deciding
+            || self.rows.iter().any(|r| !r.is_empty())
+    }
+    fn contains(&self, card: &Card, execution: &Value) -> bool {
+        self.rows[card.kind as usize].contains(&card.data)
+            && (card.kind != Kind::Tool || card.execution == *execution)
+    }
+}
+
+impl Workspace {
+    fn permission_current(&self, i: usize, epoch: &Rc<()>) -> bool {
+        self.client.is_some()
+            && self.pages.get(i).is_some_and(|d| {
+                !d.deleted
+                    && d.existing.as_ref() == Some(&d.permissions.chat)
+                    && Rc::ptr_eq(epoch, &d.permissions.epoch)
+            })
+    }
+
+    pub(super) fn sync_permissions(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let d = &mut self.pages[i];
+        let Some(chat) = d
+            .existing
+            .clone()
+            .filter(|id| requests::valid(id) && !d.deleted && self.client.is_some())
+        else {
+            d.permissions = Permissions::default();
+            return;
+        };
+        let p = &mut d.permissions;
+        if p.chat != chat {
+            *p = Permissions {
+                chat: chat.clone(),
+                ..Default::default()
+            };
+        }
+        // Coalesce lifecycle events during a read. A mutation always ends in a fresh read.
+        if p.remaining != 0 || p.deciding {
+            p.dirty = true;
+            return;
+        }
+        p.epoch = Rc::new(());
+        p.dirty = false;
+        // Retain failures until their replacement reads complete, including while voice is paused.
+        p.remaining = KINDS.len();
+        let epoch = p.epoch.clone();
+        for kind in KINDS {
+            let epoch = epoch.clone();
+            self.request(
+                Method::GET,
+                kind.list(&chat),
+                None,
+                w,
+                cx,
+                move |this, result, w, cx| {
+                    if !this.permission_current(i, &epoch) {
+                        return;
+                    }
+                    let d = &mut this.pages[i];
+                    let p = &mut d.permissions;
+                    p.remaining -= 1;
+                    if !p.dirty {
+                        let rows = result
+                            .and_then(|v| kind.pending(&p.chat, v).ok_or("Unexpected response"));
+                        p.failures[kind as usize] = rows.as_ref().err().copied();
+                        p.rows[kind as usize] = rows.unwrap_or_default();
+                    }
+                    if p.remaining != 0 {
+                        return;
+                    }
+                    let failed = p.failures.iter().any(Option::is_some);
+                    if p.dirty {
+                        this.sync_permissions(i, w, cx);
+                    } else if failed && !p.retried {
+                        // Retry reads once even when a turn has finished. Never replay decisions.
+                        p.retried = true;
+                        this.wait_for_permissions(i, epoch, 1, true, w, cx);
+                    } else {
+                        p.retried = failed;
+                        if d.session.as_ref().is_some_and(|s| s.busy) {
+                            let slow = failed || p.rows.iter().any(|r| !r.is_empty());
+                            this.wait_for_permissions(
+                                i,
+                                epoch,
+                                if slow { 8 } else { 3 },
+                                false,
+                                w,
+                                cx,
+                            );
+                        }
+                    }
+                },
+            );
+        }
+    }
+
+    fn wait_for_permissions(
+        &self,
+        i: usize,
+        epoch: Rc<()>,
+        mut seconds: u64,
+        retry: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(w, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(seconds))
+                    .await;
+                let again = this.update_in(cx, |this, w, cx| {
+                    if !this.permission_current(i, &epoch)
+                        || (!retry && !this.pages[i].session.as_ref().is_some_and(|s| s.busy))
+                    {
+                        return false;
+                    }
+                    if !retry && (this.nav.current() != i || !w.is_window_active()) {
+                        return true;
+                    }
+                    this.sync_permissions(i, w, cx);
+                    false
+                });
+                if !matches!(again, Ok(true)) {
+                    break;
+                }
+                seconds = 4;
+            }
+        })
+        .detach();
+    }
+
+    fn choose_permission(
+        &mut self,
+        i: usize,
+        card: Rc<Card>,
+        choice: Choice,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let d = &mut self.pages[i];
+        let p = &mut d.permissions;
+        if self.client.is_none()
+            || self.nav.current() != i
+            || d.deleted
+            || d.archived
+            || d.existing.as_ref() != Some(&p.chat)
+            || p.deciding
+            || p.dirty
+            || !p.contains(&card, &d.execution)
+            || card.post(&p.chat, choice).is_none()
+        {
+            return;
+        }
+        // Invalidate every outstanding list response and timer before prompting.
+        p.epoch = Rc::new(());
+        p.remaining = 0;
+        p.deciding = true;
+        p.error = None;
+        let epoch = p.epoch.clone();
+        cx.notify();
+        if choice == Choice::Deny {
+            self.send_permission(i, card, choice, w, cx);
+            return;
+        }
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            card.label(choice),
+            Some(&card.confirmation(choice)),
+            &["Cancel", "Confirm"],
+            cx,
+        );
+        #[cfg(target_os = "macos")]
+        let desktop =
+            card.kind == Kind::Connector && card.data["connector_kind"] == "desktop_stdio";
+        cx.spawn_in(w, async move |this, cx| {
+            let confirmed = matches!(answer.await, Ok(1));
+            #[cfg(target_os="macos")]
+            let authorized = !confirmed || !desktop || cx.background_executor().spawn(async {
+                // Only launch the signed sibling in a known application bundle. A missing helper,
+                // cancellation or launch failure cannot authorize a desktop tool.
+                std::env::current_exe().ok().filter(|p|host::managed() || p.ends_with("Vesper GPUI.app/Contents/MacOS/Vesper GPUI"))
+                    .and_then(|exe|std::process::Command::new(exe.with_file_name("VesperConfirm")).status().ok())
+                    .is_some_and(|status|status.success())
+            }).await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                if !this.permission_current(i, &epoch) {
+                    return;
+                }
+                #[cfg(target_os="macos")]
+                if !authorized{
+                    this.finish_permission(i,Some("Mac authentication was not confirmed. Use the Vesper GPUI bundle for desktop connector approvals.".into()),w,cx);
+                    return;
+                }
+                if !confirmed || !this.can_grant(i, &card, w) {
+                    this.finish_permission(i, None, w, cx);
+                    return;
+                }
+                // Compare the entire reviewed record, including arguments and scope.
+                let path = card.kind.list(&this.pages[i].permissions.chat);
+                this.request(
+                    Method::GET,
+                    path,
+                    None,
+                    w,
+                    cx,
+                    move |this, result, w, cx| {
+                        if !this.permission_current(i, &epoch) {
+                            return;
+                        }
+                        let p = &this.pages[i].permissions;
+                        let fresh = result.ok().and_then(|v| card.kind.pending(&p.chat, v));
+                        if this.can_grant(i, &card, w)
+                            && fresh.is_some_and(|rows| {
+                                rows.contains(&card.data)
+                                    && (choice != Choice::AllInChat
+                                        || rows == p.rows[Kind::Tool as usize])
+                            })
+                        {
+                            this.send_permission(i, card, choice, w, cx);
+                        } else {
+                            this.finish_permission(
+                                i,
+                                Some(
+                                    "Could not verify the same pending request. No access granted."
+                                        .into(),
+                                ),
+                                w,
+                                cx,
+                            );
+                        }
+                    },
+                );
+            });
+        })
+        .detach();
+    }
+
+    fn can_grant(&self, i: usize, card: &Card, w: &Window) -> bool {
+        let d = &self.pages[i];
+        self.nav.current() == i
+            && w.is_window_active()
+            && !d.archived
+            && !d.permissions.dirty
+            && d.permissions.contains(card, &d.execution)
+    }
+
+    fn send_permission(
+        &mut self,
+        i: usize,
+        card: Rc<Card>,
+        choice: Choice,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p = &self.pages[i].permissions;
+        let Some((path, body)) = card.post(&p.chat, choice) else {
+            self.finish_permission(i, Some("Invalid approval request.".into()), w, cx);
+            return;
+        };
+        let epoch = p.epoch.clone();
+        self.request(
+            Method::POST,
+            path,
+            body,
+            w,
+            cx,
+            move |this, result, w, cx| {
+                if !this.permission_current(i, &epoch) {
+                    return;
+                }
+                // A timeout can mean the server already applied the choice. Never replay it.
+                this.pages[i].permissions.rows[card.kind as usize].clear();
+                if result.is_ok() {
+                    if matches!(card.kind, Kind::Execution | Kind::Tool) {
+                        this.refresh_context(i, w, cx);
+                    }
+                    if let Some(s) = &mut this.pages[i].session {
+                        s.submit(crate::live::Intent::Refresh);
+                    }
+                }
+                this.finish_permission(
+                    i,
+                    result.err().map(|e| format!("Decision unconfirmed. {e}")),
+                    w,
+                    cx,
+                );
+            },
+        );
+    }
+
+    fn finish_permission(
+        &mut self,
+        i: usize,
+        error: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let p = &mut self.pages[i].permissions;
+        p.deciding = false;
+        p.error = error;
+        self.sync_permissions(i, w, cx);
+        cx.notify();
+    }
+}

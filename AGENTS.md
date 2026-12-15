@@ -62,9 +62,9 @@ playground gateway keeps the `vesper_session` cookie for the outer Vesper.
 
 ## Headless mode
 
-Vesper ships as the native Swift macOS app in `macos/` (`make mac-app` auto-rebuilds
+Vesper ships as a native GPUI macOS app in `rust/vesper-gpui/` with Swift services and packaging in `macos/` (`make mac-app` auto-rebuilds
 stale microVM images, builds `Vesper.app`, and installs it to `/Applications/Vesper.app`;
-`make test-mac` runs Swift tests; see `docs/dev/native-mac-app.md`). It supervises
+`make test-mac` runs Swift and GPUI tests; see `docs/dev/native-mac-app.md`). Its VesperHost helper supervises
 `vesper app`: embedded Postgres, a local-directory blob store, microVM runner. Staged
 resources live in the git-ignored `macos/staged/` (`scripts/stage-mac-resources.sh`).
 Never run `make mac-app` or touch `/Applications/Vesper.app` or the real data

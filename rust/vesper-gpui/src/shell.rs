@@ -1,0 +1,1004 @@
+#[cfg(test)]
+use core::prelude::v1::test;
+mod account;
+mod actions;
+mod activity;
+mod character;
+mod composer;
+mod history;
+pub mod host;
+mod hub;
+use hub::Route;
+mod inspector;
+mod knowledge;
+mod media;
+mod permissions;
+mod research;
+mod restore;
+mod rich;
+mod spaces;
+mod transcript;
+mod voice;
+const SPACES: usize = 2;
+use serde_json::Value;
+mod panes;
+mod toolbar;
+use crate::navigation::Navigation;
+pub use toolbar::install_menu;
+#[cfg(target_os = "macos")]
+mod embed;
+mod row;
+#[cfg(feature = "snapshots")]
+mod scroll_bench;
+mod search;
+mod session;
+mod sidebar;
+#[cfg(feature = "snapshots")]
+mod smoke;
+mod style;
+use crate::model::{self, NOTE, Page};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    Disableable, IconName, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputState, Textarea, TextareaState},
+    text::TextView,
+};
+use session::Session;
+
+// Dark macOS preset in vesper-client-shell/settings/palette_tokens.rs.
+const BG: u32 = 0x1e1e1f;
+const SIDE: u32 = 0x1a1a1b;
+const SURFACE: u32 = 0x262626;
+const BORDER: u32 = 0x424242;
+const TEXT: u32 = 0xf1f1f3;
+const MUTED: u32 = 0xaaaab2;
+
+struct Document {
+    page: Page,
+    route: Option<Route>,
+    editor: Entity<TextareaState>,
+    scroll: history::History,
+    saved: bool,
+    last_activity: Option<jiff::Timestamp>,
+    unread: bool,
+    read_seq: u64,
+    session: Option<Session>,
+    existing: Option<String>,
+    space_id: Option<String>,
+    persona: Option<String>,
+    current_harness: Option<String>,
+    current_model: Option<String>,
+    current_repo: Option<String>,
+    options: crate::live::Choices,
+    ctx_picker: composer::ContextPicker,
+    editing: bool,
+    items: Vec<vesper_app_core::ChatMessageItem>,
+    meta: Vec<Value>,
+    more: bool,
+    review: inspector::Review,
+    activity: activity::Activity,
+    permissions: permissions::Permissions,
+    notice: Option<String>,
+    archived: bool,
+    deleted: bool,
+    extra: Value,
+    pushes: Vec<Value>,
+    jobs: Vec<Value>,
+    canvases: Vec<Value>,
+    execution: Value,
+    followups: Vec<Value>,
+    dismissed: bool,
+    jump: Option<String>,
+    loading_more: bool,
+    name: Entity<InputState>,
+    generation: u64,
+    mutating: bool,
+    prompt: Option<actions::Prompt>,
+}
+
+impl Document {
+    fn new(page: Page, note: bool, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        let editor = cx.new(|cx| {
+            let state = TextareaState::new(window, cx);
+            if note {
+                state
+                    .rows(14)
+                    .default_value("# Desktop notes\n\nTry typing here, then switch tabs.\n")
+            } else {
+                state.rows(2).placeholder("Message Judy…")
+            }
+        });
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        Self {
+            page,
+            route: None,
+            editor,
+            scroll: history::History::new(),
+            saved: false,
+            last_activity: None,
+            unread: false,
+            read_seq: 0,
+            session: None,
+            existing: None,
+            space_id: None,
+            persona: None,
+            current_harness: None,
+            current_model: None,
+            current_repo: None,
+            options: Default::default(),
+            ctx_picker: Default::default(),
+            editing: false,
+            items: vec![],
+            meta: vec![],
+            more: false,
+            review: Default::default(),
+            activity: Default::default(),
+            permissions: Default::default(),
+            notice: None,
+            archived: false,
+            deleted: false,
+            extra: Value::Null,
+            pushes: vec![],
+            jobs: vec![],
+            canvases: vec![],
+            execution: Value::Null,
+            followups: vec![],
+            dismissed: false,
+            jump: None,
+            loading_more: false,
+            name: cx.new(|cx| InputState::new(window, cx)),
+            generation: 0,
+            mutating: false,
+            prompt: None,
+        }
+    }
+}
+
+pub struct Workspace {
+    #[cfg(target_os = "macos")]
+    embed: Option<embed::Embed>,
+    client: Option<crate::live::Client>,
+    history_failed: bool,
+    account: account::Account,
+    desktop: restore::Desktop,
+    hub: hub::Hub,
+    knowledge: knowledge::Knowledge,
+    keyboard_tab: Option<bool>,
+    note_slot: u64,
+    parked_notes: std::collections::HashMap<u64, knowledge::Knowledge>,
+    restored_notes: std::collections::HashMap<u64, knowledge::Recovery>,
+    voice: voice::Voice,
+    media: media::Media,
+    space_view: spaces::Spaces,
+    spaces: Vec<vesper_app_core::SpaceSummary>,
+    personas: Vec<vesper_app_core::PersonaSummary>,
+    repos: Vec<vesper_app_core::RepositorySummary>,
+    models: Value,
+    paging: bool,
+    archive_view: bool,
+    archive_offset: usize,
+    offset: usize,
+    nav: Navigation,
+    split: Option<panes::Split>,
+    pages: Vec<Document>,
+    strip: ScrollHandle,
+    area: sidebar::Area,
+    sidebar_open: bool,
+    overlay_sidebar: bool,
+    side_slide: style::Slide,
+    inspector_slide: style::Slide,
+    note_slide: style::Slide,
+    pane_width: f32,
+    note_progress: f32,
+    compact: bool,
+    focus: FocusHandle,
+    inspector: bool,
+    model_picker: Option<usize>,
+    palette: Option<toolbar::palette::Palette>,
+    searching: bool,
+    search: Entity<InputState>,
+    matches: search::Search,
+}
+
+fn tool(id: &'static str, icon: impl Into<gpui_component::Icon>) -> Button {
+    Button::new(id)
+        .icon(icon)
+        .ghost()
+        .w(px(32.))
+        .h(px(32.))
+        .accessibility_label(id)
+        .tooltip(id)
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search spaces"));
+        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        let pages = if host::managed() {
+            vec![Page::chat("New chat"), Page::chat("Knowledge")]
+        } else {
+            model::samples()
+        }
+        .into_iter()
+        .chain([Page::chat("Spaces")])
+        .enumerate()
+        .map(|(i, page)| Document::new(page, i == NOTE, window, cx))
+        .collect();
+        cx.observe_window_activation(window, |view, w, cx| {
+            if w.is_window_active() {
+                let i = view.nav.current();
+                view.mark_read(i, w, cx);
+                if view.client.is_some()
+                    && view.pages[i].existing.is_some()
+                    && let Some(s) = view.pages[i]
+                        .session
+                        .as_mut()
+                        .filter(|s| s.ready() && s.error.is_none())
+                {
+                    s.submit(crate::live::Intent::Refresh);
+                }
+            }
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self {
+            pages,
+            client: None,
+            history_failed: false,
+            account: account::Account::new(window, cx),
+            desktop: Default::default(),
+            hub: hub::Hub::new(window, cx),
+            knowledge: knowledge::Knowledge::new(window, cx),
+            keyboard_tab: None,
+            note_slot: 0,
+            parked_notes: Default::default(),
+            restored_notes: Default::default(),
+            voice: Default::default(),
+            media: Default::default(),
+            space_view: spaces::Spaces::new(window, cx),
+            spaces: vec![],
+            personas: vec![],
+            repos: vec![],
+            models: Value::Null,
+            paging: false,
+            archive_view: false,
+            archive_offset: 0,
+            offset: 0,
+            #[cfg(target_os = "macos")]
+            embed: None,
+            nav: Navigation::new(),
+            split: None,
+            strip: ScrollHandle::new(),
+            area: sidebar::Area::Spaces,
+            sidebar_open: true,
+            overlay_sidebar: false,
+            compact: true,
+            focus,
+            search,
+            matches: Default::default(),
+            inspector: false,
+            model_picker: None,
+            palette: None,
+            side_slide: Default::default(),
+            inspector_slide: Default::default(),
+            note_slide: Default::default(),
+            pane_width: 0.,
+            note_progress: 0.,
+            searching: false,
+        }
+    }
+
+    // GPUI key actions carry modifiers independently from the mouse state.
+    // Capture the disposition before a lookup crosses an async boundary.
+    fn with_tab_modifier(&mut self, modified: bool, action: impl FnOnce(&mut Self)) {
+        let previous = self.keyboard_tab.replace(modified);
+        action(self);
+        self.keyboard_tab = previous;
+    }
+
+    fn wants_tab(&self, window: &Window, cx: &App) -> bool {
+        self.keyboard_tab
+            .unwrap_or_else(|| window.modifiers().secondary(cx))
+    }
+
+    fn navigate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate_to(index, self.wants_tab(window, cx), window, cx)
+    }
+    fn navigate_to(
+        &mut self,
+        index: usize,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if new_tab {
+            self.nav.open(index);
+        } else {
+            self.nav.visit(index);
+        }
+        self.focus_document(window, cx);
+    }
+
+    fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        self.close_custom_app();
+        self.overlay_sidebar = false;
+        self.model_picker = None;
+        self.palette = None;
+        self.detach_console();
+        self.sync_split();
+        self.strip.scroll_to_item(self.nav.active());
+        let index = self.nav.current();
+        if let Some(route) = self.pages[index].route {
+            self.enter_route(route, window, cx);
+            return;
+        }
+        if matches!(self.area, sidebar::Area::Home | sidebar::Area::Library) {
+            self.area = if index == SPACES {
+                sidebar::Area::Spaces
+            } else {
+                sidebar::Area::Chats
+            };
+        }
+        if !self.searching {
+            let label = if self.area == sidebar::Area::Spaces {
+                "Search spaces"
+            } else if self.area == sidebar::Area::Chats {
+                "Search chats"
+            } else {
+                "Find a page"
+            };
+            self.search
+                .update(cx, |s, cx| s.set_placeholder(label, window, cx));
+        }
+        self.pages[index].unread = false;
+        self.mark_read(index, window, cx);
+        if index == NOTE && self.client.is_some() {
+            self.switch_note_tab(window, cx);
+            self.enter_knowledge(window, cx);
+            return;
+        }
+        if self.area == sidebar::Area::Knowledge && index != NOTE {
+            self.area = if index == SPACES {
+                sidebar::Area::Spaces
+            } else {
+                sidebar::Area::Chats
+            };
+        }
+        if index == SPACES {
+            self.ensure_space_draft(window, cx);
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        if self.inspector && index != NOTE {
+            self.refresh_inspector(index, window, cx);
+        }
+        if self.pages[index].existing.is_some() && self.pages[index].session.is_none() {
+            self.attach_chat(index, window, cx);
+        }
+        self.pages[index]
+            .editor
+            .update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    fn chat(&self, index: usize, small: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = &self.pages[index];
+        let session = tab.session.as_ref();
+        let transcript = self.history(index, cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(transcript)
+            .child(self.activity_strip(index, cx))
+            .when_some(session, |v, s| {
+                v.when_some(s.proposal.as_ref(), |v, p| v.child(self.approval(s, p, cx)))
+            })
+            .when_some(tab.prompt, |v, p| v.child(self.confirmation(index, p, cx)))
+            .child(self.permission_cards(index, cx))
+            .child(self.live_voice_bar(index, cx))
+            .child(self.rail(index, cx))
+            .when(!tab.deleted, |v| v.child(self.composer(index, small, cx)))
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if host::managed() && self.client.is_none() {
+            return self
+                .commands(div().track_focus(&self.focus), cx)
+                .size_full()
+                .bg(rgb(BG))
+                .text_color(rgb(TEXT))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(div().text_xl().child("Vesper"))
+                .child(self.desktop_status(cx))
+                .when_some(self.account.error, |d, e| d.child(e))
+                .when(self.desktop.host_error, |d| {
+                    d.child(
+                        Button::new("logs")
+                            .ghost()
+                            .label("Open logs")
+                            .on_click(cx.listener(|_, _, _, cx| host::send("logs", cx))),
+                    )
+                });
+        }
+        let index = self.nav.current();
+        let tab = &self.pages[index];
+        let route = tab.route;
+        let knowledge = index == NOTE && self.client.is_some();
+        let split = self
+            .split
+            .filter(|v| !v.zoom && (v.vertical || window.viewport_size().width >= px(900.)));
+        let side_by_side = split.is_some_and(|v| !v.vertical);
+        let width = f32::from(window.viewport_size().width);
+        let side_width = if width <= 1250. {
+            196.
+        } else {
+            toolbar::SIDEBAR
+        };
+        let chat = route.is_none() && !matches!(index, NOTE | SPACES);
+        let right_width = if width <= 1250. { 386. } else { 416. };
+        let floating = width <= 874.;
+        let overlay = self.sidebar_overlays(width);
+        let show_side = if overlay {
+            self.overlay_sidebar
+        } else {
+            self.sidebar_open
+        };
+        let still = self.hub.appearance.still || cx.reduce_motion();
+        let side = self.side_slide.frame(show_side, still, window);
+        let right = self
+            .inspector_slide
+            .frame(chat && self.inspector, still || !chat, window);
+        let note_visible =
+            knowledge || (self.client.is_some() && split.is_some_and(|s| s.other == NOTE));
+        self.note_progress = self.note_slide.frame(
+            note_visible && self.note_panel_visible(),
+            still || !note_visible,
+            window,
+        );
+        self.pane_width = (width
+            - (if overlay { 0. } else { side_width * side })
+            - (if floating { 0. } else { right_width * right }))
+            / if side_by_side { 2. } else { 1. };
+        let narrow = self.pane_width < 580. || side_by_side;
+        let main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(46.))
+                    .flex_shrink_0()
+                    .px_4()
+                    .border_b_1()
+                    .border_color(rgb(0x303030))
+                    .when(!narrow, |v| {
+                        v.child(
+                            div()
+                                .id("chat-breadcrumb")
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .px_2()
+                                .py(px(3.))
+                                .rounded_full()
+                                .bg(rgb(SURFACE))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(div().size(px(7.)).rounded_full().bg(rgb(0x589efa)))
+                                .when_some(tab.space_id.clone(), |v, id| {
+                                    v.cursor_pointer().on_click(cx.listener(
+                                        move |this, _, w, cx| {
+                                            this.show_spaces(Some(id.clone()), w, cx)
+                                        },
+                                    ))
+                                })
+                                .child(if tab.session.is_some() || index == 0 {
+                                    self.space(index)
+                                } else {
+                                    "Local".to_string()
+                                }),
+                        )
+                        .child(gpui_component::Icon::new(IconName::ChevronRight).size(px(12.)))
+                    })
+                    .when(narrow, |v| {
+                        v.child(
+                            gpui_component::Icon::new(gpui_kit_assets::IconName::Layers)
+                                .size(px(14.)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tab.page.title.clone()),
+                    )
+                    .when(!matches!(index, NOTE | SPACES) && !tab.deleted, |v| {
+                        v.children(self.permission_warning(index, cx))
+                            .child(self.chat_info(index, narrow, cx))
+                            .child(self.action_menu(index, cx))
+                    })
+                    .child(
+                        tool(
+                            if tab.saved {
+                                "Unpin from saved pages"
+                            } else {
+                                "Pin to saved pages"
+                            },
+                            gpui_kit_assets::IconName::Bookmark,
+                        )
+                        .when(tab.saved, |v| v.text_color(rgb(0x4197ff)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pages[index].saved = !this.pages[index].saved;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .when(index == NOTE, |v| {
+                v.child(
+                    div().p_5().child(
+                        Textarea::new(&tab.editor)
+                            .aria_label("Knowledge note")
+                            .h(px(300.)),
+                    ),
+                )
+            })
+            .when(index != NOTE && index != SPACES && route.is_none(), |v| {
+                v.child(self.chat(index, narrow, cx))
+            });
+        let active = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .when_some(route, |v, r| v.child(self.hub_screen(r, cx)))
+            .when(index == SPACES, |v| v.child(self.spaces_screen(narrow, cx)))
+            .when(knowledge, |v| v.child(self.knowledge_screen(cx)))
+            .when(route.is_none() && index != SPACES && !knowledge, |v| {
+                v.child(main)
+            });
+        let workspace = if let Some(split) = split {
+            let secondary = self.secondary_pane(split, cx);
+            let root = div()
+                .flex()
+                .min_w_0()
+                .min_h_0()
+                .flex_1()
+                .when(split.vertical, |e| e.flex_col());
+            if split.reversed {
+                root.child(secondary).child(active)
+            } else {
+                root.child(active).child(secondary)
+            }
+        } else {
+            active
+        };
+        self.commands(div().track_focus(&self.focus), cx)
+            .when(route == Some(Route::Library), |v| {
+                v.on_key_down(cx.listener(Self::library_key))
+            })
+            .when(
+                matches!(
+                    route,
+                    Some(Route::Page(
+                        hub::Destination::Slides | hub::Destination::Designs
+                    ))
+                ),
+                |v| v.on_key_down(cx.listener(Self::presentation_key)),
+            )
+            .when(route == Some(Route::Mission), |v| {
+                v.on_key_down(cx.listener(Self::mission_key))
+            })
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .child(self.navbar(
+                if overlay {
+                    128.
+                } else {
+                    128. + (side_width - 128.) * side
+                },
+                cx,
+            ))
+            .child(self.desktop_status(cx))
+            .when(self.account.showing, |v| v.child(self.account_panel(cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .when(!overlay && side > 0., |v| {
+                        v.child(
+                            style::sliding_pane(side_width, side)
+                                .child(self.sidebar(side_width, cx)),
+                        )
+                    })
+                    .child(workspace)
+                    .when(right > 0., |v| {
+                        v.child(
+                            style::sliding_pane(right_width, right)
+                                .when(floating, |v| {
+                                    v.absolute().right_0().top_0().occlude().shadow_xl()
+                                })
+                                .child(self.inspector_pane(right_width, cx)),
+                        )
+                    })
+                    .when(overlay && side > 0., |v| {
+                        v.child(
+                            style::sliding_pane(side_width, side)
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .shadow_xl()
+                                .occlude()
+                                .child(self.sidebar(side_width, cx)),
+                        )
+                    }),
+            )
+            .when_some(self.palette.as_ref(), |d, p| {
+                d.child(self.palette_view(p, window, cx))
+            })
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+mod tests {
+    use super::{NOTE, Workspace};
+    use gpui::{AppContext, TestAppContext, px, size};
+    use gpui_component::Root;
+
+    #[gpui::test]
+    fn composer_handles_marked_text_drops_and_accessibility(cx: &mut TestAppContext) {
+        use gpui::{EntityInputHandler, ExternalPaths, FileDropEvent, VisualTestContext};
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(760.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_accessibility_activation();
+        visual.update(|w, cx| {
+            let tree = w.debug_a11y_tree_json().expect("accessibility tree");
+            for label in [
+                "Message Judy",
+                "Add local message",
+                "Knowledge",
+                "Open tabs",
+            ] {
+                assert!(tree.contains(label), "Missing {label}");
+            }
+            let editor = view.read(cx).pages[0].editor.clone();
+            editor.update(cx, |s, cx| {
+                s.focus(w, cx);
+                s.replace_and_mark_text_in_range(None, "にほん", Some(3..3), w, cx);
+                assert_eq!(s.marked_text_range(w, cx), Some(0..3));
+                s.replace_and_mark_text_in_range(None, "日本", Some(2..2), w, cx);
+                s.unmark_text(w, cx);
+                assert_eq!(s.marked_text_range(w, cx), None);
+                assert_eq!(s.value().as_ref(), "日本");
+            });
+        });
+        let position = visual.debug_bounds("composer").unwrap().center();
+        let paths = ExternalPaths(
+            [std::path::PathBuf::from("/private/notes.md")]
+                .into_iter()
+                .collect(),
+        );
+        visual.simulate_event(FileDropEvent::Entered { position, paths });
+        visual.simulate_event(FileDropEvent::Pending { position });
+        visual.simulate_event(FileDropEvent::Submit { position });
+        visual.update(|_, cx| {
+            let text = view.read(cx).pages[0].editor.read(cx).value();
+            assert_eq!(text.as_ref(), "日本notes.md");
+        });
+    }
+
+    #[gpui::test]
+    fn new_chat_stays_in_the_chats_heading_and_opens_a_fresh_tab(cx: &mut TestAppContext) {
+        use gpui::VisualTestContext;
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(480.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-compose").is_none());
+        visual.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.area = super::sidebar::Area::Chats;
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+        let heading = visual.debug_bounds("sidebar-heading").unwrap();
+        let compose = visual.debug_bounds("sidebar-compose").unwrap();
+        assert!((compose.center().y - heading.center().y).abs() <= px(0.5));
+        assert!((compose.right() - heading.right()).abs() <= px(0.5));
+        let tabs = cx.read(|cx| view.read(cx).nav.len());
+        visual.simulate_click(compose.center(), Default::default());
+        visual.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.nav.len(), tabs + 1);
+            assert!(v.pages[v.nav.current()].page.messages.is_empty());
+        });
+        assert_eq!(visual.debug_bounds("sidebar-compose"), Some(compose));
+        visual.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.searching = true;
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sidebar-compose").is_none());
+    }
+
+    #[gpui::test]
+    fn switching_tabs_preserves_draft_and_focus(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(760.)), |window, cx| {
+            let workspace = cx.new(|cx| Workspace::new(window, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, window, cx)
+        });
+        let view = view.unwrap();
+        let visit = |index, cx: &mut TestAppContext| {
+            handle
+                .update(cx, |_, w, cx| {
+                    view.update(cx, |v, cx| v.navigate(index, w, cx))
+                })
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let text = |index: usize, cx: &TestAppContext| {
+            cx.read(|cx| {
+                view.read(cx).pages[index]
+                    .editor
+                    .read(cx)
+                    .value()
+                    .to_string()
+            })
+        };
+        visit(0, cx);
+        cx.simulate_keystrokes(handle.into(), "d r a f t");
+        assert_eq!(text(0, cx), "draft");
+        visit(NOTE, cx);
+        cx.simulate_keystrokes(handle.into(), "secondary-a n o t e");
+        assert_eq!(text(NOTE, cx), "note");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("München 🚀".into()));
+        cx.simulate_keystrokes(handle.into(), "secondary-a secondary-v");
+        assert_eq!(text(NOTE, cx), "München 🚀");
+        cx.simulate_keystrokes(handle.into(), "secondary-z");
+        assert_eq!(text(NOTE, cx), "note");
+        visit(0, cx);
+        cx.simulate_keystrokes(handle.into(), "s");
+        assert_eq!(text(0, cx), "drafts");
+        cx.simulate_keystrokes(handle.into(), "shift-enter a");
+        assert_eq!(text(0, cx), "drafts\na");
+        cx.simulate_keystrokes(handle.into(), "enter");
+        assert_eq!(text(0, cx), "");
+        cx.read(|cx| {
+            assert_eq!(
+                view.read(cx).pages[0].page.messages.last().unwrap().body,
+                "drafts\na"
+            )
+        });
+    }
+
+    #[gpui::test]
+    fn window_shortcuts_work_from_the_editor_and_keep_the_original_draft(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.update(super::install_menu);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let state = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let nav = &view.read(cx).nav;
+                (nav.len(), nav.active(), nav.current())
+            })
+        };
+        cx.simulate_keystrokes(handle.into(), "secondary-t");
+        assert_eq!(state(cx), (3, 2, 3));
+        cx.simulate_keystrokes(handle.into(), "a b secondary-1");
+        assert_eq!(state(cx), (3, 0, 0));
+        cx.simulate_keystrokes(handle.into(), "secondary-9 secondary-w");
+        assert_eq!(state(cx), (2, 1, 1));
+        cx.simulate_keystrokes(handle.into(), "secondary-alt-t c");
+        assert_eq!(state(cx), (3, 2, 3));
+        cx.read(|cx| {
+            assert_eq!(
+                view.read(cx).pages[3].editor.read(cx).value().as_ref(),
+                "abc"
+            )
+        });
+        cx.simulate_keystrokes(handle.into(), "secondary-shift-t");
+        assert_eq!(state(cx), (4, 3, 3));
+    }
+
+    #[gpui::test]
+    fn split_keeps_separate_tab_histories_and_drafts(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.update(super::install_menu);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1340.), px(820.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        handle
+            .update(cx, |_, w, cx| {
+                view.update(cx, |s, cx| s.focus_document(w, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(handle.into(), "a b c");
+        cx.read(|cx| {
+            assert_eq!(
+                view.read(cx).pages[0].editor.read(cx).value().as_ref(),
+                "abc"
+            )
+        });
+        cx.simulate_keystrokes(handle.into(), "secondary-d secondary-ctrl-l");
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert_eq!(ws.nav.current(), NOTE);
+            assert!(ws.split.unwrap().reversed);
+        });
+        cx.simulate_keystrokes(handle.into(), "secondary-ctrl-h secondary-ctrl-z");
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert!(ws.split.unwrap().zoom);
+            assert_eq!(ws.nav.current(), 0);
+            assert!(!ws.nav.can_step(true));
+        });
+        cx.simulate_keystrokes(handle.into(), "secondary-alt-w");
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert!(ws.split.is_none());
+            assert_eq!(ws.nav.len(), 2);
+            assert_eq!(ws.pages[0].editor.read(cx).value().as_ref(), "abc");
+        });
+    }
+    #[gpui::test]
+    fn page_search_navigates_within_the_selected_tab(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.update(super::install_menu);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let current = |cx: &TestAppContext| {
+            cx.read(|cx| {
+                let nav = &view.read(cx).nav;
+                (nav.active(), nav.current())
+            })
+        };
+        cx.simulate_keystrokes(handle.into(), "secondary-k k n o w enter");
+        assert_eq!(current(cx), (0, NOTE));
+        cx.simulate_keystrokes(handle.into(), "secondary-[");
+        assert_eq!(current(cx), (0, 0));
+        cx.simulate_keystrokes(handle.into(), "secondary-]");
+        assert_eq!(current(cx), (0, NOTE));
+        cx.simulate_keystrokes(handle.into(), "secondary-k escape");
+        assert!(!cx.read(|cx| view.read(cx).searching));
+        cx.simulate_keystrokes(handle.into(), "secondary-k r e p o r t s secondary-enter");
+        assert_ne!(
+            current(cx).0,
+            0,
+            "modified Return should preserve the source tab"
+        );
+        assert_eq!(cx.read(|cx| view.read(cx).nav.len()), 3);
+        cx.simulate_keystrokes(handle.into(), "secondary-w secondary-1");
+        assert_eq!(current(cx), (0, NOTE));
+        cx.simulate_keystrokes(handle.into(), "secondary-k r e p o r t s enter");
+        assert_eq!(
+            cx.read(|cx| view.read(cx).route()),
+            Some(super::Route::Page(super::hub::Destination::Reports))
+        );
+        cx.simulate_keystrokes(handle.into(), "secondary-k escape");
+        assert!(cx.read(|cx| view.read(cx).palette.is_none()));
+    }
+
+    #[gpui::test]
+    fn command_click_chat_preserves_the_selected_tab(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1280.), px(760.)), |w, cx| {
+            let ws = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(ws.clone());
+            Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let target = visual.debug_bounds("side-0").unwrap().center();
+        let mac = cx.read(|cx| cx.platform_info().is_mac());
+        let mods = gpui::Modifiers {
+            platform: mac,
+            control: !mac,
+            ..Default::default()
+        };
+        visual.simulate_click(target, mods);
+        visual.run_until_parked();
+        cx.read(|cx| {
+            let nav = &view.read(cx).nav;
+            assert_eq!(nav.len(), 3);
+            assert_eq!(nav.current(), 0);
+            assert_eq!(nav.page(0), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn tab_mouse_actions_and_overflow_keep_the_selected_tab_visible(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, VisualTestContext};
+        cx.update(gpui_component::init);
+        cx.update(super::install_menu);
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let target = visual.debug_bounds("tab-1").unwrap().center();
+        visual.simulate_click(target, Default::default());
+        visual.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).nav.current()), NOTE);
+        visual.simulate_mouse_down(target, MouseButton::Middle, Default::default());
+        visual.simulate_mouse_up(target, MouseButton::Middle, Default::default());
+        visual.run_until_parked();
+        assert_eq!(cx.read(|cx| view.read(cx).nav.len()), 1);
+        for _ in 0..8 {
+            visual.simulate_keystrokes("secondary-t");
+            visual.run_until_parked();
+        }
+        let last = visual.debug_bounds("tab-8").unwrap();
+        assert!(last.right() < px(700.), "last tab was clipped: {last:?}");
+        visual.simulate_keystrokes("secondary-1");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("tab-0").unwrap().left() >= px(240.));
+    }
+}

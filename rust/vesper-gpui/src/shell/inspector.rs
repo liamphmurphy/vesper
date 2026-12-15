@@ -1,0 +1,597 @@
+//! ChatTurnInspectorView and the ChatScreen+HeaderAndChrome inspector rail.
+//! All remote content, including logs, patches and playground URLs, is literal text.
+use super::*;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use vesper_transport::Method;
+mod canvases;
+mod changes;
+pub(super) use changes::push_allowed;
+mod panels;
+#[cfg(test)]
+mod tests;
+mod timeline;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+enum Panel {
+    #[default]
+    Live,
+    Branch,
+    Visual,
+    Trace,
+    Push,
+    Goals,
+    Outline,
+    Threads,
+    Usage,
+}
+use Panel::*;
+
+impl Panel {
+    fn title(self) -> &'static str {
+        match self {
+            Live => "Live",
+            Branch => "Branch",
+            Visual => "Visual",
+            Trace => "Trace",
+            Push => "Push review",
+            Goals => "Goals",
+            Outline => "Outline",
+            Threads => "Threads",
+            Usage => "Context",
+        }
+    }
+    fn workbench(self) -> bool {
+        matches!(self, Live | Branch | Visual | Trace)
+    }
+    fn sources(self) -> &'static [&'static str] {
+        match self {
+            Live => &["code-review", "messages?limit=200", "steers"],
+            Branch => &["code-review", "push-requests"],
+            Push => &["push-requests"],
+            Visual => &["visual-captures", "playground", "canvases"],
+            Trace => &[],
+            Goals => &["goal"],
+            Outline => &["canvases"],
+            Threads => &["asides"],
+            Usage => &["messages?limit=200"],
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Review {
+    chat: String,
+    panel: Panel,
+    last_mode: Panel,
+    generation: Rc<()>,
+    pending: usize,
+    data: BTreeMap<&'static str, Value>,
+    errors: BTreeMap<&'static str, &'static str>,
+    expanded: BTreeSet<String>,
+    opened_first_file: bool,
+    opened_branch: bool,
+    run: Option<String>,
+    thread: Option<String>,
+    canvas: Option<canvases::Selection>,
+    filter: Option<Entity<InputState>>,
+    confirm: Option<(String, bool)>,
+    prompt: Option<(Target, Entity<InputState>)>,
+    sending: bool,
+    notice: Option<&'static str>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Target {
+    Thread(String),
+    Reply(String),
+    Steer {
+        run: String,
+        path: String,
+        line: usize,
+    },
+}
+
+fn field<'a>(obj: &'a Value, key: &str) -> &'a str {
+    obj[key].as_str().unwrap_or_default()
+}
+fn list<'a>(obj: &'a Value, key: &str) -> &'a [Value] {
+    obj[key].as_array().map_or(&[], Vec::as_slice)
+}
+fn valid(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+fn short(s: &str, n: usize) -> String {
+    match s.char_indices().nth(n) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_owned(),
+    }
+}
+fn stack() -> Div {
+    div().flex().flex_col().gap_2().w_full()
+}
+fn card() -> Div {
+    stack().rounded_md().bg(rgb(SURFACE)).p_2()
+}
+fn muted(s: impl Into<SharedString>) -> Div {
+    div()
+        .text_color(rgb(MUTED))
+        .text_size(px(12.))
+        .child(s.into())
+}
+fn title(s: impl Into<SharedString>) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(s.into())
+}
+fn row() -> Div {
+    div().flex().items_center().gap_1()
+}
+fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).small().label(label)
+}
+
+impl Review {
+    fn get(&self, key: &str) -> &Value {
+        self.data.get(key).unwrap_or(&Value::Null)
+    }
+    fn running(&self) -> bool {
+        field(self.get("chat"), "state") == "running"
+    }
+    fn needs_poll(&self) -> bool {
+        if self.panel == Threads {
+            return list(self.get("asides"), "asides").iter().any(|t| {
+                t["state"] == "running"
+                    && self.thread.as_deref().is_none_or(|id| field(t, "id") == id)
+            });
+        }
+        self.running() && matches!(self.panel, Live | Trace | Visual)
+    }
+    fn current_run<'a>(&'a self, doc: &'a Document) -> Option<&'a str> {
+        self.run
+            .as_deref()
+            .filter(|_| self.panel == Trace)
+            .or_else(|| {
+                self.get("chat")["current_run_id"]
+                    .as_str()
+                    .filter(|s| valid(s))
+            })
+            .or_else(|| {
+                doc.items
+                    .iter()
+                    .rev()
+                    .filter_map(|m| m.run_id.as_deref())
+                    .find(|s| valid(s))
+            })
+    }
+    fn toggle(&self, key: String, label: String, cx: &mut Context<Workspace>) -> impl IntoElement {
+        let open = self.expanded.contains(&key);
+        div()
+            .id(key.clone())
+            .w_full()
+            .cursor_pointer()
+            .rounded_sm()
+            .p_1()
+            .hover(|d| d.bg(rgb(BORDER)))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(style::icon(
+                if open {
+                    gpui_kit_assets::IconName::ChevronDown
+                } else {
+                    gpui_kit_assets::IconName::ChevronRight
+                },
+                MUTED,
+                13.,
+            ))
+            .when(self.panel == Branch && key.contains("-file-"), |v| {
+                v.child(style::icon(gpui_kit_assets::IconName::FileCode, MUTED, 15.))
+            })
+            .child(div().flex_1().min_w_0().child(label))
+            .on_click(cx.listener(move |ws, _, _, cx| {
+                let r = &mut ws.pages[ws.nav.current()].review;
+                if !r.expanded.remove(&key) {
+                    r.expanded.insert(key.clone());
+                }
+                cx.notify();
+            }))
+    }
+}
+
+impl Workspace {
+    pub(super) fn refresh_inspector(
+        &mut self,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.pages.get_mut(index) else {
+            return;
+        };
+        let Some(chat) = doc
+            .existing
+            .clone()
+            .filter(|s| valid(s) && self.client.is_some())
+        else {
+            doc.review = Review::default();
+            return;
+        };
+        let r = &mut doc.review;
+        if r.chat != chat {
+            *r = Review {
+                chat: chat.clone(),
+                ..Default::default()
+            };
+        }
+        if r.sending {
+            return;
+        }
+        if r.panel == Outline && r.filter.is_none() {
+            let editor = cx.new(|cx| {
+                InputState::new(w, cx).placeholder("Filter messages, canvases, pins, links, diffs…")
+            });
+            cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+            r.filter = Some(editor);
+        }
+        r.confirm = None;
+        let generation = Rc::new(());
+        r.generation = generation.clone();
+        let root = format!("/api/v1/chats/{chat}");
+        let mut reads = vec![("chat", root.clone())];
+        for &key in r.panel.sources() {
+            reads.push((key, format!("{root}/{key}")));
+        }
+        if r.panel == Panel::Usage
+            && let Some(id) = doc.space_id.as_deref().filter(|s| valid(s))
+        {
+            reads.push(("space", format!("/api/v1/chat-spaces/{id}")));
+        }
+        if r.panel == Threads
+            && let Some(id) = r.thread.as_deref().filter(|s| valid(s))
+        {
+            reads.push(("replies", format!("/api/v1/chats/{id}/messages?limit=100")));
+        }
+        r.pending = reads.len();
+        r.errors.clear();
+        r.data.retain(|k, _| {
+            reads.iter().any(|(key, _)| key == k)
+                || (*k == "run" && matches!(r.panel, Live | Trace))
+        });
+        for (key, path) in reads {
+            self.read_inspector(index, generation.clone(), key, path, w, cx);
+        }
+        cx.notify();
+    }
+
+    fn read_inspector(
+        &self,
+        index: usize,
+        generation: Rc<()>,
+        key: &'static str,
+        path: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.request(Method::GET, path, None, w, cx, move |ws, result, w, cx| {
+            let Some(doc) = ws.pages.get_mut(index) else {
+                return;
+            };
+            if ws.client.is_none()
+                || !Rc::ptr_eq(&generation, &doc.review.generation)
+                || doc.existing.as_ref() != Some(&doc.review.chat)
+            {
+                return;
+            }
+            let r = &mut doc.review;
+            r.pending -= 1;
+            match result {
+                Ok(v) => {
+                    r.data.insert(key, v);
+                }
+                Err(e) => {
+                    r.data.remove(key);
+                    r.errors.insert(key, e);
+                }
+            }
+            if key == "canvases"
+                && let Some(path) = r.canvas_path()
+            {
+                r.pending += 1;
+                ws.read_inspector(index, generation, "canvas", path, w, cx);
+                cx.notify();
+                return;
+            }
+            if key == "canvas" {
+                r.finish_canvas();
+            }
+            if key == "chat" && matches!(r.panel, Live | Branch | Trace) {
+                let run = doc.review.current_run(doc).map(str::to_owned);
+                let r = &mut doc.review;
+                if run.as_deref() != r.get("run")["run"]["id"].as_str() {
+                    r.data.remove("run");
+                }
+                if let Some(id) = run.filter(|s| valid(s)) {
+                    r.pending += 1;
+                    ws.read_inspector(
+                        index,
+                        generation,
+                        "run",
+                        format!("/api/v1/runs/{id}"),
+                        w,
+                        cx,
+                    );
+                    cx.notify();
+                    return;
+                }
+            }
+            let r = &mut doc.review;
+            if r.pending == 0
+                && r.panel == Branch
+                && !r.opened_branch
+                && list(r.get("code-review"), "repositories")
+                    .first()
+                    .is_some_and(|repo| !list(repo, "files").is_empty())
+            {
+                r.expanded.insert("repo-0-file-0".into());
+                r.opened_branch = true;
+            }
+            if r.pending == 0 && r.panel == Live && !r.opened_first_file {
+                let files = changes::live_files(
+                    list(r.get("messages?limit=200"), "messages"),
+                    list(r.get("code-review"), "repositories"),
+                );
+                if let Some((repo, file)) = files.first() {
+                    let key = format!("live-{repo}/{}", field(file, "path"));
+                    r.expanded.insert(key);
+                    r.opened_first_file = true;
+                }
+            }
+            if r.pending == 0 && r.errors.is_empty() && r.needs_poll() {
+                cx.spawn_in(w, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(5))
+                        .await;
+                    let _ = this.update_in(cx, |ws, w, cx| {
+                        if ws.inspector
+                            && ws.nav.current() == index
+                            && ws.pages.get(index).is_some_and(|d| {
+                                Rc::ptr_eq(&generation, &d.review.generation) && !d.review.sending
+                            })
+                        {
+                            ws.refresh_inspector(index, w, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            cx.notify();
+        });
+    }
+
+    pub(super) fn review_branch(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_panel(Branch, w, cx)
+    }
+    pub(super) fn inspect_chat(&mut self, push: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_panel(if push { Push } else { Outline }, w, cx)
+    }
+    fn open_panel(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        let i = self.nav.current();
+        let doc = &mut self.pages[i];
+        if let Some(id) = &doc.existing
+            && doc.review.chat != *id
+        {
+            doc.review = Review {
+                chat: id.clone(),
+                ..Default::default()
+            };
+        }
+        self.inspector = true;
+        self.select_panel(p, w, cx);
+        cx.notify();
+    }
+
+    fn select_panel(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        let i = self.nav.current();
+        let r = &mut self.pages[i].review;
+        if r.sending || r.prompt.is_some() {
+            return;
+        }
+        r.panel = p;
+        if p.workbench() {
+            r.last_mode = p;
+        }
+        r.notice = None;
+        self.refresh_inspector(i, w, cx);
+    }
+
+    pub(super) fn inspector_pane(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit_assets::IconName as Glyph;
+        let i = self.nav.current();
+        let doc = &self.pages[i];
+        let r = &doc.review;
+        let p = r.panel;
+        let connected =
+            self.client.is_some() && valid(&r.chat) && doc.existing.as_ref() == Some(&r.chat);
+        #[cfg(feature = "snapshots")]
+        let connected = connected || r.chat == "mock-review";
+        let pane = div()
+            .flex()
+            .h_full()
+            .w(px(width))
+            .flex_none()
+            .bg(rgb(0x1b1b1c))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .border_l_1()
+            .border_color(rgb(style::LINE));
+        let mut rail = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .w(px(45.))
+            .items_center()
+            .flex_none()
+            .pt(px(7.))
+            .text_color(rgb(MUTED))
+            .border_l_1()
+            .border_color(rgb(style::LINE))
+            .child(
+                tool("Close inspector", IconName::Close)
+                    .text_color(rgb(MUTED))
+                    .on_click(cx.listener(|ws, _, _, cx| {
+                        ws.inspector = false;
+                        ws.pages[ws.nav.current()].review.confirm = None;
+                        cx.notify();
+                    })),
+            );
+        for (tab, name, icon) in [
+            (r.last_mode, "Turn workbench", Glyph::Activity),
+            (Push, "Push review", Glyph::GitBranch),
+            (Goals, "Goals", Glyph::Target),
+            (Outline, "Outline", Glyph::ListTree),
+            (Threads, "Threads", Glyph::MessagesSquare),
+            (Panel::Usage, "Context", Glyph::Layers),
+        ] {
+            rail = rail.child(
+                div()
+                    .rounded_md()
+                    .when(tab == p, |d| d.bg(rgb(0x1c2b3e)))
+                    .child(
+                        tool(
+                            name,
+                            style::icon(icon, if tab == p { style::BLUE } else { MUTED }, 16.),
+                        )
+                        .disabled(!connected || r.sending || r.prompt.is_some())
+                        .on_click(cx.listener(move |ws, _, w, cx| ws.select_panel(tab, w, cx))),
+                    ),
+            );
+        }
+        let mut header = row()
+            .h(px(46.))
+            .flex_none()
+            .px_2()
+            .border_b_1()
+            .border_color(rgb(style::LINE));
+        if p.workbench() {
+            for mode in [Live, Branch, Visual, Trace] {
+                let b = button(mode.title(), mode.title())
+                    .disabled(!connected || r.sending || r.prompt.is_some())
+                    .on_click(cx.listener(move |ws, _, w, cx| ws.select_panel(mode, w, cx)));
+                header = header.child(
+                    b.ghost()
+                        .h(px(29.))
+                        .when(p == mode, |b| {
+                            b.bg(rgb(0x272729)).border_1().border_color(rgb(0x3b3b3d))
+                        })
+                        .when(p != mode, |b| b.text_color(rgb(MUTED))),
+                );
+            }
+        } else {
+            header = header.child(title(p.title()));
+        }
+        header = header.child(div().flex_1()).child(
+            tool(
+                "Refresh inspector",
+                style::icon(Glyph::RefreshCw, MUTED, 15.),
+            )
+            .disabled(self.client.is_none() || doc.existing.is_none() || r.sending)
+            .on_click(cx.listener(move |ws, _, w, cx| ws.refresh_inspector(i, w, cx))),
+        );
+        let mut body = stack().py_4().px(px(if width < 400. { 12. } else { 16. }));
+        if !connected {
+            body = body.child(muted(if self.client.is_none() {
+                "Inspector unavailable offline."
+            } else if doc.existing.is_none() {
+                "Send a message to start this chat."
+            } else {
+                "Refresh to load this chat."
+            }));
+        } else {
+            if r.pending > 0 && !r.data.contains_key("chat") {
+                body = body.child(muted("Refreshing…"));
+            }
+            if r.sending {
+                body = body.child(muted("Sending…"));
+            }
+            if let Some(note) = r.notice {
+                body = body.child(title(note));
+            }
+            for (source, error) in &r.errors {
+                body = body.child(muted(format!("{source} · {error}")));
+            }
+            body = body.child(match p {
+                Live | Branch | Push => {
+                    r.changes(doc, self.hub.appearance.still || cx.reduce_motion(), cx)
+                }
+                Trace => r.trace(doc, cx),
+                Visual => r.visual(self, cx),
+                Goals => r.goals(),
+                Outline => r.outline(doc, cx),
+                Threads => r.threads(doc, cx),
+                Panel::Usage => r.context_panel(doc, self),
+            });
+        }
+        let scroll = div()
+            .id((SharedString::from(format!("inspector-{p:?}")), i))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(style::enter(
+                format!("panel-{p:?}"),
+                body,
+                160,
+                4.,
+                self.hub.appearance.still || cx.reduce_motion(),
+            ));
+        let mut main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(header)
+            .child(scroll);
+        if connected && let Some((target, editor)) = &r.prompt {
+            main = main.child(r.composer(target, editor, cx));
+        }
+        pane.child(main).child(rail)
+    }
+}
+
+#[cfg(feature = "snapshots")]
+impl Workspace {
+    pub(super) fn check_panels(
+        &mut self,
+        step: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let i = self.nav.current();
+        let r = &self.pages[i].review;
+        if r.pending > 0 {
+            return false;
+        }
+        if step > 0 {
+            assert!(r.errors.is_empty(), "{} {:?}", r.panel.title(), r.errors);
+            assert!(r.get("chat")["id"].is_string());
+            w.render_to_image()
+                .unwrap()
+                .save(format!("target/panel-{}.png", r.panel.title()))
+                .unwrap();
+        }
+        if step == 0 {
+            self.inspector = true;
+            self.refresh_inspector(i, w, cx);
+        } else if let Some(&panel) =
+            [Trace, Branch, Visual, Push, Goals, Outline, Threads, Usage].get(step - 1)
+        {
+            self.select_panel(panel, w, cx);
+        } else {
+            self.inspector = false;
+        }
+        cx.notify();
+        true
+    }
+}
