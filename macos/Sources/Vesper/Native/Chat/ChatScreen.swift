@@ -807,6 +807,16 @@ struct ChatScreen: View {
             isStopping: model.stoppingChatId == chatId,
             isSendingMessage: model.submittingChatId == chatId,
             pinsPlanBar: true,
+            dockActions: ChatDockActions(
+                stop: { await cancelActiveTurn() },
+                model: model,
+                inspect: {
+                    model.changeTarget = nil
+                    model.workbenchInitialMode = .live
+                    model.inspectorTabId = ChatInspectorLogic.turnTabId
+                    model.inspectorOpen = true
+                }
+            ),
             onSendReply: { body in
                 await sendMessage(body, activePersona: activePersona)
             },

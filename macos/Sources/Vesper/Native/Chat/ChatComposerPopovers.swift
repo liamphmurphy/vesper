@@ -406,7 +406,7 @@ struct ChatPinnedPlanChecklistBar: View {
     let progress: ChatPlanProgress
     let turnKey: String
 
-    @State private var isExpanded = false
+    @State var isExpanded = false
 
     private static let maxVisibleRows = 7
     private static let approxRowHeight: CGFloat = 26
@@ -557,6 +557,7 @@ struct ChatHarnessUsageButton: View {
     let activeHarnessId: String
     let harnesses: [API.HarnessActivity]
     let isWorking: Bool
+    var characterOnly = false
 
     @State private var showingPopover = false
     @State private var isHovered = false
@@ -580,11 +581,13 @@ struct ChatHarnessUsageButton: View {
             showingPopover.toggle()
         } label: {
             HStack(spacing: 4) {
-                HarnessCharacterView(kind: characterKind, working: working, size: 18)
-                Text(badge)
-                    .font(.system(size: theme.pointSize(.micro), weight: .medium))
-                    .foregroundStyle(p.secondaryText)
-                    .lineLimit(1)
+                HarnessCharacterView(kind: characterKind, working: working, size: characterOnly ? 22 : 18)
+                if !characterOnly {
+                    Text(badge)
+                        .font(.system(size: theme.pointSize(.micro), weight: .medium))
+                        .foregroundStyle(p.secondaryText)
+                        .lineLimit(1)
+                }
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
@@ -599,7 +602,8 @@ struct ChatHarnessUsageButton: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help("Harness allowance & activity")
+        .accessibilityLabel("Harness allowance & activity, \(badge)")
+        .help("Harness allowance & activity · \(badge)")
         .popover(isPresented: $showingPopover, arrowEdge: .top) {
             harnessPopoverContent
         }

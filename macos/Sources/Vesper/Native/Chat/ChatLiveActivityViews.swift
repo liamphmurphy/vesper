@@ -910,6 +910,7 @@ struct ChatLiveActivityCardView: View {
     var isSettling: Bool = false
     /// The host pins this turn's plan above its composer, so the card can leave plan steps out.
     var pinsPlanBar: Bool = false
+    var dockFeed: ChatDockFeed?
     /// Omit inline ` ```map ` cards and placeholders because the host renders them on a main map canvas.
     var suppressInlineMaps: Bool = false
     /// True once `request_push` has created a live/staging push card for this turn, so the
@@ -1028,7 +1029,7 @@ struct ChatLiveActivityCardView: View {
             return nil
         }()
         // The pinned bar folds persisted events only; dedupe only once it can show the plan.
-        let deduplicatePlanSteps = activity.planned && pinsPlanBar && {
+        let deduplicatePlanSteps = dockFeed == nil && activity.planned && pinsPlanBar && {
             let pinned = ChatTurnActivity.fold(events: persistedEvents, since: since, now: now)
             return taPlanProgress(steps: pinned.steps, planned: pinned.planned) != nil
         }()
@@ -1049,9 +1050,9 @@ struct ChatLiveActivityCardView: View {
             .filter { foldedCutoff == nil || ($0.at ?? .infinity) >= foldedCutoff! - ChatWorkLogLogic.noteLead }
         let logEntries = taWorkLogEntries(
             thoughts: logThoughts,
-            notes: logNotes,
+            notes: dockFeed == nil ? logNotes : [],
             // The pinned plan bar already shows the plan's steps.
-            steps: deduplicatePlanSteps ? [] : displaySteps
+            steps: deduplicatePlanSteps || dockFeed != nil ? [] : displaySteps
         )
         let isThinkingNow = showLiveThinking && activity.timingPhase == .thinking && !isStopping && !isSettling
         let logPhase: ChatWorkLogPhase = isStopping
@@ -1059,6 +1060,11 @@ struct ChatLiveActivityCardView: View {
             : (isReplying ? .finished(outcome: .done, durationMs: activity.elapsedMs.map(Int.init)) : .working(elapsedMs: activity.elapsedMs.map(Int.init)))
 
         let resolvedAvatarSize = avatarSize ?? theme.chatAvatarSize
+        let needsTelemetry = isQuietOrStuck || activity.prGateStaging != nil || activity.prGateLive != nil
+            || (!hasVisibleText && activity.latestNarration?.tag != nil)
+        let needsCockpit = needsTelemetry || !activity.subagents.isEmpty || activity.activeScript != nil || !alertNotices.isEmpty
+        let hasTranscriptContent = dockFeed == nil || hasVisibleText || needsCockpit || isThinkingNow
+            || !logEntries.isEmpty || sandboxPrep != nil || activity.recalledContext?.items.isEmpty == false
 
         HStack(alignment: .top, spacing: resolvedAvatarSize.gutterSpacing) {
             WorkPersonaAvatarView(
@@ -1081,36 +1087,37 @@ struct ChatLiveActivityCardView: View {
 
                     if let backend = context.chatExecution(chatId)?.currentBackend, backend != .microvm { HostBadgeView(contained: backend == .contained) }
 
-                    HStack(spacing: 4) {
-                        ChatPulsingStatusDot(color: stageTint, size: 5, active: !isStopping)
-                        Text(phaseBadge)
-                            .font(.system(size: theme.pointSize(.micro), weight: .semibold))
-                            .foregroundStyle(stageTint)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(stageTint.opacity(0.12), in: Capsule())
+                    if dockFeed == nil {
+                        HStack(spacing: 4) {
+                            ChatPulsingStatusDot(color: stageTint, size: 5, active: !isStopping)
+                            Text(phaseBadge)
+                                .font(.system(size: theme.pointSize(.micro), weight: .semibold))
+                                .foregroundStyle(stageTint)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(stageTint.opacity(0.12), in: Capsule())
 
-                    if let liveTimerMs {
-                        Text(ChatTurnActivity.formatSpan(ms: liveTimerMs))
-                            .font(.system(size: theme.pointSize(.small), weight: .medium, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(p.secondaryText)
-                    }
+                        if let liveTimerMs {
+                            Text(ChatTurnActivity.formatSpan(ms: liveTimerMs))
+                                .font(.system(size: theme.pointSize(.small), weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(p.secondaryText)
+                        }
 
-                    Spacer(minLength: 8)
+                        Spacer(minLength: 8)
 
-                    if let secondaryTimingLine {
-                        Text(secondaryTimingLine)
-                            .font(.system(size: theme.pointSize(.micro), design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(p.tertiaryText)
-                            .lineLimit(1)
+                        if let secondaryTimingLine {
+                            Text(secondaryTimingLine)
+                                .font(.system(size: theme.pointSize(.micro), design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(p.tertiaryText)
+                                .lineLimit(1)
+                        }
                     }
                 }
 
-                // 3B Text-First + Bottom Diorama: streamed text stays pinned at the top while
-                // the animated diorama rides cleanly underneath (0 pt vertical drift on prose).
+                // In full Chat the dock owns the scene. Conversational updates stay in reading order.
                 VStack(alignment: .leading, spacing: 10) {
                     if !logEntries.isEmpty || isThinkingNow {
                         let log = ChatWorkLogView(
@@ -1139,29 +1146,33 @@ struct ChatLiveActivityCardView: View {
                         isSettling: isSettling,
                         timingPhase: activity.timingPhase,
                         railGutter: resolvedAvatarSize.gutterSpacing,
-                        hoistsSettledNotes: true,
+                        hoistsSettledNotes: dockFeed == nil,
                         suppressInlineMaps: suppressInlineMaps,
                         onTextGrowth: onLiveTextGrowth
                     )
 
                     let cockpitCard = VStack(alignment: .leading, spacing: 0) {
-                        // Main Diorama + Telemetry Split (width-driven so long wrapping text stays side-by-side)
-                        ChatLiveStageSplitLayout {
-                            ActivitySceneView(
-                                kind: effectiveSceneKind,
-                                stopping: isStopping || isSettling,
-                                width: 136,
-                                height: 76,
-                                stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping && !isSettling, fillWidth: true)
-                            )
-                            Rectangle()
-                                .fill(theme.swiftUIColor("border-subtle", fallback: p.border))
-                            telemetryPane(
-                                activity: activity,
-                                stageTint: stageTint,
-                                palette: p,
-                                hasVisibleText: hasVisibleText
-                            )
+                        if dockFeed == nil {
+                            // Main Diorama + Telemetry Split (width-driven so long wrapping text stays side-by-side)
+                            ChatLiveStageSplitLayout {
+                                ActivitySceneView(
+                                    kind: effectiveSceneKind,
+                                    stopping: isStopping || isSettling,
+                                    width: 136,
+                                    height: 76,
+                                    stageStyle: .diorama(tint: stageTint, ambientPulse: !isStopping && !isSettling, fillWidth: true)
+                                )
+                                Rectangle()
+                                    .fill(theme.swiftUIColor("border-subtle", fallback: p.border))
+                                telemetryPane(
+                                    activity: activity,
+                                    stageTint: stageTint,
+                                    palette: p,
+                                    hasVisibleText: hasVisibleText
+                                )
+                            }
+                        } else if needsTelemetry {
+                            telemetryPane(activity: activity, stageTint: stageTint, palette: p, hasVisibleText: hasVisibleText)
                         }
 
                         // Inline parallel subagent swimlanes
@@ -1218,6 +1229,10 @@ struct ChatLiveActivityCardView: View {
                             onShowLogs: { context.showLogs() },
                             onRestartStack: { context.restartStack() }
                         )
+                    } else if dockFeed != nil {
+                        if needsCockpit {
+                            cockpitCard
+                        }
                     } else {
                         let bottomStage = VStack(alignment: .leading, spacing: 0) {
                             if useCompactRibbon {
@@ -1238,7 +1253,7 @@ struct ChatLiveActivityCardView: View {
                         bottomStage
                     }
 
-                    if !diffSummary.isEmpty {
+                    if dockFeed == nil && !diffSummary.isEmpty {
                         ChatLiveDiffChipView(
                             summary: diffSummary,
                             live: !isStopping && !isSettling,
@@ -1267,6 +1282,26 @@ struct ChatLiveActivityCardView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        // Keep the subscription mounted while the dock is the only visible activity.
+        .frame(height: hasTranscriptContent ? nil : 0)
+        .opacity(hasTranscriptContent ? 1 : 0)
+        .accessibilityHidden(!hasTranscriptContent)
+        .allowsHitTesting(hasTranscriptContent)
+        .onChange(of: dockFeed.map { _ in
+            ChatDockFeed.Snapshot(
+                turn: .init(chatId: chatId, runId: runId, since: since),
+                scene: effectiveSceneKind,
+                tint: stageTint,
+                title: awaiting || sandboxPrep != nil || isDraftingProse || activity.status.phrase.isEmpty
+                    ? phaseBadge : activity.status.phrase.prefix(1).uppercased() + activity.status.phrase.dropFirst(),
+                target: activity.activeTarget,
+                duration: activity.elapsedMs.map { ChatTurnActivity.formatSpan(ms: $0) },
+                plan: taPlanProgress(steps: activity.steps, planned: activity.planned),
+                diff: diffSummary
+            )
+        }, initial: true) { _, snapshot in
+            dockFeed?.latest = snapshot
         }
         // The chat's persona companion acts out what this card shows, and idles once it's gone.
         .onChange(of: characterState, initial: true) { _, next in
@@ -1378,14 +1413,14 @@ struct ChatLiveActivityCardView: View {
         let hasEnvChips = draftPRNum != nil && (draftPRUrl?.isEmpty == false)
 
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+            if dockFeed == nil {
                 Text(headline)
                     .font(.system(size: theme.pointSize(.body), weight: .semibold))
                     .foregroundStyle(isStopping ? p.secondaryText : p.text)
                     .lineLimit(1)
             }
 
-            if !isStopping, let target = activity.activeTarget, !target.isEmpty {
+            if dockFeed == nil, !isStopping, let target = activity.activeTarget, !target.isEmpty {
                 ChatTargetTickerView(kind: activity.status.sceneKind, target: target, tint: stageTint)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: target)
             }
