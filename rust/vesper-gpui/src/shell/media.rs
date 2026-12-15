@@ -81,6 +81,16 @@ impl Workspace {
         let Some(path) = attachment_path(file) else {
             return div().child(name);
         };
+        self.preview_card(name, path, inspector, cx)
+    }
+
+    pub(super) fn preview_card(
+        &self,
+        name: String,
+        path: String,
+        inspector: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut panel = div()
             .flex()
             .flex_col()

@@ -49,9 +49,24 @@ impl Workspace {
                     .on_click(cx.listener(|s, _, w, cx| s.hub_open("/mail", w, cx))),
             )
             .child(
-                side_item("workflow-runs", "Workflow runs", false)
+                side_item("workflow-runs", "Workflows", false)
                     .icon(Icon::new(Glyph::Layers))
                     .on_click(cx.listener(|s, _, w, cx| s.hub_open("/workflows", w, cx))),
+            )
+            .child(
+                side_item("go-pr", "PR Workbench", false)
+                    .icon(Icon::new(Glyph::GitPullRequest))
+                    .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::Reviews, w, cx))),
+            )
+            .child(
+                side_item("go-war", "War Room", false)
+                    .icon(Icon::new(Glyph::Users))
+                    .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::War, w, cx))),
+            )
+            .child(
+                side_item("go-settings", "Settings", false)
+                    .icon(Icon::new(Glyph::Settings))
+                    .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::Settings, w, cx))),
             )
             .child(
                 side_item("go-saved", "Saved pages", false)

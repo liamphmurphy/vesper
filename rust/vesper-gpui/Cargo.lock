@@ -7873,6 +7873,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "vesper-client-workbenches"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "hex",
+ "image",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uniffi",
+ "vesper-client-api",
+ "vesper-client-foundation",
+]
+
+[[package]]
 name = "vesper-design"
 version = "0.1.0"
 dependencies = [
@@ -7913,6 +7929,7 @@ dependencies = [
  "vesper-client-rich-blocks",
  "vesper-client-scenes",
  "vesper-client-shell",
+ "vesper-client-workbenches",
  "vesper-transport",
 ]
 

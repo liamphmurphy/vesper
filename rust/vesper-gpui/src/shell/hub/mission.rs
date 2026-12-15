@@ -62,6 +62,10 @@ impl Mission {
 }
 impl Workspace {
     pub(super) fn update_badge(&mut self) {
+        if self.hub.appearance.hide_badge {
+            self.hub.mission.badge = 0;
+            return;
+        }
         self.hub.mission.badge = self
             .hub
             .rows("Inbox", "items")
@@ -314,12 +318,7 @@ impl Workspace {
         let href = if chat {
             item.href.clone()
         } else {
-            self.hub
-                .rows("Workflows", "runs")
-                .iter()
-                .find(|v| v["id"] == id)
-                .map(|r| format!("/chat/{}", field(r, "chat_id")))
-                .unwrap_or_default()
+            format!("/workflows/runs/{id}")
         };
         let title = item.title.clone();
         row()

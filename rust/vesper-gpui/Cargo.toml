@@ -20,6 +20,7 @@ gpui-kit-assets = "=1.0.0"
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["x11", "wayland", "font-kit", "runtime_shaders"] }
 vesper-client-scenes = { path = "../crates/client/vesper-client-scenes" }
 vesper-client-shell = { path = "../crates/client/vesper-client-shell" }
+vesper-client-workbenches = { path = "../crates/client/vesper-client-workbenches" }
 vesper-app-core = { path = "../vesper-app-core" }
 vesper-transport = { path = "../vesper-transport" }
 vesper-client-markdown = { path = "../crates/client/vesper-client-markdown" }

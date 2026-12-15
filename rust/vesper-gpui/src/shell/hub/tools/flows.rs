@@ -1,0 +1,938 @@
+mod automation;
+mod diagram;
+use super::*;
+use vesper_client_scenes::node_graph::workflows::*;
+#[derive(Default)]
+pub(super) struct Flow {
+    workflow: Option<String>,
+    pub(super) run: Option<String>,
+    pub(super) node: String,
+    history: bool,
+    section: usize,
+    launch: bool,
+}
+impl Flow {
+    pub(super) fn select(&mut self, id: &str) {
+        *self = Self {
+            workflow: Some(id.into()),
+            ..Default::default()
+        }
+    }
+    pub(super) fn keys(&self) -> Keys {
+        let mut k = vec![
+            ("Automation", "workflows".into()),
+            ("Workflows", "workflow-runs".into()),
+        ];
+        match self.section {
+            1 => k.push(("Triggers", "automations/triggers".into())),
+            2 => k.push(("Blueprints", "automations/templates".into())),
+            3 => k.push(("Event log", "automations/events?limit=60".into())),
+            _ => {}
+        }
+        if let Some(id) = &self.run {
+            k.push(("Run", format!("workflow-runs/{id}")))
+        } else if self.workflow.is_some() {
+            k.push(("Schedules", "scheduled-tasks".into()));
+            if self.launch {
+                k.push((
+                    "Chats",
+                    "chats?archived=false&space=all&persona_id=all".into(),
+                ))
+            }
+        }
+        k
+    }
+}
+pub(super) fn active(run: &Value) -> bool {
+    ng_workflow_run_active(string(run, "state"))
+}
+fn as_graph(g: &Value) -> NgWorkflowGraphInput {
+    let nodes = array(g, "nodes")
+        .iter()
+        .map(|v| {
+            let c = &v["config"];
+            let get = |k: &str| c[k].as_str().map(str::to_owned);
+            NgWorkflowNodeInput {
+                id: string(v, "id"),
+                title: string(v, "title"),
+                node_type: string(v, "type"),
+                x: v["x"].as_f64(),
+                y: v["y"].as_f64(),
+                trigger_kind: get("trigger_kind"),
+                check: c["check"].as_bool(),
+                retry_from: get("retry_from"),
+                images: c["images"].as_bool(),
+                image_engine: get("image_engine"),
+                harness_override: get("harness_override"),
+                web: c["web"].as_bool(),
+                tool_scopes: lines(c, "tool_scopes"),
+                condition_op: get("condition_op"),
+                condition_field: get("condition_field"),
+                condition_value: get("condition_value"),
+                action_kind: get("action_kind"),
+                requires_check: get("requires_check"),
+                max_attempts: c["max_attempts"].as_i64(),
+                show: lines(c, "show"),
+                path: get("path"),
+                item_title: get("title"),
+                config_fingerprint: c.to_string(),
+            }
+        })
+        .collect();
+    let edges = array(g, "edges")
+        .iter()
+        .map(|e| NgWorkflowEdgeInput {
+            from: string(e, "from"),
+            to: string(e, "to"),
+            condition: e["condition"].as_str().map(str::to_owned),
+            label: e["label"].as_str().map(str::to_owned),
+        })
+        .collect();
+    NgWorkflowGraphInput { nodes, edges }
+}
+fn connect(g: &mut Value, from: &str, to: &str, condition: &str) -> Result<(), String> {
+    if !ng_workflow_can_connect(as_graph(g), from.into(), to.into()) {
+        return Err(
+            "That connection would duplicate a path, create a cycle or use an invalid endpoint."
+                .into(),
+        );
+    }
+    g["edges"]
+        .as_array_mut()
+        .ok_or("Missing edges")?
+        .push(json!({"from":from,"to":to,"condition":condition}));
+    Ok(())
+}
+fn remove(g: &mut Value, id: &str) {
+    if array(g, "nodes")
+        .iter()
+        .any(|v| v["id"] == id && v["type"] == "trigger")
+    {
+        return;
+    }
+    if let Some(a) = g["nodes"].as_array_mut() {
+        a.retain(|v| v["id"] != id)
+    }
+    if let Some(a) = g["edges"].as_array_mut() {
+        a.retain(|v| v["from"] != id && v["to"] != id)
+    }
+}
+impl Workspace {
+    pub(super) fn flow_written(&mut self, path: &str, v: &Value) {
+        let flow = &mut self.hub.tools.flow;
+        if path.ends_with("/test") {
+            self.hub.notice = Some(format!(
+                "Dry run · {}  {}",
+                field(v, "status"),
+                field(v, "reason")
+            ));
+            return;
+        }
+        if path.ends_with("/install") && valid(field(&v["workflow"], "id")) {
+            flow.select(field(&v["workflow"], "id"));
+            return;
+        }
+        if path.starts_with("chats/") && valid(field(v, "id")) {
+            flow.run = Some(string(v, "id"));
+            flow.launch = false
+        } else if path == "workflows" && valid(field(v, "id")) {
+            flow.select(field(v, "id"))
+        } else if path.starts_with("workflows/") && v["draft"].is_object() {
+            if let Some(a) = self
+                .hub
+                .data
+                .get_mut("Automation")
+                .and_then(|d| d["workflows"].as_array_mut())
+                && let Some(old) = a.iter_mut().find(|r| r["id"] == v["id"])
+            {
+                *old = v.clone()
+            }
+        } else if path.starts_with("workflows/") && v.is_null() {
+            *flow = Flow::default()
+        }
+    }
+    pub(super) fn flow_side(&self, cx: &Cx) -> Div {
+        let f = &self.hub.tools.flow;
+        stack()
+            .gap_1()
+            .child(muted("AUTOMATION").mt_4())
+            .child(
+                side_item(
+                    "all-flows",
+                    "All workflows",
+                    f.section == 0 && !f.history && f.workflow.is_none() && f.run.is_none(),
+                )
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.hub.tools.flow = Flow::default();
+                    s.choose_tool(Route::Workflows, w, cx)
+                })),
+            )
+            .child(
+                side_item("all-runs", "Run history", f.history || f.run.is_some()).on_click(
+                    cx.listener(|s, _, w, cx| {
+                        s.hub.tools.flow = Flow {
+                            history: true,
+                            ..Default::default()
+                        };
+                        s.choose_tool(Route::Workflows, w, cx)
+                    }),
+                ),
+            )
+            .children(
+                ["Event triggers", "Templates", "Activity log"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, title)| {
+                        side_item(title, title, f.section == n + 1).on_click(cx.listener(
+                            move |s, _, w, cx| {
+                                s.hub.tools.flow = Flow {
+                                    section: n + 1,
+                                    ..Default::default()
+                                };
+                                s.choose_tool(Route::Workflows, w, cx)
+                            },
+                        ))
+                    }),
+            )
+            .children(
+                self.hub
+                    .rows("Automation", "workflows")
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let id = string(v, "id");
+                        side_item(
+                            ("flow", i),
+                            string(v, "name"),
+                            f.workflow.as_ref() == Some(&id),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.hub_open(&format!("/workflows/{id}"), w, cx)
+                        }))
+                    }),
+            )
+    }
+    pub(super) fn flow_form(&mut self, old: Option<Value>, w: &mut Window, cx: &mut Cx) {
+        let data = old.unwrap_or_default();
+        let id = string(&data, "id");
+        self.form(
+            if id.is_empty() {
+                "New workflow"
+            } else {
+                "Edit workflow"
+            },
+            "Save",
+            vec![
+                item("Name", field(&data, "name")),
+                area("Description", field(&data, "description")),
+            ],
+            w,
+            cx,
+            move |s, v, w, cx| {
+                let (method, path) = if id.is_empty() {
+                    (Method::POST, "workflows".into())
+                } else {
+                    (Method::PATCH, format!("workflows/{id}"))
+                };
+                s.hub_write(
+                    method,
+                    path,
+                    Some(json!({"name":required(&v["Name"])?,"description":v["Description"]})),
+                    w,
+                    cx,
+                );
+                Ok(())
+            },
+        )
+    }
+    pub(super) fn edit_node(
+        &mut self,
+        flow: &Value,
+        mut node: Value,
+        new: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let key = string(flow, "id");
+        let id = string(&node, "id");
+        let ty = string(&node, "type");
+        let original = flow["draft"].clone();
+        let mut fields = vec![item("Title", field(&node, "title"))];
+        let options: &[(&str, &str)] = match ty.as_str() {
+            "agent" | "enrich" => &[
+                ("Prompt", "prompt"),
+                ("Persona ID", "persona_id"),
+                ("Model override", "model_override"),
+            ],
+            "trigger" => &[("Trigger kind", "trigger_kind")],
+            "gate" => &[
+                ("Prompt", "prompt"),
+                ("Retry from", "retry_from"),
+                ("Required check", "requires_check"),
+            ],
+            "branch" => &[
+                ("Field", "condition_field"),
+                ("Condition", "condition_op"),
+                ("Value", "condition_value"),
+            ],
+            "action" => &[("Action kind", "action_kind")],
+            "wiki" => &[("Path", "path"), ("Mode", "mode")],
+            _ => &[("Title for output", "title")],
+        };
+        let mut config = node["config"].take();
+        for &(name, k) in options {
+            fields.push(if k == "prompt" {
+                area(name, field(&config, k))
+            } else {
+                item(name, field(&config, k))
+            });
+            if let Some(o) = config.as_object_mut() {
+                o.remove(k);
+            }
+        }
+        fields.push(area(
+            "Additional configuration · JSON",
+            serde_json::to_string_pretty(&config).unwrap(),
+        ));
+        let parent = if new && array(&original, "nodes").len() == 1 {
+            string(&original["nodes"][0], "id")
+        } else if new {
+            self.hub.tools.flow.node.clone()
+        } else {
+            String::new()
+        };
+        self.form(
+            format!("{} · {id}", ng_workflow_node_label(ty)),
+            "Save draft",
+            fields,
+            w,
+            cx,
+            move |s, v, w, cx| {
+                let mut config: Value = serde_json::from_str(&v["Additional configuration · JSON"])
+                    .map_err(|e| e.to_string())?;
+                if !config.is_object() {
+                    return Err("Use a JSON object for additional configuration.".into());
+                }
+                for &(name, k) in options {
+                    if !v[name].is_empty() {
+                        config[k] = json!(v[name])
+                    }
+                }
+                let mut node = node.clone();
+                node["title"] = json!(required(&v["Title"])?);
+                node["config"] = config;
+                let mut g = original.clone();
+                if new {
+                    g["nodes"].as_array_mut().ok_or("Missing graph")?.push(node);
+                    if !parent.is_empty()
+                        && ng_workflow_can_connect(as_graph(&g), parent.clone(), id.clone())
+                    {
+                        connect(&mut g, &parent, &id, "")?
+                    }
+                } else if let Some(x) = g["nodes"]
+                    .as_array_mut()
+                    .and_then(|a| a.iter_mut().find(|v| v["id"] == id))
+                {
+                    *x = node
+                }
+                s.hub.tools.flow.node = id.clone();
+                s.save_graph(&key, &original, g, w, cx)
+            },
+        )
+    }
+    fn save_graph(
+        &mut self,
+        id: &str,
+        original: &Value,
+        g: Value,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Result<(), String> {
+        if !self
+            .hub
+            .rows("Automation", "workflows")
+            .iter()
+            .any(|it| it["id"] == id && it["draft"] == *original)
+        {
+            return Err("The workflow changed. Reopen the step to use the latest draft.".into());
+        }
+        self.hub_write(
+            Method::PATCH,
+            format!("workflows/{id}"),
+            Some(json!({"graph":g})),
+            w,
+            cx,
+        );
+        Ok(())
+    }
+    fn flow_editor(&self, v: &Value, cx: &Cx) -> Div {
+        let key = string(v, "id");
+        let g = &v["draft"];
+        let f = &self.hub.tools.flow;
+        let published = n(v, "published_version");
+        let edit = v.clone();
+        let mut d = stack()
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(heading(string(v, "name")))
+                    .child(link("rename", "Edit", cx, move |s, w, cx| {
+                        s.flow_form(Some(edit.clone()), w, cx)
+                    }))
+                    .child(
+                        link("publish", "Publish", cx, {
+                            let id = key.clone();
+                            move |s, _, cx| {
+                                s.ask(
+                                    "Publish this draft for future runs?".into(),
+                                    Method::POST,
+                                    format!("workflows/{id}/publish"),
+                                    None,
+                                    cx,
+                                )
+                            }
+                        })
+                        .disabled(
+                            !array(v, "issues").is_empty()
+                                || (published > 0 && v["unpublished_changes"] == false),
+                        ),
+                    )
+                    .child(
+                        link("start", "Run…", cx, |s, w, cx| {
+                            s.hub.tools.flow.launch = !s.hub.tools.flow.launch;
+                            s.refresh_hub(w, cx)
+                        })
+                        .primary()
+                        .disabled(published == 0),
+                    ),
+            )
+            .child(muted(format!(
+                "Version {published}   ·   {}",
+                field(v, "description")
+            )));
+        if f.launch {
+            let mut chats = card().child(label("Run the published version in a chat"));
+            for (i, ch) in self.hub.rows("Chats", "chats").iter().enumerate() {
+                let id = string(ch, "id");
+                let name = string(ch, "title");
+                let flow = key.clone();
+                chats = chats.child(link(("launch", i), name.clone(), cx, move |s, w, cx| {
+                    let path = format!("chats/{id}/workflows");
+                    let fid = flow.clone();
+                    s.form(
+                        format!("Run in {name}"),
+                        "Start run",
+                        vec![area("Input", "")],
+                        w,
+                        cx,
+                        move |s, v, w, cx| {
+                            s.hub_write(
+                                Method::POST,
+                                path.clone(),
+                                Some(json!({"workflow_id":fid,"input":v["Input"]})),
+                                w,
+                                cx,
+                            );
+                            Ok(())
+                        },
+                    )
+                }))
+            }
+            if self.hub.rows("Chats", "chats").is_empty() {
+                chats = chats.child(muted("Create a chat first."))
+            }
+            d = d.child(chats)
+        }
+        for issue in array(v, "issues") {
+            d = d.child(
+                muted(format!(
+                    "{}  {}",
+                    field(issue, "node"),
+                    field(issue, "message")
+                ))
+                .text_color(rgb(GOLD)),
+            )
+        }
+        d = d.child(self.flow_graph(g, None, true, cx));
+        let selected = array(g, "nodes").iter().find(|n| n["id"] == f.node);
+        if let Some(node) = selected {
+            let node = node.clone();
+            let flow = v.clone();
+            let mut c = card().child(row().child(label(string(&node, "title")).flex_1()).child(
+                link("edit", "Edit step", cx, {
+                    let node = node.clone();
+                    move |s, w, cx| s.edit_node(&flow, node.clone(), false, w, cx)
+                }),
+            ));
+            if node["type"] != "trigger" {
+                let mut graph = g.clone();
+                remove(&mut graph, &f.node);
+                let id = key.clone();
+                c = c.child(link(
+                    "remove",
+                    "Remove step and its connections…",
+                    cx,
+                    move |s, _, cx| {
+                        s.ask(
+                            "Remove this step from the draft?".into(),
+                            Method::PATCH,
+                            format!("workflows/{id}"),
+                            Some(json!({"graph":graph})),
+                            cx,
+                        )
+                    },
+                ))
+            }
+            let mut edges = row().flex_wrap();
+            for (i, target) in array(g, "nodes").iter().enumerate() {
+                let from = f.node.clone();
+                let to = string(target, "id");
+                let key = key.clone();
+                let original = g.clone();
+                if let Some(index) = array(g, "edges")
+                    .iter()
+                    .position(|e| e["from"] == from && e["to"] == to)
+                {
+                    edges = edges.child(link(
+                        ("disconnect", i),
+                        format!("Disconnect {to}"),
+                        cx,
+                        move |s, _, cx| {
+                            let mut graph = original.clone();
+                            graph["edges"].as_array_mut().unwrap().remove(index);
+                            s.ask(
+                                "Disconnect these steps?".into(),
+                                Method::PATCH,
+                                format!("workflows/{key}"),
+                                Some(json!({"graph":graph})),
+                                cx,
+                            )
+                        },
+                    ))
+                } else if ng_workflow_can_connect(as_graph(g), from.clone(), to.clone()) {
+                    edges = edges.child(link(
+                        ("connect", i),
+                        format!("→ {to}"),
+                        cx,
+                        move |s, w, cx| {
+                            let (from, to, original, key) =
+                                (from.clone(), to.clone(), original.clone(), key.clone());
+                            s.form(
+                                format!("Connect {from} → {to}"),
+                                "Connect",
+                                vec![item("Condition · optional", "")],
+                                w,
+                                cx,
+                                move |s, v, w, cx| {
+                                    let mut next = original.clone();
+                                    connect(&mut next, &from, &to, &v["Condition · optional"])?;
+                                    s.save_graph(&key, &original, next, w, cx)
+                                },
+                            )
+                        },
+                    ))
+                }
+            }
+            d = d.child(c.child(edges))
+        }
+        let mut add = row().flex_wrap().child(label("Add step"));
+        for (i, step) in ng_workflow_palette()
+            .into_iter()
+            .flat_map(|g| g.items)
+            .enumerate()
+        {
+            let key = key.clone();
+            add = add.child(link(("add-step", i), format!("+ {}", step.label), cx, move |s, w, cx| {
+                if let Some(v) = s.hub.rows("Automation", "workflows").iter().find(|a| a["id"] == key).cloned() {
+                    let nodes = array(&v["draft"], "nodes");
+                    let id = ng_workflow_new_node_id(nodes.iter().map(|n| string(n, "id")).collect(), step.node_type.clone());
+                    s.edit_node(
+                        &v,
+                        json!({"id":id,"title":step.label,"type":step.node_type,"x":40+nodes.len()*240,"y":200,"config":{}}),
+                        true,
+                        w,
+                        cx,
+                    )
+                }
+            }))
+        }
+        d = d.child(add);
+        for (i, p) in array(v, "proposals").iter().enumerate() {
+            let mut controls = row().child(label(string(p, "summary")).flex_1());
+            for action in ["apply", "discard"] {
+                let path = format!("workflows/{key}/proposals/{}/{action}", field(p, "id"));
+                controls = controls.child(link((action, i), action, cx, move |s, _, cx| {
+                    s.ask(
+                        format!("Confirm {action} proposal?"),
+                        Method::POST,
+                        path.clone(),
+                        None,
+                        cx,
+                    )
+                }))
+            }
+            d = d.child(
+                card()
+                    .child(controls)
+                    .child(self.flow_graph(&p["graph"], None, false, cx)),
+            )
+        }
+        let id = key.clone();
+        d = d.child(
+            row().child(label("Automations").flex_1()).child(
+                link("schedule", "Schedule…", cx, move |s, w, cx| {
+                    s.schedule_flow(id.clone(), w, cx)
+                })
+                .disabled(published == 0),
+            ),
+        );
+        for (i, t) in self
+            .hub
+            .rows("Schedules", "tasks")
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t["workflow_id"] == key)
+        {
+            let path = format!("scheduled-tasks/{}", field(t, "id"));
+            d = d.child(
+                row()
+                    .child(label(string(t, "name")).flex_1())
+                    .child(muted(format!(
+                        "{} {} {}",
+                        field(t, "frequency"),
+                        field(t, "at_time"),
+                        field(t, "timezone")
+                    )))
+                    .child(link(("unschedule", i), "Remove…", cx, move |s, _, cx| {
+                        s.ask(
+                            "Remove this automation?".into(),
+                            Method::DELETE,
+                            path.clone(),
+                            None,
+                            cx,
+                        )
+                    })),
+            )
+        }
+        d.child(self.run_rows(Some(&key), cx)).child(
+            link("delete", "Delete workflow…", cx, move |s, _, cx| {
+                s.ask(
+                    "Delete this workflow?".into(),
+                    Method::DELETE,
+                    format!("workflows/{key}"),
+                    None,
+                    cx,
+                )
+            })
+            .text_color(rgb(RED)),
+        )
+    }
+    fn schedule_flow(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
+        self.form(
+            "New automation",
+            "Schedule",
+            vec![
+                item("Name", ""),
+                item("Daily at · HH:MM", "09:00"),
+                item("Time zone", "UTC"),
+                item("Cron · optional", ""),
+                area("Instructions", ""),
+            ],
+            w,
+            cx,
+            move |s, v, w, cx| {
+                let cron = &v["Cron · optional"];
+                let data = json!({
+                    "name":required(&v["Name"])?,
+                    "kind":"workflow",
+                    "frequency":if cron.is_empty(){"daily"}else{"cron"},
+                    "workflow_id":id,
+                    "instructions":v["Instructions"],
+                    "enabled":true,
+                    "at_time":v["Daily at · HH:MM"],
+                    "timezone":v["Time zone"],
+                    "cron":cron,
+                    "fresh_chat_per_run":true
+                });
+                s.hub_write(Method::POST, "scheduled-tasks".into(), Some(data), w, cx);
+                Ok(())
+            },
+        )
+    }
+    fn run_rows(&self, id: Option<&str>, cx: &Cx) -> Div {
+        let mut d = stack().gap_2().child(label("Recent runs"));
+        let mut count = 0;
+        for (i, v) in self
+            .hub
+            .rows("Workflows", "runs")
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| id.is_none_or(|key| v["workflow_id"] == key))
+        {
+            let path = format!("/workflows/runs/{}", field(v, "id"));
+            count += 1;
+            d = d.child(
+                row()
+                    .child(link(("run", i), string(v, "name"), cx, move |s, w, cx| {
+                        s.hub_open(&path, w, cx)
+                    }))
+                    .child(status(field(v, "state")))
+                    .child(muted(string(v, "created_at")).truncate()),
+            )
+        }
+        d.when(count == 0, |v| v.child(muted("No runs yet.")))
+    }
+    pub(super) fn flow_screen(&self, _: f32, cx: &Cx) -> Div {
+        let f = &self.hub.tools.flow;
+        let mut tabs = row().flex_wrap().p_1().bg(rgb(SURFACE)).rounded_lg();
+        for (i, name) in ["Workflows", "Event triggers", "Templates", "Activity log"]
+            .into_iter()
+            .enumerate()
+        {
+            tabs = tabs.child(
+                tab(("flow-section", i), name, i == f.section).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        s.hub.tools.flow = Flow {
+                            section: i,
+                            ..Default::default()
+                        };
+                        s.choose_tool(Route::Workflows, w, cx)
+                    },
+                )),
+            )
+        }
+        if f.section > 0 {
+            return stack()
+                .flex_1()
+                .child(tabs.mx_5().mt_4())
+                .child(self.automation(f.section, cx));
+        }
+        if let Some(id) = &f.run {
+            let r = self.hub.data("Run");
+            return body(
+                "run",
+                if r["id"] == *id {
+                    self.run_view(r, cx)
+                } else {
+                    stack().child(muted("Waiting for run details…"))
+                },
+            );
+        }
+        if let Some(key) = &f.workflow
+            && let Some(v) = self
+                .hub
+                .rows("Automation", "workflows")
+                .iter()
+                .find(|v| v["id"] == *key)
+        {
+            return body("editor", self.flow_editor(v, cx));
+        }
+        let mut d = stack().child(
+            row()
+                .child(heading(if f.history {
+                    "Run history"
+                } else {
+                    "Workflows & Automations"
+                }))
+                .child(
+                    link("new-flow", "+ New workflow", cx, |s, w, cx| {
+                        s.flow_form(None, w, cx)
+                    })
+                    .primary(),
+                ),
+        );
+        if !f.history {
+            d = d
+                .child(muted(
+                    "Connect events to multi-step workflows, approvals and outputs.",
+                ))
+                .child(tabs);
+            for (i, v) in self.hub.rows("Automation", "workflows").iter().enumerate() {
+                let path = format!("/workflows/{}", field(v, "id"));
+                d = d.child(
+                    card()
+                        .child(
+                            row()
+                                .child(heading(string(v, "name")))
+                                .child(status(
+                                    if v["unpublished_changes"] == true
+                                        || n(v, "published_version") == 0
+                                    {
+                                        "draft"
+                                    } else {
+                                        "published"
+                                    },
+                                ))
+                                .child(link(("open", i), "Open", cx, move |s, w, cx| {
+                                    s.hub_open(&path, w, cx)
+                                })),
+                        )
+                        .child(muted(string(v, "description")))
+                        .child(muted(format!(
+                            "{} steps   ·   {} issues   ·   v{}",
+                            array(&v["draft"], "nodes").len(),
+                            array(v, "issues").len(),
+                            n(v, "published_version")
+                        ))),
+                )
+            }
+            if self.hub.rows("Automation", "workflows").is_empty() {
+                d = d.child(
+                    card()
+                        .child(label("Build your first workflow"))
+                        .child(muted("Start with a trigger, add an agent and choose where to send the result.")),
+                )
+            }
+        }
+        body("flows", d.child(self.run_rows(None, cx)))
+    }
+    fn run_view(&self, r: &Value, cx: &Cx) -> Div {
+        let key = string(r, "id");
+        let chat = format!("/chat/{}", field(r, "chat_id"));
+        let stop = format!("workflow-runs/{key}/stop");
+        let mut d = stack()
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(heading(string(r, "name")))
+                    .child(status(field(r, "state")))
+                    .child(link("open-chat", "Open chat", cx, move |s, w, cx| {
+                        s.hub_open(&chat, w, cx)
+                    }))
+                    .when(active(r), |v| {
+                        v.child(link("stop", "Stop…", cx, move |s, _, cx| {
+                            s.ask(
+                                "Stop this run?".into(),
+                                Method::POST,
+                                stop.clone(),
+                                None,
+                                cx,
+                            )
+                        }))
+                    }),
+            )
+            .child(muted(string(r, "input")))
+            .child(self.flow_graph(&r["graph"], Some(r), false, cx));
+        if !field(r, "error").is_empty() {
+            d = d.child(label(string(r, "error")).text_color(rgb(RED)))
+        }
+        let steps = array(r, "steps");
+        for (i, step) in steps.iter().enumerate().rev() {
+            let id = string(step, "node_id");
+            let node = array(&r["graph"], "nodes")
+                .iter()
+                .find(|n| n["id"] == id)
+                .unwrap_or(&Value::Null);
+            let mut c = card()
+                .child(
+                    row()
+                        .child(label(string(node, "title")).flex_1())
+                        .child(muted(format!("Attempt {}", n(step, "attempt"))))
+                        .child(status(field(step, "state"))),
+                )
+                .child(div().child(string(step, "output")))
+                .child(muted(string(step, "note")));
+            if step["state"] == "waiting" && node["type"] == "gate" && active(r) {
+                let cfg = &node["config"];
+                let failed = ng_workflow_failed_gate_check(
+                    cfg["requires_check"].as_str().map(str::to_owned),
+                    steps
+                        .iter()
+                        .rev()
+                        .map(|v| NgWorkflowStepInput {
+                            node_id: string(v, "node_id"),
+                            state: string(v, "state"),
+                            check_result: string(v, "check_result"),
+                        })
+                        .collect(),
+                );
+                let retry = ng_workflow_can_request_changes(
+                    cfg["retry_from"].as_str().map(str::to_owned),
+                    cfg["max_attempts"].as_i64(),
+                    n(step, "attempt"),
+                );
+                c = c.child(label(string(cfg, "prompt")));
+                if let Some(check) = &failed {
+                    c = c.child(
+                        muted(format!("Check {check} has not passed.")).text_color(rgb(GOLD)),
+                    )
+                }
+                let mut actions = row();
+                for (verb, name) in [
+                    ("approve", "Approve"),
+                    ("changes", "Request changes"),
+                    ("reject", "Reject"),
+                ] {
+                    let path = format!("workflow-runs/{key}/gate");
+                    let id = id.clone();
+                    actions = actions.child(
+                        link((verb, i), name, cx, move |s, w, cx| {
+                            let (path, id) = (path.clone(), id.clone());
+                            s.form(
+                                name,
+                                "Confirm",
+                                vec![area("Note", "")],
+                                w,
+                                cx,
+                                move |s, v, w, cx| {
+                                    if verb == "changes" {
+                                        required(&v["Note"])?;
+                                    }
+                                    s.hub_write(
+                                        Method::POST,
+                                        path.clone(),
+                                        Some(
+                                            json!({"node_id":id,"decision":verb,"note":v["Note"]}),
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                    Ok(())
+                                },
+                            )
+                        })
+                        .disabled(
+                            (verb == "approve" && failed.is_some())
+                                || (verb == "changes" && !retry),
+                        ),
+                    )
+                }
+                c = c.child(actions)
+            }
+            for image in array(step, "images") {
+                let id = field(image, "id");
+                if valid(&key) && valid(id) {
+                    let path = format!("/api/v1/workflow-runs/{key}/images/{id}/content");
+                    c = c.child(self.preview_card(string(image, "filename"), path, false, cx))
+                }
+            }
+            d = d.child(c)
+        }
+        d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_keeps_the_trigger_and_prevents_cycles_and_dangling_edges() {
+        let mut graph = json!({
+            "nodes":[{"id":"start",
+            "type":"trigger"},{"id":"a",
+            "type":"agent"},{"id":"b",
+            "type":"agent"}],
+            "edges":[]
+        });
+        connect(&mut graph, "start", "a", "").unwrap();
+        connect(&mut graph, "a", "b", "").unwrap();
+        assert!(connect(&mut graph, "a", "b", "").is_err());
+        assert!(connect(&mut graph, "b", "a", "").is_err());
+        remove(&mut graph, "start");
+        assert_eq!(array(&graph, "edges").len(), 2);
+        remove(&mut graph, "a");
+        assert!(array(&graph, "edges").is_empty());
+        assert_eq!(array(&graph, "nodes").len(), 2);
+    }
+}

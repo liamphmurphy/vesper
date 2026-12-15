@@ -297,7 +297,10 @@ impl Workspace {
             .border_1()
             .border_color(rgb(BORDER))
             .rounded_lg()
-            .child(a.stage.view(i, kind, cx.reduce_motion()))
+            .child(
+                a.stage
+                    .view(i, kind, self.hub.appearance.still || cx.reduce_motion()),
+            )
             .child(avatar)
             .child(info);
         if !calls.is_empty() {

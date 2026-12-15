@@ -22,6 +22,10 @@ enum Command {
     Inspector,
     Search,
     Compact,
+    Settings,
+    Workflows,
+    Reviews,
+    War,
     Mission,
     SaveNote,
     SwitchNote,
@@ -31,6 +35,7 @@ enum Command {
 pub fn install_menu(cx: &mut App) {
     use Command::*;
     for (key, action) in [
+        ("secondary-,", Settings),
         ("secondary-0", Mission),
         ("secondary-s", SaveNote),
         ("secondary-o", SwitchNote),
@@ -70,7 +75,10 @@ pub fn install_menu(cx: &mut App) {
         .unwrap()]);
     }
     cx.set_menus([
-        Menu::new("Vesper GPUI").items([MenuItem::action("Quit Vesper GPUI", Quit)]),
+        Menu::new("Vesper GPUI").items([
+            MenuItem::action("Settings…", Settings),
+            MenuItem::action("Quit Vesper GPUI", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("New Tab", New),
             MenuItem::action("New Tab from Current Page", Duplicate),
@@ -79,6 +87,9 @@ pub fn install_menu(cx: &mut App) {
         ]),
         Menu::new("View").items([
             MenuItem::action("Mission Control", Mission),
+            MenuItem::action("Workflows", Workflows),
+            MenuItem::action("PR Workbench", Reviews),
+            MenuItem::action("War Room", War),
             MenuItem::action("Find a Page…", Search),
             MenuItem::action("Toggle Sidebar", Sidebar),
             MenuItem::action("Toggle Inspector", Inspector),
@@ -164,6 +175,10 @@ impl Workspace {
             Inspector if self.nav.current() == NOTE && self.client.is_some() => {
                 return self.toggle_note_panel(w, cx);
             }
+            Settings => return self.show_route(Route::Settings, w, cx),
+            Workflows => return self.show_route(Route::Workflows, w, cx),
+            Reviews => return self.show_route(Route::Reviews, w, cx),
+            War => return self.show_route(Route::War, w, cx),
             Mission => return self.show_route(Route::Mission, w, cx),
             Quit => return cx.quit(),
             Sidebar => {

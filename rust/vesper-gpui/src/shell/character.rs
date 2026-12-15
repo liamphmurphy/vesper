@@ -39,10 +39,17 @@ pub fn nova(id: usize, working: bool, proposal: bool) -> impl IntoElement {
         working,
         proposal,
         if proposal { 0x86e0b9 } else { 0x7cc5ff },
+        36.,
     )
 }
 
-fn nova_tinted(id: usize, working: bool, proposal: bool, tint: u32) -> impl IntoElement {
+fn nova_tinted(
+    id: usize,
+    working: bool,
+    proposal: bool,
+    tint: u32,
+    diameter: f32,
+) -> impl IntoElement {
     let state = if proposal {
         State::NeedsYou
     } else if working {
@@ -50,7 +57,7 @@ fn nova_tinted(id: usize, working: bool, proposal: bool, tint: u32) -> impl Into
     } else {
         State::Idle
     };
-    div().size(px(36.)).flex_shrink_0().with_animation(
+    div().size(px(diameter)).flex_shrink_0().with_animation(
         ("nova", id),
         Animation::new(Duration::from_secs(11))
             .repeat_synced()
@@ -137,11 +144,17 @@ pub(super) fn badge(author: &str, persona: &Value) -> AnyElement {
 }
 
 /// Historical avatars are still. Only the active turn runs a frame clock.
-pub(super) fn avatar(id: usize, author: &str, meta: &Value, streaming: bool) -> AnyElement {
+pub(super) fn avatar(
+    id: usize,
+    author: &str,
+    meta: &Value,
+    streaming: bool,
+    diameter: f32,
+) -> AnyElement {
     let persona = &meta["persona"];
     if author == "Vesper" && persona.is_null() {
         return div()
-            .size(px(36.))
+            .size(px(diameter))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -151,7 +164,7 @@ pub(super) fn avatar(id: usize, author: &str, meta: &Value, streaming: bool) -> 
             .child(gpui_component::IconName::Info)
             .into_any_element();
     }
-    portrait(
+    sized_portrait(
         id,
         author,
         persona,
@@ -160,10 +173,21 @@ pub(super) fn avatar(id: usize, author: &str, meta: &Value, streaming: bool) -> 
         } else {
             State::Idle
         },
+        diameter,
     )
 }
 
 pub(super) fn portrait(id: usize, author: &str, persona: &Value, state: State) -> AnyElement {
+    sized_portrait(id, author, persona, state, 36.)
+}
+
+fn sized_portrait(
+    id: usize,
+    author: &str,
+    persona: &Value,
+    state: State,
+    diameter: f32,
+) -> AnyElement {
     let name = persona["name"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -188,12 +212,12 @@ pub(super) fn portrait(id: usize, author: &str, persona: &Value, state: State) -
     {
         if state == State::Idle || !rig.moving {
             return img(rig.still.clone())
-                .size(px(36.))
+                .size(px(diameter))
                 .flex_shrink_0()
                 .into_any_element();
         }
         return div()
-            .size(px(36.))
+            .size(px(diameter))
             .flex_shrink_0()
             .with_animation(
                 ("persona", id),
@@ -215,6 +239,7 @@ pub(super) fn portrait(id: usize, author: &str, persona: &Value, state: State) -
             state != State::Idle,
             state == State::NeedsYou,
             color.unwrap_or(0x7cc5ff),
+            diameter,
         )
         .into_any_element();
     }
@@ -226,7 +251,7 @@ pub(super) fn portrait(id: usize, author: &str, persona: &Value, state: State) -
         .flat_map(char::to_uppercase)
         .collect();
     div()
-        .size(px(36.))
+        .size(px(diameter))
         .flex_shrink_0()
         .rounded_full()
         .flex()

@@ -163,7 +163,14 @@ impl Workspace {
             .flex_col()
             .items_center()
             .w_full()
-            .child(row::message(n, &m.author, &m.body, false, meta));
+            .child(row::message(
+                n,
+                &m.author,
+                &m.body,
+                false,
+                meta,
+                self.hub.appearance,
+            ));
         for file in meta["attachments"].as_array().into_iter().flatten() {
             row = row.child(self.attachment(file, false, cx));
         }

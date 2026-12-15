@@ -11,6 +11,8 @@ mod fixtures;
 mod home;
 mod library;
 mod mission;
+mod tools;
+use tools::Tools;
 
 type Cx<'a> = Context<'a, Workspace>;
 const BLUE: u32 = 0x4197ff;
@@ -20,6 +22,10 @@ pub(super) enum Route {
     Home,
     Mission,
     Library,
+    Workflows,
+    Reviews,
+    War,
+    Settings,
 }
 impl Route {
     fn name(self) -> &'static str {
@@ -27,6 +33,10 @@ impl Route {
             Self::Home => "Home",
             Self::Mission => "Mission Control",
             Self::Library => "Library",
+            Self::Workflows => "Workflows",
+            Self::Reviews => "PR Workbench",
+            Self::War => "War Room",
+            Self::Settings => "Settings",
         }
     }
     pub(super) fn icon(self) -> Glyph {
@@ -34,10 +44,26 @@ impl Route {
             Self::Home => Glyph::House,
             Self::Mission => Glyph::Inbox,
             Self::Library => Glyph::Images,
+            Self::Workflows => Glyph::Workflow,
+            Self::Reviews => Glyph::GitPullRequest,
+            Self::War => Glyph::Users,
+            Self::Settings => Glyph::Settings,
         }
     }
 }
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Appearance {
+    pub font: u8,
+    pub avatar: u8,
+    pub contrast: bool,
+    pub wide: bool,
+    pub hide_badge: bool,
+    pub still: bool,
+}
 pub(super) struct Hub {
+    pub(super) appearance: Appearance,
+    tools: Tools,
     home: home::Home,
     mission: mission::Mission,
     library: library::Library,
@@ -60,6 +86,8 @@ struct Confirm {
 impl Hub {
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
+            appearance: Appearance::default(),
+            tools: Tools::new(w, cx),
             home: home::Home::new(),
             mission: mission::Mission::new(w, cx),
             library: library::Library::new(w, cx),
@@ -164,7 +192,11 @@ fn side_item(id: impl Into<ElementId>, title: impl Into<SharedString>, selected:
         .child(div().flex_1().min_w_0().truncate().child(text))
 }
 fn button(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Button {
-    Button::new(id).small().ghost().label(title.into())
+    let title = title.into();
+    let button = Button::new(id).small().ghost().label(title.clone());
+    #[cfg(all(test, feature = "snapshots"))]
+    let button = button.debug_selector(move || format!("hub-{title}"));
+    button
 }
 fn input(hint: &'static str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
     cx.new(|cx| InputState::new(w, cx).placeholder(hint))
@@ -206,6 +238,7 @@ impl Workspace {
         } else {
             sidebar::Area::Home
         };
+        self.hub.tools.enter(r);
         self.hub.confirmation = None;
         self.hub.notice = None;
         if r == Route::Mission {
@@ -258,6 +291,7 @@ impl Workspace {
                 self.library_load(false, w, cx);
                 return;
             }
+            Some(r) => return self.refresh_tool(r, w, cx),
             None => &[("Inbox", "inbox")],
         };
         for &(key, path) in paths {
@@ -283,6 +317,7 @@ impl Workspace {
                 match result {
                     Ok(data) => {
                         ws.hub.data.insert(key, data);
+                        ws.tool_loaded(key, w, cx);
                     }
                     Err(_) => {
                         ws.hub.failed.push(key);
@@ -343,6 +378,9 @@ impl Workspace {
         };
         let active_item = self.hub.library.detail.as_ref().map(|it| string(it, "id"));
         let generation = self.hub.library.generation;
+        let origin = self.route();
+        let revision = self.hub.tools.serial;
+        let action = path.clone();
         let clear = path == "mission/clear";
         self.request(
             method,
@@ -352,8 +390,18 @@ impl Workspace {
             cx,
             move |ws, result, w, cx| {
                 ws.hub.busy = false;
+                if origin.is_some_and(Route::tool)
+                    && (origin != ws.route() || revision != ws.hub.tools.serial)
+                {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(res) => {
+                        if origin.is_some_and(Route::tool) {
+                            ws.tool_written(&action, &res, w, cx);
+                            return;
+                        }
                         if let Some(k) = undo {
                             ws.hub.mission.cleared[k] = Value::Null;
                         }
@@ -404,9 +452,8 @@ impl Workspace {
                 self.show_route(Route::Mission, w, cx);
                 self.choose_lane(3, None, w, cx)
             }
-            ("workflows", _) => {
-                self.show_route(Route::Mission, w, cx);
-                self.choose_lane(0, None, w, cx)
+            ("workflows" | "workflow-runs" | "prs" | "settings" | "war-room", _) => {
+                self.tool_link(path, w, cx)
             }
             ("mission" | "inbox", _) => self.show_route(Route::Mission, w, cx),
             ("library", _) => self.show_route(Route::Library, w, cx),
@@ -466,8 +513,8 @@ impl Workspace {
     pub(super) fn hub_sidebar(&self, cx: &mut Cx) -> Div {
         let r = if self.area == sidebar::Area::Library {
             Route::Library
-        } else if self.route() == Some(Route::Mission) {
-            Route::Mission
+        } else if let Some(route) = self.route() {
+            route
         } else {
             Route::Home
         };
@@ -486,13 +533,15 @@ impl Workspace {
             Route::Home => self.home_side(cx),
             Route::Mission => self.mission_side(cx),
             Route::Library => self.library_side(cx),
+            _ => self.tool_side(r, cx),
         };
         base.child(
             stack()
                 .id("hub-navigation")
                 .flex_1()
+                .min_h_0()
                 .overflow_y_scroll()
-                .child(inner),
+                .child(inner.flex_shrink_0()),
         )
         .when(self.client.is_none(), |v| {
             v.child(
@@ -540,11 +589,19 @@ impl Workspace {
             .iter()
             .filter(|k| match r {
                 Route::Home => matches!(**k, "Apps" | "Personas" | "Home" | "App"),
-                Route::Mission => !matches!(
+                Route::Mission => matches!(
                     **k,
-                    "Apps" | "Personas" | "Home" | "App" | "Reader" | "Highlights"
+                    "Inbox"
+                        | "Chats"
+                        | "Rules"
+                        | "Workflows"
+                        | "Pushes"
+                        | "Reviews"
+                        | "Mail"
+                        | "Follow-ups"
                 ),
-                Route::Library => false,
+                _ if r.tool() => self.tool_keys(r).iter().any(|(key, _)| key == *k),
+                _ => false,
             })
             .copied()
             .collect::<Vec<_>>();
@@ -583,6 +640,7 @@ impl Workspace {
             Route::Home => self.home_screen(width, cx),
             Route::Mission => self.mission_screen(width, cx),
             Route::Library => self.library_screen(width, cx),
+            _ => self.tool_screen(r, width, cx),
         })
     }
 }

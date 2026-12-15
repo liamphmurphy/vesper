@@ -145,8 +145,15 @@ impl Workspace {
                     .proposal
                     .as_ref()
                     .map_or(speaker.as_str(), |p| p.name.as_str());
-                return row::message(tab.page.messages.len(), author, text, true, &tab.extra)
-                    .into_any_element();
+                return row::message(
+                    tab.page.messages.len(),
+                    author,
+                    text,
+                    true,
+                    &tab.extra,
+                    self.hub.appearance,
+                )
+                .into_any_element();
             }
         }
         #[cfg(target_os = "macos")]

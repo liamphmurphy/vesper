@@ -8,6 +8,10 @@ impl Workspace {
         cx: &mut Cx,
     ) -> bool {
         let route = match std::env::var("VESPER_GPUI_PAGE").as_deref() {
+            Ok("workflows") => Route::Workflows,
+            Ok("prs") => Route::Reviews,
+            Ok("war-room") => Route::War,
+            Ok("settings") => Route::Settings,
             Ok("home") => Route::Home,
             Ok("mission") => Route::Mission,
             Ok("library") => Route::Library,
@@ -26,6 +30,7 @@ impl Workspace {
             "subtitle":"Desktop · Review requested","filename":"Screenshot.png","size_bytes":100000
         })).collect::<Vec<_>>();
         match route {
+            r if r.tool() => self.tool_fixture(r, count, cx),
             Route::Mission => {
                 self.hub.data.insert("Inbox", json!({"items":rows}));
                 self.rebuild_mission(cx)
@@ -49,6 +54,7 @@ impl Workspace {
                     .collect();
                 l.refilter(cx)
             }
+            _ => unreachable!(),
         }
         true
     }
@@ -57,7 +63,8 @@ impl Workspace {
             Some(Route::Home) => self.hub.home.scroll.clone(),
             Some(Route::Mission) => self.hub.mission.scroll.0.borrow().base_handle.clone(),
             Some(Route::Library) => self.hub.library.scroll.0.borrow().base_handle.clone(),
-            None => return self.pages[0].scroll.state.logical_scroll_top(),
+            Some(Route::Reviews) => self.diff_scroll(),
+            _ => return self.pages[0].scroll.state.logical_scroll_top(),
         };
         ListOffset {
             item_ix: 0,

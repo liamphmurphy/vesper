@@ -1,0 +1,563 @@
+use super::*;
+struct Resource {
+    title: &'static str,
+    key: &'static str,
+    list: &'static str,
+    path: &'static str,
+    fields: &'static [(&'static str, &'static str, usize)],
+}
+fn resource(page: &str) -> Resource {
+    match page {
+        "personas" => Resource {
+            title: "persona",
+            key: "Personas",
+            list: "personas",
+            path: "personas",
+            fields: &[
+                ("Name", "name", 1),
+                ("Tone", "tone", 1),
+                ("Color", "color", 1),
+                ("Instructions", "custom_instructions", 5),
+                ("Harness", "default_harness", 1),
+                ("Model", "default_model", 1),
+                ("Reasoning effort", "default_effort", 1),
+                ("Repositories · comma separated", "repos", 2),
+            ],
+        },
+        "memory" => Resource {
+            title: "memory",
+            key: "Memory",
+            list: "memories",
+            path: "memories",
+            fields: &[
+                ("Title", "title", 1),
+                ("Type", "type", 1),
+                ("Summary", "summary", 2),
+                ("Body", "body", 5),
+                ("Tags · comma separated", "tags", 1),
+            ],
+        },
+        "prompt-templates" => Resource {
+            title: "template",
+            key: "Templates",
+            list: "templates",
+            path: "prompt-templates",
+            fields: &[
+                ("Title", "title", 1),
+                ("Slash command", "slug", 1),
+                ("Description", "description", 1),
+                ("Prompt", "body", 6),
+            ],
+        },
+        "connectors" => Resource {
+            title: "connector",
+            key: "Connectors",
+            list: "connectors",
+            path: "connectors",
+            fields: &[
+                ("Name", "name", 1),
+                ("Remote URL", "url", 1),
+                ("Bearer token · optional", "token", 0),
+            ],
+        },
+        _ => Resource {
+            title: "provider",
+            key: "Providers",
+            list: "providers",
+            path: "local-models/providers",
+            fields: &[
+                ("Name", "name", 1),
+                (
+                    "Kind · ollama, mlx, openai_compat, apple_foundation",
+                    "kind",
+                    1,
+                ),
+                ("Base URL", "base_url", 1),
+                ("Default model", "default_model", 1),
+                ("Fast model", "fast_model", 1),
+                ("Deep model", "deep_model", 1),
+                ("API key · optional", "api_key", 0),
+            ],
+        },
+    }
+}
+fn update(path: &str, v: &Value) -> Value {
+    if path.starts_with("connectors/") || path.starts_with("personas/") {
+        json!({"revision":v["revision"]})
+    } else {
+        json!({})
+    }
+}
+impl Workspace {
+    pub(in crate::shell::hub::tools) fn resource_form(
+        &mut self,
+        page: &'static str,
+        old: Value,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let r = resource(page);
+        let create = old.is_null();
+        let path = if create {
+            r.path.to_owned()
+        } else {
+            format!("{}/{}", r.path, field(&old, "id"))
+        };
+        let mut fields = vec![];
+        for &(name, key, rows) in r.fields {
+            if !create && page == "connectors" && key == "url" {
+                continue;
+            }
+            let initial = match key {
+                "tags" | "repos" => lines(&old, key).join(", "),
+                "tone" if create => "neutral".into(),
+                "color" if create => "#548bff".into(),
+                "type" if create => "fact".into(),
+                "kind" if create => "ollama".into(),
+                _ if rows == 0 => String::new(),
+                _ => string(&old, key),
+            };
+            fields.push(Field(name, initial, rows))
+        }
+        self.form(
+            format!("{} {}", if create { "New" } else { "Edit" }, r.title),
+            "Save",
+            fields,
+            w,
+            cx,
+            move |s, values, w, cx| {
+                let mut data = update(&path, &old);
+                for &(name, key, rows) in r.fields {
+                    let Some(value) = values.get(name) else {
+                        continue;
+                    };
+                    if matches!(key, "name" | "title" | "slug" | "url")
+                        || page == "prompt-templates" && key == "body"
+                    {
+                        required(value)?;
+                    }
+                    if rows == 0 && value.is_empty() {
+                        continue;
+                    }
+                    if key == "tone"
+                        && !matches!(
+                            value.as_str(),
+                            "neutral" | "friendly" | "concise" | "formal" | "playful"
+                        )
+                    {
+                        return Err("Use neutral, friendly, concise, formal or playful.".into());
+                    }
+                    if matches!(key, "repos" | "tags") {
+                        data[key] = json!(parts(value))
+                    } else if !create || !value.is_empty() {
+                        data[key] = json!(value)
+                    }
+                }
+                if page == "connectors" && create {
+                    data["auth_kind"] = json!(if data["token"].is_string() {
+                        "token"
+                    } else {
+                        "none"
+                    });
+                    data["kind"] = json!("remote_http")
+                }
+                s.hub_write(
+                    if create { Method::POST } else { Method::PATCH },
+                    path.clone(),
+                    Some(data),
+                    w,
+                    cx,
+                );
+                Ok(())
+            },
+        )
+    }
+    pub(super) fn resource_list(&self, page: &'static str, cx: &Cx) -> Div {
+        let r = resource(page);
+        let mut d = stack().gap_3().child(
+            row()
+                .child(muted(format!("{} saved", self.hub.rows(r.key, r.list).len())).flex_1())
+                .child(
+                    link("add", format!("+ New {}", r.title), cx, move |s, w, cx| {
+                        s.resource_form(page, Value::Null, w, cx)
+                    })
+                    .primary(),
+                ),
+        );
+        for (i, v) in self.hub.rows(r.key, r.list).iter().enumerate() {
+            let title = string(v, r.fields[0].1);
+            if !self.matches_setting(&title, cx) {
+                continue;
+            }
+            let id = string(v, "id");
+            if !valid(&id) {
+                continue;
+            }
+            let base = format!("{}/{id}", r.path);
+            let old = v.clone();
+            let mut header = row()
+                .when(page == "personas", |b| b.child(character::badge(&title, v)))
+                .child(label(title.clone()).flex_1())
+                .when(v["is_default"] == true, |v| v.child(chip("Default", BLUE)))
+                .child(link(("edit", i), "Edit", cx, move |s, w, cx| {
+                    s.resource_form(page, old.clone(), w, cx)
+                }));
+            let delete = if page == "personas" {
+                format!("{base}?revision={}", n(v, "revision"))
+            } else {
+                base.clone()
+            };
+            header = header.child(remove_button(i, delete, title, cx));
+            let mut c = card().child(header);
+            let detail = match page {
+                "personas" => [
+                    "tone",
+                    "default_model",
+                    "default_effort",
+                    "custom_instructions",
+                ],
+                "memory" => ["type", "summary", "body", "space_name"],
+                "connectors" => ["kind", "status", "runtime_state", "last_error"],
+                "local-models" => ["kind", "base_url", "default_model", "last_error"],
+                _ => ["slug", "description", "body", ""],
+            };
+            for k in detail {
+                if !field(v, k).is_empty() {
+                    c = c.child(muted(string(v, k)).truncate())
+                }
+            }
+            let mut actions = row().flex_wrap();
+            if page == "personas" {
+                if v["is_default"] != true {
+                    let path = format!("{base}/default");
+                    actions =
+                        actions.child(link(("default", i), "Set default", cx, move |s, w, cx| {
+                            s.hub_write(Method::POST, path.clone(), None, w, cx)
+                        }))
+                }
+                for (key, name) in [
+                    ("code", "Code"),
+                    ("images", "Images"),
+                    ("workflows", "Workflows"),
+                    ("connectors", "Connectors"),
+                ] {
+                    let on = v["capabilities"][key] == true;
+                    let mut capabilities = v["capabilities"].clone();
+                    if !capabilities.is_object() {
+                        continue;
+                    }
+                    capabilities[key] = json!(!on);
+                    let body = json!({"revision":v["revision"],"capabilities":capabilities});
+                    let path = base.clone();
+                    actions = actions.child(
+                        tab(
+                            (name, i),
+                            format!("{}{}", if on { "✓ " } else { "" }, name),
+                            on,
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.ask(
+                                format!(
+                                    "{} {name} for this persona?",
+                                    if on { "Disable" } else { "Enable" }
+                                ),
+                                Method::PATCH,
+                                path.clone(),
+                                Some(body.clone()),
+                                cx,
+                            )
+                        })),
+                    )
+                }
+                let voice = v["voice"].clone();
+                let rev = n(v, "revision");
+                let path = base.clone();
+                actions = actions.child(link(("voice", i), "Voice…", cx, move |s, w, cx| {
+                    let path = path.clone();
+                    s.form(
+                        "Persona voice",
+                        "Save",
+                        vec![
+                            item("Mode", field(&voice, "mode")),
+                            item("Voice", field(&voice, "name")),
+                            area("Style", field(&voice, "style")),
+                        ],
+                        w,
+                        cx,
+                        move |s, f, w, cx| {
+                            s.hub_write(
+                                Method::PATCH,
+                                path.clone(),
+                                Some(json!({"revision":rev,"voice_mode":f["Mode"],"voice_name":f["Voice"],"voice_style":f["Style"]})),
+                                w,
+                                cx,
+                            );
+                            Ok(())
+                        },
+                    )
+                }))
+            }
+            if matches!(page, "connectors" | "local-models") {
+                let op = if page == "connectors" {
+                    "test"
+                } else {
+                    "probe"
+                };
+                let path = format!("{base}/{op}");
+                actions = actions.child(link(
+                    ("probe", i),
+                    "Test connection",
+                    cx,
+                    move |s, w, cx| s.hub_write(Method::POST, path.clone(), None, w, cx),
+                ));
+                if page == "connectors" {
+                    for (j, person) in self.hub.rows("Personas", "personas").iter().enumerate() {
+                        let mut ids = lines(v, "persona_ids");
+                        let id = string(person, "id");
+                        let on = ids.contains(&id);
+                        if on {
+                            ids.retain(|a| *a != id)
+                        } else {
+                            ids.push(id)
+                        }
+                        let path = base.clone();
+                        let data = json!({"revision":v["revision"],"persona_ids":ids});
+                        let name = string(person, "name");
+                        actions = actions.child(
+                            tab(
+                                (SharedString::from(format!("allow-{i}")), j),
+                                format!("{}{}", if on { "✓ " } else { "" }, name),
+                                on,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.ask(
+                                        format!(
+                                            "{} connector access for {name}?",
+                                            if on { "Remove" } else { "Allow" }
+                                        ),
+                                        Method::PATCH,
+                                        path.clone(),
+                                        Some(data.clone()),
+                                        cx,
+                                    )
+                                },
+                            )),
+                        )
+                    }
+                } else {
+                    for (k, title) in [
+                        ("enabled", "Enabled"),
+                        ("auto_fallback", "Fallback"),
+                        ("background_tasks_local", "Background work"),
+                    ] {
+                        let on = v[k] == true;
+                        let path = base.clone();
+                        actions = actions.child(tab((k, i), title, on).on_click(cx.listener(
+                            move |s, _, _, cx| {
+                                s.ask(
+                                    format!("{} {title}?", if on { "Disable" } else { "Enable" }),
+                                    Method::PATCH,
+                                    path.clone(),
+                                    Some(json!({(k):!on})),
+                                    cx,
+                                )
+                            },
+                        )))
+                    }
+                }
+            }
+            d = d.child(c.child(actions))
+        }
+        if page == "connectors" {
+            for host in self.hub.rows("Plugin hosts", "hosts") {
+                d = d.child(setting(field(host, "name"), string(host, "status")))
+            }
+        }
+        if matches!(page, "personas" | "local-models") {
+            for group in self.models.as_array().into_iter().flatten() {
+                let models = array(group, "models")
+                    .iter()
+                    .map(|m| format!("{} ({})", field(m, "label"), field(m, "id")))
+                    .collect::<Vec<_>>()
+                    .join("   ·   ");
+                d = d.child(
+                    card()
+                        .child(label(string(group, "label")))
+                        .child(muted(models)),
+                )
+            }
+        }
+        d
+    }
+    pub(super) fn credentials(&self, cx: &Cx) -> Div {
+        let mut d = stack().gap_3();
+        for (j, (title, key, path)) in [
+            ("Harness credentials", "Credentials", "secrets"),
+            ("API secrets", "API secrets", "api-secrets"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut c = card().child(
+                row().child(label(title).flex_1()).child(
+                    link(("secret", j), "Add…", cx, move |s, w, cx| {
+                        let mut fields = vec![item("Name", ""), Field("Value", String::new(), 0)];
+                        if j == 1 {
+                            fields.push(item("Allowed hosts · comma separated", ""))
+                        }
+                        s.form(format!("Save to server · {title}"), "Save secret", fields, w, cx, move |s, v, w, cx| {
+                            let mut body = json!({"name":required(&v["Name"])?,"value":required(&v["Value"])?});
+                            if j == 1 {
+                                body["allowed_hosts"] = json!(parts(required(&v["Allowed hosts · comma separated"])?));
+                                body["placement"] = json!("bearer");
+                                body["read_policy"] = json!("ask");
+                                body["write_policy"] = json!("ask")
+                            }
+                            s.hub_write(if j == 0 { Method::PUT } else { Method::POST }, path.into(), Some(body), w, cx);
+                            Ok(())
+                        })
+                    })
+                    .disabled(self.hub.data(key)["key_configured"] != true),
+                ),
+            );
+            if self.hub.data(key)["key_configured"] == false {
+                c = c.child(muted(
+                    "The server needs an encryption key before it can store credentials.",
+                ))
+            }
+            for (i, v) in self.hub.rows(key, "secrets").iter().enumerate() {
+                c = c.child(
+                    row()
+                        .child(setting(
+                            field(v, "name"),
+                            lines(v, "allowed_hosts").join(", "),
+                        ))
+                        .child(remove_button(
+                            i * 2 + j,
+                            format!("{path}/{}", field(v, "id")),
+                            string(v, "name"),
+                            cx,
+                        )),
+                )
+            }
+            d = d.child(c)
+        }
+        d
+    }
+    pub(super) fn repo_settings(&self, cx: &Cx) -> Div {
+        let mut d = stack().gap_3();
+        let mut add = row().flex_wrap().child(label("GitHub sources").flex_1());
+        for (kind, title) in [
+            ("repository", "Repository"),
+            ("organization", "Organization"),
+        ] {
+            add = add.child(link(kind, format!("+ {title}"), cx, move |s, w, cx| {
+                s.form(
+                    format!("Add {title}"),
+                    "Add",
+                    vec![item("Owner or owner/repository", "")],
+                    w,
+                    cx,
+                    move |s, v, w, cx| {
+                        let name = required(&v["Owner or owner/repository"])?;
+                        s.hub_write(
+                            Method::PUT,
+                            "repositories/sources".into(),
+                            Some(json!({"kind":kind,"name":name})),
+                            w,
+                            cx,
+                        );
+                        Ok(())
+                    },
+                )
+            }))
+        }
+        d = d.child(add);
+        for (i, source) in self
+            .hub
+            .data("Sources")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let data = source.clone();
+            let name = string(source, "name");
+            d = d.child(
+                row()
+                    .child(setting(&name, string(source, "kind")))
+                    .child(link(
+                        ("remove-source", i),
+                        "Remove…",
+                        cx,
+                        move |s, _, cx| {
+                            s.ask(
+                                format!("Remove {name} from repository sources?"),
+                                Method::DELETE,
+                                "repositories/sources".into(),
+                                Some(data.clone()),
+                                cx,
+                            )
+                        },
+                    )),
+            )
+        }
+        // A missing policy response must never silently reset automatic push consent.
+        for (i, policy) in self.hub.rows("Policies", "policies").iter().enumerate() {
+            let name = string(policy, "repository");
+            if name.is_empty() || !self.matches_setting(&name, cx) {
+                continue;
+            }
+            let policy = json!({"repository":name,"auto_push":policy["auto_push"],"gate_storage":policy["gate_storage"]});
+            let mut actions = row().flex_wrap().child(muted("Gate storage"));
+            for (k, title) in [
+                ("unset", "Ask first"),
+                ("repo", "In repo"),
+                ("vesper", "In Vesper"),
+            ] {
+                let mut data = policy.clone();
+                data["gate_storage"] = json!(k);
+                actions = actions.child(tab((k, i), title, policy["gate_storage"] == k).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        s.ask(
+                            format!("Use {title} for {}?", field(&data, "repository")),
+                            Method::PUT,
+                            "repository-push-policies".into(),
+                            Some(data.clone()),
+                            cx,
+                        )
+                    }),
+                ))
+            }
+            let auto = policy["auto_push"] == true;
+            let data = json!({"repository":name,"auto_push":!auto});
+            d = d.child(
+                card()
+                    .child(row().child(label(name.clone()).flex_1()).child(link(
+                        ("auto", i),
+                        if auto {
+                            "Auto-push on"
+                        } else {
+                            "Ask before push"
+                        },
+                        cx,
+                        move |s, _, cx| {
+                            s.ask(
+                                format!(
+                                    "{} automatic pushes to {name}?",
+                                    if auto { "Disable" } else { "Enable" }
+                                ),
+                                Method::PUT,
+                                "repository-push-policies".into(),
+                                Some(data.clone()),
+                                cx,
+                            )
+                        },
+                    )))
+                    .child(actions),
+            )
+        }
+        d
+    }
+}

@@ -32,6 +32,8 @@ struct Snapshot {
     area: sidebar::Area,
     sidebar: bool,
     compact: bool,
+    #[serde(default)]
+    appearance: hub::Appearance,
     inspector: bool,
     space: Option<String>,
     knowledge: knowledge::Recovery,
@@ -182,6 +184,7 @@ impl Workspace {
             area: self.area,
             sidebar: self.sidebar_open,
             compact: self.compact,
+            appearance: self.hub.appearance,
             inspector: self.inspector,
             space: self.space_view.id.clone(),
             knowledge: self.note_recovery(cx),
@@ -307,6 +310,7 @@ impl Workspace {
         self.area = saved.area;
         self.sidebar_open = saved.sidebar;
         self.compact = saved.compact;
+        self.hub.appearance = saved.appearance;
         self.inspector = saved.inspector;
         self.restore_note(saved.knowledge, w, cx);
         let Some(nav) = Navigation::restore(saved.tabs, &ids) else {
@@ -552,12 +556,26 @@ fn restored_routes_do_not_reuse_chat_slots_or_submit_home_drafts(cx: &mut TestAp
                 .update(cx, |e, cx| e.set_value("still drafting", w, cx));
             s.show_route(Route::Mission, w, cx);
             s.show_route(Route::Library, w, cx);
+            s.show_route(Route::Reviews, w, cx);
+            s.show_route(Route::Settings, w, cx);
+            s.hub.appearance.font = 2;
+            s.hub.appearance.avatar = 1;
+            s.hub.appearance.still = true;
             s.snapshot(cx)
         });
         let restored = cx.new(|cx| Workspace::new(w, cx));
         restored.update(cx, |s, cx| {
             assert!(s.apply_snapshot(state, w, cx));
-            for r in [Route::Library, Route::Mission, Route::Home] {
+            assert!(s.hub.appearance.still);
+            assert_eq!(s.hub.appearance.font, 2);
+            assert_eq!(s.hub.appearance.avatar, 1);
+            for r in [
+                Route::Settings,
+                Route::Reviews,
+                Route::Library,
+                Route::Mission,
+                Route::Home,
+            ] {
                 let page = &s.pages[s.nav.current()];
                 assert_eq!(page.route, Some(r));
                 assert!(page.session.is_none());
