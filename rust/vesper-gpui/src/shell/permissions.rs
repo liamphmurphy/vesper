@@ -20,6 +20,13 @@ pub(super) struct Permissions {
 }
 
 impl Permissions {
+    #[cfg(target_os = "macos")]
+    pub(super) fn needs_attention(&self) -> bool {
+        self.failed
+            || self.error.is_some()
+            || self.deciding
+            || self.rows.iter().any(|r| !r.is_empty())
+    }
     fn contains(&self, card: &Card, execution: &Value) -> bool {
         self.rows[card.kind as usize].contains(&card.data)
             && (card.kind != Kind::Tool || card.execution == *execution)

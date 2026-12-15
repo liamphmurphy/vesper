@@ -136,7 +136,10 @@ impl Workspace {
         let data = if action == "cancel" {
             None
         } else {
-            if text.trim().is_empty() || !doc.options.files.is_empty() {
+            if text.trim().is_empty()
+                || !doc.options.files.is_empty()
+                || !doc.options.context_refs.is_empty()
+            {
                 doc.notice = Some("Enter a text-only message".into());
                 cx.notify();
                 return;
@@ -239,7 +242,13 @@ impl Workspace {
         );
     }
 
-    fn change_chat(&mut self, i: usize, mut patch: Value, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn change_chat(
+        &mut self,
+        i: usize,
+        mut patch: Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let d = &mut self.pages[i];
         let Some(chat) = &d.existing else {
             return;

@@ -23,6 +23,8 @@ pub struct Choices {
     pub repo: Option<String>,
     pub files: Vec<PathBuf>,
     pub research: bool,
+    pub context_refs: Vec<Value>,
+    pub voice: bool,
     pub temporary: bool,
 }
 
@@ -167,7 +169,9 @@ async fn conversation(
     }
     let mut online = false;
     let mut hints = app.subscribe_sse();
-    let mut dirty = false;
+    // Coalesce hints, but don't let a stream of events from unrelated chats
+    // restart the timer indefinitely.
+    let mut refresh_at = None;
     loop {
         status.borrow_and_update();
         let connected = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
@@ -178,25 +182,29 @@ async fn conversation(
             }
         }
         let command = tokio::select! {
-            _=events.closed()=>break,
-            change=hints.recv(),if id.is_some()=> {
-                match change{
-                    Ok(SseEvent::Server(e))=>{
-                        dirty |= e.event_type=="reset" || (e.event_type.starts_with("chat.") && e.chat_delta.is_none() && (e.ids.is_empty() || e.ids.iter().any(|key|Some(key)==id.as_ref())));
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>dirty=true,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed)=>break,
-                    _=>{}
+            _ = events.closed() => break,
+            change = hints.recv(), if id.is_some() => {
+                let stale=match change {
+                    Ok(SseEvent::Server(e)) => e.event_type=="reset" || (
+                        e.event_type.starts_with("chat.") && e.chat_delta.is_none()
+                        && (e.ids.is_empty() || e.ids.iter().any(|key|Some(key)==id.as_ref()))
+                    ),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    _ => false,
+                };
+                if stale && refresh_at.is_none(){
+                    refresh_at=Some(tokio::time::Instant::now()+Duration::from_millis(250));
                 }
                 continue;
             }
-            _=tokio::time::sleep(Duration::from_millis(250)),if dirty && online=>{
-                dirty=false;
+            _ = tokio::time::sleep_until(refresh_at.unwrap_or_else(tokio::time::Instant::now)), if refresh_at.is_some() && online => {
+                refresh_at=None;
                 if events.send(Update::Invalidated).await.is_err(){break;}
                 continue;
             }
-            change=status.changed()=>{if change.is_err(){break;} continue;}
-            command=commands.recv()=>{let Ok(command)=command else {break;}; command}
+            change = status.changed() => {if change.is_err(){break;} continue;}
+            command = commands.recv() => {let Ok(command)=command else {break;}; command}
         };
         if !online {
             events
@@ -205,10 +213,14 @@ async fn conversation(
                 .ok();
             continue;
         }
-        dirty = false;
+        refresh_at = None;
         let result = run(app, &mut id, command, events).await;
         // A settled turn already includes the changes that arrived during execution.
         hints = app.subscribe_sse();
+        online = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
+        if events.send(Update::Connection(online)).await.is_err() {
+            break;
+        }
         if let Err(error) = result {
             events.send(Update::Failed(error)).await.ok();
         }
@@ -283,6 +295,12 @@ async fn run(
             data["body"] = json!(text);
             if edit && data["effort"] == "default" {
                 data.as_object_mut().unwrap().remove("effort");
+            }
+            if !edit && options.voice {
+                data["voice"] = json!(true);
+            }
+            if !edit && !options.context_refs.is_empty() {
+                data["context_refs"] = json!(options.context_refs);
             }
             if !edit && options.research {
                 data["research"] = json!(true);

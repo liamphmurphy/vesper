@@ -92,6 +92,7 @@ impl Workspace {
             return;
         };
         if self.nav.current() != i
+            || !w.is_window_active()
             || seq <= d.read_seq
             || d.archived
             || d.deleted
@@ -141,6 +142,7 @@ impl Workspace {
         match std::env::args().nth(3).as_deref() {
             Some(mode @ ("--smoke" | "--decline")) => self.smoke(mode == "--smoke", window, cx),
             Some("--multi") => self.multi_check(window, cx),
+            Some("--spaces") => self.spaces_check(window, cx),
             Some("--interrupt") => self.interrupt_check(window, cx),
             Some("--workflows") => self.workflows(window, cx),
             Some("--resume") => self.resume_check(window, cx),
@@ -171,6 +173,18 @@ impl Workspace {
                 .placeholder(placeholder)
         });
         cx.observe(&tab.editor, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &tab.editor,
+            window,
+            move |this, editor, event: &gpui_component::input::InputEvent, w, cx| {
+                if matches!(event, gpui_component::input::InputEvent::Change)
+                    && this.pages[page].editor == *editor
+                {
+                    this.observe_draft(page, w, cx);
+                }
+            },
+        )
+        .detach();
         tab.session = Some(Session {
             commands,
             online: false,
@@ -207,8 +221,19 @@ impl Workspace {
             return;
         }
         if let Update::Opened(chat) = update {
+            let first = tab.existing.is_none();
             tab.adopt(chat);
-            self.refresh_context(page, window, cx);
+            let label = format!(
+                "Message {}… (/ for commands, @ for personas)",
+                tab.speaker(self.account.demo)
+            );
+            tab.editor
+                .update(cx, |s, cx| s.set_placeholder(label, window, cx));
+            if first {
+                #[cfg(target_os = "macos")]
+                self.bind_spoken_chat(page, cx);
+                self.refresh_context(page, window, cx);
+            }
             cx.notify();
             return;
         }
@@ -226,7 +251,7 @@ impl Workspace {
             Update::Connection(connected) => session.online = connected,
             Update::Opened(_) => unreachable!(),
             Update::Invalidated => {
-                if !tab.deleted && !tab.mutating {
+                if !tab.deleted && !tab.mutating && session.error.is_none() {
                     session.submit(Intent::Refresh);
                 }
             }
@@ -241,21 +266,12 @@ impl Workspace {
                 tab.editing = false;
                 if !retry {
                     tab.options.files.clear();
+                    tab.options.context_refs.clear();
                     tab.options.research = false;
                 }
                 tab.dismissed = false;
                 if !retry && tab.editor.read(cx).value().as_ref() == text {
                     tab.editor.update(cx, |s, cx| s.set_value("", window, cx));
-                }
-                if tab.existing.is_none() && tab.page.messages.is_empty() {
-                    tab.page.title = text
-                        .trim()
-                        .lines()
-                        .next()
-                        .unwrap_or("Chat")
-                        .chars()
-                        .take(64)
-                        .collect();
                 }
                 tab.page.messages.push(Message {
                     author: "You".into(),
@@ -265,6 +281,12 @@ impl Workspace {
             }
             Update::Partial(text) => session.partial = Some(text),
             Update::Settled(messages, proposal) => {
+                // Sending or editing can advance the chat revision. Never
+                // PATCH using the pre-turn value while refresh_context is
+                // still fetching the matching server version.
+                if let Some(extra) = tab.extra.as_object_mut() {
+                    extra.remove("revision");
+                }
                 tab.unread = self.nav.current() != page
                     && (tab.unread
                         || session.busy
@@ -296,6 +318,7 @@ impl Workspace {
             }
             Update::Failed(error) => {
                 session.error = Some(error);
+                session.partial = None;
                 session.syncing = false;
                 session.busy = false;
             }
@@ -329,7 +352,7 @@ impl Workspace {
             if session.proposal.is_some() {
                 return;
             }
-            if tab.deleted || tab.archived || !session.ready() {
+            if tab.deleted || tab.archived || tab.mutating || !session.ready() {
                 return;
             }
             let mut options = tab.options.clone();
@@ -349,6 +372,56 @@ impl Workspace {
         cx.notify();
     }
 
+    // An explicit Live Voice session can post only to the same active, empty composer.
+    #[cfg(target_os = "macos")]
+    pub(super) fn send_spoken(
+        &mut self,
+        i: usize,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !w.is_window_active()
+            || self.nav.current() != i
+            || text.trim().is_empty()
+            || self.searching
+            || self.account.showing
+        {
+            return false;
+        }
+        let d = &mut self.pages[i];
+        if d.archived
+            || d.deleted
+            || d.mutating
+            || d.editing
+            || d.prompt.is_some()
+            || d.notice.is_some()
+            || d.options.research
+            || !d.options.files.is_empty()
+            || !d.options.context_refs.is_empty()
+            || !d.editor.read(cx).value().is_empty()
+            || d.permissions.needs_attention()
+        {
+            return false;
+        }
+        let Some(session) = d
+            .session
+            .as_mut()
+            .filter(|s| s.ready() && s.proposal.is_none() && s.error.is_none())
+        else {
+            return false;
+        };
+        let mut options = d.options.clone();
+        options.space = d.space_id.clone();
+        options.voice = true;
+        session.submit(Intent::Send {
+            text,
+            options: Box::new(options),
+            edit: false,
+        });
+        cx.notify();
+        session.busy
+    }
     pub(super) fn decide(&mut self, approve: bool, cx: &mut Context<Self>) {
         if let Some(session) = &mut self.pages[self.nav.current()].session
             && let Some(p) = &session.proposal
@@ -410,6 +483,25 @@ mod interaction_tests {
     use gpui::{
         AppContext, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
     };
+    #[gpui::test]
+    fn settled_turn_invalidates_old_revision_before_a_rename(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.open_window(size(px(960.), px(700.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            view.update(cx, |v, cx| {
+                let d = &mut v.pages[0];
+                d.session = Some(Session::fixture());
+                d.extra = serde_json::json!({"revision":7,"effort":"high"});
+                let fresh =
+                    crate::live::Transcript::parse(&serde_json::json!({"messages":[]})).unwrap();
+                v.receive(0, Update::Settled(fresh, None), w, cx);
+                assert!(v.pages[0].extra.get("revision").is_none());
+                assert_eq!(v.pages[0].extra["effort"], "high");
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+    }
+
     #[gpui::test]
     fn reading_position_and_selection_survive_stream_updates(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);

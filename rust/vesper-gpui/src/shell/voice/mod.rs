@@ -13,6 +13,8 @@ use vesper_client_shell::{
 
 #[cfg(target_os = "macos")]
 mod dictation;
+#[cfg(any(target_os = "macos", test))]
+mod turn;
 
 struct Process(Child);
 
@@ -35,6 +37,10 @@ pub(super) struct Voice {
     reading: Option<Reading>,
     #[cfg(target_os = "macos")]
     recording: Option<dictation::Recording>,
+    #[cfg(target_os = "macos")]
+    live: Option<dictation::Live>,
+    #[cfg(target_os = "macos")]
+    paused: Option<usize>,
 }
 
 fn synthesizer() -> Option<&'static str> {
@@ -53,6 +59,15 @@ fn synthesizer() -> Option<&'static str> {
 impl Workspace {
     #[cfg(target_os = "linux")]
     pub(super) fn voice_button(&self, _: usize, _: &mut Context<Self>) -> impl IntoElement + use<> {
+        div().hidden()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn live_voice_bar(
+        &self,
+        _: usize,
+        _: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         div().hidden()
     }
 
@@ -83,7 +98,7 @@ impl Workspace {
                 r.page == i && r.row == n && r.id.as_deref() == item.map(|m| m.id.as_str())
             });
             #[cfg(target_os = "macos")]
-            let recording = self.voice.recording.is_some();
+            let recording = self.voice.recording.is_some() || self.voice.live.is_some();
             #[cfg(target_os = "linux")]
             let recording = false;
             if !recording {
@@ -93,6 +108,10 @@ impl Workspace {
                     button("Read aloud", Glyph::Volume2)
                 };
                 actions = actions.child(control.on_click(cx.listener(move |this, _, w, cx| {
+                    #[cfg(target_os = "macos")]
+                    if this.voice.live.is_some() || this.voice.recording.is_some() {
+                        return;
+                    }
                     this.voice.reading = None;
                     if !playing {
                         this.read_message(i, n, program, w, cx);

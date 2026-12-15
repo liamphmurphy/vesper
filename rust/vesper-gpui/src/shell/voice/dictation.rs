@@ -1,4 +1,7 @@
 use super::*;
+#[path = "live.rs"]
+mod live;
+pub(super) use live::Live;
 use objc2_foundation::{NSBundle, NSProcessInfo};
 use std::{
     io::{BufRead, BufReader},
@@ -151,6 +154,9 @@ impl Workspace {
         i: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        if self.voice.live.is_some() {
+            return div().hidden().into_any_element();
+        }
         let Some(path) = helper() else {
             return div().hidden().into_any_element();
         };
@@ -164,7 +170,7 @@ impl Workspace {
             Some(Phase::Finishing) => ("Cancel transcription", Glyph::X),
             Some(_) => ("Cancel dictation", Glyph::X),
         };
-        Button::new("chat-dictation")
+        let dictate = Button::new("chat-dictation")
             .small()
             .ghost()
             .icon(icon)
@@ -179,7 +185,14 @@ impl Workspace {
             })
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.toggle_dictation(i, path.clone(), w, cx);
-            }))
+            }));
+        div()
+            .flex()
+            .items_center()
+            .child(dictate)
+            .when(phase.is_none() && self.live_available(i, cx), |row| {
+                row.child(self.waveform(i, cx))
+            })
             .into_any_element()
     }
 
@@ -190,6 +203,10 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.voice.live.is_some() {
+            return;
+        }
+        self.voice.paused = None;
         if let Some(mut session) = self.voice.recording.take() {
             if session.phase == Phase::Listening {
                 if session.finish().is_ok() {
@@ -221,6 +238,7 @@ impl Workspace {
                 if !w.is_window_active()
                     || !anchor.current(this, cx)
                     || this.voice.recording.is_some()
+                    || this.voice.live.is_some()
                 {
                     return None;
                 }

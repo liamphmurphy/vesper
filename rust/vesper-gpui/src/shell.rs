@@ -58,6 +58,7 @@ struct Document {
     current_model: Option<String>,
     current_repo: Option<String>,
     options: crate::live::Choices,
+    ctx_picker: composer::ContextPicker,
     editing: bool,
     items: Vec<vesper_app_core::ChatMessageItem>,
     meta: Vec<Value>,
@@ -110,6 +111,7 @@ impl Document {
             current_model: None,
             current_repo: None,
             options: Default::default(),
+            ctx_picker: Default::default(),
             editing: false,
             items: vec![],
             meta: vec![],
@@ -187,6 +189,22 @@ impl Workspace {
             .enumerate()
             .map(|(i, page)| Document::new(page, i == NOTE, window, cx))
             .collect();
+        cx.observe_window_activation(window, |view, w, cx| {
+            if w.is_window_active() {
+                let i = view.nav.current();
+                view.mark_read(i, w, cx);
+                if view.client.is_some()
+                    && view.pages[i].existing.is_some()
+                    && let Some(s) = view.pages[i]
+                        .session
+                        .as_mut()
+                        .filter(|s| s.ready() && s.error.is_none())
+                {
+                    s.submit(crate::live::Intent::Refresh);
+                }
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -325,6 +343,7 @@ impl Workspace {
             })
             .when_some(tab.prompt, |v, p| v.child(self.confirmation(index, p, cx)))
             .child(self.permission_cards(index, cx))
+            .child(self.live_voice_bar(index, cx))
             .child(self.rail(index, cx))
             .when(!tab.deleted, |v| v.child(self.composer(index, small, cx)))
     }

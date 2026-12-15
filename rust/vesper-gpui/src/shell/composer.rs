@@ -1,4 +1,7 @@
 use super::*;
+mod context;
+pub(super) use context::ContextPicker;
+use gpui_component::input::{Escape, IndentInline, MoveDown, MoveUp};
 use gpui_component::{
     Icon,
     menu::{DropdownMenu, PopupMenuItem},
@@ -51,7 +54,7 @@ impl Workspace {
                 d.options.persona = id.clone();
                 d.persona = id.as_ref().map(|_| name.clone());
                 let label = format!(
-                    "Message {}… (/ for commands, @ for personas)",
+                    "Message {}… (/ for commands, @ for context)",
                     d.speaker(self.account.demo)
                 );
                 d.editor.update(cx, |s, cx| s.set_placeholder(label, w, cx));
@@ -226,7 +229,7 @@ impl Workspace {
         };
         let abbreviated = |s: &str| {
             s.chars()
-                .take(if small { 8 } else { 18 })
+                .take(if small { 6 } else { 12 })
                 .collect::<String>()
         };
         let persona = button("Persona")
@@ -234,21 +237,21 @@ impl Workspace {
             .when(!small, |v| v.label(abbreviated(&speaker)));
         let model = button("Model")
             .icon(Icon::new(Glyph::Bot))
-            .when(!small || !busy, |v| v.label(abbreviated(&selected)));
+            .when(!small, |v| v.label(abbreviated(&selected)));
         let repo = button("Repository")
             .icon(Icon::new(Glyph::GitBranch))
             .when(!small, |v| v.label(abbreviated(repository)));
-        let effort = button("Effort").label(
+        let effort = button("Effort").label(abbreviated(
             opts.effort
                 .as_deref()
                 .or(doc.extra["effort"].as_str())
-                .unwrap_or("Effort")
-                .to_owned(),
-        );
+                .unwrap_or("Effort"),
+        ));
         div()
             .flex()
             .items_center()
             .gap_1()
+            .flex_wrap()
             .w_full()
             .child(self.picker(
                 i,
@@ -318,56 +321,6 @@ impl Workspace {
             })
     }
 
-    fn suggestions(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let d = &self.pages[i];
-        let draft = d.editor.read(cx).value();
-        let mut choices: Vec<(String, Choice)> = vec![];
-        if d.session.is_some() {
-            if let Some(query) = draft.strip_prefix('@').filter(|_| d.existing.is_none()) {
-                choices = self
-                    .personas
-                    .iter()
-                    .filter(|p| p.name.to_lowercase().starts_with(&query.to_lowercase()))
-                    .take(5)
-                    .map(|p| {
-                        (
-                            format!("@{}", p.name),
-                            Choice::Persona(Some(p.id.clone()), p.name.clone()),
-                        )
-                    })
-                    .collect();
-            } else if draft.starts_with('/') {
-                choices = [
-                    ("/attach", Choice::Attach),
-                    ("/research", Choice::Research),
-                    ("/temporary", Choice::Temporary),
-                ]
-                .into_iter()
-                .filter(|(label, _)| {
-                    label.starts_with(draft.as_ref())
-                        && (*label != "/temporary" || d.existing.is_none())
-                })
-                .map(|(s, c)| (s.into(), c))
-                .collect();
-            }
-        }
-        div()
-            .flex()
-            .flex_wrap()
-            .children(choices.into_iter().enumerate().map(|(n, (label, choice))| {
-                Button::new(("completion", n))
-                    .small()
-                    .ghost()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.pages[i]
-                            .editor
-                            .update(cx, |s, cx| s.set_value("", w, cx));
-                        this.pick(i, &choice, w, cx);
-                    }))
-            }))
-    }
-
     pub(super) fn composer(
         &self,
         i: usize,
@@ -378,102 +331,107 @@ impl Workspace {
         let session = doc.session.as_ref();
         let locked = session.is_some_and(|s| s.busy);
         let editor = doc.editor.clone();
-        let panel = div()
-            .debug_selector(|| "composer".into())
-            .w_full()
-            .max_w(px(768.))
-            .mb_5()
-            .p_3()
-            .rounded(px(16.))
-            .shadow_md()
-            .bg(rgb(0x2c2c2c))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .on_drop(cx.listener(move |this, paths: &ExternalPaths, w, cx| {
-                let doc = &mut this.pages[i];
-                if doc.session.is_some() {
-                    if !locked && !doc.editing {
-                        doc.add_files(paths.paths().to_vec());
+        let panel =
+            div()
+                .debug_selector(|| "composer".into())
+                .w_full()
+                .max_w(px(768.))
+                .mb_5()
+                .p_3()
+                .rounded(px(16.))
+                .shadow_md()
+                .bg(rgb(0x2c2c2c))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .on_drop(cx.listener(move |this, paths: &ExternalPaths, w, cx| {
+                    let doc = &mut this.pages[i];
+                    if doc.session.is_some() {
+                        if !locked && !doc.editing {
+                            doc.add_files(paths.paths().to_vec());
+                        }
+                    } else {
+                        let names = paths
+                            .paths()
+                            .iter()
+                            .filter_map(|p| p.file_name())
+                            .map(|n| n.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        editor.update(cx, |s, cx| s.insert(names, w, cx));
                     }
-                } else {
-                    let names = paths
-                        .paths()
-                        .iter()
-                        .filter_map(|p| p.file_name())
-                        .map(|n| n.to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    editor.update(cx, |s, cx| s.insert(names, w, cx));
-                }
-                editor.update(cx, |s, cx| s.focus(w, cx));
-                cx.notify();
-            }))
-            .when(!doc.options.files.is_empty(), |v| {
-                v.child(div().flex().flex_wrap().children(
-                    doc.options.files.iter().enumerate().map(|(n, path)| {
-                        let name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .chars()
-                            .take(32)
-                            .collect::<String>();
-                        Button::new(("remove", n))
-                            .small()
-                            .label(name)
-                            .icon(IconName::Close)
-                            .disabled(locked)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages[i].options.files.remove(n);
-                                cx.notify();
-                            }))
-                    }),
-                ))
-            })
-            .when(doc.options.research, |v| v.child("Research"))
-            .when(doc.options.temporary, |v| v.child("Temporary chat"))
-            .when(doc.editing, |v| {
-                v.child(
-                    Button::new("cancel-edit")
-                        .small()
-                        .label("Replacing the last turn · Cancel edit")
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.pages[i].editing = false;
-                            this.pages[i]
-                                .editor
-                                .update(cx, |s, cx| s.set_value("", w, cx));
-                            cx.notify();
-                        })),
-                )
-            })
-            .child(self.suggestions(i, cx))
-            .child(
-                div()
-                    .capture_action(cx.listener(
-                        move |this, e: &gpui_component::input::Enter, w, cx| {
-                            if e.shift {
-                                cx.propagate();
-                                return;
-                            }
-                            if this.pages[i]
-                                .editor
-                                .update(cx, |s, cx| s.marked_text_range(w, cx).is_some())
-                            {
-                                cx.propagate();
-                                return;
-                            }
-                            cx.stop_propagation();
-                            this.send(w, cx);
-                        },
+                    editor.update(cx, |s, cx| s.focus(w, cx));
+                    cx.notify();
+                }))
+                .when(!doc.options.files.is_empty(), |v| {
+                    v.child(div().flex().flex_wrap().children(
+                        doc.options.files.iter().enumerate().map(|(n, path)| {
+                            let name = path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .chars()
+                                .take(32)
+                                .collect::<String>();
+                            Button::new(("remove", n))
+                                .small()
+                                .label(name)
+                                .icon(IconName::Close)
+                                .disabled(locked)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pages[i].options.files.remove(n);
+                                    cx.notify();
+                                }))
+                        }),
                     ))
-                    .child(
-                        Textarea::new(&doc.editor)
-                            .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
-                            .appearance(false)
-                            .h(px(50.)),
-                    ),
-            )
-            .child(self.composer_bar(i, small, cx));
+                })
+                .when(doc.options.research, |v| v.child("Research"))
+                .when(doc.options.temporary, |v| v.child("Temporary chat"))
+                .when(doc.editing, |v| {
+                    v.child(
+                        Button::new("cancel-edit")
+                            .small()
+                            .label("Replacing the last turn · Cancel edit")
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.pages[i].editing = false;
+                                this.pages[i]
+                                    .editor
+                                    .update(cx, |s, cx| s.set_value("", w, cx));
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(self.suggestions(i, cx))
+                .child(
+                    div()
+                        .capture_action(cx.listener(move |this, _: &MoveUp, w, cx| {
+                            this.context_key(i, "up", w, cx)
+                        }))
+                        .capture_action(cx.listener(move |this, _: &MoveDown, w, cx| {
+                            this.context_key(i, "down", w, cx)
+                        }))
+                        .capture_action(cx.listener(move |this, _: &Escape, w, cx| {
+                            this.context_key(i, "escape", w, cx)
+                        }))
+                        .capture_action(cx.listener(move |this, _: &IndentInline, w, cx| {
+                            this.context_key(i, "tab", w, cx)
+                        }))
+                        .capture_action(cx.listener(
+                            move |this, e: &gpui_component::input::Enter, w, cx| {
+                                if e.shift {
+                                    cx.propagate();
+                                    return;
+                                }
+                                this.context_key(i, "enter", w, cx);
+                            },
+                        ))
+                        .child(
+                            Textarea::new(&doc.editor)
+                                .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
+                                .appearance(false)
+                                .h(px(50.)),
+                        ),
+                )
+                .child(self.composer_bar(i, small, cx));
         let status = if let Some(s) = session {
             if s.ready() && s.error.is_none() && !self.account.demo && s.proposal.is_none() {
                 ""

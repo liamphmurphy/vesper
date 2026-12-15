@@ -148,6 +148,7 @@ fn can_draft(d: &Document, cx: &App) -> bool {
         && !d.editing
         && !d.mutating
         && d.options.files.is_empty()
+        && d.options.context_refs.is_empty()
         && d.editor.read(cx).value().is_empty()
         && d.session
             .as_ref()

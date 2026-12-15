@@ -245,7 +245,10 @@ impl Workspace {
     }
     pub(super) fn edit_last(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let d = &mut self.pages[i];
-        if !d.options.files.is_empty() || !d.editor.read(cx).value().is_empty() {
+        if !d.options.files.is_empty()
+            || !d.options.context_refs.is_empty()
+            || !d.editor.read(cx).value().is_empty()
+        {
             d.notice = Some("Clear the current draft before editing a message.".into());
         } else if let Some(m) = d.items.iter().rev().find(|m| m.role == "user") {
             d.editing = true;
