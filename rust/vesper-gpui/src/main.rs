@@ -59,6 +59,10 @@ fn main() {
     let app = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
     let (tx, rx) = async_channel::unbounded();
     if managed {
+        let reopen = tx.clone();
+        app.on_reopen(move |_| {
+            let _ = reopen.try_send(serde_json::json!({"action":"activate"}));
+        });
         let links = tx.clone();
         app.on_open_urls(move |urls| {
             for event in urls.into_iter().filter_map(shell::host::deep_link) {

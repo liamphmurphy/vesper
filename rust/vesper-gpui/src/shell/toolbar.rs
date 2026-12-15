@@ -312,7 +312,9 @@ impl Workspace {
             }
             NewWindow => return self.new_window(cx),
             CloseWindow => {
-                if self.flush_desktop(cx) {
+                if self.flush_desktop(cx)
+                    && (cx.windows().len() > 1 || !host::request_close("last-window", cx))
+                {
                     w.remove_window()
                 }
                 return;
@@ -330,7 +332,12 @@ impl Workspace {
                 }
                 return;
             }
-            Quit => return cx.quit(),
+            Quit => {
+                if !host::request_close("quit", cx) {
+                    cx.quit();
+                }
+                return;
+            }
             Sidebar => return self.toggle_sidebar(w, cx),
             Inspector => {
                 self.inspector ^= true;

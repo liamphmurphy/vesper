@@ -124,6 +124,14 @@ fn connection(event: &Value) -> Option<Profile> {
     })
 }
 
+pub(super) fn request_close(command: &str, cx: &mut App) -> bool {
+    managed()
+        && cx
+            .global_mut::<Host>()
+            .control
+            .as_mut()
+            .is_some_and(|pipe| writeln!(pipe, "{command}").is_ok())
+}
 pub(super) fn restart(cx: &mut Context<Workspace>) {
     send("restart", cx);
 }
@@ -135,6 +143,12 @@ pub(in crate::shell) fn send(command: &'static str, cx: &mut Context<Workspace>)
 
 impl Workspace {
     pub fn attach_host(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        w.on_window_should_close(cx, |_, cx| {
+            if cx.windows().len() > 1 {
+                return true;
+            }
+            !request_close("last-window", cx)
+        });
         let (tx, rx) = async_channel::unbounded();
         let host = cx.global_mut::<Host>();
         if let Some(event) = &host.last {
@@ -160,6 +174,7 @@ impl Workspace {
                     if let Some(action) = event["action"].as_str() {
                         match action {
                             "quit" => cx.quit(),
+                            "hide" => cx.hide(),
                             "toggle" if w.is_window_active() => cx.hide(),
                             "toggle" | "activate" => { cx.activate(true); w.activate_window(); }
                             "screenshot" if ws.client.is_some() => {

@@ -241,31 +241,41 @@ impl Workspace {
         if id.is_empty() {
             return d
                 .child(
-                    row().child(heading("Desktops")).child(
-                        link("new", "+ Desktop", cx, |s, w, cx| {
-                            let f = vec![
-                                item("Name", ""),
-                                item("Mode · desktop or terminal", "desktop"),
-                                item("CPUs", "2"),
-                                item("Memory · MB", "4096"),
-                                item("Nix packages · comma separated", ""),
-                            ];
-                            s.form("New Linux desktop", "Create", f, w, cx, |s, f, w, cx| {
-                                let data = json!({
-                                "name":required(&f["Name"])?,"os":"linux",
-                                "default_mode":f["Mode · desktop or terminal"],
-                                "cpus":number(&f["CPUs"],1,64)?,
-                                "memory_mb":number(&f["Memory · MB"],512,131072)?,
-                                "width":1440,"height":900,"scale_x100":100,
-                                "nix_packages":parts(&f["Nix packages · comma separated"]),
-                                "mirror_host_auth":false,"auto_start":false
-                                });
-                                s.hub_write(Method::POST, "desktops".into(), Some(data), w, cx);
-                                Ok(())
-                            })
+                    row()
+                        .child(heading("Desktops"))
+                        .when(crate::shell::host::managed(), |r| {
+                            r.child(link(
+                                "virtual-machines",
+                                "Virtual Machines…",
+                                cx,
+                                |_, _, cx| crate::shell::host::send("virtual-machines", cx),
+                            ))
                         })
-                        .disabled(cap["available"] != true),
-                    ),
+                        .child(
+                            link("new", "+ Desktop", cx, |s, w, cx| {
+                                let f = vec![
+                                    item("Name", ""),
+                                    item("Mode · desktop or terminal", "desktop"),
+                                    item("CPUs", "2"),
+                                    item("Memory · MB", "4096"),
+                                    item("Nix packages · comma separated", ""),
+                                ];
+                                s.form("New Linux desktop", "Create", f, w, cx, |s, f, w, cx| {
+                                    let data = json!({
+                                    "name":required(&f["Name"])?,"os":"linux",
+                                    "default_mode":f["Mode · desktop or terminal"],
+                                    "cpus":number(&f["CPUs"],1,64)?,
+                                    "memory_mb":number(&f["Memory · MB"],512,131072)?,
+                                    "width":1440,"height":900,"scale_x100":100,
+                                    "nix_packages":parts(&f["Nix packages · comma separated"]),
+                                    "mirror_host_auth":false,"auto_start":false
+                                    });
+                                    s.hub_write(Method::POST, "desktops".into(), Some(data), w, cx);
+                                    Ok(())
+                                })
+                            })
+                            .disabled(cap["available"] != true),
+                        ),
                 )
                 .child(muted(
                     "Work with persistent Linux desktops and checkpoints.",

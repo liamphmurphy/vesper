@@ -56,12 +56,52 @@ extension Services {
         case .restartStack: Task { await stack?.restart() }
         case .showLogs: handle("logs")
         case .preferences: DesktopHost.emit(["open": "/settings"])
-        case .quit: DesktopHost.emit(["action": "quit"])
+        case .quit: handle("quit")
         }
+    }
+
+    func confirmQuit() async -> Bool {
+        let active = liveRuns.filter(RunLogic.isActive)
+        guard PowerLogic.shouldConfirmQuit(settings.power, stackRunning: stack?.isProcessRunning ?? false, hasActiveRuns: !active.isEmpty) else {
+            return true
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Runs are still working."
+        alert.informativeText = "Quitting Vesper stops the local stack and interrupts \(active.count == 1 ? "the run" : "\(active.count) runs")."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    func prepareToQuit() async -> Bool {
+        guard await confirmQuit() else { return false }
+        return await VirtualMachineLibrary.shared.prepareToQuit()
     }
 
     func handle(_ command: String) {
         switch command {
+        case "quit", "last-window":
+            if command == "last-window", TrayModel.lastWindowClosedAction(trayEnabled: settings.tray.enabled, policy: settings.tray.onLastWindowClose) != .quit {
+                DesktopHost.emit(["action": "hide"])
+            } else {
+                Task {
+                    if await prepareToQuit() { DesktopHost.emit(["action": "quit"]) }
+                }
+            }
+        case "virtual-machines":
+            NSApp.activate()
+            if vmWindow == nil {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 740, height: 580),
+                                      styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+                window.title = "Virtual Machines"
+                window.isReleasedWhenClosed = false
+                window.contentViewController = NSHostingController(rootView: ScrollView { VirtualMachinesSection().padding(20) })
+                window.center()
+                vmWindow = window
+            }
+            vmWindow?.makeKeyAndOrderFront(nil)
         case "logs":
             NSWorkspace.shared.open(directory.appendingPathComponent("logs"))
         case "export":
@@ -160,6 +200,7 @@ extension Services {
                 return
             }
             let staged = try await UpdateInstaller.downloadAndStage(update: info, runningTeamID: team, onProgress: { _ in })
+            guard await prepareToQuit() else { return }
             try UpdateInstaller.installAndRelaunch(staged)
         } catch {
             if manual { ImportBackupFlow.alert("Update failed", error.localizedDescription) }

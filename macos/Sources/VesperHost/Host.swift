@@ -113,6 +113,7 @@ enum DesktopHost {
                 await stack.restart()
                 if stack.startError != nil { emit(["error": stack.health.title]) }
             } else {
+                if scratch && ["quit", "last-window"].contains(command) { break }
                 services?.handle(command)
             }
         }
