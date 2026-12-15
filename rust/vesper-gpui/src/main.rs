@@ -20,6 +20,7 @@ fn main() {
                 | "--decline"
                 | "--multi"
                 | "--resume"
+                | "--pages"
                 | "--workflows"
                 | "--interrupt"
                 | "--spaces"

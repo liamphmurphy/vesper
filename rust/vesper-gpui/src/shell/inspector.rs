@@ -7,6 +7,7 @@ use std::rc::Rc;
 use vesper_transport::Method;
 mod canvases;
 mod changes;
+pub(super) use changes::push_allowed;
 mod panels;
 #[cfg(test)]
 mod tests;

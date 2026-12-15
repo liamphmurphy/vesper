@@ -16,8 +16,9 @@ impl Workspace {
             .map(|m| vesper_app_core::api::parse_chat_message(m).unwrap())
             .collect();
         doc.rebuild();
+        self.route_fixture(count, w, cx);
         println!(
-            "{count} messages, display refresh interval {:?}",
+            "{count} entries, display refresh interval {:?}",
             w.refresh_interval(cx)
         );
         let view = cx.entity();
@@ -82,17 +83,24 @@ fn sample(
 ) {
     w.on_next_frame(move |w, cx| {
         let now = Instant::now();
-        let anchor = view.read(cx).pages[0].scroll.state.logical_scroll_top();
+        let anchor = view.read(cx).bench_anchor();
         if frame > 12 {
             assert_ne!(anchor, previous, "No scroll progress on frame {frame}");
             intervals.push(now.duration_since(last).as_secs_f64() * 1000.);
         }
         if frame == 60 {
-            let offset = view.read(cx).pages[0]
-                .scroll
-                .state
-                .scroll_px_offset_for_scrollbar()
-                .y;
+            let offset = if view.read(cx).pages[view.read(cx).nav.current()]
+                .route
+                .is_some()
+            {
+                -anchor.offset_in_item
+            } else {
+                view.read(cx).pages[0]
+                    .scroll
+                    .state
+                    .scroll_px_offset_for_scrollbar()
+                    .y
+            };
             println!("midpoint {offset:?}");
             assert!(offset < px(-500.));
         }

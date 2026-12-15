@@ -1,0 +1,384 @@
+use super::*;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+
+fn file_preview(v: &Value) -> String {
+    let mut text = match field(v, "kind") {
+        "text" => array(v, "lines")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "table" => array(v, "rows")
+            .iter()
+            .filter_map(Value::as_array)
+            .map(|cells| {
+                cells
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("    ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "zip" => array(v, "entries")
+            .iter()
+            .map(|e| field(e, "name"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => "Save a copy to view the contents.".into(),
+    };
+    if v["truncated"] == true {
+        text.push_str("\n… Preview truncated.")
+    }
+    text
+}
+fn reader_kind(it: &Value) -> &'static str {
+    if field(it, "video_id").is_empty() {
+        "web"
+    } else {
+        "video"
+    }
+}
+impl Workspace {
+    pub(in crate::shell::hub) fn open_library_item(
+        &mut self,
+        it: Value,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let id = string(&it, "id");
+        if !valid(&id) {
+            return;
+        }
+        let l = &mut self.hub.library;
+        l.name.update(cx, |v, cx| v.set_value(title(&it), w, cx));
+        l.preview = ["summary", "note", "content"]
+            .into_iter()
+            .map(|k| field(&it, k))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let kind = field(&it, "kind");
+        let load = kind == "file" && !logic::is_pdf(it["content_type"].as_str());
+        if load {
+            l.preview = "Loading preview…".into()
+        }
+        l.detail = Some(it);
+        for k in ["Reader", "Highlights"] {
+            self.hub.pending.remove(k);
+            self.hub.failed.retain(|name| *name != k);
+        }
+        self.hub.data.remove("Reader");
+        self.hub.data.remove("Highlights");
+        if load {
+            self.request(
+                Method::GET,
+                format!("/api/v1/library/{id}/preview"),
+                None,
+                w,
+                cx,
+                move |ws, r, _, _| {
+                    let l = &mut ws.hub.library;
+                    if l.detail.as_ref().is_some_and(|v| v["id"] == id) {
+                        l.preview = r
+                            .as_ref()
+                            .map(file_preview)
+                            .unwrap_or_else(|e| e.to_string());
+                    }
+                },
+            )
+        }
+        cx.notify()
+    }
+    pub(in crate::shell::hub) fn read_link(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(it) = self.hub.library.detail.as_ref() else {
+            return;
+        };
+        let id = string(it, "id");
+        let kind = reader_kind(it);
+        let resource = if kind == "web" {
+            "article"
+        } else {
+            "transcript"
+        };
+        self.fetch_hub("Reader", format!("reader/{resource}?item_id={id}"), w, cx);
+        self.fetch_hub(
+            "Highlights",
+            format!("reader/annotations?source_kind={kind}&source_id={id}&limit=200"),
+            w,
+            cx,
+        );
+        cx.notify()
+    }
+    fn link_reader(&self, it: &Value, cx: &mut Cx) -> Div {
+        let mut body = stack().gap_2();
+        if self.hub.pending.contains_key("Reader") {
+            return body.child(muted("Loading reader…"));
+        }
+        if self.hub.failed.contains(&"Reader") {
+            return body.child(muted("Couldn’t open this article or transcript."));
+        }
+        let id = string(it, "id");
+        let data = self.hub.data("Reader");
+        if data.is_null() {
+            return body;
+        }
+        for (i, a) in self
+            .hub
+            .rows("Highlights", "annotations")
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v["source_id"] == id)
+        {
+            let key = string(a, "id");
+            body = body.child(
+                row()
+                    .child(muted(string(a, "quote")).text_color(rgb(0xf1d894)).flex_1())
+                    .child(
+                        button(("erase-highlight", i), "Remove…")
+                            .disabled(!valid(&key))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.ask(
+                                    "Remove this highlight?".into(),
+                                    Method::DELETE,
+                                    format!("reader/annotations/{key}"),
+                                    None,
+                                    cx,
+                                )
+                            })),
+                    ),
+            )
+        }
+        let chunks = if reader_kind(it) == "video" {
+            array(data, "lines")
+                .iter()
+                .map(|v| {
+                    let start = v["start"].as_f64().unwrap_or_default();
+                    let end = start + v["dur"].as_f64().unwrap_or_default();
+                    let locator = json!({"start_sec":start,"end_sec":end});
+                    (string(v, "timestamp"), string(v, "text"), locator)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            let text = field(data, "markdown");
+            let total = text.split("\n\n").count().max(1);
+            text.split("\n\n")
+                .enumerate()
+                .map(|(i, text)| {
+                    (
+                        String::new(),
+                        text.into(),
+                        json!({"percent":i as f64/total as f64}),
+                    )
+                })
+                .collect()
+        };
+        let paragraphs=chunks.into_iter().enumerate().map(|(i,(stamp,quote,locator))|{
+            let value=json!({
+                "source_kind":reader_kind(it),"source_id":id,"source_title":title(it),
+                "source_url":field(it,"url"),"quote":quote,"note":"","color":"yellow","locator":locator
+            });
+            let highlight=button(("highlight",i),"Highlight").on_click(cx.listener(move|s,_,w,cx|{
+                s.hub_write(Method::POST,"reader/annotations".into(),Some(value.clone()),w,cx)
+            }));
+            row().items_start().when(!stamp.is_empty(),|v|v.child(muted(stamp)))
+                .child(div().flex_1().child(quote)).child(highlight)
+        });
+        body.child(label("Reader")).children(paragraphs)
+    }
+    pub(super) fn library_detail(&self, it: &Value, cx: &mut Cx) -> Div {
+        let l = &self.hub.library;
+        let id = string(it, "id");
+        let kind = field(it, "kind");
+        let mut actions = row()
+            .flex_wrap()
+            .child(
+                button("library-back", "‹ Library").on_click(cx.listener(|s, _, w, cx| {
+                    s.hub.library.detail = None;
+                    s.hub.confirmation = None;
+                    w.focus(&s.focus, cx);
+                    cx.notify()
+                })),
+            );
+        let chat = string(it, "chat_id");
+        if valid(&chat) {
+            actions = actions.child(button("library-chat", "Open chat").on_click(
+                cx.listener(move |s, _, w, cx| s.hub_open(&format!("/chat/{chat}"), w, cx)),
+            ))
+        }
+        if l.projects {
+            if it["type"] == "note" {
+                let key = id.clone();
+                actions = actions.child(
+                    button("library-note", "Open in Knowledge")
+                        .on_click(cx.listener(move |s, _, w, cx| s.open_note(key.clone(), w, cx))),
+                )
+            }
+        } else {
+            let key = id.clone();
+            actions = actions.child(button("remove-item", "Remove…").on_click(cx.listener(
+                move |s, _, _, cx| {
+                    let l = &mut s.hub.library;
+                    l.selected.clear();
+                    l.selected
+                        .click(&key, std::slice::from_ref(&key), KlSelectionModifier::None);
+                    s.delete_selected(cx)
+                },
+            )));
+            if kind == "link" {
+                let url = string(it, "url");
+                let key = id.clone();
+                let done = it["link_status"] == "done";
+                actions = actions
+                    .child(
+                        button("open-link", "Open link")
+                            .on_click(cx.listener(move |s, _, w, cx| s.hub_open(&url, w, cx))),
+                    )
+                    .child(
+                        button("reader", "Reader")
+                            .on_click(cx.listener(|s, _, w, cx| s.read_link(w, cx))),
+                    )
+                    .child(
+                        button("read", if done { "To read" } else { "Mark done" }).on_click(
+                            cx.listener(move |s, _, w, cx| {
+                                s.hub_write(
+                                    Method::PUT,
+                                    format!("library/{key}/link-status"),
+                                    Some(json!({"status":if done{"to_read"}else{"done"}})),
+                                    w,
+                                    cx,
+                                )
+                            }),
+                        ),
+                    );
+            } else if l.kind != "moment" {
+                let v = it.clone();
+                actions = actions.child(button("save-copy", "Save a copy…").on_click(
+                    cx.listener(move |s, _, w, cx| s.library_download(&v, false, w, cx)),
+                ));
+                if cfg!(target_os = "macos")
+                    && (logic::is_pdf(it["content_type"].as_str())
+                        || matches!(kind, "video" | "audio"))
+                {
+                    let v = it.clone();
+                    actions = actions.child(button("preview", "Open in viewer").primary().on_click(
+                        cx.listener(move |s, _, w, cx| s.library_download(&v, true, w, cx)),
+                    ))
+                }
+                let embed =
+                    logic::embed_markdown(&id, it["title"].as_str(), it["filename"].as_str());
+                actions = actions.child(button("copy-embed", "Copy embed").on_click(
+                    move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(embed.clone())),
+                ));
+            }
+        }
+        if kind == "image" {
+            let key = id.clone();
+            let owner = cx.weak_entity();
+            let mut choices = vec![("Me".into(), Some(json!({"role":"self"})))];
+            choices.extend(self.personas.iter().map(|p| {
+                (
+                    p.name.clone(),
+                    Some(json!({"role":"persona","persona_id":p.id})),
+                )
+            }));
+            if !it["reference"].is_null() {
+                choices.push(("Remove reference".into(), None))
+            }
+            actions = actions.child(button("reference", "Reference…").dropdown_menu(
+                move |mut menu, _, _| {
+                    for (name, body) in choices.clone() {
+                        let owner = owner.clone();
+                        let key = key.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                                let _ = owner.update(cx, |s, cx| {
+                                    s.ask(
+                                        if body.is_some() {
+                                            format!("Replace the reference image for {name}?")
+                                        } else {
+                                            "Remove this image as a reference?".into()
+                                        },
+                                        if body.is_some() {
+                                            Method::PUT
+                                        } else {
+                                            Method::DELETE
+                                        },
+                                        format!("library/{key}/reference"),
+                                        body.clone(),
+                                        cx,
+                                    )
+                                });
+                            }))
+                    }
+                    menu.scrollable(true)
+                },
+            ));
+        }
+        let mut body = stack().gap_4().p_5();
+        if !l.projects && l.kind != "moment" {
+            let key = id.clone();
+            body = body.child(
+                row()
+                    .child(Input::new(&l.name).aria_label("Library title"))
+                    .child(
+                        button("rename", "Rename").on_click(cx.listener(move |s, _, w, cx| {
+                            let name = s.hub.library.name.read(cx).value().trim().to_owned();
+                            if !name.is_empty() {
+                                s.hub_write(
+                                    Method::PATCH,
+                                    format!("library/{key}"),
+                                    Some(json!({"title":name})),
+                                    w,
+                                    cx,
+                                )
+                            }
+                        })),
+                    ),
+            );
+        } else {
+            body = body.child(label(title(it)).text_size(px(22.)))
+        }
+        if !field(it, "filename").is_empty() {
+            body = body.child(muted(format!(
+                "{}   ·   {}   {}",
+                field(it, "filename"),
+                logic::format_bytes(n(it, "size_bytes")),
+                field(it, "persona_name")
+            )))
+        }
+        if let Some(photo) = l.thumbnail(&id) {
+            match photo {
+                Ok(photo) => {
+                    body = body.child(
+                        img(photo.clone())
+                            .w_full()
+                            .h(px(385.))
+                            .object_fit(ObjectFit::Contain),
+                    )
+                }
+                Err(e) => body = body.child(muted(*e)),
+            }
+        }
+        if !l.preview.is_empty() {
+            let text = l.preview.clone();
+            body = body
+                .child(
+                    button("copy-library", "Copy text").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                    }),
+                )
+                .child(div().child(l.preview.clone()));
+        }
+        if kind == "link" {
+            body = body.child(self.link_reader(it, cx))
+        }
+        stack().flex_1().child(actions.p_3()).child(
+            div()
+                .id("library-preview")
+                .flex_1()
+                .overflow_y_scroll()
+                .child(body),
+        )
+    }
+}

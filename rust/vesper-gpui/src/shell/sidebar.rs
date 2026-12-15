@@ -9,6 +9,7 @@ pub(super) enum Area {
     Spaces,
     Knowledge,
     Saved,
+    Library,
 }
 
 const SECTIONS: [(Area, &str, Glyph); 5] = [
@@ -16,7 +17,7 @@ const SECTIONS: [(Area, &str, Glyph); 5] = [
     (Area::Chats, "Chats", Glyph::MessageSquare),
     (Area::Spaces, "Spaces", Glyph::Layers),
     (Area::Knowledge, "Knowledge", Glyph::BookOpen),
-    (Area::Saved, "Saved pages", Glyph::Images),
+    (Area::Library, "Library", Glyph::Images),
 ];
 
 impl Workspace {
@@ -47,10 +48,12 @@ impl Workspace {
                         Area::Chats | Area::Spaces => !matches!(index, NOTE | SPACES),
                         Area::Knowledge => index == NOTE,
                         Area::Saved => page.saved,
-                        Area::Home => true,
+                        Area::Home | Area::Library => true,
                     };
                 relevant
+                    && (page.route.is_none() || self.searching || self.area == Area::Saved)
                     && !(self.client.is_some()
+                        && page.route.is_none()
                         && !matches!(index, NOTE | SPACES)
                         && page.session.is_none()
                         && page.existing.is_none())
@@ -94,6 +97,12 @@ impl Workspace {
                             cx,
                         );
                     });
+                    if area == Area::Home {
+                        this.show_route(Route::Home, w, cx);
+                    }
+                    if area == Area::Library {
+                        this.show_route(Route::Library, w, cx);
+                    }
                     if area == Area::Spaces {
                         this.show_spaces(None, w, cx);
                     }
@@ -106,7 +115,10 @@ impl Workspace {
         let title = if self.searching {
             "Search"
         } else {
-            SECTIONS.iter().find(|s| s.0 == self.area).unwrap().1
+            SECTIONS
+                .iter()
+                .find(|s| s.0 == self.area)
+                .map_or("Saved pages", |s| s.1)
         };
         let results = self.results(cx);
         let spaces = self.area == Area::Spaces && !self.searching;
@@ -139,6 +151,9 @@ impl Workspace {
                     .items_center()
                     .children(buttons),
             );
+        if !self.searching && matches!(self.area, Area::Home | Area::Library) {
+            return sidebar.child(self.hub_sidebar(cx));
+        }
         if self.area == Area::Knowledge && self.client.is_some() && !self.searching {
             return sidebar.child(self.knowledge_explorer(cx));
         }

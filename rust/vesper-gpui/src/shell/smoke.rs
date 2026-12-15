@@ -8,6 +8,9 @@ impl Workspace {
     /// Only the fixture data changes. Use production layout and controls.
     pub fn reference(&mut self, narrow: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
+        if !std::env::args().any(|s| s == "--scroll-bench") && self.route_fixture(0, w, cx) {
+            return;
+        }
         let page = &mut self.pages[0].page;
         page.title = if narrow {
             "Chat redesign mockups with a very long title in a narrow window"

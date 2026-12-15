@@ -90,6 +90,8 @@ pub fn login(base: String) -> Receiver<Login> {
 
 pub(super) enum Work {
     Watch(Sender<Change>),
+    LibraryUpload(PathBuf, Sender<Result<Value>>),
+    LibraryBytes(String, Sender<Result<Vec<u8>>>),
     AssetUpload(PathBuf, Sender<Result<Value>>),
     AssetBytes(String, Sender<Result<Vec<u8>>>),
     Open(Conversation),
@@ -133,6 +135,22 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                 let app = app.clone();
                 tokio::spawn(async move {
                     match work {
+                        Work::LibraryUpload(path, tx) => {
+                            let result = timeout(
+                                Duration::from_secs(90),
+                                multipart(&app, path, 25 * 1024 * 1024, "library"),
+                            )
+                            .await
+                            .unwrap_or(Err("Upload timed out"));
+                            let _ = tx.send(result).await;
+                        }
+                        Work::LibraryBytes(id, tx) => {
+                            let result =
+                                timeout(Duration::from_secs(90), asset_bytes(&app, id, true))
+                                    .await
+                                    .unwrap_or(Err("Download timed out"));
+                            let _ = tx.send(result).await;
+                        }
                         Work::Watch(tx) => watch(&app, tx).await,
                         Work::AssetUpload(path, reply) => {
                             let _ = reply
@@ -146,7 +164,7 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                         Work::AssetBytes(id, reply) => {
                             let _ = reply
                                 .send(
-                                    timeout(Duration::from_secs(60), asset_bytes(&app, id))
+                                    timeout(Duration::from_secs(60), asset_bytes(&app, id, false))
                                         .await
                                         .unwrap_or(Err("Download timed out")),
                                 )
@@ -196,6 +214,9 @@ async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
     let mut events = app.subscribe_sse();
     let mut disconnected = false;
     let mut dirty = false;
+    let mut hub_dirty = true;
+    let mut hub_tick = tokio::time::interval(Duration::from_millis(1200));
+    hub_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next = tokio::time::interval(Duration::from_millis(450));
     next.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut check = tokio::time::interval(Duration::from_secs(30));
@@ -206,15 +227,17 @@ async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
             _=check.tick(),if disconnected=>{
                 if matches!(request(app,Method::GET,"/api/v1/me",None).await,Err(EXPIRED)){Some(Change::Expired)}else{None}
             }
+            _=hub_tick.tick(),if hub_dirty=>{hub_dirty=false;Some(Change::Hub)}
             _=next.tick(), if dirty=>{dirty=false;Some(Change::Knowledge)}
             event=events.recv()=>match event {
                 Ok(SseEvent::Disconnected{..})=>{disconnected=true;Some(Change::Online(false))}
-                Ok(SseEvent::Connected{reconnected})=>{disconnected=false;dirty|=reconnected;Some(Change::Online(true))}
+                Ok(SseEvent::Connected{reconnected})=>{disconnected=false;dirty|=reconnected;hub_dirty|=reconnected;Some(Change::Online(true))}
                 Ok(SseEvent::Server(ev))=>{
+                    hub_dirty |= ["reset","inbox","chat.","chat_","workflow","mail","knowledge","wiki","push","approval","home","calendar","reminder","custom_app","artifact","library"].iter().any(|prefix| ev.event_type.starts_with(prefix)) && !ev.event_type.contains("delta");
                     dirty|=ev.event_type=="reset"||["knowledge","artifact","wiki"].iter().any(|prefix|ev.event_type.starts_with(prefix));
                     None
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{dirty=true;None}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{dirty=true;hub_dirty=true;None}
                 Err(_)=>return,
             }
         };
@@ -319,6 +342,19 @@ pub(super) async fn upload(
         }
         _ => return Err("Invalid space"),
     };
+    let info = multipart(app, path, limit, &endpoint).await?;
+    info["id"]
+        .as_str()
+        .map(String::from)
+        .ok_or("Missing attachment id")
+}
+
+async fn multipart(
+    app: &VesperAppRuntime,
+    path: PathBuf,
+    limit: u64,
+    endpoint: &str,
+) -> Result<Value> {
     let (name, bytes) = file_bytes(path, limit).await?;
     let http = app.http();
     let header = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
@@ -342,12 +378,8 @@ pub(super) async fn upload(
         .json()
         .await
         .map_err(|_| "Invalid attachment response")?;
-    info["id"]
-        .as_str()
-        .map(String::from)
-        .ok_or("Missing attachment id")
+    Ok(info)
 }
-
 async fn file_bytes(path: PathBuf, limit: u64) -> Result<(String, Vec<u8>)> {
     tokio::task::spawn_blocking(move || {
         use std::io::Read;
@@ -400,16 +432,18 @@ async fn asset_upload(app: &VesperAppRuntime, path: PathBuf) -> Result<Value> {
     }
     res.json().await.map_err(|_| "Invalid upload response")
 }
-async fn asset_bytes(app: &VesperAppRuntime, id: String) -> Result<Vec<u8>> {
+async fn asset_bytes(app: &VesperAppRuntime, id: String, library: bool) -> Result<Vec<u8>> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err("Invalid asset identifier");
     }
     let http = app.http();
     let auth = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
-    let url = format!(
-        "{}/api/v1/knowledge/assets/{id}",
-        http.base_url().trim_end_matches('/')
-    );
+    let base = http.base_url().trim_end_matches('/');
+    let url = if library {
+        format!("{base}/api/v1/library/{id}/content")
+    } else {
+        format!("{base}/api/v1/knowledge/assets/{id}")
+    };
     let mut res = http
         .raw_client()
         .get(url)

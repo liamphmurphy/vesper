@@ -211,6 +211,15 @@ impl Workspace {
                 }
                 view.history_failed = false;
                 view.account.showing = false;
+                // Cancel the old account’s pending UI requests. Scratch Home
+                // drafts are already saved under their own encrypted scope.
+                view.hub = hub::Hub::new(w, cx);
+                if !reauth {
+                    for doc in view.pages.iter_mut().filter(|d| d.route.is_some()) {
+                        doc.editor.update(cx, |s, cx| s.set_value("", w, cx));
+                        doc.options = Default::default();
+                    }
+                }
                 view.account.epoch += 1;
                 view.client = Some(client);
                 view.watch_connection(w, cx);
@@ -232,8 +241,8 @@ impl Workspace {
                     view.replace_sessions(w, cx);
                 } else if !view.restore_snapshot(scope, w, cx) {
                     // Leave offline tabs and drafts in the scratch workspace.
-                    view.new_in_space(None, w, cx);
-                    view.nav = Navigation::single(view.nav.current());
+                    let home = view.route_index(Route::Home, w, cx);
+                    view.nav = Navigation::single(home);
                     view.focus_document(w, cx);
                 }
             });
@@ -388,10 +397,8 @@ impl Workspace {
                             requested = true;
                         }
                         if view.client.is_some()
-                            && view.pages[view.nav.current()]
-                                .session
-                                .as_ref()
-                                .is_some_and(Session::ready)
+                            && view.pages[view.nav.current()].route == Some(Route::Home)
+                            && view.hub.home_ready()
                         {
                             assert!(requested && !view.account.demo);
                             assert_eq!(view.spaces.len(), 1);

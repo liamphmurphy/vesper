@@ -6,6 +6,8 @@ mod activity;
 mod character;
 mod composer;
 mod history;
+mod hub;
+use hub::Route;
 mod inspector;
 mod knowledge;
 mod media;
@@ -51,6 +53,7 @@ const MUTED: u32 = 0xb0b0b2;
 
 struct Document {
     page: Page,
+    route: Option<Route>,
     editor: Entity<TextareaState>,
     scroll: history::History,
     saved: bool,
@@ -104,6 +107,7 @@ impl Document {
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         Self {
             page,
+            route: None,
             editor,
             scroll: history::History::new(),
             saved: false,
@@ -151,6 +155,7 @@ pub struct Workspace {
     history_failed: bool,
     account: account::Account,
     desktop: restore::Desktop,
+    hub: hub::Hub,
     knowledge: knowledge::Knowledge,
     voice: voice::Voice,
     media: media::Media,
@@ -220,6 +225,7 @@ impl Workspace {
             history_failed: false,
             account: account::Account::new(window, cx),
             desktop: Default::default(),
+            hub: hub::Hub::new(window, cx),
             knowledge: knowledge::Knowledge::new(window, cx),
             voice: Default::default(),
             media: Default::default(),
@@ -255,6 +261,17 @@ impl Workspace {
     fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.strip.scroll_to_item(self.nav.active());
         let index = self.nav.current();
+        if let Some(route) = self.pages[index].route {
+            self.enter_route(route, window, cx);
+            return;
+        }
+        if matches!(self.area, sidebar::Area::Home | sidebar::Area::Library) {
+            self.area = if index == SPACES {
+                sidebar::Area::Spaces
+            } else {
+                sidebar::Area::Chats
+            };
+        }
         self.pages[index].unread = false;
         self.mark_read(index, window, cx);
         if index == NOTE && self.client.is_some() {
@@ -312,6 +329,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let index = self.nav.current();
         let tab = &self.pages[index];
+        let route = tab.route;
         let knowledge = index == NOTE && self.client.is_some();
         let narrow = window.viewport_size().width < px(820.) || self.inspector;
         let main = div()
@@ -403,8 +421,16 @@ impl Render for Workspace {
                     ),
                 )
             })
-            .when(index != NOTE, |v| v.child(self.chat(index, narrow, cx)));
+            .when(index != NOTE && index != SPACES && route.is_none(), |v| {
+                v.child(self.chat(index, narrow, cx))
+            });
         self.commands(div().track_focus(&self.focus), cx)
+            .when(route == Some(Route::Library), |v| {
+                v.on_key_down(cx.listener(Self::library_key))
+            })
+            .when(route == Some(Route::Mission), |v| {
+                v.on_key_down(cx.listener(Self::mission_key))
+            })
             .size_full()
             .flex()
             .flex_col()
@@ -426,26 +452,31 @@ impl Render for Workspace {
                                 && self.knowledge.id.is_some()
                                 && !self.knowledge.graph_open
                                 && window.viewport_size().width < px(950.))
-                            && !(self.inspector
+                            && !(route.is_none()
+                                && self.inspector
                                 && !matches!(index, NOTE | SPACES)
                                 && window.viewport_size().width < px(1030.)),
                         |v| v.child(self.sidebar(cx)),
                     )
+                    .when_some(route, |v, r| v.child(self.hub_screen(r, window, cx)))
                     .when(index == SPACES, |v| v.child(self.spaces_screen(narrow, cx)))
                     .when(knowledge, |v| {
                         v.child(self.knowledge_screen(window.viewport_size().width, cx))
                     })
                     .when(
-                        index != SPACES
+                        route.is_none()
+                            && index != SPACES
                             && !knowledge
-                            && !(self.inspector
+                            && !(route.is_none()
+                                && self.inspector
                                 && index != NOTE
                                 && window.viewport_size().width < px(800.)),
                         |v| v.child(main),
                     )
-                    .when(self.inspector && !matches!(index, NOTE | SPACES), |v| {
-                        v.child(self.inspector_pane(cx))
-                    }),
+                    .when(
+                        route.is_none() && self.inspector && !matches!(index, NOTE | SPACES),
+                        |v| v.child(self.inspector_pane(cx)),
+                    ),
             )
     }
 }

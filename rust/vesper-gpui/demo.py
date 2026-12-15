@@ -155,6 +155,7 @@ if __name__ == "__main__":
     mode.add_argument("--multi", action="store_true", help="check concurrent chat isolation")
     mode.add_argument("--workflows", action="store_true", help="chat mutations and Spaces lifecycle")
     mode.add_argument("--interrupt", action="store_true", help="exercise queue, steer and stop")
+    mode.add_argument("--pages", action="store_true", help="Home send, Mission sources and Library uploads")
     mode.add_argument("--spaces", action="store_true", help="check task linking, chat moves and cleanup")
     mode.add_argument("--knowledge", action="store_true", help="check Knowledge and an encrypted two-launch session")
     args = parser.parse_args()
@@ -170,13 +171,22 @@ if __name__ == "__main__":
                     files = list(Path(state).glob("*.workspace"))
                     assert len(files)==1
                     raw = files[0].read_bytes()
-                    assert b"Unsent draft" not in raw and demo.cookie.encode() not in raw
+                    assert b"Unsent draft" not in raw and b"Home draft" not in raw and demo.cookie.encode() not in raw
                 pages = demo.api("knowledge/pages")["rows"]
                 note = next(p for p in pages if p["title"] == "Design review")
                 body = demo.api("knowledge/pages/" + note["id"])["body_md"]
                 assert "Recovered note" in body and "Remote addition" in body
                 print("Verified encrypted relaunch, unsent chat draft, note recovery and server state.")
             raise SystemExit(0)
+        if args.pages:
+            # A small valid PNG, generated locally without image dependencies.
+            import struct
+            import zlib
+            def chunk(kind, data):
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+            png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0))
+            png += chunk(b"IDAT", zlib.compress((b"\0" + b"\x41\x97\xff" * 64) * 64)) + chunk(b"IEND", b"")
+            (HERE / "target/hub-sample.png").write_bytes(png)
         if args.workflows:
             demo.verify_login()
         sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), *extra],

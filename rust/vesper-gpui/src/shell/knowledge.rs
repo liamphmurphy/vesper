@@ -6,6 +6,7 @@ use vesper_client_knowledge::core::shell::join_path;
 use vesper_transport::Method;
 
 mod assets;
+pub(super) use assets::download::{suggested_name, write_copy};
 mod documents;
 mod editor;
 mod explorer;

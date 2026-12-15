@@ -5,6 +5,7 @@ use crate::desktop::{Login, Store};
 use vesper_transport::{AuthConfig, Profile};
 
 const SAMPLE: &str = "# Design review\n\nCompare the **desktop clients** during a normal writing session.\n\n## Before release\n\n- [x] Restore the open tabs\n- [ ] Review [[Release checklist]]\n- [ ] Check keyboard shortcuts";
+const HOME_DRAFT: &str = "Home draft — keep separate";
 const DRAFT: &str = "Unsent draft — 日本語";
 impl Workspace {
     pub(crate) fn knowledge_check(
@@ -70,12 +71,18 @@ impl Workspace {
             match step {
                 0 => {
                     let i = ws.nav.current();
-                    assert!(i > SPACES);
+                    assert_eq!(ws.pages[i].route, Some(Route::Home));
                     assert_eq!(ws.nav.len(), 1);
                     ws.pages[i]
                         .editor
+                        .update(cx, |s, cx| s.set_value(HOME_DRAFT, w, cx));
+                    ws.open_chat(w, cx);
+                    let i = ws.nav.current();
+                    assert!(i > SPACES && ws.pages[i].session.is_some());
+                    ws.pages[i]
+                        .editor
                         .update(cx, |s, cx| s.set_value(DRAFT, w, cx));
-                    ws.nav.open(NOTE);
+                    ws.nav.visit(NOTE);
                     ws.focus_document(w, cx);
                 }
                 1 => {
@@ -222,6 +229,9 @@ impl Workspace {
                     }
                     assert_eq!(ws.nav.current(), NOTE);
                     assert_eq!(ws.nav.len(), 2);
+                    assert!(ws.pages.iter().any(|d| d.route == Some(Route::Home)
+                        && d.session.is_none()
+                        && d.editor.read(cx).value().as_ref() == HOME_DRAFT));
                     assert!(ws.pages.iter().any(
                         |d| d.session.is_some() && d.editor.read(cx).value().as_ref() == DRAFT
                     ));

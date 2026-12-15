@@ -1,0 +1,202 @@
+use super::*;
+use crate::live::media::Preview;
+use std::path::PathBuf;
+impl Workspace {
+    pub(super) fn library_preview(&mut self, id: &str, poster: bool, w: &mut Window, cx: &mut Cx) {
+        let Some(client) = &self.client else { return };
+        let l = &mut self.hub.library;
+        if !valid(id)
+            || l.pending.len() >= 4
+            || l.thumbnail(id).is_some()
+            || !l.pending.insert(id.into())
+        {
+            return;
+        }
+        let rx = client.preview(if poster {
+            logic::poster_path(id)
+        } else {
+            logic::content_path(id, false)
+        });
+        let id = id.to_owned();
+        let epoch = self.account.epoch;
+        cx.spawn_in(w, async move |this, cx| {
+            let photo = match rx.recv().await {
+                Ok(Ok(Preview::Png(data))) => {
+                    Ok(Arc::new(Image::from_bytes(ImageFormat::Png, data)))
+                }
+                _ => Err("Preview unavailable"),
+            };
+            let _ = this.update_in(cx, |s, _, cx| {
+                let l = &mut s.hub.library;
+                if s.account.epoch != epoch {
+                    return;
+                }
+                l.pending.remove(&id);
+                if l.cache.len() >= 48 {
+                    l.cache.pop_front();
+                }
+                l.cache.push_back((id, photo));
+                if s.route() == Some(Route::Library) {
+                    cx.notify()
+                }
+            });
+        })
+        .detach()
+    }
+    pub(super) fn pick_library_file(&mut self, w: &mut Window, cx: &mut Cx) {
+        let epoch = self.account.epoch;
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Upload to Library".into()),
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picker.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |s, w, cx| {
+                    if epoch == s.account.epoch && s.route() == Some(Route::Library) {
+                        s.upload_library(path, w, cx)
+                    }
+                });
+            }
+        })
+        .detach()
+    }
+    pub(in crate::shell) fn upload_library(&mut self, file: PathBuf, w: &mut Window, cx: &mut Cx) {
+        if self.hub.busy {
+            return;
+        }
+        let Some(client) = &self.client else { return };
+        let epoch = self.account.epoch;
+        let rx = client.library_upload(file);
+        self.hub.busy = true;
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let result = rx.recv().await.unwrap_or(Err("Upload interrupted"));
+            let _ = this.update_in(cx, |s, w, cx| {
+                if epoch != s.account.epoch {
+                    return;
+                }
+                s.hub.busy = false;
+                match result {
+                    Err(e) => s.hub.notice = Some(e.into()),
+                    Ok(v) => {
+                        if let Some(&(kind, _)) = KINDS.iter().find(|(k, _)| v["kind"] == *k) {
+                            s.library_choose(kind, false, w, cx)
+                        }
+                        s.hub.notice = Some(format!("Uploaded {}", title(&v)))
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+    pub(super) fn library_download(
+        &mut self,
+        v: &Value,
+        preview: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let id = string(v, "id");
+        if !valid(&id) || self.hub.busy {
+            return;
+        }
+        let name = knowledge::suggested_name(field(v, "filename"));
+        let epoch = self.account.epoch;
+        let pick = (!preview).then(|| {
+            cx.prompt_for_new_path(
+                &std::env::home_dir().unwrap_or_else(std::env::temp_dir),
+                Some(&name),
+            )
+        });
+        self.hub.busy = true;
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let result = async {
+                let path = if let Some(pick) = pick {
+                    let Some(p) = pick.await.ok().and_then(Result::ok).flatten() else {
+                        return Ok(None);
+                    };
+                    Some(p)
+                } else {
+                    None
+                };
+                let rx = this
+                    .update_in(cx, |s, _, _| {
+                        s.client
+                            .as_ref()
+                            .filter(|_| s.account.epoch == epoch)
+                            .map(|c| c.library_bytes(id))
+                    })
+                    .ok()
+                    .flatten()
+                    .ok_or("Session changed")?;
+                let bytes = rx.recv().await.map_err(|_| "Session ended")??;
+                if !this
+                    .update_in(cx, |s, _, _| s.account.epoch == epoch)
+                    .unwrap_or(false)
+                {
+                    return Err("Session changed");
+                }
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Some(path) = path {
+                            knowledge::write_copy(&path, &bytes)?;
+                            Ok(Some(path))
+                        } else {
+                            open_reader(bytes, name)?;
+                            Ok(None)
+                        }
+                    })
+                    .await
+            }
+            .await;
+            let _ = this.update_in(cx, |s, _, cx| {
+                if epoch != s.account.epoch {
+                    return;
+                }
+                s.hub.busy = false;
+                match result {
+                    Ok(Some(path)) => cx.reveal_path(&path),
+                    Err(e) => s.hub.notice = Some(e.into()),
+                    _ => {}
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+}
+#[cfg(target_os = "macos")]
+fn open_reader(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let path = std::env::current_exe()
+        .map_err(|_| "Missing app bundle")?
+        .with_file_name("VesperReader");
+    let mut child = Command::new(path)
+        .arg(name)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|_| "Open the Mac bundle to preview this file.")?;
+    let result = child
+        .stdin
+        .take()
+        .ok_or("Reader unavailable")?
+        .write_all(&bytes);
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    result.map_err(|_| "Could not open the reader.")
+}
+#[cfg(not(target_os = "macos"))]
+fn open_reader(_: Vec<u8>, _: String) -> Result<(), &'static str> {
+    Err("Save a copy to preview on this platform.")
+}

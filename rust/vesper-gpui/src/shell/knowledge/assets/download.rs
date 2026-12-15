@@ -2,7 +2,7 @@ use super::*;
 
 use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 
-pub(in crate::shell::knowledge) fn suggested_name(title: &str) -> String {
+pub(in crate::shell) fn suggested_name(title: &str) -> String {
     let leaf = title.rsplit(['/', '\\', ':']).next().unwrap_or_default();
     let name: String = leaf
         .chars()
@@ -31,10 +31,7 @@ pub(super) fn can_open(path: &Path) -> bool {
     DOCUMENTS.iter().any(|item| ext.eq_ignore_ascii_case(item))
 }
 
-pub(in crate::shell::knowledge) fn write_copy(
-    path: &Path,
-    bytes: &[u8],
-) -> Result<(), &'static str> {
+pub(in crate::shell) fn write_copy(path: &Path, bytes: &[u8]) -> Result<(), &'static str> {
     if bytes.is_empty() {
         return Err("Empty attachment");
     }

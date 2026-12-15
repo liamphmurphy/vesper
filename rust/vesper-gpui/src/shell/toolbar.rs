@@ -22,6 +22,7 @@ enum Command {
     Inspector,
     Search,
     Compact,
+    Mission,
     SaveNote,
     SwitchNote,
     Quit,
@@ -30,6 +31,7 @@ enum Command {
 pub fn install_menu(cx: &mut App) {
     use Command::*;
     for (key, action) in [
+        ("secondary-0", Mission),
         ("secondary-s", SaveNote),
         ("secondary-o", SwitchNote),
         ("secondary-t", New),
@@ -76,6 +78,7 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("Close Tab", Close),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Mission Control", Mission),
             MenuItem::action("Find a Page…", Search),
             MenuItem::action("Toggle Sidebar", Sidebar),
             MenuItem::action("Toggle Inspector", Inspector),
@@ -161,6 +164,7 @@ impl Workspace {
             Inspector if self.nav.current() == NOTE && self.client.is_some() => {
                 return self.toggle_note_panel(w, cx);
             }
+            Mission => return self.show_route(Route::Mission, w, cx),
             Quit => return cx.quit(),
             Sidebar => {
                 self.sidebar_open = !self.sidebar_open;
@@ -292,11 +296,15 @@ impl Workspace {
             .child(
                 div()
                     .relative()
-                    .child(page_icon(if self.pages[page].space_id.is_some() {
-                        SPACES
+                    .child(if let Some(route) = self.pages[page].route {
+                        Icon::new(route.icon()).size(px(14.))
                     } else {
-                        page
-                    }))
+                        page_icon(if self.pages[page].space_id.is_some() {
+                            SPACES
+                        } else {
+                            page
+                        })
+                    })
                     .when_some(dot, |v, color| {
                         v.child(
                             div()
@@ -453,9 +461,12 @@ impl Workspace {
             .when(self.nav.current() == NOTE && self.client.is_some(), |v| {
                 v.child(self.note_actions(cx))
             })
+            .when(self.client.is_some(), |v| v.child(self.needs_button(cx)))
             .child(button("Find a page", IconName::Search, Search))
             .child(divider())
-            .child(button("Toggle Inspector", IconName::PanelRight, Inspector))
+            .when(self.pages[self.nav.current()].route.is_none(), |v| {
+                v.child(button("Toggle Inspector", IconName::PanelRight, Inspector))
+            })
     }
 
     pub(super) fn sidebar_item(

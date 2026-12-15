@@ -122,6 +122,7 @@ struct Conversation {
 pub enum Change {
     Online(bool),
     Expired,
+    Hub,
     Knowledge,
 }
 pub struct Client(Sender<Work>);
@@ -147,6 +148,16 @@ impl Client {
     pub fn preview(&self, path: String) -> Receiver<Result<media::Preview>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::Preview(path, tx));
+        rx
+    }
+    pub fn library_upload(&self, file: PathBuf) -> Receiver<Result<Value>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::LibraryUpload(file, tx));
+        rx
+    }
+    pub fn library_bytes(&self, id: String) -> Receiver<Result<Vec<u8>>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::LibraryBytes(id, tx));
         rx
     }
     pub fn asset_upload(&self, file: PathBuf) -> Receiver<Result<Value>> {

@@ -75,6 +75,12 @@ impl Session {
         if !self.ready() {
             return;
         }
+        self.enqueue(command)
+    }
+
+    // A brand new conversation subscribes asynchronously. Queue the explicit
+    // Home send now. The transport checks connectivity and never retries it.
+    pub(super) fn enqueue(&mut self, command: Intent) {
         let syncing = matches!(command, Intent::Refresh);
         let queued = self.commands.try_send(command).is_ok();
         self.busy = queued && !syncing;
@@ -142,6 +148,7 @@ impl Workspace {
     pub(super) fn check_demo(&self, window: &Window, cx: &mut Context<Self>) {
         match std::env::args().nth(3).as_deref() {
             Some(mode @ ("--smoke" | "--decline")) => self.smoke(mode == "--smoke", window, cx),
+            Some("--pages") => self.hub_check(window, cx),
             Some("--multi") => self.multi_check(window, cx),
             Some("--spaces") => self.spaces_check(window, cx),
             Some("--interrupt") => self.interrupt_check(window, cx),

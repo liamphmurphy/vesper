@@ -35,9 +35,13 @@ struct Snapshot {
     inspector: bool,
     space: Option<String>,
     knowledge: knowledge::Recovery,
+    #[serde(default)]
+    destinations: (String, bool, String),
 }
 #[derive(Serialize, Deserialize)]
 struct Draft {
+    #[serde(default)]
+    route: Option<Route>,
     index: usize,
     id: Option<String>,
     space: Option<String>,
@@ -133,7 +137,11 @@ impl Workspace {
                 }
                 // A sign-in never transfers local scratch documents or their contents.
                 let local = d.session.is_none() && d.existing.is_none();
-                if self.desktop.login.is_some() && local && !matches!(i, NOTE | SPACES) {
+                if self.desktop.login.is_some()
+                    && local
+                    && d.route.is_none()
+                    && !matches!(i, NOTE | SPACES)
+                {
                     return None;
                 }
                 let inline = self.is_inline_draft(i);
@@ -148,11 +156,12 @@ impl Workspace {
                 let mut choices = d.options.clone();
                 choices.voice = false;
                 Some(Draft {
+                    route: d.route,
                     index: i,
                     id: d.existing.clone(),
                     space: d.space_id.clone(),
                     title: d.page.title.clone(),
-                    text: if local && self.desktop.login.is_some() {
+                    text: if local && d.route.is_none() && self.desktop.login.is_some() {
                         String::new()
                     } else {
                         text.to_string()
@@ -176,6 +185,7 @@ impl Workspace {
             inspector: self.inspector,
             space: self.space_view.id.clone(),
             knowledge: self.note_recovery(cx),
+            destinations: self.hub.preferences(),
         }
     }
 
@@ -250,7 +260,9 @@ impl Workspace {
     fn apply_snapshot(&mut self, saved: Snapshot, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut ids = HashMap::new();
         for draft in saved.pages {
-            let index = if draft.index <= SPACES {
+            let index = if let Some(route) = draft.route {
+                self.route_index(route, w, cx)
+            } else if draft.index <= SPACES {
                 draft.index
             } else if let Some(i) = draft.id.as_ref().and_then(|id| {
                 self.pages
@@ -291,6 +303,7 @@ impl Workspace {
                 .editor
                 .update(cx, |s, cx| s.set_value(draft.text, w, cx));
         }
+        self.hub.restore_preferences(saved.destinations);
         self.area = saved.area;
         self.sidebar_open = saved.sidebar;
         self.compact = saved.compact;
@@ -422,6 +435,7 @@ impl Workspace {
                                 }
                             }
                             crate::live::Change::Expired => ws.desktop.expired = true,
+                            crate::live::Change::Hub => ws.hub_changed(w, cx),
                             crate::live::Change::Knowledge => ws.sync_knowledge(w, cx),
                         }
                         cx.notify();
@@ -517,4 +531,43 @@ mod tests {
             })
             .unwrap();
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn restored_routes_do_not_reuse_chat_slots_or_submit_home_drafts(cx: &mut TestAppContext) {
+    use gpui_component::Root;
+    cx.update(gpui_component::init);
+    let win = cx.open_window(size(px(960.), px(730.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        Root::new(view, w, cx)
+    });
+    win.update(cx, |_, w, cx| {
+        let first = cx.new(|cx| Workspace::new(w, cx));
+        let state = first.update(cx, |s, cx| {
+            s.open_chat(w, cx);
+            s.show_route(Route::Home, w, cx);
+            s.pages[s.nav.current()]
+                .editor
+                .update(cx, |e, cx| e.set_value("still drafting", w, cx));
+            s.show_route(Route::Mission, w, cx);
+            s.show_route(Route::Library, w, cx);
+            s.snapshot(cx)
+        });
+        let restored = cx.new(|cx| Workspace::new(w, cx));
+        restored.update(cx, |s, cx| {
+            assert!(s.apply_snapshot(state, w, cx));
+            for r in [Route::Library, Route::Mission, Route::Home] {
+                let page = &s.pages[s.nav.current()];
+                assert_eq!(page.route, Some(r));
+                assert!(page.session.is_none());
+                if r == Route::Home {
+                    assert_eq!(page.editor.read(cx).value().as_ref(), "still drafting")
+                }
+                s.nav.step(true)
+            }
+            assert_eq!(s.pages[s.nav.current()].route, None);
+        })
+    })
+    .unwrap();
 }

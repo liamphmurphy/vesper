@@ -56,7 +56,7 @@ pub(super) fn numbered(patch: &str) -> impl Iterator<Item = (Option<usize>, &str
     })
 }
 
-pub(super) fn push_allowed(req: &Value) -> bool {
+pub(in crate::shell) fn push_allowed(req: &Value) -> bool {
     let gate = &req["gate_report"];
     field(req, "state") == "pending"
         && valid(field(req, "id"))
