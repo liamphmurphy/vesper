@@ -1,8 +1,5 @@
 //! Cards derived from lifecycle events. Fold each delta once, never in render.
 use super::*;
-use vesper_client_chat::chat::pr_gate_pipeline::{
-    CcChatPrGatePipeline, cc_chat_pr_gate_pipeline_from_live,
-};
 use vesper_client_store::turn_activity::{
     events::TaRunEvent,
     fold::{TaRunnerNotice, TaRunnerNoticeTone, fold_turn_activity},
@@ -25,7 +22,7 @@ pub(super) fn relevant(p: &Value) -> bool {
 
 #[derive(Default)]
 pub(super) struct TurnCards {
-    pipeline: Option<(String, CcChatPrGatePipeline)>,
+    pub gate: Option<gates::Gate>,
     notices: Vec<TaRunnerNotice>,
     recall: Vec<String>,
 }
@@ -60,11 +57,7 @@ impl TurnCards {
             jiff::Timestamp::now().as_second() as f64,
         );
         if let Some(g) = data.pr_gate_staging.or(data.pr_gate_live) {
-            let heading = format!(
-                "PR gates · {} · {} passed · {} failed",
-                g.status, g.passed_count, g.failed_count
-            );
-            self.pipeline = Some((heading, cc_chat_pr_gate_pipeline_from_live(g)));
+            self.gate = Some(gates::Gate::event(g, self.gate.take()));
         }
         if let Some(r) = data.recalled_context {
             self.recall = r
@@ -81,35 +74,6 @@ impl TurnCards {
     }
     pub fn view(&self, live: bool) -> Div {
         let mut cards = div().flex().flex_col().min_w_0();
-        if let Some((title, checks)) = &self.pipeline {
-            let mut panel =
-                frame().child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()));
-            for check in &checks.rows {
-                let mut row = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().truncate().child(check.name.clone()));
-                for cell in [check.self_check.as_ref(), check.staging.as_ref()]
-                    .into_iter()
-                    .flatten()
-                {
-                    let color = if cell.is_error {
-                        style::RED
-                    } else if cell.is_deferred {
-                        style::ORANGE
-                    } else {
-                        style::BLUE
-                    };
-                    row = row.child(div().text_color(rgb(color)).child(cell.label.clone()))
-                }
-                panel = panel.child(row);
-            }
-            if let Some(reason) = &checks.miss_reason {
-                panel = panel.child(reason.clone())
-            }
-            cards = cards.child(panel);
-        }
         for n in &self.notices {
             let color = match n.tone {
                 TaRunnerNoticeTone::Positive => style::GREEN,
@@ -224,5 +188,8 @@ fn lifecycle_cards_survive_without_tool_calls() {
     r.ingest(&events);
     let cards = &r.cards[&1];
     assert_eq!(cards.notices.len(), 1);
-    assert_eq!(cards.pipeline.as_ref().unwrap().1.rows[0].name, "Compile");
+    assert_eq!(
+        cards.gate.as_ref().unwrap().pipeline.rows[0].name,
+        "Compile"
+    );
 }

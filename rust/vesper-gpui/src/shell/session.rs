@@ -325,6 +325,15 @@ impl Workspace {
                 follow = true;
             }
             Update::Partial(text) => session.partial = Some(text),
+            Update::GateProgress(run, progress) => {
+                if !session.busy || !tab.activity.gate_progress(&run, *progress) {
+                    return;
+                }
+                let row = tab.page.messages.len() + usize::from(tab.more);
+                if row < tab.scroll.state.item_count() {
+                    tab.scroll.state.remeasure_items(row..row + 1);
+                }
+            }
             Update::Settled(messages, proposal) => {
                 // Sending or editing can advance the chat revision. Never
                 // PATCH using the pre-turn value while refresh_context is

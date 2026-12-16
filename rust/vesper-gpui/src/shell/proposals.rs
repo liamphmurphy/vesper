@@ -308,6 +308,7 @@ impl Workspace {
                         && let Some(rows) = v["requests"].as_array()
                         && d.pushes != *rows
                     {
+                        d.activity.update_gate_reports(rows, &d.scroll, cx);
                         d.pushes = rows.clone();
                         d.scroll.invalidate();
                     }
@@ -329,7 +330,12 @@ impl Workspace {
                         if !p.queued.is_empty() {
                             let queued = std::mem::take(&mut p.queued);
                             ws.read_cards(i, queued, w, cx)
-                        } else if p.running() || d.session.as_ref().is_some_and(|s| s.busy) {
+                        } else if p.running()
+                            || d.pushes
+                                .iter()
+                                .any(|r| matches!(r["state"].as_str(), Some("staging" | "pushing")))
+                            || d.session.as_ref().is_some_and(|s| s.busy)
+                        {
                             cx.spawn_in(w, async move |this, cx| {
                                 cx.background_executor().timer(Duration::from_secs(5)).await;
                                 let _ = this.update_in(cx, |ws, w, cx| {
