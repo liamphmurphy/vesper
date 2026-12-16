@@ -3191,6 +3191,15 @@ async fn contained_turn_hands_policy_and_proxy_env_to_helper() {
         env.contains(&format!("TMPDIR={}", cache.join("tmp").display())),
         "{env}"
     );
+    // Claude Code on macOS ignores TMPDIR; without its own override it
+    // tries `/tmp/claude-<uid>`, which the sandbox denies.
+    assert!(
+        env.contains(&format!(
+            "CLAUDE_CODE_TMPDIR={}",
+            cache.join("tmp").display()
+        )),
+        "{env}"
+    );
     // The proxy token is a secret like any other: it must not leak into output.
     assert!(!settlement.final_text.contains("nono:"), "{settlement:?}");
 }
