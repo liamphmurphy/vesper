@@ -127,11 +127,25 @@ impl Reply {
             .tooltip(format!("Draft reply · {text}"))
             .on_click(move |_, w, cx| {
                 cx.stop_propagation();
-                target.prefill(&text, w, cx);
+                target.apply_reply(&text, false, w, cx);
             })
     }
 
-    fn prefill(&self, text: &str, w: &mut Window, cx: &mut App) {
+    fn suggestion(&self, button: Button, text: String, send: bool) -> Button {
+        let target = self.clone();
+        button
+            .tooltip(if send {
+                "Send · Option-click to edit"
+            } else {
+                "Edit · Option-click to send"
+            })
+            .on_click(move |event, w, cx| {
+                cx.stop_propagation();
+                target.apply_reply(&text, send ^ event.modifiers().alt, w, cx);
+            })
+    }
+
+    fn apply_reply(&self, text: &str, send: bool, w: &mut Window, cx: &mut App) {
         let _ = self.owner.update(cx, |this, cx| {
             let Some(d) = self.current(this) else {
                 return;
@@ -147,6 +161,9 @@ impl Reply {
                 editor.set_value(text.to_owned(), w, cx);
                 editor.focus(w, cx);
             });
+            if send {
+                this.send(w, cx)
+            }
         });
     }
 
@@ -384,7 +401,8 @@ impl Workspace {
         let (Some(item), Some(meta)) = (d.items.get(n), d.meta.get(n)) else {
             return empty;
         };
-        if item.role != "assistant"
+        if self.desktop.preferences["chat"]["suggest"] == false
+            || item.role != "assistant"
             || meta["id"] != item.id
             || !meta["suggested_prompts"].is_array()
             || d.dismissed
@@ -431,7 +449,7 @@ impl Workspace {
                     .flex_col()
                     .gap_1()
                     .child(
-                        reply.bind(
+                        reply.suggestion(
                             Button::new(("reply-suggestion", k))
                                 .rounded(px(16.))
                                 .small()
@@ -441,6 +459,7 @@ impl Workspace {
                                 .border_color(rgb(0x464646))
                                 .label(item.label),
                             item.prompt,
+                            self.desktop.preferences["chat"]["action"] == "send",
                         ),
                     )
                     .children(subtitle.map(|s| muted(s).max_w(px(215.)).truncate()))
@@ -605,16 +624,16 @@ mod tests {
             let reply = Reply::for_body(1, &d.page.messages[1].body, w, cx).unwrap();
             assert!(Reply::for_body(0, &d.page.messages[0].body, w, cx).is_none());
             let editor = d.editor.clone();
-            reply.prefill("first", w, cx);
-            reply.prefill("second", w, cx);
+            reply.apply_reply("first", false, w, cx);
+            reply.apply_reply("second", false, w, cx);
             assert_eq!(editor.read(cx).value().as_ref(), "first");
             assert_eq!(view.read(cx).pages[0].page.messages.len(), 2);
             editor.update(cx, |s, cx| s.set_value("  ", w, cx));
-            reply.prefill("third", w, cx);
+            reply.apply_reply("third", false, w, cx);
             assert_eq!(editor.read(cx).value().as_ref(), "  ");
             editor.update(cx, |s, cx| s.set_value("", w, cx));
             view.update(cx, |workspace, _| workspace.nav.open(NOTE));
-            reply.prefill("stale", w, cx);
+            reply.apply_reply("stale", false, w, cx);
             assert!(editor.read(cx).value().is_empty());
         });
     }

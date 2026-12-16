@@ -346,8 +346,8 @@ impl Workspace {
             .overflow_y_scroll()
             .px(px(28.))
             .py(px(24.))
-            .text_size(px(15.))
-            .line_height(px(23.))
+            .text_size(px(15. * self.hub.appearance.content_scale()))
+            .line_height(px(23. * self.hub.appearance.content_scale()))
             .child(div().w_full().max_w(px(740.)).mx_auto().child(text))
     }
 }

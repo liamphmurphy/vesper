@@ -8,6 +8,7 @@ pub(super) struct Home {
     pub(super) app: Option<String>,
     pub(super) inspector: apps::Inspector,
     pub(super) calendar: bool,
+    reveal_tools: bool,
 }
 impl Home {
     pub(super) fn new() -> Self {
@@ -17,10 +18,18 @@ impl Home {
             app: None,
             inspector: Default::default(),
             calendar: false,
+            reveal_tools: false,
         }
     }
 }
 impl Workspace {
+    pub(in crate::shell::hub) fn visible_home_tool(&self, href: &str) -> bool {
+        let home = &self.desktop.preferences["home"];
+        self.hub.home.reveal_tools
+            || home["secondary"] != false
+            || array(home, "pinned").iter().any(|p| p == href)
+    }
+
     pub(super) fn home_side(&self, cx: &mut Cx) -> Div {
         let nav = stack();
         #[cfg(target_os = "macos")]
@@ -59,16 +68,42 @@ impl Workspace {
                     .icon(Icon::new(Glyph::Layers))
                     .on_click(cx.listener(|s, _, w, cx| s.hub_open("/workflows", w, cx))),
             )
-            .child(
-                side_item("go-pr", "PR Workbench", false)
-                    .icon(Icon::new(Glyph::GitPullRequest))
-                    .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::Reviews, w, cx))),
+            .when(
+                self.desktop.preferences["home"]["secondary"] == false,
+                |d| {
+                    let expanded = self.hub.home.reveal_tools;
+                    d.child(
+                        side_item(
+                            "more-tools",
+                            if expanded {
+                                "Fewer tools"
+                            } else {
+                                "More tools"
+                            },
+                            false,
+                        )
+                        .icon(Icon::new(Glyph::Layers))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.hub.home.reveal_tools ^= true;
+                            cx.notify()
+                        })),
+                    )
+                },
             )
-            .child(
-                side_item("go-war", "War Room", false)
-                    .icon(Icon::new(Glyph::Users))
-                    .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::War, w, cx))),
-            )
+            .when(self.visible_home_tool("/prs"), |d| {
+                d.child(
+                    side_item("go-pr", "PR Workbench", false)
+                        .icon(Icon::new(Glyph::GitPullRequest))
+                        .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::Reviews, w, cx))),
+                )
+            })
+            .when(self.visible_home_tool("/war-room"), |d| {
+                d.child(
+                    side_item("go-war", "War Room", false)
+                        .icon(Icon::new(Glyph::Users))
+                        .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::War, w, cx))),
+                )
+            })
             .child(
                 side_item("go-settings", "Settings", false)
                     .icon(Icon::new(Glyph::Settings))

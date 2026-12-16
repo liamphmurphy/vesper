@@ -142,7 +142,7 @@ mod tests {
                 let source = svg(kind, working, t);
                 let image = renderer.render_single_frame(source.as_bytes(), 1.).unwrap();
                 let bytes = image.as_bytes(0).unwrap();
-                assert!(bytes.chunks_exact(4).any(|pixel| pixel[3] == 255));
+                assert!(bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] == 255));
                 bytes.to_vec()
             };
             assert_ne!(render(false, 0.), render(false, 0.5));

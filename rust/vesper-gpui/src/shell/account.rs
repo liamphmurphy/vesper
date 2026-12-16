@@ -57,13 +57,46 @@ impl Workspace {
         ) + 'static,
     ) {
         let epoch = self.account.epoch;
-        let rx = self
-            .client
-            .as_ref()
-            .map(|client| client.request(method, path, body));
+        // Run and push decisions can originate in chat, Mission Control or the inspector.
+        // Authenticate the exact pending write before it reaches the transport.
+        let authenticate = method == Method::POST
+            && ((path.starts_with("/api/v1/approvals/")
+                && path.ends_with("/approve")
+                && self.requires_touch("run_approvals"))
+                || (path.starts_with("/api/v1/push-requests/")
+                    && body.as_ref().is_some_and(|b| b["decision"] == "push")
+                    && self.requires_touch("push_requests")));
+        let client = self.client.clone();
         cx.spawn_in(w, async move |this, cx| {
-            let result = if let Some(rx) = rx {
-                rx.recv().await.unwrap_or(Err("Session closed"))
+            let authorized = if authenticate {
+                #[cfg(target_os = "macos")]
+                {
+                    cx.background_executor()
+                        .spawn(async { permissions::authenticate_device() })
+                        .await
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    false
+                }
+            } else {
+                true
+            };
+            let result = if !authorized {
+                Err("Mac authentication was not confirmed.")
+            } else if let Some(client) = client {
+                if authenticate
+                    && !this
+                        .read_with(cx, |s, _| s.account.epoch == epoch)
+                        .unwrap_or(false)
+                {
+                    return;
+                }
+                client
+                    .request(method, path, body)
+                    .recv()
+                    .await
+                    .unwrap_or(Err("Session closed"))
             } else {
                 Err("Sign in to connect to Vesper")
             };
@@ -259,6 +292,9 @@ impl Workspace {
                     view.nav = Navigation::single(home);
                     view.import_tabs(w, cx);
                     view.focus_document(w, cx);
+                }
+                if view.desktop.preferences.is_object() {
+                    view.apply_preferences(view.desktop.preferences.clone(), w, cx);
                 }
                 view.desktop.legacy = None;
                 view.open_pending_links(w, cx);

@@ -1,8 +1,15 @@
 use super::*;
+mod desktop;
+mod profile;
 mod resources;
+use vesper_client_shell::settings::route_resolver::{
+    sh_set_route_matches_pane, sh_set_route_resolve,
+};
 mod services;
 pub(super) struct Prefs {
     page: &'static str,
+    destination: Option<String>,
+    recording: Option<&'static str>,
     filter: Entity<InputState>,
     search: Entity<InputState>,
 }
@@ -13,23 +20,23 @@ pub(super) const PANES: &[(&str, &str, &str)] = &[
     ("memory", "Memory", ""),
     ("prompt-templates", "Prompt Templates", ""),
     ("personas", "Personas", ""),
-    ("secrets", "Credentials & API Secrets", "Connections"),
+    ("secrets", "Credentials & API Secrets", "Integrations"),
     ("connectors", "Connectors & Plugins", ""),
     ("mail", "Mail Butler", ""),
     ("calendar", "Calendar & Reminders", ""),
     ("messaging-bridge", "Messaging Bridge", ""),
-    ("repositories", "Repositories", "Workspace"),
-    ("workspace", "Workspace", ""),
+    ("repositories", "Repositories", ""),
+    ("workspace", "Workspace", "Workspace"),
     ("local-models", "Local & Offline Models", ""),
     ("runners", "Runners", ""),
     ("spaces", "Spaces", ""),
     ("sign-in", "Sign-in", ""),
-    ("general", "General", "Desktop"),
+    ("general", "General", "Mac App"),
     ("notifications", "Notifications", ""),
     ("shortcuts", "Shortcuts", ""),
     ("files", "Files & Links", ""),
     ("workspaces", "Terminal & Editor", ""),
-    ("power", "Power & Stack", "System"),
+    ("power", "Power & Stack", ""),
     ("backups", "Backups", ""),
     ("security", "Security", ""),
     ("companion", "iPhone Companion", ""),
@@ -39,11 +46,14 @@ impl Prefs {
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
             page: "you",
+            destination: None,
+            recording: None,
             filter: search("Search settings", w, cx),
             search: search("Filter list", w, cx),
         }
     }
     pub(super) fn select(&mut self, page: &str) {
+        self.recording = None;
         if let Some(&(key, _, _)) = PANES
             .iter()
             .find(|(key, _, _)| key.replace('-', "") == page.to_lowercase().replace('-', ""))
@@ -77,7 +87,7 @@ impl Prefs {
                 ("Models", "chat-models"),
                 ("Locks", "local-models/privacy-locks"),
             ],
-            "sign-in" => &[("Profiles", "auth-profiles")],
+            "sign-in" => &[("Owner", "auth/status"), ("Profiles", "auth-profiles")],
             "backups" => &[("Backup encryption", "instance/backup-encryption")],
             "companion" => &[("Devices", "companion/status")],
             _ => &[],
@@ -126,6 +136,12 @@ impl Workspace {
     pub(super) fn settings_loaded(&mut self, key: &str, w: &mut Window, cx: &mut Cx) {
         let data = self.hub.data(key);
         match key {
+            "Profile" => {
+                self.account.name = string(data, "name");
+                if let Some(path) = profile::avatar_path(data) {
+                    self.load_preview(path, w, cx);
+                }
+            }
             "Models" => self.models = data.clone(),
             "Personas" if data["personas"].is_array() => self.update_personas(&data.clone(), w, cx),
             "Repositories" if data.is_array() => {
@@ -140,7 +156,12 @@ impl Workspace {
         }
     }
     pub(super) fn setting_written(&mut self, path: &str, res: &Value, _: &mut Window, _: &mut Cx) {
-        if path.ends_with("/test") || path.ends_with("/probe") {
+        if path == "auth/setup" {
+            self.hub.notice = Some("Owner password saved.".into());
+        } else if path == "auth/password" {
+            self.hub.notice =
+                Some("Owner credentials updated. Other browsers have been signed out.".into());
+        } else if path.ends_with("/test") || path.ends_with("/probe") {
             self.hub.notice = Some(
                 if res["imap_ok"] == false
                     || res["carddav_ok"] == false
@@ -158,9 +179,24 @@ impl Workspace {
     }
     pub(super) fn settings_page(&mut self, page: &str, w: &mut Window, cx: &mut Cx) {
         let p = &mut self.hub.tools.prefs;
+        p.destination = None;
         p.select(page);
         p.search.update(cx, |s, cx| s.set_value("", w, cx));
         self.choose_tool(Route::Settings, w, cx)
+    }
+    pub(in crate::shell::hub) fn settings_link(&mut self, href: &str, w: &mut Window, cx: &mut Cx) {
+        let Some(target) = sh_set_route_resolve(href.into()) else {
+            return;
+        };
+        let page = match href.split(['?', '#']).next() {
+            Some("/settings/server") => "general",
+            Some(p) if p.starts_with("/settings/") && target.pane == "you" => {
+                p.trim_start_matches("/settings/")
+            }
+            _ => &target.pane,
+        };
+        self.settings_page(page, w, cx);
+        self.hub.tools.prefs.destination = Some(href.to_owned());
     }
     pub(super) fn settings_side(&self, cx: &Cx) -> Div {
         let p = &self.hub.tools.prefs;
@@ -170,7 +206,7 @@ impl Workspace {
             .child(Input::new(&p.filter).small().aria_label("Search settings"));
         let mut count = 0;
         for &(key, name, group) in PANES {
-            if !name.to_lowercase().contains(&q) {
+            if !sh_set_route_matches_pane(key.into(), name.into(), q.clone()) {
                 continue;
             }
             if q.is_empty() && !group.is_empty() {
@@ -191,7 +227,13 @@ impl Workspace {
                 .on_click(cx.listener(move |s, _, w, cx| s.settings_page(key, w, cx))),
             )
         }
-        d.when(count == 0, |v| v.child(muted("No matches")))
+        d.when(count == 0, |v| v.child(muted("No matches"))).child(
+            muted(format!(
+                "Vesper {}",
+                include_str!("../../../../../../VERSION").trim()
+            ))
+            .mt_4(),
+        )
     }
     pub(super) fn settings_screen(&self, _: f32, cx: &Cx) -> Div {
         let p = &self.hub.tools.prefs;
@@ -202,6 +244,10 @@ impl Workspace {
             .max_w(px(790.))
             .gap_4()
             .child(heading(name));
+        if let Some(editor) = self.settings_editor(page, cx) {
+            d = d.child(editor);
+        }
+        d = d.child(self.native_settings(page, cx));
         if matches!(
             page,
             "memory" | "prompt-templates" | "personas" | "repositories" | "connectors" | "spaces"
@@ -210,6 +256,10 @@ impl Workspace {
         }
         let panel = match page {
             "you" => self.profile_settings(cx),
+            "sign-in" => stack()
+                .gap_3()
+                .child(self.owner_settings(cx))
+                .child(self.desktop_settings(page, cx)),
             "appearance" => self.appearance_settings(cx),
             "personas" | "memory" | "prompt-templates" | "connectors" | "local-models" => {
                 self.resource_list(page, cx)
@@ -253,57 +303,6 @@ impl Workspace {
         name.to_lowercase()
             .contains(&self.hub.tools.prefs.search.read(cx).value().to_lowercase())
     }
-    fn profile_settings(&self, cx: &Cx) -> Div {
-        let v = self.hub.data("Profile").clone();
-        let emails = lines(&v, "emails").join(", ");
-        card()
-            .child(
-                row()
-                    .child(
-                        div()
-                            .size(px(52.))
-                            .rounded_full()
-                            .bg(rgb(0x315078))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(label(string(&v, "initials"))),
-                    )
-                    .child(setting(field(&v, "name"), string(&v, "email"))),
-            )
-            .child(muted(string(&v, "role_title")))
-            .child(muted(emails.clone()))
-            .child(
-                link("edit-profile", "Edit profile", cx, move |s, w, cx| {
-                    s.form(
-                        "Edit profile",
-                        "Save",
-                        vec![
-                            item("Name", field(&v, "name")),
-                            item("Role", field(&v, "role_title")),
-                            item("Additional emails", emails.clone()),
-                        ],
-                        w,
-                        cx,
-                        |s, f, w, cx| {
-                            s.hub_write(
-                                Method::PATCH,
-                                "me".into(),
-                                Some(json!({
-                                    "name":required(&f["Name"])?,
-                                    "role_title":f["Role"],
-                                    "emails":parts(&f["Additional emails"])
-                                })),
-                                w,
-                                cx,
-                            );
-                            Ok(())
-                        },
-                    )
-                })
-                .disabled(self.hub.data("Profile").is_null()),
-            )
-    }
     fn appearance_settings(&self, cx: &Cx) -> Div {
         let a = self.hub.appearance;
         let sizes = |key: &'static str, title: &'static str, hint: &'static str, current: u8| {
@@ -338,12 +337,14 @@ impl Workspace {
                         "Message text in this GPUI profile.",
                         a.font,
                     ))
-                    .child(sizes(
-                        "chat-avatar",
-                        "Chat avatar size",
-                        "Persona portraits in the transcript.",
-                        a.avatar,
-                    ))
+                    .when(self.desktop.preferences.is_null(), |v| {
+                        v.child(sizes(
+                            "chat-avatar",
+                            "Chat avatar size",
+                            "Persona portraits in the transcript.",
+                            a.avatar,
+                        ))
+                    })
                     .child(toggle(
                         "Wide transcript",
                         "Use more of the window for long answers.",
@@ -371,15 +372,20 @@ impl Workspace {
                         |s| s.hub.appearance.still ^= true,
                     )),
             )
-            .child(card().child(label("Window")).child(toggle(
-                "Compact tabs",
-                "Fit more tabs in the toolbar.",
-                self.compact,
-                cx,
-                |s| s.compact ^= true,
-            )))
+            .when(self.desktop.preferences.is_null(), |d| {
+                d.child(card().child(label("Window")).child(toggle(
+                    "Compact tabs",
+                    "Fit more tabs in the toolbar.",
+                    self.compact,
+                    cx,
+                    |s| s.compact ^= true,
+                )))
+            })
     }
     fn desktop_settings(&self, page: &str, cx: &Cx) -> Div {
+        if host::managed() && matches!(page, "files" | "workspaces" | "security") {
+            return div();
+        }
         let mut d = card();
         match page {
             "sign-in" | "security" => {
@@ -403,7 +409,7 @@ impl Workspace {
                         s.sidebar_open ^= true
                     }))
                     .child(toggle("Show inspector", "Keep the inspector open for chats.", self.inspector, cx, |s| s.inspector ^= true))
-                    .child(toggle("Compact tabs", "Use narrower tab labels.", self.compact, cx, |s| s.compact ^= true))
+                    .when(self.desktop.preferences.is_null(), |d| d.child(toggle("Compact tabs", "Use narrower tab labels.", self.compact, cx, |s| s.compact ^= true)))
             }
             "notifications" => {
                 d = d
@@ -423,6 +429,8 @@ impl Workspace {
                 for (k, v) in [
                     ("Settings", "⌘,"),
                     ("Mission Control", "⌘0"),
+                    ("Interface text size", "⌘+ / ⌘−"),
+                    ("Reset interface text size", "⌥⌘0"),
                     ("Find a page", "⌘K"),
                     ("New tab", "⌘T"),
                     ("New window", "⌘N"),
@@ -442,14 +450,26 @@ impl Workspace {
             "backups" => {
                 let v = self.hub.data("Backup encryption");
                 if v.is_object() {
-                    d = d.child(setting("Export encryption", if v["enabled"] == true { "Enabled" } else { "Disabled" }))
+                    let encrypted=v["enabled"]==true;
+                    d=d.child(setting("Export encryption", if encrypted {"Enabled"}else{"Disabled"}))
+                    .child(muted("Keep your password safe. Without it, encrypted backups cannot be recovered."))
+                    .child(link("backup-password",if encrypted {"Change Password…"}else{"Set Password…"},cx,|s,w,cx|{
+                        s.form("Encrypt future backups","Save Password",vec![Field("Password",String::new(),0),Field("Confirm password",String::new(),0)],w,cx,|s,f,w,cx|{
+                            let password=&f["Password"];
+                            if !(8..=256).contains(&password.chars().count()) {return Err("Use 8 to 256 characters.".into())}
+                            if password!=&f["Confirm password"] {return Err("Passwords do not match.".into())}
+                            s.hub_write(Method::PUT,"instance/backup-encryption".into(),Some(json!({"password":password})),w,cx);
+                            Ok(())
+                        })
+                    }))
+                    .when(encrypted,|d|d.child(link("clear-password","Turn Off…",cx,|s,_,cx|s.ask("Turn off encryption for future backups? Existing backups still need their passwords.".into(),Method::DELETE,"instance/backup-encryption".into(),None,cx))))
                 }
                 if crate::shell::host::managed() {
                     d=d.child(link("export-instance","Export backup…",cx,|_,_,cx|crate::shell::host::send("export",cx)))
                        .child(link("import-instance","Import backup…",cx,|_,_,cx|crate::shell::host::send("import",cx)));
                 } else { d=d.child(muted("Backups are managed on the server host.")); }
             }
-            "files" => {
+            "files" if !host::managed() => {
                 d = d
                     .child(setting(
                         "Files & Links",
@@ -457,7 +477,7 @@ impl Workspace {
                     ))
                     .child(link("library", "Open Library", cx, |s, w, cx| s.show_route(Route::Library, w, cx)))
             }
-            "workspaces" => {
+            "workspaces" if !host::managed() => {
                 d = d.child(setting(
                     "Terminal & Editor",
                     "Open Desktops to attach to a running Linux terminal. Local editor and shell preferences use the system defaults.",

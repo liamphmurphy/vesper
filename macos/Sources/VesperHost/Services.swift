@@ -21,11 +21,15 @@ final class Services {
     var updateInProgress = false
     var exporting = false
     var settings: NativeSettings { preferences.settings }
-    private let store = QueryStore()
+    let store = QueryStore()
+    var settingsWindow: NSWindow?
+    var connection: Connection?
+    var activeRemoteProfile: ServerProfile?
+    var dataDirectory: URL { directory }
     var client: APIClient?
     var liveRuns: [RunSummary] = []
     var pausedByVesper = Set<String>()
-    private let notifications = NotificationPresenter()
+    let notifications = NotificationPresenter()
     private let eventStream = EventStream()
     private let inboxMonitor = InboxMonitor()
     private let runMonitor = RunMonitor()
@@ -119,6 +123,8 @@ final class Services {
     func connect(url: URL, auth: APIAuth, profile: ServerProfile?) {
         disconnect()
         let client = makeRemoteAPIClient(baseURL: url, auth: auth, tlsPin: profile?.tlsPinSha256)
+        connection = Connection(baseURL: url, auth: auth, profileId: profile?.id)
+        activeRemoteProfile = profile
         remote = profile.map { Connection(baseURL: url, auth: auth, profileId: $0.id) }
         self.client = client
         refreshTray()

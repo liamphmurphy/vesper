@@ -27,6 +27,18 @@ pub const NOTIFICATION_KINDS: &[&str] = &[
     "pr_approved",
 ];
 
+/// Additional legacy inbox kinds can be muted when they need attention.
+/// Keep the list of kinds that also trigger unsolicited alerts unchanged.
+pub fn notification_preference_kinds() -> impl Iterator<Item = &'static str> {
+    NOTIFICATION_KINDS.iter().copied().chain([
+        "run_failed",
+        "run_completed",
+        "plan_failed",
+        "plan_finished",
+        "wiki",
+    ])
+}
+
 pub const TOUCH_ID_SCOPES: &[&str] = &[
     "run_approvals",
     "push_requests",
@@ -43,10 +55,7 @@ pub const DEFAULT_UPDATE_FEED_URL: &str =
 
 #[uniffi::export]
 pub fn sh_set_notification_kinds_all() -> Vec<String> {
-    NOTIFICATION_KINDS
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+    notification_preference_kinds().map(str::to_owned).collect()
 }
 
 /// Validates a 24-hour clock string `"HH:MM"` (`00:00`..=`23:59`).
@@ -200,8 +209,8 @@ fn normalize_feed_url_str(raw: &str, fallback: &str) -> String {
 
 fn default_native_value() -> Value {
     let mut kinds = Map::new();
-    for k in NOTIFICATION_KINDS {
-        kinds.insert((*k).to_string(), Value::Bool(true));
+    for k in notification_preference_kinds() {
+        kinds.insert(k.to_string(), Value::Bool(true));
     }
     let mut scopes = Map::new();
     for s in TOUCH_ID_SCOPES {
@@ -343,13 +352,13 @@ fn int_in(val: Option<&Value>, lo: i64, hi: i64, fallback: i64) -> i64 {
 }
 
 fn bool_map(
-    keys: &[&str],
+    keys: impl Iterator<Item = &'static str>,
     val: Option<&Value>,
     fallback: &Map<String, Value>,
 ) -> Map<String, Value> {
     let src = obj_of(val);
     let mut out = Map::new();
-    for &k in keys {
+    for k in keys {
         let fb = fallback.get(k).and_then(Value::as_bool).unwrap_or(true);
         out.insert(k.to_string(), Value::Bool(bool_or(src.get(k), fb)));
     }
@@ -560,7 +569,7 @@ pub(crate) fn normalize_native_value(raw: &Value, base_val: &Value) -> Value {
         },
         "notifications": {
             "enabled": bool_or(notif.get("enabled"), bool_from(b_notif, "enabled", true)),
-            "kinds": bool_map(NOTIFICATION_KINDS, notif.get("kinds"), obj_of(b_notif.get("kinds"))),
+            "kinds": bool_map(notification_preference_kinds(), notif.get("kinds"), obj_of(b_notif.get("kinds"))),
             "actions": bool_or(notif.get("actions"), bool_from(b_notif, "actions", true)),
             "groupByWork": bool_or(notif.get("groupByWork"), bool_from(b_notif, "groupByWork", true)),
             "runFinished": bool_or(notif.get("runFinished"), bool_from(b_notif, "runFinished", true)),
@@ -629,7 +638,7 @@ pub(crate) fn normalize_native_value(raw: &Value, base_val: &Value) -> Value {
         },
         "touchId": {
             "enabled": bool_or(touch.get("enabled"), bool_from(b_touch, "enabled", false)),
-            "scopes": bool_map(TOUCH_ID_SCOPES, touch.get("scopes"), obj_of(b_touch.get("scopes"))),
+            "scopes": bool_map(TOUCH_ID_SCOPES.iter().copied(), touch.get("scopes"), obj_of(b_touch.get("scopes"))),
         },
         "updates": {
             "checkEnabled": bool_or(updates.get("checkEnabled"), bool_from(b_updates, "checkEnabled", false)),

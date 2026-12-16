@@ -30,6 +30,8 @@ enum Command {
     SearchMessages,
     Compact,
     Settings,
+    Capture,
+    Screenshot,
     Workflows,
     Reviews,
     War,
@@ -41,6 +43,7 @@ enum Command {
     Focus(bool, bool),
     Swap,
     Zoom,
+    InterfaceScale(i8),
     Unsplit,
     Reload,
     NewWindow,
@@ -69,6 +72,10 @@ pub fn install_menu(cx: &mut App) {
     for (key, action) in [
         ("secondary-,", Settings),
         ("secondary-0", Mission),
+        ("secondary-=", InterfaceScale(1)),
+        ("secondary-shift-=", InterfaceScale(1)),
+        ("secondary--", InterfaceScale(-1)),
+        ("secondary-alt-0", InterfaceScale(0)),
         ("secondary-s", SaveNote),
         ("secondary-o", SwitchNote),
         ("secondary-t", New),
@@ -157,6 +164,9 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("Focus Pane Down", Focus(true, true)),
             MenuItem::action("Swap Split Panes", Swap),
             MenuItem::action("Zoom Split Pane", Zoom),
+            MenuItem::action("Increase Interface Text Size", InterfaceScale(1)),
+            MenuItem::action("Decrease Interface Text Size", InterfaceScale(-1)),
+            MenuItem::action("Reset Interface Text Size", InterfaceScale(0)),
             MenuItem::action("Close Split Pane", Unsplit),
             MenuItem::action("Reload", Reload),
             MenuItem::action("Mission Control", Mission),
@@ -260,7 +270,26 @@ impl Workspace {
     }
 
     pub(super) fn commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
-        root.on_action(cx.listener(|this, command: &Command, w, cx| this.command(*command, w, cx)))
+        // macOS also emits a single Navigate down for a completed mouse swipe.
+        // Handle the press once, even when the pointer is over a child control.
+        root.capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, w, cx| {
+            if let MouseButton::Navigate(direction) = event.button {
+                let back = direction == NavigationDirection::Back;
+                if this.nav.can_step(back) {
+                    cx.stop_propagation();
+                    this.command(
+                        if back {
+                            Command::Back
+                        } else {
+                            Command::Forward
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }
+        }))
+        .on_action(cx.listener(|this, command: &Command, w, cx| this.command(*command, w, cx)))
     }
 
     fn command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
@@ -283,6 +312,27 @@ impl Workspace {
             Inspector if self.in_app() => return self.toggle_app_inspector(cx),
             Inspector if self.nav.current() == NOTE && self.client.is_some() => {
                 return self.toggle_note_panel(w, cx);
+            }
+            InterfaceScale(direction) => {
+                use vesper_client_shell::settings::palette_tokens::*;
+                let current = self.desktop.preferences["appearance"]["textSize"]
+                    .as_str()
+                    .or(self.desktop.standalone_text_size.as_deref())
+                    .unwrap_or("default")
+                    .to_owned();
+                let size = match direction {
+                    1 => sh_set_text_size_step_in(current),
+                    -1 => sh_set_text_size_step_out(current),
+                    _ => "default".to_string(),
+                };
+                if host::managed() {
+                    self.preferences_request(serde_json::json!({"patch":{"appearance":{"textSize":size}}}), cx);
+                } else {
+                    w.set_rem_size(px(16. * sh_set_text_size_scale(size.clone()) as f32));
+                    self.desktop.standalone_text_size = Some(size);
+                    cx.notify();
+                }
+                return;
             }
             Settings => return self.show_route(Route::Settings, w, cx),
             Workflows => return self.show_route(Route::Workflows, w, cx),
@@ -350,7 +400,10 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+            Compact if host::managed() => self.preferences_request(serde_json::json!({"patch":{"tabs":{"layout":if self.compact{"separate"}else{"compact"}}}}),cx),
             Compact => self.compact = !self.compact,
+            Capture=>{self.navigate_to(NOTE,true,w,cx);return self.quick_capture(w,cx)},
+            Screenshot=>return host::send("screenshot",cx),
             Search => return self.show_palette(palette::Mode::All, w, cx),
             Scoped => return self.show_palette(palette::Mode::Scoped, w, cx),
             AllTabs => return self.show_palette(palette::Mode::Tabs, w, cx),
@@ -797,4 +850,18 @@ fn sidebar_toggles_preserve_every_destination(cx: &mut TestAppContext) {
             cx.read(|cx| assert_eq!(view.read(cx).side_slide.target(), open));
         }
     }
+}
+
+pub(super) fn dock_menu(enabled: bool, cx: &App) {
+    use Command::*;
+    cx.set_dock_menu(if enabled {
+        vec![
+            MenuItem::action("Needs You", Mission),
+            MenuItem::action("New Chat", New),
+            MenuItem::action("Quick Capture", Capture),
+            MenuItem::action("Screenshot to Chat", Screenshot),
+        ]
+    } else {
+        vec![]
+    })
 }

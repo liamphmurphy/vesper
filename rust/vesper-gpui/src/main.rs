@@ -65,7 +65,7 @@ fn main() {
         });
         let links = tx.clone();
         app.on_open_urls(move |urls| {
-            for event in urls.into_iter().filter_map(shell::host::deep_link) {
+            for event in shell::host::open_urls(urls) {
                 let _ = links.try_send(event);
             }
         });

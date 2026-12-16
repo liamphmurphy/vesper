@@ -66,7 +66,7 @@ done
 ## Outside the route registry
 
 - Compare MainMenu.swift, ToolbarController.swift, TabStripView.swift and WindowRootController.swift. Try ⌘K, ⌘F, ⌘D, ⇧⌘D, swap and zoom, new windows and draft recovery. Find covers loaded messages and selected lists. Check tab transfer between windows, full command coverage and global shortcuts separately.
-- Settings has all 26 sidebar entries. Check individual controls, persistence and relaunch behavior. VesperHost handles local server management, native notifications, backup administration, pairing and updates. Confirm OS permissions on a signed install.
+- The [Settings audit](SETTINGS.md) maps all 26 panes to GPUI controls and Mac editors, including persistence and relaunch checks. VesperHost handles local server management, native notifications, backup administration, pairing and updates. Confirm OS permissions on a signed install.
 - Test VoiceOver, keyboard-only navigation, accessibility announcements, actual input methods, display scaling, scrolling cadence, idle resource use, sleep and reconnect. Automated accessibility and marked-text checks cover a subset.
 - The Mac upgrade fixture checks legacy tab URLs, active selection, compact layout and encrypted workspace relaunch. It does not cover every route parameter, split geometry or real account. Verify signed upgrades, rollback and Linux builds separately.
 

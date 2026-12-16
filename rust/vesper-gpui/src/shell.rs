@@ -29,6 +29,7 @@ use crate::navigation::Navigation;
 pub use toolbar::install_menu;
 #[cfg(target_os = "macos")]
 mod embed;
+mod palette;
 mod row;
 #[cfg(feature = "snapshots")]
 mod scroll_bench;
@@ -46,6 +47,7 @@ use gpui_component::{
     input::{Input, InputState, Textarea, TextareaState},
     text::TextView,
 };
+use palette::rgb;
 use session::Session;
 
 // Dark macOS preset in vesper-client-shell/settings/palette_tokens.rs.
@@ -626,6 +628,10 @@ impl Render for Workspace {
             active
         };
         self.commands(div().track_focus(&self.focus), cx)
+            .when(
+                route == Some(Route::Settings) && self.recording_shortcut(),
+                |v| v.capture_key_down(cx.listener(Self::record_shortcut)),
+            )
             .when(route == Some(Route::Library), |v| {
                 v.on_key_down(cx.listener(Self::library_key))
             })
@@ -1000,6 +1006,42 @@ mod tests {
             assert_eq!(nav.current(), 0);
             assert_eq!(nav.page(0), 0);
         });
+    }
+
+    #[gpui::test]
+    fn mouse_navigation_follows_active_tab_history(cx: &mut TestAppContext) {
+        use gpui::{
+            MouseButton::Navigate,
+            NavigationDirection::{Back, Forward},
+            VisualTestContext,
+        };
+        cx.update(gpui_component::init);
+        cx.update(super::install_menu);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1280.), px(760.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_keystrokes("secondary-k k n o w enter");
+        visual.run_until_parked();
+        let target = visual.debug_bounds("tab-0").unwrap().center();
+        for (direction, expected) in [(Back, 0), (Back, 0), (Forward, NOTE), (Forward, NOTE)] {
+            visual.simulate_mouse_down(target, Navigate(direction), Default::default());
+            visual.run_until_parked();
+            assert_eq!(cx.read(|cx| view.read(cx).nav.current()), expected);
+            visual.simulate_mouse_up(target, Navigate(direction), Default::default());
+            visual.run_until_parked();
+            cx.read(|cx| {
+                let nav = &view.read(cx).nav;
+                assert_eq!(
+                    (nav.active(), nav.current(), nav.page(1)),
+                    (0, expected, NOTE)
+                );
+            });
+        }
     }
 
     #[gpui::test]

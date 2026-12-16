@@ -93,6 +93,7 @@ pub(super) enum Work {
     Console(console::Connection),
     Watch(Sender<Change>),
     Recording(String, Option<Vec<u8>>, Sender<Result<Vec<u8>>>),
+    ProfilePhoto(PathBuf, Sender<Result<Value>>),
     LibraryUpload(PathBuf, Sender<Result<Value>>),
     LibraryBytes(String, Sender<Result<Vec<u8>>>),
     #[cfg(target_os = "macos")]
@@ -152,6 +153,15 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                                 timeout(Duration::from_secs(120), recording_audio(&app, id, data))
                                     .await
                                     .unwrap_or(Err("Audio transfer timed out"));
+                            let _ = tx.send(result).await;
+                        }
+                        Work::ProfilePhoto(path, tx) => {
+                            let result = timeout(
+                                Duration::from_secs(30),
+                                multipart(&app, path, 1024 * 1024, "me/avatar"),
+                            )
+                            .await
+                            .unwrap_or(Err("Photo upload timed out"));
                             let _ = tx.send(result).await;
                         }
                         Work::LibraryUpload(path, tx) => {
@@ -451,9 +461,12 @@ async fn multipart_bytes(
         "{}/api/v1/{endpoint}",
         http.base_url().trim_end_matches('/')
     );
-    let response = http
-        .raw_client()
-        .post(url)
+    let request = if endpoint == "me/avatar" {
+        http.raw_client().put(url)
+    } else {
+        http.raw_client().post(url)
+    };
+    let response = request
         .header(header.name, header.value)
         .multipart(reqwest::multipart::Form::new().part("file", part))
         .send()
