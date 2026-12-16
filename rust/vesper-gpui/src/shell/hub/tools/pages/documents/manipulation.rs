@@ -16,7 +16,8 @@ pub(in crate::shell::hub::tools::pages) struct CanvasState {
     pub(super) selected: Option<usize>,
     pub(in crate::shell::hub::tools::pages) undo: Vec<LayerEdit>,
     pub(super) bounds: Option<(f32, f32, f32, f32)>,
-    zoom: Option<f32>,
+    pub(super) zoom: Option<f32>,
+    pub(super) playback: Option<super::prototype::Playback>,
     pub(super) snap: bool,
 }
 #[derive(Clone)]

@@ -61,6 +61,8 @@ impl Workspace {
                     #[cfg(target_os = "macos")]
                     ("Copy rich text", 8),
                     ("Vault graph", 4),
+                    ("Linked folders…", 9),
+                    ("Vault imports…", 10),
                     ("Refresh", 5),
                 ] {
                     if !editable && matches!(command, 1 | 3 | 6..=8) {
@@ -78,6 +80,8 @@ impl Workspace {
                                     ws.knowledge.panel = false;
                                     ws.new_document_dialog(w, cx)
                                 }
+                                9 => ws.folder_bindings(w, cx),
+                                10 => ws.vault_jobs(w, cx),
                                 1 => ws.attach_to_note(w, cx),
                                 2 => ws.import_document(w, cx),
                                 3 => ws.export_document(w, cx),

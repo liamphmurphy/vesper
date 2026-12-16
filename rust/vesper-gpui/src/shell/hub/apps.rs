@@ -491,6 +491,11 @@ impl Workspace {
         let mut body = stack().gap_3().child(muted(if cfg!(target_os="macos"){
             "This desktop supports scoped SQL, API and connector requests. Check the requested permissions below before running an app. Other bridge operations are unavailable."
         }else{"This build can inspect app details and permissions. Interactive custom apps need the Mac host."}));
+        let slug = string(app, "slug");
+        let mounts = app["mounts"].clone();
+        body = body.child(button("app-vm", "Runtime and mounts…").on_click(
+            cx.listener(move |s, _, w, cx| s.runtime_details(slug.clone(), mounts.clone(), w, cx)),
+        ));
         let caps = &app["capabilities"];
         let requests = &app["manifest"]["requested_capabilities"];
         let keys = [caps, requests]
@@ -644,4 +649,27 @@ fn home_app_click_opens_one_canvas_and_panels_do_not_navigate(cx: &mut TestAppCo
             assert!(s.hub.data("App").is_null());
         })
     });
+}
+impl Workspace {
+    fn runtime_details(&mut self, slug: String, mounts: Value, w: &mut Window, cx: &mut Cx) {
+        if !valid(&slug) {
+            return;
+        }
+        self.inspect_resource("App runtime",format!("/api/v1/custom-apps/{slug}/vm"),w,cx,move|s,v,w,cx|{
+            let detail=if v["available"]==true{format!("{} · {} active calls · {} mounts\n{}",field(&v,"state"),v["active_calls"],v["mount_count"],if v["allow_public"]==true{"Public network allowed"}else{"Private network only"})}else{"No runtime available on this node.".into()};
+            let mut sh=Sheet::new(format!("{slug} · Runtime"),detail);
+            if let Some(a)=mounts.as_object(){for (key,m) in a{sh=sh.line(key,m.as_str().unwrap_or("Unavailable"),w,cx)}}
+            if v["available"]==true{for action in ["stop","restart"]{
+                let slug=slug.clone();let mounts=mounts.clone();
+                sh=sh.action(format!("{action}…"),move|s,_,w,cx|{
+                    let slug=slug.clone();let mounts=mounts.clone();
+                    let confirm=Sheet::new(format!("{action} {slug}?"),"This interrupts active calls for this app. Permissions stay unchanged.").action("Confirm",move|s,_,w,cx|{
+                        let slug=slug.clone();let mounts=mounts.clone();
+                        s.sheet_request(Method::POST,format!("/api/v1/custom-apps/{slug}/vm/{action}"),None,w,cx,move|s,_,w,cx|s.runtime_details(slug,mounts,w,cx));Ok(())
+                    });s.show_sheet(confirm,w,cx);Ok(())
+                });
+            }}
+            s.show_sheet(sh,w,cx)
+        })
+    }
 }

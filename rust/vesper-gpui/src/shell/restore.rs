@@ -67,6 +67,8 @@ struct Snapshot {
     destinations: (String, bool, String),
     #[serde(default)]
     reader_offsets: std::collections::BTreeMap<String, i32>,
+    #[serde(default)]
+    quiz_receipts: Vec<((String, u64), String)>,
 }
 #[derive(Serialize, Deserialize)]
 struct Draft {
@@ -240,6 +242,15 @@ impl Workspace {
                 .collect(),
             destinations: self.hub.preferences(),
             reader_offsets: self.hub.reading_positions(),
+            quiz_receipts: self
+                .hub
+                .quiz_receipts
+                .iter()
+                .filter(|(_, note)| {
+                    note.starts_with("Reviewed") || note.as_str() == "Added to deck"
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
         }
     }
 
@@ -408,6 +419,7 @@ impl Workspace {
         }
         self.hub.restore_preferences(saved.destinations);
         self.hub.restore_reading_positions(saved.reader_offsets);
+        self.hub.quiz_receipts = saved.quiz_receipts.into_iter().collect();
         self.area = saved.area;
         self.sidebar_open = saved.sidebar;
         self.compact = saved.compact;

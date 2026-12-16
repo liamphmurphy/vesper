@@ -137,6 +137,8 @@ def server():
                                 stdout=log, stderr=log)
                 try:
                     demo.login(env, root)
+                    # Available only for seeding the disposable loopback fixtures.
+                    demo.fixture_db = db
                     yield demo
                 finally:
                     proc.terminate()

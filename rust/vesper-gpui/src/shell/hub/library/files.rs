@@ -84,7 +84,12 @@ impl Workspace {
                     Err(e) => s.hub.notice = Some(e.into()),
                     Ok(v) => {
                         if let Some(&(kind, _)) = KINDS.iter().find(|(k, _)| v["kind"] == *k) {
-                            s.library_choose(kind, false, w, cx)
+                            s.library_choose(kind, false, w, cx);
+                            // The virtualized grid may not paint while the window is obscured.
+                            // Prime the uploaded image using the same bounded preview cache.
+                            if kind == "image" {
+                                s.library_preview(field(&v, "id"), v["has_poster"] == true, w, cx);
+                            }
                         }
                         s.hub.notice = Some(format!("Uploaded {}", title(&v)))
                     }
@@ -187,6 +192,15 @@ pub(in crate::shell::hub) fn reader_process(
     name: String,
     print: bool,
 ) -> Result<(), &'static str> {
+    reader_at(bytes, name, print, 0)
+}
+#[cfg(target_os = "macos")]
+pub(in crate::shell::hub) fn reader_at(
+    bytes: Vec<u8>,
+    name: String,
+    print: bool,
+    ms: i64,
+) -> Result<(), &'static str> {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -198,6 +212,7 @@ pub(in crate::shell::hub) fn reader_process(
         .arg(name)
         .args(print.then_some("--print-preview"))
         .env_clear()
+        .env("VESPER_SEEK_MS", ms.to_string())
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|_| "Open the Mac bundle to preview this file.")?;

@@ -55,11 +55,15 @@ pub(super) struct State {
     spend_day: Option<String>,
     feedback: Option<(Destination, Value)>,
     reveal: bool,
+    review_start: Option<(String, std::time::Instant)>,
+    deck: String,
+    browse_cards: bool,
     canvas_drafts: HashMap<(Destination, String), documents::DocumentView>,
     document: Option<documents::DocumentView>,
     pub(super) present: bool,
     console: Option<console::Console>,
     capture: bool,
+    recent_voices: Option<(String, Vec<Value>)>,
     confirm_discard: bool,
     pending_audio: Option<recorder::Recording>,
 }
@@ -266,7 +270,21 @@ impl Workspace {
                 ("Reminders", "calendar/reminders".into()),
                 ("Calendar proposals", "calendar/proposals".into()),
             ]),
-            Learn if id.is_empty() => keys.push(("Study queue", "retention/queue".into())),
+            Learn if id.is_empty() => {
+                let deck =
+                    url::form_urlencoded::byte_serialize(self.hub.tools.pages.deck.as_bytes())
+                        .collect::<String>();
+                keys.push((
+                    "Study queue",
+                    format!("retention/queue?deck={deck}&limit=100"),
+                ));
+                if self.hub.tools.pages.browse_cards {
+                    keys.push((
+                        "Deck cards",
+                        format!("retention/cards?include_suspended=true&limit=200&deck={deck}"),
+                    ))
+                }
+            }
             _ => {}
         }
         if valid(id) {
@@ -321,6 +339,11 @@ impl Workspace {
         _w: &mut Window,
         _cx: &mut Cx,
     ) {
+        if p == Learn && path.ends_with("/review") {
+            self.hub.tools.pages.reveal = false;
+            self.hub.tools.pages.review_start = None;
+            self.hub.data.remove("Study queue");
+        }
         let (_, root, _) = p.index();
         if path.ends_with("/versions")
             && let Some(doc) = self.hub.tools.pages.document.as_mut()

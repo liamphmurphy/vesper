@@ -286,7 +286,7 @@ impl RenderOnce for View {
             Workout(v) => plans::workout(base, v, &state, &s),
             Recipe(v) => plans::recipe(base, v, &state, &s),
             Week(v) => plans::week(base, v),
-            Briefing(v) => plans::briefing(base, v),
+            Briefing(v) => plans::briefing(base, v, reply, cx),
             Annotate(v) => plans::annotate(base, v, &state, &s, reply, cx),
             Positions(v) => plans::positions(base, v),
             Decision(v) => plans::decision(base, v),
@@ -299,7 +299,7 @@ impl RenderOnce for View {
             Changeset(v) => special::changeset(base, v),
             Run(v) => special::run(base, v, &state, &s),
             Choices(v) => controls::choices(base, v, reply, reply.and_then(|r| r.next_user(cx))),
-            Recommend(v) => controls::recommend(base, v, reply),
+            Recommend(v) => controls::recommend(base, v, reply, cx),
             Ask(v) => {
                 if let Some(submitted) = v.submitted_answers(reply.and_then(|r| r.next_user(cx))) {
                     base.children(v.title.clone())
@@ -312,7 +312,7 @@ impl RenderOnce for View {
                     controls::ask(base, v, &state, &s, window, cx, reply)
                 }
             }
-            Quiz(v) => controls::quiz(base, v, &state, &s),
+            Quiz(v) => controls::quiz(base, v, &state, &s, reply, cx),
             Details(v) => base
                 .child(controls::chip(
                     "details",
@@ -349,7 +349,7 @@ impl RenderOnce for View {
             Gauge(v) => displays::gauge(base, v),
             Palette(v) => displays::palette(base, v),
             Diff(v) => displays::diff(base, v),
-            Products(v) => plans::products(base, v),
+            Products(v) => plans::products(base, v, reply, cx),
             Gallery(v) => plans::gallery(base, v),
             Pictures(v) => plans::pictures(base, v, reply, window, cx),
             Workflow(v) => base.child(

@@ -379,6 +379,8 @@ impl Workspace {
                 for name in [
                     "Participants and roundtable…",
                     "Second opinion…",
+                    "Related…",
+                    "Music…",
                     "Restore checkpoint…",
                     "Export or save to Knowledge…",
                 ] {

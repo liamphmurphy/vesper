@@ -232,7 +232,7 @@ impl Workspace {
             cx,
         )
     }
-    pub(super) fn prepare_prompt(
+    pub(in crate::shell) fn prepare_prompt(
         &mut self,
         i: usize,
         text: String,
@@ -336,6 +336,16 @@ impl Workspace {
         match action {
             "Participants and roundtable…" => self.participants(i, w, cx),
             "Second opinion…" => self.second_opinion(i, None, w, cx),
+            "Related…" => {
+                if let Some(id) = self.pages[i].existing.clone() {
+                    self.related_items("chat", id, w, cx)
+                }
+            }
+            "Music…" => {
+                if let Some(id) = self.pages[i].existing.clone() {
+                    self.music_jobs(id, w, cx)
+                }
+            }
             "Restore checkpoint…" => self.checkpoints(i, w, cx),
             _ => self.share_chat(i, None, w, cx),
         }

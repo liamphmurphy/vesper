@@ -95,6 +95,8 @@ impl Appearance {
 }
 pub(super) struct Hub {
     pub(super) appearance: Appearance,
+    pub(super) link_receipts: HashMap<String, String>,
+    pub(super) quiz_receipts: HashMap<(String, u64), String>,
     tools: Tools,
     home: home::Home,
     #[cfg(target_os = "macos")]
@@ -121,6 +123,8 @@ impl Hub {
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
             appearance: Appearance::default(),
+            link_receipts: HashMap::new(),
+            quiz_receipts: HashMap::new(),
             tools: Tools::new(w, cx),
             home: home::Home::new(),
             #[cfg(target_os = "macos")]
@@ -401,6 +405,14 @@ impl Workspace {
                         if key == "App" {
                             ws.app_loaded(data, w, cx);
                         } else {
+                            if key == "Reader position"
+                                && let Some(offset) = data["position"]["offset_y"].as_f64()
+                                && let Some(handle) =
+                                    ws.hub.library.positions.get(field(&data, "source_id"))
+                                && handle.offset().y == px(0.)
+                            {
+                                handle.set_offset(point(px(0.), px(offset.min(0.) as f32)));
+                            }
                             ws.hub.data.insert(key, data);
                             ws.tool_loaded(key, w, cx);
                         }

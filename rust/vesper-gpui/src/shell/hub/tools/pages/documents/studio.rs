@@ -11,7 +11,12 @@ impl DocumentView {
     }
 }
 
-fn layer_choices(page: &Value, path: &str, depth: usize, opts: &mut Vec<(String, String)>) {
+pub(super) fn layer_choices(
+    page: &Value,
+    path: &str,
+    depth: usize,
+    opts: &mut Vec<(String, String)>,
+) {
     for (n, layer) in array(page, "children").iter().enumerate() {
         if layer["locked"] == true {
             continue;
@@ -33,7 +38,7 @@ fn layer_choices(page: &Value, path: &str, depth: usize, opts: &mut Vec<(String,
 }
 
 impl Workspace {
-    fn stage_edit(
+    pub(super) fn stage_edit(
         &mut self,
         stamp: &(String, i64, usize),
         body: Value,

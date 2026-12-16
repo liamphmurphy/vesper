@@ -4,7 +4,10 @@ use crate::shell::style as hig;
 use std::sync::Arc;
 use vesper_client_scenes::{designs as ds, slides as sl};
 mod artwork;
+mod author;
 mod manipulation;
+mod mockup;
+mod prototype;
 mod studio;
 
 pub(super) struct DocumentView {
@@ -187,6 +190,7 @@ impl Workspace {
         if self.palette.is_some()
             || self.searching
             || self.account.showing
+            || self.hub.tools.sheet.is_some()
             || self.hub.tools.form.is_some()
             || e.keystroke.modifiers != Modifiers::default()
         {
@@ -214,6 +218,20 @@ impl Workspace {
                 "right" => manipulation::move_layer(doc, i, false, unit, 0.),
                 "up" => manipulation::move_layer(doc, i, false, 0., -unit),
                 "down" => manipulation::move_layer(doc, i, false, 0., unit),
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if doc.canvas.playback.is_some() {
+            match e.keystroke.key.as_str() {
+                "escape" => {
+                    doc.canvas.playback = None;
+                    doc.presenting = false
+                }
+                "left" | "backspace" => self.prototype_go("back", cx),
+                "home" => self.prototype_go("restart", cx),
                 _ => return,
             }
             cx.stop_propagation();
@@ -438,6 +456,11 @@ impl Workspace {
             let content = format!("/api/v1/artifacts/{id}/versions/{version}/content");
             let current_image = self.media.picture(&content).ok().flatten();
             if v["type"] == "mockup" {
+                let artifact = id.to_string();
+                let ver = version.to_string();
+                actions = actions.child(link("edit-svg", "Edit SVG…", cx, move |s, w, cx| {
+                    s.edit_svg(artifact.clone(), ver.clone(), w, cx)
+                }));
                 if let Some(image) = current_image.clone() {
                     let key = version.to_owned();
                     let bounds = Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
@@ -642,7 +665,6 @@ impl Workspace {
     pub(super) fn document_page(&self, p: Destination, width: f32, cx: &Cx) -> Div {
         let id = self.selected(p);
         if id.is_empty() {
-            let root = p.index().1;
             let mut top = row().flex_wrap().child(self.page_heading(p, cx));
             if matches!(p, Slides | Designs) {
                 top = top.child(
@@ -654,25 +676,7 @@ impl Workspace {
                             "+ New design"
                         },
                         cx,
-                        move |s, w, cx| {
-                            s.form(
-                                "New document",
-                                "Create",
-                                vec![item("Title", "")],
-                                w,
-                                cx,
-                                move |s, f, w, cx| {
-                                    s.hub_write(
-                                        Method::POST,
-                                        root.into(),
-                                        Some(json!({"title":required(&f["Title"])?})),
-                                        w,
-                                        cx,
-                                    );
-                                    Ok(())
-                                },
-                            )
-                        },
+                        move |s, w, cx| s.new_scene(p, w, cx),
                     )
                     .primary(),
                 )
@@ -715,6 +719,24 @@ impl Workspace {
                 })
                 .primary(),
             );
+        }
+        if !doc.presenting && matches!(p, Slides | Designs) {
+            actions = actions.child(link(
+                "scene-options",
+                "Document tools…",
+                cx,
+                Self::scene_tools,
+            ));
+            if p == Designs {
+                let settings = &v["settings"];
+                actions = actions.child(muted(if settings["persona_paused"] == true {
+                    "Persona paused"
+                } else if settings["direct_edit"] == true {
+                    "Persona can edit directly"
+                } else {
+                    "Persona changes need review"
+                }))
+            }
         }
         if !doc.presenting && p == Slides {
             actions = actions.child(link(
@@ -868,13 +890,22 @@ impl Workspace {
                 "Present"
             },
             cx,
-            |s, w, cx| {
+            move |s, w, cx| {
                 if let Some(d) = &mut s.hub.tools.pages.document {
                     w.focus(&s.focus, cx);
-                    d.presenting ^= true
+                    d.presenting ^= true;
+                    d.canvas.playback = None;
+                    if d.presenting && p == Designs {
+                        s.prototype_go("restart", cx)
+                    }
                 }
             },
         ));
+        if doc.presenting
+            && let Some(play) = &doc.canvas.playback
+        {
+            return d.child(actions).child(play.view(width, cx));
+        }
         d = d.child(actions).child(bar);
         let h = ((width - 48.) * 0.5625).clamp(200., if doc.presenting { 690. } else { 440. });
         if let Some(image) = &doc.image {
@@ -947,8 +978,16 @@ impl Workspace {
                     continue;
                 }
                 let mut c = card().child(label(string(proposal, "summary")));
+                let proposal = proposal.clone();
+                let individual = proposal.clone();
+                c = c.child(link(
+                    ("review-ops", i),
+                    "Review changes…",
+                    cx,
+                    move |s, w, cx| s.review_proposal(individual.clone(), w, cx),
+                ));
                 for state in ["accepted", "rejected"] {
-                    let decisions = array(proposal, "ops")
+                    let decisions = array(&proposal, "ops")
                         .iter()
                         .enumerate()
                         .map(|(i, _)| json!({"i":i,"state":state}))

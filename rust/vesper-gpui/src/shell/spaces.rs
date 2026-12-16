@@ -541,6 +541,13 @@ impl Workspace {
                     .disabled(v.saving),
                 );
                 if let Some(id) = v.id.clone() {
+                    let key = id.clone();
+                    top = top.child(button(
+                        "space-related",
+                        "Related…",
+                        cx,
+                        move |s, w, cx| s.related_items("space", key.clone(), w, cx),
+                    ));
                     top = top.child(
                         button("space-new-chat", "New chat", cx, move |this, w, cx| {
                             this.new_in_space(Some(id.clone()), w, cx)

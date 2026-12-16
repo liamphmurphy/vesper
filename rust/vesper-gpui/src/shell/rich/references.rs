@@ -315,6 +315,10 @@ pub(super) fn strip(
         let hint = match &to {
             Destination::Page(s) | Destination::Web(s) | Destination::Local(s) => s.clone(),
         };
+        let save = match &to {
+            Destination::Web(url) => reply.save_link(format!("save-reference-{id}-{n}"), url, cx),
+            _ => None,
+        };
         row = row.child(
             Button::new(key)
                 .small()
@@ -342,6 +346,7 @@ pub(super) fn strip(
                     });
                 }),
         );
+        row = row.children(save);
     }
     Some(row)
 }
@@ -378,4 +383,62 @@ fn references_are_deduplicated_and_inert_in_code() {
         Destination::Web("https://example.com/docs".into())
     );
     assert!(!text.contains("Sources:"));
+}
+impl Reply {
+    pub(super) fn save_link(&self, key: String, url: &str, cx: &App) -> Option<Button> {
+        let message = self.message.clone()?;
+        let owner = self.owner.upgrade()?;
+        let ws = owner.read(cx);
+        let d = self.current(ws)?;
+        if !safe_link(url)
+            || !d
+                .items
+                .iter()
+                .any(|m| m.id == message && m.body_md.contains(url))
+        {
+            return None;
+        }
+        let target = self.clone();
+        let url = url.to_string();
+        let label = ws
+            .hub
+            .link_receipts
+            .get(&url)
+            .map_or("Save", String::as_str);
+        Some(
+            Button::new(key)
+                .small()
+                .ghost()
+                .label(label.to_owned())
+                .tooltip("Save to Library")
+                .disabled(matches!(label, "Saving…" | "Saved"))
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    let url = url.clone();
+                    let _ = target.owner.update(cx, |s, cx| {
+                        if target.current(s).is_none()
+                            || s.hub.link_receipts.get(&url).is_some_and(|x| x != "Retry")
+                        {
+                            return;
+                        }
+                        s.hub.link_receipts.insert(url.clone(), "Saving…".into());
+                        cx.notify();
+                        s.request(
+                            vesper_transport::Method::POST,
+                            "/api/v1/library/links".into(),
+                            Some(serde_json::json!({"message_id":message,"url":url})),
+                            w,
+                            cx,
+                            move |s, result, _, cx| {
+                                s.hub.link_receipts.insert(
+                                    url,
+                                    if result.is_ok() { "Saved" } else { "Retry" }.into(),
+                                );
+                                cx.notify()
+                            },
+                        )
+                    });
+                }),
+        )
+    }
 }
