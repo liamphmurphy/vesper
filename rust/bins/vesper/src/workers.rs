@@ -1359,7 +1359,8 @@ async fn run_node_dispatcher_worker(
     mut wake_rx: watch::Receiver<u64>,
     cancel: CancellationToken,
 ) {
-    dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+    let mut backoff = CompileBackoff::default();
+    dispatch_node_work_with_backoff(&pool, &compiler, &leases, &cancel, &mut backoff).await;
     let mut ticker = delayed_ticker(interval);
     loop {
         tokio::select! {
@@ -1371,7 +1372,59 @@ async fn run_node_dispatcher_worker(
                 }
             }
         }
-        dispatch_node_work_once(&pool, &compiler, &leases, &cancel).await;
+        dispatch_node_work_with_backoff(&pool, &compiler, &leases, &cancel, &mut backoff).await;
+    }
+}
+
+/// How long the dispatcher keeps a run out of its claims after a compile
+/// error: 1s, doubling per consecutive failure, up to this cap.
+const COMPILE_BACKOFF_BASE: Duration = Duration::from_secs(1);
+const COMPILE_BACKOFF_MAX: Duration = Duration::from_secs(5 * 60);
+/// A backoff entry whose deadline passed this long ago is dropped, so the map
+/// can't grow with runs that were never claimed again.
+const COMPILE_BACKOFF_PRUNE_AFTER: Duration = Duration::from_secs(15 * 60);
+
+/// Per-run backoff for turns the dispatcher failed to compile. A requeued turn
+/// is claimed again on the next tick, so without this a compile error that
+/// keeps happening would loop every few milliseconds. In memory only: the turn
+/// itself stays pending, so a restart or a fix recovers it. Time is passed in
+/// so tests need no sleeping.
+#[derive(Debug, Default)]
+struct CompileBackoff {
+    /// Run id to (consecutive failures, earliest next attempt).
+    entries: std::collections::HashMap<Uuid, (u32, std::time::Instant)>,
+}
+
+impl CompileBackoff {
+    /// Records a failed compile. Returns the failure count and the delay
+    /// before the run is claimed again.
+    fn record_failure(&mut self, run_id: Uuid, now: std::time::Instant) -> (u32, Duration) {
+        let failures = self
+            .entries
+            .get(&run_id)
+            .map_or(1, |(n, _)| n.saturating_add(1));
+        let shift = (failures - 1).min(20);
+        let delay = COMPILE_BACKOFF_BASE
+            .saturating_mul(1u32 << shift)
+            .min(COMPILE_BACKOFF_MAX);
+        self.entries.insert(run_id, (failures, now + delay));
+        (failures, delay)
+    }
+
+    /// Forgets a run after a successful compile.
+    fn clear(&mut self, run_id: Uuid) {
+        self.entries.remove(&run_id);
+    }
+
+    /// Drops stale entries and returns the runs still backing off.
+    fn excluded_run_ids(&mut self, now: std::time::Instant) -> Vec<Uuid> {
+        self.entries
+            .retain(|_, (_, until)| *until + COMPILE_BACKOFF_PRUNE_AFTER > now);
+        self.entries
+            .iter()
+            .filter(|(_, (_, until))| *until > now)
+            .map(|(id, _)| *id)
+            .collect()
     }
 }
 
@@ -1381,11 +1434,29 @@ async fn dispatch_node_work_once(
     leases: &NodeLeaseCoordinator,
     cancel: &CancellationToken,
 ) {
+    dispatch_node_work_with_backoff(
+        pool,
+        compiler,
+        leases,
+        cancel,
+        &mut CompileBackoff::default(),
+    )
+    .await;
+}
+
+async fn dispatch_node_work_with_backoff(
+    pool: &PgPool,
+    compiler: &TurnCompiler,
+    leases: &NodeLeaseCoordinator,
+    cancel: &CancellationToken,
+    backoff: &mut CompileBackoff,
+) {
     if cancel.is_cancelled() {
         return;
     }
 
-    let excluded_run_ids = dispatch_pinned_chat_turns(pool, compiler, leases, cancel).await;
+    let excluded_run_ids =
+        dispatch_pinned_chat_turns(pool, compiler, leases, cancel, backoff).await;
     let pinned_chat_ids = pinned_chat_ids(&leases.all_connected_nodes());
 
     settle_control_plane_background_runs(pool).await;
@@ -1463,6 +1534,7 @@ async fn dispatch_node_work_once(
         &excluded_run_ids,
         &pinned_chat_ids,
         cancel,
+        backoff,
     )
     .await;
 }
@@ -1491,6 +1563,7 @@ async fn dispatch_pinned_chat_turns(
     compiler: &TurnCompiler,
     leases: &NodeLeaseCoordinator,
     cancel: &CancellationToken,
+    backoff: &mut CompileBackoff,
 ) -> Vec<Uuid> {
     // Only chats pinned to a connected node matter, so ask for exactly those:
     // a window over all active chats could miss a pinned one and leak it to the
@@ -1519,6 +1592,7 @@ async fn dispatch_pinned_chat_turns(
     };
 
     let mut excluded_run_ids = Vec::new();
+    let backing_off = backoff.excluded_run_ids(std::time::Instant::now());
     let renew_expires = Utc::now() + chrono::Duration::seconds(NODE_TURN_CLAIM_TTL_SECS);
 
     for (chat_id, run_id, workspace_id) in active_chats {
@@ -1529,6 +1603,10 @@ async fn dispatch_pinned_chat_turns(
             continue;
         };
         excluded_run_ids.push(run_id);
+        // A run whose turn failed to compile waits out its backoff.
+        if backing_off.contains(&run_id) {
+            continue;
+        }
 
         log_db_err(
             "promote pinned chat run",
@@ -1566,17 +1644,25 @@ async fn dispatch_pinned_chat_turns(
         compile_in.hydrate_from_checkpoint_override = (turn.seq > 1).then_some(false);
         let result = compiler.compile_for_dispatch(compile_in, &run, &turn).await;
         let (compiled, versions) = match result {
-            Ok(spec) => spec,
+            Ok(spec) => {
+                backoff.clear(run_id);
+                spec
+            }
             Err(AppError::Conflict { message, .. }) => {
+                backoff.clear(run_id);
                 fail_non_retryable_turn(pool, &run, turn.id, &message).await;
                 continue;
             }
             Err(err) => {
+                let (attempts, retry_in) =
+                    backoff.record_failure(run_id, std::time::Instant::now());
                 tracing::warn!(
                     %chat_id,
                     %run_id,
                     turn_id = %turn.id,
                     %err,
+                    attempts,
+                    retry_in_secs = retry_in.as_secs(),
                     "failed to compile turn for pinned TUI node; requeuing"
                 );
                 requeue_claimed_turn(pool, turn.id).await;
@@ -3717,6 +3803,7 @@ async fn deliver_steers_to_leased_turns(pool: &PgPool, leases: &NodeLeaseCoordin
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_turns_via_scheduler(
     pool: &PgPool,
     compiler: &TurnCompiler,
@@ -3725,8 +3812,10 @@ async fn dispatch_turns_via_scheduler(
     excluded_run_ids: &[Uuid],
     pinned_chat_ids: &[Uuid],
     cancel: &CancellationToken,
+    backoff: &mut CompileBackoff,
 ) {
     let mut local_exclusions = excluded_run_ids.to_vec();
+    local_exclusions.extend(backoff.excluded_run_ids(std::time::Instant::now()));
     // Runs whose turn a node already holds are busy; never re-claim them.
     local_exclusions.extend(
         leases
@@ -3852,8 +3941,12 @@ async fn dispatch_turns_via_scheduler(
             .compile_for_dispatch(compile_in, &run, &claimed.turn)
             .await
         {
-            Ok(spec) => spec,
+            Ok(spec) => {
+                backoff.clear(run.id);
+                spec
+            }
             Err(AppError::Conflict { message, .. }) => {
+                backoff.clear(run.id);
                 fail_non_retryable_turn(pool, &run, claimed.turn.id, &message).await;
                 log_db_err(
                     "release node turn slot",
@@ -3862,11 +3955,15 @@ async fn dispatch_turns_via_scheduler(
                 continue;
             }
             Err(err) => {
+                let (attempts, retry_in) =
+                    backoff.record_failure(run.id, std::time::Instant::now());
                 tracing::warn!(
                     node_id = %node_id,
                     run_id = %run.id,
                     turn_id = %claimed.turn.id,
                     %err,
+                    attempts,
+                    retry_in_secs = retry_in.as_secs(),
                     "failed to compile turn for runner node; requeuing"
                 );
                 requeue_claimed_turn(pool, claimed.turn.id).await;
@@ -4053,6 +4150,51 @@ mod tests {
                 "holds_parent_turn={parent} holds_run={run} parent_settled={settled} run_busy={busy}"
             );
         }
+    }
+
+    #[test]
+    fn compile_backoff_doubles_caps_and_clears() {
+        let mut b = CompileBackoff::default();
+        let run = Uuid::now_v7();
+        let t0 = std::time::Instant::now();
+        let delays: Vec<u64> = (0..12)
+            .map(|_| b.record_failure(run, t0).1.as_secs())
+            .collect();
+        assert_eq!(delays[..4], [1, 2, 4, 8]);
+        assert_eq!(delays[8..], [256, 300, 300, 300]);
+        assert_eq!(b.record_failure(run, t0).0, 13);
+        b.clear(run);
+        assert_eq!(b.record_failure(run, t0), (1, Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn compile_backoff_excludes_a_run_until_its_deadline() {
+        let mut b = CompileBackoff::default();
+        let (a, other) = (Uuid::now_v7(), Uuid::now_v7());
+        let t0 = std::time::Instant::now();
+        b.record_failure(a, t0);
+        b.record_failure(a, t0); // 2s
+        assert_eq!(
+            b.excluded_run_ids(t0 + Duration::from_millis(1999)),
+            vec![a]
+        );
+        assert!(b.excluded_run_ids(t0 + Duration::from_secs(2)).is_empty());
+        assert!(!b.excluded_run_ids(t0).contains(&other));
+    }
+
+    #[test]
+    fn compile_backoff_prunes_long_expired_entries() {
+        let mut b = CompileBackoff::default();
+        let t0 = std::time::Instant::now();
+        b.record_failure(Uuid::now_v7(), t0);
+        assert!(
+            b.excluded_run_ids(t0 + COMPILE_BACKOFF_PRUNE_AFTER)
+                .is_empty()
+        );
+        assert_eq!(b.entries.len(), 1, "kept until well past its deadline");
+        let later = t0 + Duration::from_secs(1) + COMPILE_BACKOFF_PRUNE_AFTER;
+        assert!(b.excluded_run_ids(later).is_empty());
+        assert!(b.entries.is_empty());
     }
 
     #[tokio::test]

@@ -63,6 +63,7 @@ use crate::runs::{PURPOSE_CHAT, PURPOSE_SPACE_COORDINATOR, is_chat_purpose};
 use crate::store::chat_spaces::list_chat_space_repositories;
 use crate::store::execution as qe;
 use crate::store::models::{ChatSession, Run, RunTurn};
+use crate::store::workflows as qw;
 use crate::store::{
     chat as qc, chat_image_jobs as qij, repositories as qrepo, runner as qr, runs as qs,
 };
@@ -1606,6 +1607,16 @@ impl TurnCompiler {
     async fn workflow_images(&self, run_id: Uuid) -> Result<Vec<AttachmentDigest>, AppError> {
         let images = {
             let mut conn = self.pool.acquire().await.map_err(db)?;
+            // A control-plane job (mail triage, skill mining, chat suggestions)
+            // has the workflow purpose but no workflow run or step: it has no
+            // earlier steps to show images from.
+            if qw::workflow_step_for_agent_run(&mut *conn, Some(run_id))
+                .await
+                .map_err(db)?
+                .is_none()
+            {
+                return Ok(Vec::new());
+            }
             workflow_step_input_images(&mut conn, run_id).await?
         };
         let mut digests = Vec::with_capacity(images.len());
