@@ -25,6 +25,8 @@ pub(super) struct Diagram {
     plot_spec: Option<Arc<RbPlotSpec>>,
     connections: Vec<(usize, usize)>,
     routes: Option<usize>,
+    #[cfg(target_os = "macos")]
+    geography: Option<Arc<Vec<u8>>>,
     legend: Vec<(u32, String)>,
     title: Option<String>,
     subtitle: Option<String>,
@@ -38,6 +40,8 @@ impl Diagram {
             plot_spec: None,
             connections: vec![],
             routes: None,
+            #[cfg(target_os = "macos")]
+            geography: None,
             legend: vec![],
             body,
             artwork: Mutex::new(None),
@@ -301,6 +305,12 @@ pub(super) fn map(v: charts::RbMapSpec) -> Diagram {
     Diagram {
         labels,
         routes: Some(v.routes.len()),
+        #[cfg(target_os="macos")]
+        geography: Some(Arc::new(serde_json::json!({
+            "start":start,
+            "pins":v.pins.iter().map(|p|serde_json::json!({"lat":p.lat,"lon":p.lon,"label":p.label,"detail":p.detail})).collect::<Vec<_>>(),
+            "routes":v.routes.iter().enumerate().map(|(i,r)|serde_json::json!({"color":color(i),"points":r.points.iter().map(|p|[p.lat,p.lon]).collect::<Vec<_>>()})).collect::<Vec<_>>()
+        }).to_string().into_bytes())),
         legend,
         ..Diagram::new(v.title, v.subtitle, body)
     }

@@ -174,7 +174,7 @@ impl Workspace {
                 )
                 .secret("Credential · blank keeps existing", w, cx)
                 .line(
-                    "Username or API key header",
+                    "Username or API key name",
                     field(
                         &v["default_auth"],
                         if v["default_auth"]["type"] == "basic" {
@@ -185,7 +185,71 @@ impl Workspace {
                     ),
                     w,
                     cx,
+                )
+                .pick(
+                    "API key placement",
+                    &["header", "query"],
+                    &initial(&v["default_auth"], "api_key_in", "header"),
+                )
+                .line(
+                    "OAuth token URL",
+                    field(&v["default_auth"]["oauth2"], "token_url"),
+                    w,
+                    cx,
+                )
+                .line(
+                    "OAuth client ID",
+                    field(&v["default_auth"]["oauth2"], "client_id"),
+                    w,
+                    cx,
+                )
+                .line(
+                    "OAuth scope",
+                    field(&v["default_auth"]["oauth2"], "scope"),
+                    w,
+                    cx,
+                )
+                .line(
+                    "OAuth audience",
+                    field(&v["default_auth"]["oauth2"], "audience"),
+                    w,
+                    cx,
                 );
+        }
+        let vars = if env { "variables" } else { "default_vars" };
+        let names: Vec<_> = array(&v, vars)
+            .iter()
+            .map(|row| string(row, "key"))
+            .collect();
+        if !folder {
+            let mut options = vec![("literal".to_string(), "Literal value".to_string())];
+            for secret in self.hub.rows("API secrets", "secrets") {
+                let handle = field(secret, "handle");
+                if !handle.is_empty() {
+                    options.push((handle.to_owned(), format!("{} · {}", title(secret), handle)))
+                }
+            }
+            for row in array(&v, vars) {
+                let handle = field(row, "secret_handle");
+                let mut opts = options.clone();
+                if !handle.is_empty() && !opts.iter().any(|o| o.0 == handle) {
+                    opts.push((handle.to_string(), format!("Existing · {handle}")))
+                }
+                sh = sh.choices(
+                    &format!("{} · value source", field(row, "key")),
+                    opts,
+                    vec![if handle.is_empty() {
+                        "literal".into()
+                    } else {
+                        handle.into()
+                    }],
+                    false,
+                )
+            }
+            sh = sh
+                .line("Add variable · name", "", w, cx)
+                .choices("Value source", options, vec!["literal".into()], false)
+                .line("Literal value", "", w, cx)
         }
         self.show_sheet(
             sh.action("Save", move |s, f, w, cx| {
@@ -203,9 +267,6 @@ impl Workspace {
                     if !f[3].is_empty() {
                         let mut auth = v["default_auth"].clone();
                         if auth["type"] != f[3] {
-                            if f[3] == "oauth2" {
-                                return Err("Configure OAuth on the request first.".into());
-                            }
                             auth = json!({"type":f[3]})
                         }
                         let key = match f[3].as_str() {
@@ -215,8 +276,21 @@ impl Workspace {
                             }
                             "apikey" => {
                                 auth["api_key_name"] = json!(f[5]);
-                                auth["api_key_in"] = json!("header");
+                                auth["api_key_in"] = json!(f[6]);
                                 "api_key_value"
+                            }
+                            "oauth2" => {
+                                let cfg = &mut auth["oauth2"];
+                                for (i, key) in ["token_url", "client_id", "scope", "audience"]
+                                    .into_iter()
+                                    .enumerate()
+                                {
+                                    cfg[key] = json!(f[i + 7])
+                                }
+                                if !f[4].is_empty() {
+                                    cfg["client_secret"] = json!(f[4])
+                                }
+                                ""
                             }
                             "bearer" => "token",
                             _ => "",
@@ -225,6 +299,36 @@ impl Workspace {
                             auth[key] = json!(f[4])
                         }
                         data["default_auth"] = auth;
+                    }
+                }
+                if !folder {
+                    let rows = data[vars].as_array_mut().ok_or("Missing variables")?;
+                    let options = &f[if env { 2 } else { 11 }..];
+                    for (i, name) in names.iter().enumerate() {
+                        if let Some(row) = rows.iter_mut().find(|r| r["key"] == *name) {
+                            if options[i] != "literal" {
+                                row["secret_handle"] = json!(options[i]);
+                                row["value"] = json!("")
+                            } else if !field(row, "secret_handle").is_empty() {
+                                return Err(
+                                    "Provide the replacement literal in the variables list.".into(),
+                                );
+                            }
+                        }
+                    }
+                    let extra = &options[names.len()..];
+                    if !extra[0].trim().is_empty() {
+                        let key = extra[0].trim();
+                        if rows.iter().any(|r| r["key"] == key) {
+                            return Err("Variable already exists.".into());
+                        }
+                        let mut row = json!({"key":key,"enabled":true,"value":""});
+                        if extra[1] == "literal" {
+                            row["value"] = json!(extra[2])
+                        } else {
+                            row["secret_handle"] = json!(extra[1])
+                        }
+                        rows.push(row)
                     }
                 }
                 s.sheet_request(

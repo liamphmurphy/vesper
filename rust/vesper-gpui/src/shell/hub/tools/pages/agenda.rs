@@ -456,6 +456,19 @@ impl Workspace {
         data.as_object_mut().unwrap().remove("month_day");
         fields.push(area("Instructions", string(&v, "instructions")));
         data.as_object_mut().unwrap().remove("instructions");
+        fields.push(item(
+            "Run context",
+            if data["fresh_chat_per_run"] == true {
+                "Separate hidden chat"
+            } else if data["fresh_context_per_run"] == true {
+                "Fresh context"
+            } else {
+                "Keep context"
+            },
+        ));
+        for key in ["fresh_chat_per_run", "fresh_context_per_run"] {
+            data.as_object_mut().unwrap().remove(key);
+        }
         fields.push(area("Options · JSON", data.to_string()));
         self.form(
             if id.is_empty() {
@@ -469,6 +482,8 @@ impl Workspace {
             cx,
             move |s, f, w, cx| {
                 let mut data = task_payload(&read_json(&f["Options · JSON"])?);
+                data["fresh_chat_per_run"] = json!(f["Run context"] == "Separate hidden chat");
+                data["fresh_context_per_run"] = json!(f["Run context"] == "Fresh context");
                 if id.is_empty() {
                     data["enabled"] = json!(false)
                 } else {

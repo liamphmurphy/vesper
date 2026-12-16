@@ -1069,11 +1069,7 @@ impl Service {
                     path: path.clone(),
                     title: Some(rec.title.clone()),
                     body: md,
-                    mode: if path == rec.knowledge_page_path {
-                        WikiSaveMode::Replace
-                    } else {
-                        WikiSaveMode::Create
-                    },
+                    mode: self.export_mode(&rec, &path).await?,
                     note: "Exported from meeting recording".to_owned(),
                 },
             )
@@ -1088,7 +1084,7 @@ impl Service {
 
         let sql = format!(
             "UPDATE meeting_recordings
-             SET knowledge_page_path = $4,
+             SET knowledge_page_path = $4, exported_page_id=$5, exported_version_id=$6,
                  updated_at = now()
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3
              RETURNING {RECORDING_COLUMNS}"
@@ -1099,6 +1095,8 @@ impl Service {
                 .bind(ws)
                 .bind(user)
                 .bind(&saved_path)
+                .bind(res.note_id)
+                .bind(res.version_id)
                 .fetch_one(&self.pool)
                 .await
                 .map_err(AppError::internal)?,
@@ -1424,4 +1422,21 @@ pub fn format_markdown(rec: &Recording) -> String {
     }
 
     b
+}
+
+impl Service {
+    pub(super) async fn export_mode(
+        &self,
+        rec: &Recording,
+        path: &str,
+    ) -> Result<WikiSaveMode, AppError> {
+        if path == rec.knowledge_page_path {
+            let ids:(Option<Uuid>,Option<Uuid>)=sqlx::query_as("SELECT exported_page_id, exported_version_id FROM meeting_recordings WHERE id=$1 AND workspace_id=$2 AND user_id=$3 AND knowledge_page_path=$4")
+                .bind(rec.id).bind(rec.workspace_id).bind(rec.user_id).bind(path).fetch_one(&self.pool).await.map_err(AppError::internal)?;
+            if let (Some(page), Some(base)) = ids {
+                return Ok(WikiSaveMode::Replace { page, base });
+            }
+        }
+        Ok(WikiSaveMode::Create)
+    }
 }

@@ -730,6 +730,24 @@ pub(crate) async fn create_reminder_q(
     user: Uuid,
     input: CreateReminderInput,
 ) -> Result<Reminder, AppError> {
+    let (row, _) = insert_reminder_q(q, ws, user, input).await?;
+    Ok(row)
+}
+fn meeting_marker(notes: &str) -> Option<&str> {
+    let last = notes.lines().last()?.trim();
+    let (id, key) = last
+        .strip_prefix("[Meeting ")?
+        .strip_suffix(']')?
+        .split_once('/')?;
+    Uuid::parse_str(id).ok()?;
+    (!key.is_empty() && !key.contains(']')).then_some(last)
+}
+async fn insert_reminder_q(
+    q: &mut PgConnection,
+    ws: Uuid,
+    user: Uuid,
+    input: CreateReminderInput,
+) -> Result<(Reminder, bool), AppError> {
     let title = input.title.trim().to_owned();
     if title.is_empty() {
         return Err(AppError::invalid("title", "is required"));
@@ -746,16 +764,17 @@ pub(crate) async fn create_reminder_q(
         }
     };
     let completed_at = input.completed.then(Utc::now);
+    let marker = meeting_marker(&input.notes);
 
     let r = sqlx::query_as::<_, Reminder>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO reminders (
 			workspace_id, user_id, source_id, external_id, list_name,
-			title, notes, due_at, priority, completed, completed_at
+			title, notes, due_at, priority, completed, completed_at, meeting_ref
 		) VALUES (
 			$1, $2, $3, $4, $5,
-			$6, $7, $8, $9, $10, $11
-		)
-		RETURNING {REMINDER_COLUMNS}"
+			$6, $7, $8, $9, $10, $11, $12
+        ) ON CONFLICT (workspace_id,user_id,meeting_ref) WHERE meeting_ref IS NOT NULL DO NOTHING
+        RETURNING {REMINDER_COLUMNS}"
     )))
     .bind(ws)
     .bind(user)
@@ -768,10 +787,16 @@ pub(crate) async fn create_reminder_q(
     .bind(input.priority)
     .bind(input.completed)
     .bind(completed_at)
-    .fetch_one(&mut *q)
+    .bind(marker)
+    .fetch_optional(&mut *q)
     .await
     .map_err(db_err)?;
-    queued_reminder(q, ws, user, r).await
+    if let Some(r) = r {
+        return Ok((queued_reminder(q, ws, user, r).await?, true));
+    }
+    let existing=sqlx::query_as::<_, Reminder>(sqlx::AssertSqlSafe(format!("SELECT {REMINDER_COLUMNS} FROM reminders WHERE workspace_id=$1 AND user_id=$2 AND meeting_ref=$3")))
+        .bind(ws).bind(user).bind(marker).fetch_one(&mut *q).await.map_err(db_err)?;
+    Ok((existing, false))
 }
 
 /// Updates a reminder and queues the change for Apple.
@@ -887,6 +912,31 @@ pub(crate) async fn complete_reminder_q(
 
 /// Lets `recordings` use this service as its reminder syncer.
 impl rp::ReminderSyncer for Service {
+    fn create_once<'a>(
+        &'a self,
+        ws: Uuid,
+        user: Uuid,
+        input: rp::CreateReminderInput,
+    ) -> BoxFuture<'a, Result<Option<Reminder>, AppError>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(db_err)?;
+            let (r, created) = insert_reminder_q(
+                &mut tx,
+                ws,
+                user,
+                CreateReminderInput {
+                    list_name: input.list_name,
+                    title: input.title,
+                    notes: input.notes,
+                    priority: input.priority,
+                    ..Default::default()
+                },
+            )
+            .await?;
+            tx.commit().await.map_err(db_err)?;
+            Ok(created.then_some(r))
+        })
+    }
     fn list_reminders<'a>(
         &'a self,
         ws: Uuid,

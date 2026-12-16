@@ -218,6 +218,69 @@ impl Workspace {
                 self.hub.appearance,
                 self.turn_steps(i, n, cx),
             ));
+        if live {
+            let source = d.items[n].id.clone();
+            let key = source.clone();
+            row = row.on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |_, e: &MouseUpEvent, w, cx| {
+                    let key = key.clone();
+                    let pos = e.position;
+                    let view = cx.weak_entity();
+                    w.on_next_frame(move |w, cx| {
+                        let selection = gpui_base::TextSelection::selected_text(w, cx);
+                        let _ = view.update(cx, |s, cx| {
+                            s.excerpt = (!selection.trim().is_empty() && s.nav.current() == i)
+                                .then_some((i, key, selection, pos));
+                            cx.notify()
+                        });
+                    });
+                }),
+            );
+            if let Some((page, id, excerpt, pos)) = &self.excerpt
+                && *page == i
+                && id == &source
+                && !self.sheet_open()
+            {
+                let mut bar = div()
+                    .id("excerpt-bar")
+                    .occlude()
+                    .flex()
+                    .gap_1()
+                    .rounded_lg()
+                    .bg(rgb(SURFACE))
+                    .p_1()
+                    .shadow_lg()
+                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                        s.excerpt = None;
+                        cx.notify()
+                    }));
+                for (index, name) in ["Quote", "Explain", "Thread", "Clip"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let text = excerpt.clone();
+                    let source = source.clone();
+                    bar = bar.child(action(name).label(name).on_click(cx.listener(
+                        move |s, _, w, cx| {
+                            s.excerpt = None;
+                            if s.pages[i].items.get(n).is_some_and(|m| m.id == source) {
+                                s.selected_message_actions(i, n, Some(text.clone()), w, cx);
+                                s.submit_sheet(index, w, cx)
+                            }
+                        },
+                    )))
+                }
+                row = row.child(
+                    deferred(
+                        anchored()
+                            .position(point(pos.x, pos.y - px(40.)))
+                            .child(bar),
+                    )
+                    .with_priority(3),
+                )
+            }
+        }
         for file in meta["attachments"].as_array().into_iter().flatten() {
             if let Some(client) = &self.client
                 && let Some(path) = crate::live::media::assistant_html(

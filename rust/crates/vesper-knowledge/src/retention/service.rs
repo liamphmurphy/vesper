@@ -1224,7 +1224,9 @@ impl Service {
 		  AND ($4 = '' OR state = $4)
 		  AND ($5 = true OR suspended = false)
 		  AND ($6 = false OR (suspended = false AND due_at <= now()))
-		  AND ($7 = '' OR front ILIKE '%' || $7 || '%' OR back ILIKE '%' || $7 || '%' OR deck ILIKE '%' || $7 || '%')
+		  AND ($7 = '' OR front ILIKE '%' || $7 || '%' OR back ILIKE '%' || $7 || '%' OR deck ILIKE '%' || $7 || '%'
+              OR source_title ILIKE '%' || $7 || '%' OR source_kind ILIKE '%' || $7 || '%'
+              OR source_id ILIKE '%' || $7 || '%' OR array_to_string(tags, ' ') ILIKE '%' || $7 || '%')
 		ORDER BY due_at ASC, created_at DESC
 		LIMIT $8"
         )))

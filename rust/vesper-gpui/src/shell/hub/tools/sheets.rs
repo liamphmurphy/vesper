@@ -211,6 +211,9 @@ impl Workspace {
         }
         cx.notify()
     }
+    pub(in crate::shell) fn sheet_open(&self) -> bool {
+        self.hub.tools.sheet.is_some()
+    }
     pub(in crate::shell) fn sheet_view(&self, cx: &Cx) -> Option<Div> {
         let sh = self.hub.tools.sheet.as_ref()?;
         let mut body = stack().gap_3().child(heading(sh.title.clone()));

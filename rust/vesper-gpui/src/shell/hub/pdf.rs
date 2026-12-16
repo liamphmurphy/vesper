@@ -163,7 +163,7 @@ impl Workspace {
                 .join("\n\n"),
             _ => String::new(),
         };
-        self.print_source(title, body, w, cx)
+        self.print_options(title, body, (i != NOTE).then_some(&Value::Null), w, cx)
     }
 
     pub(super) fn print_remote(&self, kind: &str, id: &str, w: &mut Window, cx: &mut Cx) {
@@ -184,7 +184,13 @@ impl Workspace {
                     return;
                 }
                 if let Ok(data) = v {
-                    s.print_source(string(&data, "title"), string(&data, "body_md"), w, cx)
+                    s.print_options(
+                        string(&data, "title"),
+                        string(&data, "body_md"),
+                        Some(&data),
+                        w,
+                        cx,
+                    )
                 } else {
                     s.desktop.warning = Some("Could not load the document for printing.");
                     cx.notify()
@@ -199,6 +205,16 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        self.print_options(title, body, Some(&Value::Null), w, cx)
+    }
+    fn print_options(
+        &mut self,
+        title: String,
+        body: String,
+        page: Option<&Value>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if body.trim().is_empty() {
             self.desktop.warning =
                 Some("Open a chat, Knowledge page or artifact with text to print.");
@@ -210,26 +226,49 @@ impl Workspace {
             use vesper_client_knowledge::panels::print_doc::{
                 strip_duplicate_leading_heading, strip_obsidian_block_ids, strip_wiki_brackets,
             };
-            let clean = strip_wiki_brackets(&strip_obsidian_block_ids(
-                &strip_duplicate_leading_heading(&body, &title),
-            ));
-            cx.spawn_in(w, async move |this, cx| {
-                let res = cx
-                    .background_executor()
-                    .spawn(async move { library::reader_process(clean.into_bytes(), title, true) })
-                    .await;
-                if let Err(e) = res {
-                    let _ = this.update_in(cx, |s, _, cx| {
-                        s.desktop.warning = Some(e);
-                        cx.notify()
-                    });
-                }
-            })
-            .detach()
+            let slots = self.print_images(&body, page);
+            let epoch = self.account.epoch;
+            self.show_sheet(tools::Sheet::new("Print or save PDF","Available images are embedded locally. Unavailable images keep their labels.")
+                .pick("Text size",&["Compact","Standard","Large"],"Standard")
+                .pick("Print date and source",&["Hide","Include"],"Hide")
+                .action("Preview",move|s,f,w,cx|{
+                    if s.account.epoch!=epoch{return Err("Reopen the document in this account.".into())}
+                    s.close_sheet(cx);
+                    let (title,mut body,slots,client)=(title.clone(),body.clone(),slots.clone(),s.client.clone());
+                    let style=f[0].clone();
+                    let metadata=f[1]=="Include";
+                    cx.spawn_in(w, async move |this, cx| {
+                        use base64::Engine as _;
+                        let mut images=HashMap::new();
+                        let mut budget=32usize*1024*1024;
+                        let mut end=body.len();
+                        if let Some(client)=client {
+                            for (range,path) in slots.into_iter().take(64).rev(){
+                                if range.end>end||budget==0{continue}
+                                if let Ok(Ok(crate::live::media::Preview::Png(png)))=client.preview(path).recv().await
+                                    && png.len()<=budget {
+                                    budget-=png.len();
+                                    let token=format!("<!-- vesper-image-{} -->",images.len());
+                                    end=range.start;
+                                    body.replace_range(range,&format!("\n{token}\n"));
+                                    images.insert(token,base64::engine::general_purpose::STANDARD.encode(png));
+                                }
+                            }
+                        }
+                        if !this.update_in(cx,|s,_,_|s.account.epoch==epoch).unwrap_or(false){return}
+                        let res=cx.background_executor().spawn(async move {
+                            let clean=strip_wiki_brackets(&strip_obsidian_block_ids(&strip_duplicate_leading_heading(&body,&title)));
+                            let job=serde_json::json!({"markdown":clean,"images":images,"style":style,"metadata":metadata});
+                            library::reader_process(job.to_string().into_bytes(),title,true)
+                        }).await;
+                        if let Err(e)=res{let _=this.update_in(cx,|s,_,cx|{s.desktop.warning=Some(e);cx.notify()});}
+                    }).detach();
+                    Ok(())
+                }),w,cx)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (title, w);
+            let _ = (title, w, page);
             self.desktop.warning = Some("Print preview is currently available on macOS.");
             cx.notify()
         }

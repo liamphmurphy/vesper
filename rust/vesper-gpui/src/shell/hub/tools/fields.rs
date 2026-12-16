@@ -170,6 +170,8 @@ impl Workspace {
             "Credential · blank keeps existing" if matches!(auth.as_str(), "none" | "inherit") => {
                 return div();
             }
+            "Run context" => select(&["Fresh context", "Keep context", "Separate hidden chat"]),
+            "Case sensitive" => select(&["Yes", "No"]),
             "Task kind" => select(&["prompt", "workflow"]),
             "Frequency" => select(&["daily", "weekly", "monthly", "cron"]),
             "Weekdays" if frequency == "weekly" => {

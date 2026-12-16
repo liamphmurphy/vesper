@@ -108,6 +108,7 @@ impl Workspace {
                     .filter(|c| c.id == id)
                 else {
                     this.matches.status = Some("Conversation no longer available");
+                    this.desktop.warning = Some("Conversation no longer available.");
                     return;
                 };
                 this.searching = false;

@@ -211,6 +211,27 @@ impl Diagram {
                     s.isolate = None
                 }))
             });
+        #[cfg(target_os = "macos")]
+        let controls = controls.when_some(self.geography.clone(), |d, data| {
+            let title = self.title.clone().unwrap_or_else(|| "Vesper map".into());
+            d.child(chip(
+                "geography",
+                "Open online map",
+                false,
+                state,
+                move |_| {
+                    let (data, title) = (data.clone(), title.clone());
+                    std::thread::spawn(move || {
+                        let _ = crate::shell::hub::reader_mode(
+                            (*data).clone(),
+                            title,
+                            Some("--map"),
+                            0,
+                        );
+                    });
+                },
+            ))
+        });
         base = base.child(controls).child(
             div()
                 .id("diagram-viewport")

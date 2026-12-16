@@ -331,6 +331,13 @@ impl Workspace {
                 })),
         );
         let state = &self.hub.tools.pages;
+        d = d.child(muted(format!(
+            "{} cards · {} new · {} learning · {:.0}% average retrievability",
+            n(stats, "total_cards"),
+            n(stats, "new_count"),
+            n(stats, "learning_count"),
+            stats["avg_retrievability"].as_f64().unwrap_or_default() * 100.
+        )));
         let mut decks = row().flex_wrap();
         for (idx, name) in std::iter::once("")
             .chain(array(stats, "decks").iter().map(|d| field(d, "name")))
@@ -343,7 +350,8 @@ impl Workspace {
                     if name.is_empty() {
                         "All decks".into()
                     } else {
-                        key.clone()
+                        let entry = &array(stats, "decks")[idx - 1];
+                        format!("{} · {} due / {}", key, n(entry, "due"), n(entry, "total"))
                     },
                     state.deck == key,
                 )
@@ -367,7 +375,23 @@ impl Workspace {
             },
         )));
         if state.browse_cards {
-            for (i, c) in self.hub.rows("Deck cards", "cards").iter().enumerate() {
+            let search = &self.hub.library.cards;
+            let cards = self.hub.rows("Deck cards", "cards");
+            let status = if self.hub.failed.contains(&"Deck cards") {
+                "Couldn’t load cards.".to_owned()
+            } else if self.hub.data("Deck cards").is_null() {
+                "Searching…".to_owned()
+            } else if cards.is_empty() {
+                "No matching cards".to_owned()
+            } else if cards.len() >= 500 {
+                "First 500 matches · narrow your search".to_owned()
+            } else {
+                format!("{} matching", cards.len())
+            };
+            d = d
+                .child(Input::new(search).aria_label("Search cards"))
+                .child(muted(status));
+            for (i, c) in cards.iter().enumerate() {
                 let id = field(c, "id");
                 if !valid(id) {
                     continue;
@@ -419,7 +443,14 @@ impl Workspace {
         }
         if let Some(c) = due_card(queue) {
             let mut panel = card()
-                .child(muted(string(c, "deck")))
+                .child(muted(format!(
+                    "{} · {:.0}% retrievability",
+                    field(c, "deck"),
+                    queue["due"][0]["retrievability"]
+                        .as_f64()
+                        .unwrap_or_default()
+                        * 100.
+                )))
                 .child(heading(string(c, "front")));
             if let Some(url) = super::super::super::library::card_source(c) {
                 let source = c.clone();
@@ -471,6 +502,16 @@ impl Workspace {
             d = d.child(muted("Review queue is clear."))
         }
         d
+    }
+    pub(in crate::shell::hub) fn search_deck(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.route() == Some(Route::Page(Learn))
+            && let Some((key, path)) = self
+                .page_keys(Learn)
+                .into_iter()
+                .find(|(key, _)| *key == "Deck cards")
+        {
+            self.fetch_hub(key, path, w, cx)
+        }
     }
     fn reload_cards(&mut self, w: &mut Window, cx: &mut Cx) {
         for key in ["Deck cards", "Study queue"] {
@@ -607,7 +648,7 @@ impl Workspace {
         d = d.child(heading(title(v))).child(lines_view(string(v, "description"))).child(
             row()
                 .flex_wrap()
-                .child(link("edit", "Edit cases…", cx, move |s, w, cx| s.eval_form(old.clone(), w, cx)))
+                .child(link("edit", "Suite settings & JSON…", cx, move |s, w, cx| s.eval_form(old.clone(), w, cx)))
                 .child(
                     link("run", "Run suite…", cx, move |s, w, cx| {
                         let run = run.clone();
@@ -629,10 +670,20 @@ impl Workspace {
                 )
                 .child(clear("del", path, v, cx)),
         );
-        for case in array(v, "cases") {
+        let suite = v.clone();
+        d = d.child(link("add-case", "Add case…", cx, move |s, w, cx| {
+            s.case_editor(suite.clone(), None, w, cx)
+        }));
+        for (index, case) in array(v, "cases").iter().enumerate() {
+            let suite = v.clone();
             d = d.child(
                 card()
-                    .child(label(title(case)))
+                    .child(row().child(label(title(case))).child(link(
+                        ("edit-case", index),
+                        "Edit case…",
+                        cx,
+                        move |s, w, cx| s.case_editor(suite.clone(), Some(index), w, cx),
+                    )))
                     .child(muted(string(case, "prompt"))),
             )
         }
@@ -721,6 +772,83 @@ impl Workspace {
         }
         d
     }
+    fn case_editor(&mut self, suite: Value, index: Option<usize>, w: &mut Window, cx: &mut Cx) {
+        let case = index.map(|i| &suite["cases"][i]).unwrap_or(&Value::Null);
+        let mut sh = Sheet::new(
+            "Evaluation case",
+            "Choose a check in the last row to add an assertion. Leave unused limits blank.",
+        )
+        .line("Name", field(case, "name"), w, cx)
+        .area("Prompt", field(case, "prompt"), w, cx)
+        .area("System instruction", field(case, "system_prompt"), w, cx)
+        .area("Expected output", field(case, "expected_output"), w, cx);
+        let checks = array(case, "assertions");
+        for (i, a) in checks
+            .iter()
+            .chain(std::iter::once(&Value::Null))
+            .enumerate()
+        {
+            let n = i + 1;
+            let mut kinds = vec![
+                "Skip",
+                "contains",
+                "not_contains",
+                "regex",
+                "exact",
+                "json_valid",
+                "json_path_equals",
+                "max_latency_ms",
+                "max_tokens",
+                "min_length",
+                "max_length",
+                "word_count_range",
+                "rubric",
+            ];
+            let kind = a["kind"].as_str().unwrap_or("Skip");
+            if !kinds.contains(&kind) {
+                kinds.push(kind)
+            }
+            sh = sh
+                .pick(&format!("Assertion {n}"), &kinds, kind)
+                .area(&format!("{n} · Value"), field(a, "value"), w, cx)
+                .line(&format!("{n} · JSON path"), field(a, "path"), w, cx);
+            for k in ["min", "max", "weight"] {
+                sh = sh.line(
+                    &format!("{n} · {k}"),
+                    a[k].as_f64().map(|x| x.to_string()).unwrap_or_default(),
+                    w,
+                    cx,
+                )
+            }
+        }
+        self.show_sheet(sh.action("Save case",move|s,f,w,cx|{
+            let mut cases=array(&suite,"cases").to_vec();
+            let mut c=index.map(|i|cases[i].clone()).unwrap_or_else(||json!({}));
+            c["name"]=json!(required(&f[0])?);
+            c["prompt"]=json!(required(&f[1])?);
+            c["system_prompt"]=json!(f[2]);
+            c["expected_output"]=json!(f[3]);
+            let mut checks=vec![];
+            for (i,row) in f[4..].as_chunks::<6>().0.iter().enumerate(){
+                if row[0]=="Skip"{continue}
+                let mut a=c["assertions"].get(i).cloned().unwrap_or_else(||json!({}));
+                a["kind"]=json!(row[0]);
+                a["value"]=json!(row[1]);
+                a["path"]=json!(row[2]);
+                for (k,value) in ["min","max","weight"].into_iter().zip(&row[3..]){
+                    let value=value.trim();
+                    let num=if value.is_empty(){0.}else{value.parse::<f64>().ok().filter(|x|x.is_finite()).ok_or_else(||format!("Check {k} on assertion {}",i+1))?};
+                    a[k]=json!(num)
+                }
+                checks.push(a)
+            }
+            c["assertions"]=json!(checks);
+            if let Some(i)=index{cases[i]=c}else{cases.push(c)}
+            s.sheet_request(Method::PATCH,format!("/api/v1/evals/suites/{}",field(&suite,"id")),Some(json!({"name":suite["name"],"description":field(&suite,"description"),"cases":cases})),w,cx,|s,_,w,cx|{s.close_sheet(cx);s.refresh_hub(w,cx)});
+            Ok(())
+        }),w,cx)
+    }
+
     pub(in crate::shell::hub::tools) fn eval_form(
         &mut self,
         v: Value,

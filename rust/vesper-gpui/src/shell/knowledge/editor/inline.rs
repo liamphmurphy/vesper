@@ -577,9 +577,68 @@ impl Workspace {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl Workspace {
+    pub(in crate::shell) fn print_images(
+        &self,
+        body: &str,
+        remote: Option<&Value>,
+    ) -> Vec<(Range<usize>, String)> {
+        print_slots(body, remote.unwrap_or(&self.knowledge.page))
+    }
+}
+#[cfg(target_os = "macos")]
+fn print_slots(body: &str, page: &Value) -> Vec<(Range<usize>, String)> {
+    let mut slots = layout(body, page)
+        .0
+        .into_iter()
+        .filter(|s| !s.pdf)
+        .map(|s| (s.bytes, s.path))
+        .collect::<Vec<_>>();
+    let mut fenced = false;
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced
+        }
+        if !fenced {
+            for (start, _) in line.match_indices("![") {
+                let Some((_, tail)) = line[start..].split_once("](") else {
+                    continue;
+                };
+                let Some((path, rest)) = tail.split_once(')') else {
+                    continue;
+                };
+                if resource(path).is_some() {
+                    slots.push((
+                        offset + start..offset + line.len() - rest.len(),
+                        path.to_owned(),
+                    ))
+                }
+            }
+        }
+        offset += line.len()
+    }
+    slots.sort_by_key(|(r, _)| r.start);
+    slots.dedup_by_key(|(r, _)| r.start);
+    slots
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn print_only_fetches_document_images_outside_code() {
+        let text = "é ![plot](/api/v1/library/abc/content) ![outside](https://example.com/a.png)\n\x60\x60\x60\n![literal](/api/v1/knowledge/assets/x)\n\x60\x60\x60";
+        let slots = print_slots(text, &Value::Null);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(
+            &text[slots[0].0.clone()],
+            "![plot](/api/v1/library/abc/content)"
+        );
+    }
 
     #[test]
     fn repeated_and_resized_embeds_track_edits_and_ignore_code() {

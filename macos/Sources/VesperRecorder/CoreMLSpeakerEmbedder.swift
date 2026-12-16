@@ -1016,4 +1016,161 @@ enum CoreMLSpeakerModelStore {
             && isSegmentationModelInstalled(at: segmentationModelDirectoryURL(environment: environment))
     }
 
+    static func downloadModel(
+        to destinationURL: URL = modelDirectoryURL(),
+        session: URLSession = .shared,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws -> URL {
+        try await downloadBundle(
+            folderName: modelFolderName,
+            label: "WeSpeaker",
+            to: destinationURL,
+            session: session,
+            onProgress: onProgress
+        )
+    }
+
+    /// Downloads `pyannote_segmentation.mlmodelc` from Hugging Face into a staging directory and
+    /// atomically moves it to `destinationURL`, reporting progress in `0...1`.
+    static func downloadSegmentationModel(
+        to destinationURL: URL = segmentationModelDirectoryURL(),
+        session: URLSession = .shared,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws -> URL {
+        try await downloadBundle(
+            folderName: segmentationFolderName,
+            label: "Pyannote Overlap",
+            to: destinationURL,
+            session: session,
+            onProgress: onProgress
+        )
+    }
+
+    /// Downloads whichever of `wespeaker_v2.mlmodelc` and `pyannote_segmentation.mlmodelc` are not
+    /// yet cached locally, reporting unified progress in `0...1`.
+    static func downloadAllModels(
+        embedderDestination: URL = modelDirectoryURL(),
+        segmentationDestination: URL = segmentationModelDirectoryURL(),
+        session: URLSession = .shared,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws -> (embedderURL: URL, segmentationURL: URL) {
+        let needEmbedder = !isModelInstalled(at: embedderDestination)
+        let needSegmentation = !isModelInstalled(at: segmentationDestination)
+
+        if !needEmbedder && !needSegmentation {
+            onProgress(1.0, "Ready")
+            return (embedderDestination, segmentationDestination)
+        }
+
+        // Approximate relative download weights (~26 MB WeSpeaker vs ~5.8 MB Pyannote).
+        let embedWeight = needEmbedder ? (needSegmentation ? 0.80 : 1.0) : 0.0
+        let segWeight = needSegmentation ? (needEmbedder ? 0.20 : 1.0) : 0.0
+
+        let embedURL: URL
+        if needEmbedder {
+            embedURL = try await downloadModel(to: embedderDestination, session: session) { frac, detail in
+                onProgress(min(0.99, frac * embedWeight), detail)
+            }
+        } else {
+            embedURL = embedderDestination
+        }
+
+        let segURL: URL
+        if needSegmentation {
+            segURL = try await downloadSegmentationModel(to: segmentationDestination, session: session) { frac, detail in
+                onProgress(min(0.99, embedWeight + frac * segWeight), detail)
+            }
+        } else {
+            segURL = segmentationDestination
+        }
+
+        onProgress(1.0, "Compiling for Apple Neural Engine\u{2026}")
+        return (embedURL, segURL)
+    }
+
+    private static func downloadBundle(
+        folderName: String,
+        label: String,
+        to destinationURL: URL,
+        session: URLSession,
+        onProgress: @escaping @Sendable (Double, String) -> Void
+    ) async throws -> URL {
+        if isModelInstalled(at: destinationURL) {
+            onProgress(1.0, "Ready")
+            return destinationURL
+        }
+
+        guard let treeURL = URL(
+            string: "https://huggingface.co/api/models/\(repoID)/tree/main/\(folderName)?recursive=true"
+        ) else {
+            throw StoreError.invalidURL
+        }
+
+        onProgress(0.02, "Fetching \(label) manifest\u{2026}")
+        let (treeData, treeResp) = try await session.data(from: treeURL)
+        if let http = treeResp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw StoreError.httpStatus(http.statusCode, folderName)
+        }
+
+        let entries = try JSONDecoder().decode([HFTreeEntry].self, from: treeData)
+        let files = entries.filter { $0.type == "file" && $0.path.hasPrefix("\(folderName)/") }
+        guard !files.isEmpty else {
+            throw StoreError.emptyModelTree(folderName)
+        }
+
+        let totalBytes = max(1, files.reduce(Int64(0)) { $0 + max($1.size ?? 0, 1) })
+        let parentDir = destinationURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+
+        let stagingURL = parentDir.appendingPathComponent(".\(folderName).download-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingURL, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: stagingURL)
+        }
+
+        var downloadedBytes: Int64 = 0
+        for (idx, entry) in files.enumerated() {
+            try Task.checkCancellation()
+            let relativePath = String(entry.path.dropFirst("\(folderName)/".count))
+            guard relativePath.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw StoreError.invalidURL }
+            let encodedPath = entry.path
+                .split(separator: "/")
+                .map { segment in
+                    String(segment).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String(segment)
+                }
+                .joined(separator: "/")
+
+            guard let fileURL = URL(string: "https://huggingface.co/\(repoID)/resolve/main/\(encodedPath)") else {
+                throw StoreError.invalidURL
+            }
+
+            let targetFile = stagingURL.appendingPathComponent(relativePath)
+            try FileManager.default.createDirectory(at: targetFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+            let fileLabel = targetFile.lastPathComponent
+            let baseProgress = min(0.95, Double(downloadedBytes) / Double(totalBytes))
+            onProgress(max(0.05, baseProgress), "\(label): \(fileLabel) (\(idx + 1)/\(files.count))\u{2026}")
+
+            let (tempFile, resp) = try await session.download(from: fileURL)
+            if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw StoreError.httpStatus(http.statusCode, entry.path)
+            }
+
+            if FileManager.default.fileExists(atPath: targetFile.path) {
+                try FileManager.default.removeItem(at: targetFile)
+            }
+            try FileManager.default.moveItem(at: tempFile, to: targetFile)
+
+            downloadedBytes += max(entry.size ?? 0, 1)
+            let progress = min(0.98, Double(downloadedBytes) / Double(totalBytes))
+            onProgress(progress, "\(label): \(fileLabel) (\(idx + 1)/\(files.count))")
+        }
+
+        if FileManager.default.fileExists(atPath: destinationURL.path) {
+            try FileManager.default.removeItem(at: destinationURL)
+        }
+        try FileManager.default.moveItem(at: stagingURL, to: destinationURL)
+        onProgress(1.0, "\(label) downloaded")
+        return destinationURL
+    }
 }

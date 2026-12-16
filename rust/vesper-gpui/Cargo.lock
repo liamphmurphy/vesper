@@ -8071,6 +8071,7 @@ dependencies = [
  "block2 0.6.2",
  "futures-util",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",

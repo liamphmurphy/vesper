@@ -1,10 +1,17 @@
 use super::*;
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Recording {
+    #[serde(skip)]
+    protected: bool,
+    #[serde(skip)]
     notes: String,
+    #[serde(skip)]
     attach: Option<bool>,
+    #[serde(skip)]
     bytes: Vec<u8>,
     segments: Vec<Value>,
     combined: bool,
+    #[serde(skip)]
     speakers: Vec<(String, Entity<InputState>)>,
     clusters: Vec<Value>,
     text: String,
@@ -43,14 +50,31 @@ fn scratchpad_requires_consent() {
 }
 
 impl Recording {
-    fn capture() -> Result<Option<Self>, &'static str> {
+    fn capture(tx: async_channel::Sender<String>) -> Result<Option<Self>, &'static str> {
         let path = std::env::current_exe()
             .map_err(|_| "Missing app bundle")?
             .with_file_name("VesperRecorder");
-        let out = std::process::Command::new(path)
+        use std::io::BufRead;
+        let mut child = std::process::Command::new(path)
             .env_clear()
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .map_err(|_| "Microphone capture requires the macOS 26 app bundle.")?;
+        if let Some(err) = child.stderr.take() {
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                    if let Some(raw) = line.strip_prefix("CAPTION ")
+                        && let Ok(text) = serde_json::from_str(raw)
+                    {
+                        let _ = tx.try_send(text);
+                    }
+                }
+            });
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|_| "Capture interrupted")?;
         if !out.status.success() {
             return Err("Recording failed. Check microphone access.");
         }
@@ -72,6 +96,7 @@ impl Recording {
             return Err("No audio captured");
         }
         Ok(Some(Self {
+            protected: false,
             notes: string(&meta, "notes"),
             attach: None,
             bytes,
@@ -91,11 +116,29 @@ impl Workspace {
             return;
         }
         self.hub.tools.pages.capture = true;
+        let (tx, rx) = async_channel::bounded(4);
+        let account = self.account.epoch;
+        cx.spawn_in(w, async move |this, cx| {
+            while let Ok(text) = rx.recv().await {
+                if this
+                    .update_in(cx, |s, _, cx| {
+                        if s.account.epoch == account && s.hub.tools.pages.capture {
+                            s.hub.tools.pages.caption = text;
+                            cx.notify()
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let epoch = self.account.epoch;
         cx.spawn_in(w, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async { Recording::capture() })
+                .spawn(async move { Recording::capture(tx) })
                 .await;
             let _ =
                 this.update_in(cx, |s, w, cx| {
@@ -103,6 +146,7 @@ impl Workspace {
                         return;
                     }
                     s.hub.tools.pages.capture = false;
+                    s.hub.tools.pages.caption.clear();
                     match result {
                         Ok(Some(mut audio)) => {
                             for v in &audio.segments {
@@ -115,7 +159,8 @@ impl Workspace {
                                         .push((name.into(), input("Optional name", w, cx)));
                                 }
                             }
-                            s.hub.tools.pages.pending_audio = Some(audio)
+                            s.hub.tools.pages.pending_audio = Some(audio);
+                            s.persist_take(true)
                         }
                         Ok(None) => s.hub.notice = Some(
                             "No audio saved. Check microphone access if you did not discard it."
@@ -172,6 +217,7 @@ impl Workspace {
         audio.id = id.clone();
         let epoch = self.account.epoch;
         let rx = client.recording_audio(id.clone(), Some(audio.bytes.clone()));
+        self.persist_take(false);
         self.hub.busy = true;
         cx.spawn_in(w, async move |this, cx| {
             let result = rx.recv().await.unwrap_or(Err("Transfer interrupted"));
@@ -227,7 +273,7 @@ impl Workspace {
             move |s, v, w, cx| {
                 s.hub.busy = false;
                 if v.is_ok() {
-                    if let Some(audio)=s.hub.tools.pages.pending_audio.take(){
+                    s.erase_take();if let Some(audio)=s.hub.tools.pages.pending_audio.take(){
                         let mut clusters=audio.clusters;
                         for c in &mut clusters{
                             if let Some((_,input))=audio.speakers.iter().find(|(k,_)|c["cluster_label"]==*k){
@@ -336,8 +382,23 @@ impl Workspace {
                         ))
                     }),
             );
+            if pages.capture && !pages.caption.is_empty() {
+                d = d.child(
+                    card()
+                        .child(muted("Live microphone · on device"))
+                        .child(label(pages.caption.clone())),
+                )
+            }
             let record=card().gap_3().w_full().max_w(px(560.))
             .child(label("New recording"))
+            .child(link("speaker-setup","Check or install speaker models…",cx,|s,w,cx|{
+                cx.spawn_in(w,async move|this,cx|{
+                    let ok=cx.background_executor().spawn(async{
+                        std::env::current_exe().ok().and_then(|p|std::process::Command::new(p.with_file_name("VesperRecorder")).arg("--models").env_clear().status().ok()).is_some_and(|s|s.success())
+                    }).await;
+                    if !ok{let _=this.update_in(cx,|s,_,cx|{s.hub.notice=Some("Open the macOS 26 bundle to configure speaker models.".into());cx.notify()});}
+                }).detach();let _=s;
+            }).disabled(pages.capture||!cfg!(target_os="macos")))
             .child(muted("Microphone   ·   Optional system audio on macOS 26"))
             .child(muted("Transcription runs on this Mac when speech recognition is available. Review the recording before saving it to your server."))
             .child(link("capture",if pages.capture{"Recording or transcribing…"}else{"Start recording…"},cx,Self::start_capture).primary().w_full().disabled(self.client.is_none()||pages.capture||!cfg!(target_os="macos")))
@@ -362,6 +423,7 @@ impl Workspace {
                             cx,
                             |s, _, cx| {
                                 if !s.hub.busy {
+                                    s.erase_take();
                                     s.hub.tools.pages.pending_audio = None;
                                     s.hub.tools.pages.confirm_discard = false;
                                     cx.notify()
@@ -376,7 +438,10 @@ impl Workspace {
                     .child(
                         link("upload", "Save to server", cx, Self::save_audio)
                             .primary()
-                            .disabled(self.hub.busy || (has_notes && audio.attach.is_none())),
+                            .disabled(
+                                self.hub.busy
+                                    || (has_notes && audio.attach.is_none() && !valid(&audio.id)),
+                            ),
                     )
                     .child(
                         link("discard-prompt", "Discard…", cx, |s, _, cx| {
@@ -389,7 +454,7 @@ impl Workspace {
             d = d.child(
                 card()
                     .child(label(format!("Unsaved {} · {} seconds", if audio.combined {"microphone and system audio"}else{"microphone recording"}, audio.duration / 1000)))
-                    .child(muted("Audio is in memory until you quit. Save uploads audio and available transcript to your server."))
+                    .child(muted(if audio.protected {"Encrypted recovery copy on this Mac. Save uploads the audio and transcript."}else{"Audio is in memory only. Save before closing."}))
                     .when(has_notes,|v|v.child(label("Private scratchpad")).child(stack().id("notes-review").max_h(px(155.)).overflow_y_scroll().child(audio.notes.clone()))
                         .child(row().flex_wrap().children([(true,"Attach to recording"),(false,"Discard notes after save")].into_iter().map(|(attach,name)|
                             tab(name,name,audio.attach==Some(attach)).disabled(self.hub.busy||valid(&audio.id)).on_click(cx.listener(move|s,_,_,cx|{
@@ -413,6 +478,7 @@ impl Workspace {
             return d.child(muted("Loading recording…"));
         }
         let path = format!("recordings/{id}");
+        let items = v.clone();
         let edit = path.clone();
         let playback = id.to_string();
         let fields = [
@@ -439,6 +505,7 @@ impl Workspace {
                         },
                     )
                 }))
+                .child(link("edit-tasks","Edit commitments…",cx, move|s,w,cx|s.edit_commitments(items.clone(),w,cx)))
                 .child(change(
                     "commitments",
                     "Find commitments…",
@@ -503,7 +570,7 @@ impl Workspace {
         }
         for (i, a) in array(v, "action_items").iter().enumerate() {
             let text = string(a, "text");
-            let key = if valid(field(a, "id")) {
+            let key = if !field(a, "id").is_empty() {
                 string(a, "id")
             } else {
                 format!("item-{i}")
@@ -557,6 +624,7 @@ impl Workspace {
         // Only demo.py's temporary account. Exercise blob transfer and transcript
         // writes without asking for device access or invoking the microphone helper.
         self.hub.tools.pages.pending_audio = Some(Recording {
+            protected: false,
             notes: String::new(),
             attach: None,
             segments: vec![
@@ -746,7 +814,16 @@ impl Workspace {
             "Search Knowledge while recording. Only the entered query goes to the server. The local audio and scratchpad stay private."
         };
         let sh = Sheet::new("Meeting recall", detail)
-            .line("Query", "", w, cx)
+            .area(
+                "Review query before sharing",
+                if id.is_none() {
+                    self.hub.tools.pages.caption.clone()
+                } else {
+                    String::new()
+                },
+                w,
+                cx,
+            )
             .action("Send query", move |s, f, w, cx| {
                 let query = required(&f[0])?;
                 if let Some(id) = &id {
@@ -820,12 +897,218 @@ impl Workspace {
             .map(|a| format!("• {}", field(a, "text")))
             .collect::<Vec<_>>()
             .join("\n");
-        let sh=Sheet::new("Export meeting",format!("Knowledge page · {}\nCombine notes, transcript and context.\n\nOpen reminders to sync\n{}",title(&v),if items.is_empty(){"None"}else{&items}))
-            .line("Destination folder","Meetings",w,cx).pick("Reminders",&["Leave unchanged","Sync action items"],"Leave unchanged")
+        let title = title(&v)
+            .replace(['[', ']', '#', '^'], "")
+            .replace(['|', '/', '\\'], "-");
+        let default = format!(
+            "Meetings/{} {}",
+            field(&v, "started_at").get(..10).unwrap_or("Meeting"),
+            title
+        );
+        let existing = field(&v, "knowledge_page_path");
+        let path = if existing.is_empty() {
+            &default
+        } else {
+            existing
+        };
+        let sh=Sheet::new("Export meeting",format!("Combine notes, transcript and context. A changed Knowledge page is protected. Enter a different page path to create a copy.\n\nOpen reminders\n{}",if items.is_empty(){"None"}else{&items}))
+            .line("Full Knowledge path · folder/page",path,w,cx).pick("Reminders",&["Leave unchanged","Sync action items"],"Leave unchanged")
             .action("Export",move|s,f,w,cx|{
-                let data=json!({"folder":f[0],"sync_reminders":f[1]=="Sync action items"});
-                s.sheet_request(Method::POST,format!("/api/v1/recordings/{}/fuse-export",field(&v,"id")),Some(data),w,cx,|s,_,w,cx|{s.close_sheet(cx);s.refresh_hub(w,cx)});Ok(())
+                let target=required(&f[0])?;
+                if !target.trim_matches('/').contains('/') {return Err("Include a folder and page name.".into())}
+                let data=json!({"target_path":target,"sync_reminders":f[1]=="Sync action items"});
+                s.sheet_request(Method::POST,format!("/api/v1/recordings/{}/fuse-export",field(&v,"id")),Some(data),w,cx,|s,r,w,cx|{s.refresh_hub(w,cx);s.result_sheet("Meeting exported",&format!("{} · {} new reminders",field(&r,"path"),array(&r,"reminders_created").len()),w,cx)});Ok(())
             });
         self.show_sheet(sh, w, cx)
     }
+}
+
+const CHUNK: usize = 8 * 1024 * 1024;
+impl Workspace {
+    fn edit_commitments(&mut self, v: Value, w: &mut Window, cx: &mut Cx) {
+        let mut sh = Sheet::new(
+            "Meeting commitments",
+            "Completed items stay in the meeting and are skipped during reminder sync.",
+        );
+        let old = array(&v, "action_items").to_vec();
+        for a in &old {
+            sh = sh.pick(
+                field(a, "text"),
+                &["Open", "Done"],
+                if a["done"] == true { "Done" } else { "Open" },
+            )
+        }
+        sh = sh
+            .line("New commitment", "", w, cx)
+            .line("Owner", "", w, cx);
+        self.show_sheet(
+            sh.action("Save", move |s, f, w, cx| {
+                let mut items = old.clone();
+                for (a, x) in items.iter_mut().zip(f) {
+                    a["done"] = json!(x == "Done")
+                }
+                if !f[items.len()].trim().is_empty() {
+                    items.push(json!({"text":f[items.len()],"owner":f[items.len()+1],"done":false}))
+                }
+                s.sheet_request(
+                    Method::PATCH,
+                    format!("/api/v1/recordings/{}", field(&v, "id")),
+                    Some(json!({"action_items":items})),
+                    w,
+                    cx,
+                    |s, _, w, cx| {
+                        s.close_sheet(cx);
+                        s.refresh_hub(w, cx)
+                    },
+                );
+                Ok(())
+            }),
+            w,
+            cx,
+        )
+    }
+    pub(in crate::shell) fn recording_safe_to_close(&mut self, cx: &mut Cx) -> bool {
+        let pages = &self.hub.tools.pages;
+        if pages.capture {
+            self.desktop.warning = Some("Finish recording and transcription before closing.");
+        } else if pages
+            .pending_audio
+            .as_ref()
+            .is_some_and(|a| !a.protected || !a.notes.trim().is_empty())
+        {
+            self.desktop.warning = Some(
+                "Save or discard your recording in Recorder first. Private notes stay in memory.",
+            );
+        } else {
+            return true;
+        }
+        cx.notify();
+        false
+    }
+    fn persist_take(&mut self, write_bytes: bool) {
+        let (Some(store), Some(scope), Some(audio)) = (
+            &self.desktop.store,
+            &self.desktop.scope,
+            &self.hub.tools.pages.pending_audio,
+        ) else {
+            return;
+        };
+        let save = || -> Result<(), &'static str> {
+            if write_bytes {
+                for (i, b) in audio.bytes.chunks(CHUNK).enumerate() {
+                    store.write(&format!("{scope}/take/{i}"), b.to_vec())?
+                }
+            }
+            store.write(
+                &format!("{scope}/take"),
+                serde_json::to_vec(&(audio.bytes.len(), audio))
+                    .map_err(|_| "Could not encode recording")?,
+            )
+        };
+        let protected = save().is_ok() && (write_bytes || audio.protected);
+        self.hub
+            .tools
+            .pages
+            .pending_audio
+            .as_mut()
+            .unwrap()
+            .protected = protected;
+        if !protected {
+            self.desktop.warning =
+                Some("Local recovery unavailable. Save your recording before closing.")
+        }
+    }
+    fn erase_take(&self) {
+        if let (Some(store), Some(scope), Some(audio)) = (
+            &self.desktop.store,
+            &self.desktop.scope,
+            &self.hub.tools.pages.pending_audio,
+        ) {
+            store.remove(&format!("{scope}/take"));
+            for i in 0..audio.bytes.len().div_ceil(CHUNK) {
+                store.remove(&format!("{scope}/take/{i}"))
+            }
+        }
+    }
+    pub(in crate::shell) fn restore_take(&mut self, scope: &str, w: &mut Window, cx: &mut Cx) {
+        let Some(store) = &self.desktop.store else {
+            return;
+        };
+        let Ok(Some(meta)) = store.read(&format!("{scope}/take")) else {
+            return;
+        };
+        let Ok((size, mut audio)) = serde_json::from_slice::<(usize, Recording)>(&meta) else {
+            return;
+        };
+        for i in 0..size.div_ceil(CHUNK) {
+            let Ok(Some(b)) = store.read(&format!("{scope}/take/{i}")) else {
+                return;
+            };
+            audio.bytes.extend_from_slice(&b)
+        }
+        if size != audio.bytes.len() {
+            return;
+        }
+        for turn in &audio.segments {
+            let name = field(turn, "speaker");
+            if !name.is_empty() && !audio.speakers.iter().any(|(n, _)| n == name) {
+                audio
+                    .speakers
+                    .push((name.into(), input("Optional name", w, cx)))
+            }
+        }
+        audio.protected = true;
+        self.hub.tools.pages.pending_audio = Some(audio);
+        self.desktop.warning =
+            Some("Recovered a private recording. Open Recorder to save or discard it.");
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn interrupted_take_stays_in_account_without_scratchpad_or_consent(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(960.), px(720.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        let dir = std::env::temp_dir().join(format!(
+            "vesper-take-{}",
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        view.update(cx, |s, cx| {
+            s.desktop.store = Some(crate::desktop::Store::new(dir.clone(), [84; 32]).unwrap());
+            s.desktop.scope = Some("person".into());
+            s.hub.tools.pages.pending_audio = Some(Recording {
+                protected: false,
+                notes: "private notes".into(),
+                attach: Some(true),
+                bytes: vec![17; CHUNK + 1],
+                segments: vec![],
+                combined: false,
+                speakers: vec![],
+                clusters: vec![],
+                text: "transcript".into(),
+                duration: 3660000,
+                id: "pending".into(),
+            });
+            s.persist_take(true);
+            assert!(!s.recording_safe_to_close(cx));
+            s.hub.tools.pages.pending_audio = None;
+            s.restore_take("other", w, cx);
+            assert!(s.hub.tools.pages.pending_audio.is_none());
+            s.restore_take("person", w, cx);
+            let audio = s.hub.tools.pages.pending_audio.as_ref().unwrap();
+            assert!(audio.protected && audio.notes.is_empty() && audio.attach.is_none());
+            assert_eq!(audio.duration, 3660000);
+            assert_eq!(audio.bytes, vec![17; CHUNK + 1]);
+            assert_eq!(audio.id, "pending");
+            s.erase_take();
+            let store = s.desktop.store.as_ref().unwrap();
+            for k in ["person/take", "person/take/0", "person/take/1"] {
+                assert!(store.read(k).unwrap().is_none())
+            }
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+        gpui_component::Root::new(view, w, cx)
+    });
 }

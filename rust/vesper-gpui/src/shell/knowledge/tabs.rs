@@ -21,7 +21,31 @@ impl Workspace {
         self.pages[page].page.title.clone()
     }
 
-    pub(super) fn open_linked_note(
+    pub(in crate::shell) fn movable_note(
+        &self,
+        index: usize,
+    ) -> Result<Option<String>, &'static str> {
+        let slot = self.nav.note_slot(index);
+        let note = if slot == self.note_slot {
+            Some(&self.knowledge)
+        } else {
+            self.parked_notes.get(&slot)
+        };
+        if let Some(k) = note {
+            if k.dirty || k.saving {
+                return Err("Save the note before moving this tab.");
+            }
+            Ok(k.id.clone())
+        } else if let Some(k) = self.restored_notes.get(&slot) {
+            if k.draft.is_some() {
+                return Err("Save the note before moving this tab.");
+            }
+            Ok(k.id.clone())
+        } else {
+            Ok(None)
+        }
+    }
+    pub(in crate::shell) fn open_linked_note(
         &mut self,
         id: String,
         anchor: Option<String>,

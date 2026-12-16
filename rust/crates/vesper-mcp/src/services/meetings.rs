@@ -18,17 +18,21 @@ impl WikiExporter for Notes {
         save: WikiSave,
     ) -> BoxFuture<'a, Result<WikiSaveResult, AppError>> {
         Box::pin(async move {
-            let mode = match save.mode {
-                WikiSaveMode::Create => wiki::MODE_CREATE,
-                WikiSaveMode::Replace => wiki::MODE_REPLACE,
+            let (mode, page_id, base_id) = match save.mode {
+                WikiSaveMode::Create => (wiki::MODE_CREATE, None, None),
+                WikiSaveMode::Replace { page, base } => {
+                    (wiki::MODE_REPLACE, Some(page), Some(base))
+                }
             };
             let saved = self
                 .0
-                .save_as_user(
+                .save_as_user_at_path(
                     ws,
                     user,
                     wiki::Save {
                         path: save.path,
+                        page_id,
+                        base_id,
                         title: save.title,
                         body: save.body,
                         note: save.note,
@@ -39,6 +43,10 @@ impl WikiExporter for Notes {
                 .await?;
             Ok(WikiSaveResult {
                 note_id: saved.note.id,
+                version_id: saved
+                    .version
+                    .map(|v| v.id)
+                    .or(saved.note.current_version_id),
                 path: saved.note.path,
                 created: saved.created,
             })

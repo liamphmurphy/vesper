@@ -338,9 +338,42 @@ RETURNING {ARTIFACT_COLUMNS}"
         user: Uuid,
         input: Save,
     ) -> Result<SaveResult, AppError> {
+        self.save_personal(ws, user, input, false).await
+    }
+
+    /// A background export may only replace the exact destination shown
+    /// during review. Unlike an open editor it must not follow a rename.
+    pub async fn save_as_user_at_path(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        input: Save,
+    ) -> Result<SaveResult, AppError> {
+        self.save_personal(ws, user, input, true).await
+    }
+
+    async fn save_personal(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        input: Save,
+        require_path: bool,
+    ) -> Result<SaveResult, AppError> {
         pageview::person(user, async {
             check_audience(&input.audience)?;
             let mut tx = self.begin(ws).await?;
+            if require_path && let Some(id) = input.page_id {
+                let page = lock_artifact(&mut tx, ws, id, Some(user))
+                    .await?
+                    .ok_or(AppError::NotFound)?;
+                if page.path.as_deref() != Some(input.path.as_str())
+                    || page.current_version_id != input.base_id
+                {
+                    return Err(AppError::conflict(
+                        "This Knowledge page moved or changed. Choose a new path to save a copy.",
+                    ));
+                }
+            }
             let res = self
                 .write(
                     &mut tx,
