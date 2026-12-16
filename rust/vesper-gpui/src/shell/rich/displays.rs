@@ -449,15 +449,86 @@ pub(super) fn chart(
             .links
             .iter()
             .filter_map(|l| Some(SankeyLink::new(index(&l.from)?, index(&l.to)?, l.value)));
-        let chart = SankeyChart::new(data.nodes.iter().map(|n| n.label.clone()), links)
+        let nodes = data
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (i, n.label.clone()));
+        let unit = v.y.unit.clone();
+        let selected = s.isolate;
+        let connected: Vec<_> = data
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                selected.is_none_or(|active| {
+                    i == active
+                        || data.links.iter().any(|l| {
+                            (l.from == n.id && index(&l.to) == Some(active))
+                                || (l.to == n.id && index(&l.from) == Some(active))
+                        })
+                })
+            })
+            .collect();
+        let chart = SankeyChart::new(nodes, links)
             .id("flow")
-            .node_label(|s| s.clone().into())
+            .accessibility_label(v.title.clone().unwrap_or_else(|| "Flow diagram".into()))
+            .node_label(|(_, name)| name.clone().into())
+            .node_color(move |(i, _)| {
+                rgb(if connected[*i] {
+                    visual::color(*i)
+                } else {
+                    BORDER
+                })
+            })
+            .value_label(move |_, value| charts::rb_chart_format_value(value, unit.clone()).into())
+            .node_width(13.)
+            .interactive(true)
             .appear(false);
-        return base.child(div().w_full().h(px(245.)).child(chart));
+        let mut base = base.child(div().w_full().h(px(230.)).child(chart));
+        let mut keys = special::row();
+        for (i, node) in data.nodes.iter().enumerate() {
+            let active = selected == Some(i);
+            if active {
+                let incoming: f64 = data
+                    .links
+                    .iter()
+                    .filter(|l| l.to == node.id)
+                    .map(|l| l.value)
+                    .sum();
+                let outgoing: f64 = data
+                    .links
+                    .iter()
+                    .filter(|l| l.from == node.id)
+                    .map(|l| l.value)
+                    .sum();
+                base = base.child(special::strong(format!(
+                    "{}  ·  In {}  ·  Out {}",
+                    node.label,
+                    v.formatted_value(incoming),
+                    v.formatted_value(outgoing)
+                )));
+            }
+            keys = keys.child(
+                chip(
+                    ("flow-node", i),
+                    node.label.clone(),
+                    active,
+                    state,
+                    move |s| s.isolate = (s.isolate != Some(i)).then_some(i),
+                )
+                .max_w(px(180.))
+                .tooltip(node.label.clone()),
+            );
+        }
+        return base.child(keys);
     }
     if let Some(graph) = diagram {
         if let Some(domain) = &graph.axis {
             return inspection::render(base, v, graph, domain, state, s);
+        }
+        if !graph.marks.empty() {
+            return graph.legend(marks::inspect(base, graph, state, s));
         }
         return graph.render(base);
     }

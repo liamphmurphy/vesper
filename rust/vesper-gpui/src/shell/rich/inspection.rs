@@ -19,6 +19,34 @@ impl Asset for Plot {
     }
 }
 
+#[derive(IntoElement)]
+pub(super) struct Artwork(pub Arc<Image>);
+impl RenderOnce for Artwork {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let frame = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center();
+        match window.use_asset::<Plot>(&self.0, cx) {
+            Some(Some(image)) => frame.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        let _ = w.paint_image(bounds, bounds, Default::default(), image, 0, false);
+                    },
+                )
+                .size_full(),
+            ),
+            Some(None) => frame.child(muted(
+                "Couldn’t draw this graphic. Open Source for the original.".into(),
+            )),
+            None => frame.child(muted("Drawing…".into())),
+        }
+    }
+}
+
 fn sample(x: f32, n: usize) -> usize {
     (((x * 640. - 10.) / 620. * n as f32).floor() as usize).min(n.saturating_sub(1))
 }
@@ -118,20 +146,11 @@ pub(super) fn render(
             v.title.as_deref().unwrap_or("chart")
         ))
         .focus(|v| v.border_1().border_color(rgb(style::BLUE)))
+        .child(Artwork(image))
         .child(
-            canvas(
-                move |b, w, cx| {
-                    area.set(b);
-                    w.use_asset::<Plot>(&image, cx)
-                },
-                |bounds, image, w, _| {
-                    if let Some(Some(image)) = image {
-                        let _ = w.paint_image(bounds, bounds, Default::default(), image, 0, false);
-                    }
-                },
-            )
-            .absolute()
-            .size_full(),
+            canvas(move |b, _, _| area.set(b), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
         )
         .child(
             div()
@@ -237,6 +256,21 @@ pub(super) fn render(
                 "Emphasize this series. Choose again to reset. Data always includes all series.",
             ),
         );
+    }
+    if matches!(
+        v.chart_type,
+        charts::RbChartType::StackedArea | charts::RbChartType::StackedBar
+    ) {
+        let total: Option<f64> = v
+            .series
+            .iter()
+            .map(|series| series.values.get(index).copied().flatten())
+            .sum();
+        let value = total
+            .filter(|v| v.is_finite())
+            .map(|n| v.formatted_value(n))
+            .unwrap_or_else(|| "—".to_owned());
+        legend = legend.child(strong(format!("Total  {value}")).text_xs());
     }
     if s.pinned {
         legend = legend.child(chip("unpin", "Unpin", false, state, |s| s.pinned = false));

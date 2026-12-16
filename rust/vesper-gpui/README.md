@@ -1,5 +1,7 @@
 # Vesper GPUI desktop
 
+Use the [desktop design standard](DESIGN.md) for every surface, including the native capture and connected preview checks.
+
 The Mac release bundles this executable as Vesper with a private VesperHost
 helper. See [Mac builds and upgrade checks](../../docs/dev/native-mac-app.md)
 for packaging and isolated tests. In the desktop, ⌘-click a chat or internal
