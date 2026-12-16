@@ -10,6 +10,7 @@ use vesper_client_rich_blocks::{
     tabletop,
 };
 
+mod briefing;
 mod card;
 mod checks;
 mod controls;

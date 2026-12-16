@@ -526,7 +526,7 @@ pub(super) fn note_picture(
             .into_any_element(),
     ))
 }
-fn picture_path(raw: &str, meta: &[Value]) -> Option<String> {
+pub(super) fn picture_path(raw: &str, meta: &[Value]) -> Option<String> {
     let library = raw.strip_prefix("library:").or_else(|| {
         raw.strip_prefix("/api/v1/library/")?
             .strip_suffix("/content")

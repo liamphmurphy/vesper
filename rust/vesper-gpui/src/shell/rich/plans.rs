@@ -1,10 +1,7 @@
 use super::*;
 use crate::shell::style as hig;
 use controls::{State, chip};
-use interactive::{
-    briefing::RbBriefing, itinerary::RbItinerary, recipe::RbRecipe, week::RbWeek,
-    workout::RbWorkout,
-};
+use interactive::{itinerary::RbItinerary, recipe::RbRecipe, week::RbWeek, workout::RbWorkout};
 use planning::*;
 use special::*;
 
@@ -247,53 +244,6 @@ pub(super) fn external(id: impl Into<ElementId>, caption: &str, url: &str) -> An
         .child(format!("{caption} ↗"))
         .on_click(move |_, _, cx| cx.open_url(&url))
         .into_any_element()
-}
-pub(super) fn briefing(base: Div, v: &RbBriefing, reply: Option<&Reply>, cx: &App) -> Div {
-    title(base, &v.title)
-        .children(v.subtitle.clone().map(muted))
-        .children(v.items.iter().enumerate().map(|(i, b)| {
-            let color = b
-                .accent
-                .as_ref()
-                .and_then(|s| s.strip_prefix('#'))
-                .filter(|s| s.len() == 6)
-                .and_then(|s| u32::from_str_radix(s, 16).ok())
-                .unwrap_or([BLUE, VIOLET, GREEN][i % 3]);
-            let mut item = section()
-                .border_l_2()
-                .border_color(rgb(color))
-                .child(
-                    row()
-                        .children(b.tag.clone().map(|t| pill(t, color)))
-                        .children(b.meta.clone().map(muted)),
-                )
-                .child(strong(b.headline.clone()).text_size(px(if i == 0 { 19. } else { 16. })))
-                .children(b.summary.clone())
-                .children(b.highlights.iter().map(|t| {
-                    row()
-                        .child(strong("•").text_color(rgb(color)))
-                        .child(div().flex_1().child(t.clone()))
-                }));
-            if let Some(url) = b.url.as_ref() {
-                item = item
-                    .child(external(
-                        ("article", i),
-                        b.source.as_deref().unwrap_or("Read more"),
-                        url,
-                    ))
-                    .children(
-                        reply.and_then(|r| r.save_link(format!("save-briefing-{i}"), url, cx)),
-                    );
-            } else {
-                item = item.children(b.source.clone().map(muted))
-            }
-            item.children(
-                b.image
-                    .as_ref()
-                    .filter(|u| safe_link(u))
-                    .map(|url| external(("photo", i), "View image", url)),
-            )
-        }))
 }
 pub(super) fn recipe(base: Div, v: &RbRecipe, state: &Entity<State>, s: &State) -> Div {
     let servings = v
