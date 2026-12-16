@@ -50,16 +50,18 @@ pub(super) fn message(
     let text = div()
         .debug_selector(|| format!("body-{id}"))
         .child(rich::body(id, body, streaming));
+    let reading_scale = appearance.content_scale();
     let row = div()
         .flex()
         .gap(px(10.))
         .w_full()
         .max_w(px(if appearance.wide { 980. } else { 758. }))
-        .text_size(px(match appearance.font {
-            1 => 13.,
-            2 => 17.,
-            _ => 15.,
-        }));
+        .text_size(px(reading_scale
+            * match appearance.font {
+                1 => 13.,
+                2 => 17.,
+                _ => 15.,
+            }));
     let row = if author == "You" {
         row.justify_end().child(
             div()

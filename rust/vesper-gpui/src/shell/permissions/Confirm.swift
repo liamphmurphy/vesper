@@ -10,7 +10,7 @@ struct ConfirmDesktopTool {
         do {
             let confirmed = try await context.evaluatePolicy(
                 .deviceOwnerAuthentication,
-                localizedReason: "Approve the desktop connector tool you reviewed in Vesper GPUI"
+                localizedReason: "Approve the request you reviewed in Vesper"
             )
             exit(confirmed ? 0 : 1)
         } catch {

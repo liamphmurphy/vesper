@@ -1,0 +1,72 @@
+import Foundation
+import Testing
+import VesperCore
+@testable import VesperHost
+
+@MainActor
+struct DesktopPreferencesTests {
+    @Test func patchesPreserveOtherSectionsAndSurviveRestart() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = ConfigFile.url(dataDirectory: directory)
+        try Data(#"{"unrelated": 17, "native":{"tray":{"enabled":false}}}"#.utf8).write(to: file)
+        let store = SettingsStore(dataDirectory: directory)
+        for change: [String: Any] in [
+            ["notifications": ["quietHours": ["start": "20:15"]]],
+            ["notifications": ["kinds": ["approval": false, "run_failed": false, "run_completed": false,
+                                          "plan_failed": false, "plan_finished": false, "wiki": false]]],
+            ["stack": ["runnerSlots": 6]],
+            ["appearance": ["mode":"light","chatAvatarSize":"large"]],
+            ["tabs": ["layout": "compact"]],
+            ["touchId": ["enabled": true]],
+            ["touchId": ["scopes": ["push_requests": false]]],
+            ["workspaces": ["editor": ["command": "nvim"]]],
+            ["workspaces": ["editor": ["command": "invalid;command"]]],
+        ] {
+            try DesktopPreferences.apply(change, store: store, services: nil)
+        }
+        let saved = SettingsStore(dataDirectory: directory).settings
+        #expect(saved == store.settings)
+        #expect(saved.tray.enabled == false)
+        #expect(saved.notifications.quietHours.start == "20:15")
+        #expect(saved.notifications.kinds["approval"] == false)
+        #expect(saved.notifications.kinds["question"] == true)
+        for key in ["run_failed", "run_completed", "plan_failed", "plan_finished", "wiki"] {
+            #expect(saved.notifications.kinds[key] == false)
+        }
+        #expect(saved.stack.runnerSlots == 6)
+        #expect(saved.tabs.layout == .compact)
+        #expect(saved.appearance?.mode == .light)
+        #expect(saved.appearance?.chatAvatarSize == .large)
+        #expect(saved.touchId.enabled)
+        #expect(!saved.touchId.isOn(.pushRequests))
+        #expect(saved.touchId.isOn(.runApprovals))
+        #expect(saved.workspaces.editor.command == "nvim")
+        #expect(ConfigFile.readDictionary(at: file)["unrelated"] as? Int == 17)
+    }
+
+    @Test func gpuiEditorKeysResolveToNativePanes() {
+        let panes: [SettingsPane] = [
+            .appearance, .memory, .promptTemplates, .personas, .secrets, .connectors, .mail,
+            .calendar, .messagingBridge, .repositories, .workspace, .localModels, .runners,
+            .spaces, .general, .backups
+        ]
+        #expect(panes.map(\.rawValue) == [
+            "appearance", "memory", "prompt-templates", "personas", "secrets", "connectors", "mail",
+            "calendar", "messaging-bridge", "repositories", "workspace", "local-models", "runners",
+            "spaces", "general", "backups"
+        ])
+    }
+
+    @Test func focusedDestinationsKeepTheirPayload() {
+        let navigation = SettingsNavigation()
+        navigation.navigate("/settings/runner?run_id=sample-run")
+        #expect(navigation.selection == .runners)
+        #expect(navigation.runnerRunId == "sample-run")
+        navigation.navigate("/settings?section=workspace#media")
+        #expect(navigation.selection == .workspace)
+        #expect(navigation.anchor == "media")
+        #expect(navigation.runnerRunId == nil)
+    }
+}

@@ -197,21 +197,35 @@ impl Workspace {
             cx,
         );
         #[cfg(target_os = "macos")]
-        let desktop =
-            card.kind == Kind::Connector && card.data["connector_kind"] == "desktop_stdio";
+        let desktop = (card.kind == Kind::Connector
+            && card.data["connector_kind"] == "desktop_stdio")
+            || match card.kind {
+                Kind::Execution => self.requires_touch("run_approvals"),
+                Kind::Connector => self.requires_touch("connector_approvals"),
+                Kind::Secret => self.requires_touch("secret_approvals"),
+                Kind::Tool => false, // also available through Mission Control, checked on submission
+            };
         cx.spawn_in(w, async move |this, cx| {
             let confirmed = matches!(answer.await, Ok(1));
-            #[cfg(target_os="macos")]
-            let authorized = !confirmed || !desktop || cx.background_executor().spawn(async {
-                authenticate_device()
-            }).await;
+            #[cfg(target_os = "macos")]
+            let authorized = !confirmed
+                || !desktop
+                || cx
+                    .background_executor()
+                    .spawn(async { authenticate_device() })
+                    .await;
             let _ = this.update_in(cx, |this, w, cx| {
                 if !this.permission_current(i, &epoch) {
                     return;
                 }
-                #[cfg(target_os="macos")]
-                if !authorized{
-                    this.finish_permission(i,Some("Mac authentication was not confirmed. Use the Vesper GPUI bundle for desktop connector approvals.".into()),w,cx);
+                #[cfg(target_os = "macos")]
+                if !authorized {
+                    this.finish_permission(
+                        i,
+                        Some("Mac authentication was not confirmed.".into()),
+                        w,
+                        cx,
+                    );
                     return;
                 }
                 if !confirmed || !this.can_grant(i, &card) {
@@ -401,4 +415,11 @@ pub(super) fn authenticate_device() -> bool {
                 .ok()
         })
         .is_some_and(|status| status.success())
+}
+
+impl Workspace {
+    pub(super) fn requires_touch(&self, scope: &str) -> bool {
+        let touch = &self.desktop.preferences["touchId"];
+        touch["enabled"] == true && touch["scopes"][scope] != false
+    }
 }

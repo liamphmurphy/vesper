@@ -11,7 +11,7 @@ publish = false
 resolver = "3"
 
 [features]
-snapshots = ["gpui_platform/test-support", "dep:objc2-app-kit"]
+snapshots = ["gpui_platform/test-support"]
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 gpui = { version = "=0.3.0", default-features = false }
@@ -49,7 +49,7 @@ debug = 0
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 objc2 = "0.6"
-objc2-foundation = "0.3"
+objc2-foundation = { version = "0.3", features = ["objc2-core-services"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKContentRuleListStore", "WKContentRuleList", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKNavigation", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKPreferences", "objc2-app-kit", "objc2-core-foundation", "block2"] }
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["NSView","NSResponder","NSWindow","NSImage"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSDockTile","NSApplication","NSView","NSResponder","NSWindow","NSImage"] }

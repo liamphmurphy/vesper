@@ -253,8 +253,8 @@ impl Workspace {
             .appearance(false)
             .bordered(false)
             .h(relative(1.))
-            .text_size(px(15.))
-            .line_height(px(23.))
+            .text_size(px(15. * self.hub.appearance.content_scale()))
+            .line_height(px(23. * self.hub.appearance.content_scale()))
             .text_color(rgb(TEXT))
             .on_paste(move |item, w, cx| {
                 let Some(pasted) = item.text() else {

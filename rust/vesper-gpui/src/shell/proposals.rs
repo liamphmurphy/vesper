@@ -450,6 +450,13 @@ impl Workspace {
         p.error = None;
         p.queued.clear();
         let epoch = p.epoch.clone();
+        let authenticate = t.authenticate(a)
+            || (a == Decision::Approve
+                && match t.kind {
+                    Kind::Connector => self.requires_touch("connector_approvals"),
+                    Kind::Secret => self.requires_touch("secret_approvals"),
+                    _ => false,
+                });
         let title = format!("{}?", ui::label(&t, a));
         let prompt = w.prompt(
             PromptLevel::Warning,
@@ -461,7 +468,7 @@ impl Workspace {
         cx.notify();
         cx.spawn_in(w, async move |this, cx| {
             let confirmed=matches!(prompt.await,Ok(1));
-            let authorized = if confirmed && t.authenticate(a) {
+            let authorized = if confirmed && authenticate {
                 #[cfg(target_os="macos")]
                 { cx.background_executor().spawn(async{permissions::authenticate_device()}).await }
                 #[cfg(not(target_os="macos"))]

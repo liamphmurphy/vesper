@@ -63,11 +63,22 @@ impl Route {
 #[serde(default)]
 pub(super) struct Appearance {
     pub font: u8,
+    #[serde(skip)]
+    pub reading_scale: f32,
     pub avatar: u8,
     pub contrast: bool,
     pub wide: bool,
     pub hide_badge: bool,
     pub still: bool,
+}
+impl Appearance {
+    pub(super) fn content_scale(self) -> f32 {
+        if self.reading_scale > 0. {
+            self.reading_scale
+        } else {
+            1.
+        }
+    }
 }
 pub(super) struct Hub {
     pub(super) appearance: Appearance,
@@ -498,9 +509,10 @@ impl Workspace {
                 self.show_route(Route::Mission, w, cx);
                 self.choose_lane(3, None, w, cx)
             }
-            ("workflows" | "workflow-runs" | "prs" | "settings" | "war-room", _) => {
-                self.tool_link(path, w, cx)
+            ("settings" | "customization" | "personas" | "memory", _) => {
+                self.settings_link(href, w, cx)
             }
+            ("workflows" | "workflow-runs" | "prs" | "war-room", _) => self.tool_link(path, w, cx),
             ("mission" | "inbox", _) => self.show_route(Route::Mission, w, cx),
             ("library", Some(id)) => {
                 self.show_route(Route::Library, w, cx);

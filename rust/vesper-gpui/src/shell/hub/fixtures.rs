@@ -24,6 +24,13 @@ impl Workspace {
             }
             _ => return false,
         };
+        if route == Route::Settings {
+            let mut native:Value=serde_json::from_str(&vesper_client_shell::settings::native_settings::sh_set_native_settings_defaults_json()).unwrap();
+            native["appearance"] =
+                json!({"mode":std::env::var("VESPER_GPUI_MODE").unwrap_or_else(|_|"dark".into())});
+            native["chat"] = json!({"suggest":true,"action":"send"});
+            self.apply_preferences(native, w, cx);
+        }
         self.show_route(route, w, cx);
         let count = if count == 0 && std::env::var_os("VESPER_GPUI_POPULATED").is_some() {
             30

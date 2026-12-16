@@ -29,6 +29,7 @@ use crate::navigation::Navigation;
 pub use toolbar::install_menu;
 #[cfg(target_os = "macos")]
 mod embed;
+mod palette;
 mod row;
 #[cfg(feature = "snapshots")]
 mod scroll_bench;
@@ -46,6 +47,7 @@ use gpui_component::{
     input::{Input, InputState, Textarea, TextareaState},
     text::TextView,
 };
+use palette::rgb;
 use session::Session;
 
 // Dark macOS preset in vesper-client-shell/settings/palette_tokens.rs.
@@ -621,6 +623,10 @@ impl Render for Workspace {
             active
         };
         self.commands(div().track_focus(&self.focus), cx)
+            .when(
+                route == Some(Route::Settings) && self.recording_shortcut(),
+                |v| v.capture_key_down(cx.listener(Self::record_shortcut)),
+            )
             .when(route == Some(Route::Library), |v| {
                 v.on_key_down(cx.listener(Self::library_key))
             })

@@ -14,6 +14,7 @@ struct Host {
     windows: Vec<Sender<Value>>,
     last: Option<Value>,
     pending: Vec<Value>,
+    preferences: Option<Value>,
 }
 impl Global for Host {}
 
@@ -52,6 +53,8 @@ fn launch(tx: Sender<Value>) -> std::io::Result<ChildStdin> {
 }
 
 pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    let mut login = login_launch();
     let control = match launch(tx.clone()) {
         Ok(pipe) => Some(pipe),
         Err(_) => {
@@ -66,6 +69,7 @@ pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
         windows: vec![],
         last: None,
         pending: vec![],
+        preferences: None,
     });
     cx.on_app_quit(|cx| {
         // Close stdin even if other windows still hold event receivers.
@@ -75,10 +79,25 @@ pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
     .detach();
     cx.spawn(async move |cx| {
         while let Ok(event) = events.recv().await {
+            #[cfg(target_os = "macos")]
+            let hide = event.get("preferences").is_some_and(|prefs| {
+                std::mem::take(&mut login)
+                    && prefs["tray"]["enabled"] == true
+                    && prefs["login"]["openAtLogin"] == true
+                    && prefs["login"]["startHidden"] == true
+            });
             cx.update(|cx| {
+                #[cfg(target_os = "macos")]
+                if hide {
+                    cx.hide()
+                }
                 let host = cx.global_mut::<Host>();
                 host.windows.retain(|w| !w.is_closed());
-                if event.get("open").is_some() || event.get("action").is_some() {
+                if event["action"] == "refresh-settings" {
+                    for window in &host.windows {
+                        let _ = window.try_send(event.clone());
+                    }
+                } else if event.get("open").is_some() || event.get("action").is_some() {
                     if let Some(first) = host.windows.first() {
                         let _ = first.try_send(event);
                     } else {
@@ -92,7 +111,9 @@ pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
                             event["error"] = reason.into();
                         }
                     }
-                    if event.get("sandbox_prep").is_none() {
+                    if let Some(preferences) = event.get("preferences") {
+                        host.preferences = Some(serde_json::json!({"preferences":preferences}));
+                    } else if event.get("sandbox_prep").is_none() {
                         host.last = Some(event.clone());
                     }
                     for window in &host.windows {
@@ -144,6 +165,10 @@ pub(super) fn request_close(command: &str, cx: &mut App) -> bool {
             .as_mut()
             .is_some_and(|pipe| writeln!(pipe, "{command}").is_ok())
 }
+pub(in crate::shell) fn settings_request(request: Value, cx: &mut App) -> bool {
+    request_close(&request.to_string(), cx)
+}
+
 pub(super) fn restart(cx: &mut Context<Workspace>) {
     send("restart", cx);
 }
@@ -155,6 +180,17 @@ pub(in crate::shell) fn send(command: &'static str, cx: &mut Context<Workspace>)
 
 impl Workspace {
     pub fn attach_host(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_appearance(w, |ws, w, cx| {
+            if ws.desktop.preferences["appearance"]["mode"]
+                .as_str()
+                .unwrap_or("system")
+                == "system"
+            {
+                ws.apply_palette(w, cx);
+                cx.notify();
+            }
+        })
+        .detach();
         w.on_window_should_close(cx, |_, cx| {
             if cx.windows().len() > 1 {
                 return true;
@@ -164,6 +200,9 @@ impl Workspace {
         let (tx, rx) = async_channel::unbounded();
         let host = cx.global_mut::<Host>();
         if let Some(event) = &host.last {
+            let _ = tx.try_send(event.clone());
+        }
+        if let Some(event) = &host.preferences {
             let _ = tx.try_send(event.clone());
         }
         for event in host.pending.drain(..) {
@@ -183,14 +222,35 @@ impl Workspace {
         cx.spawn_in(w, async move |this, cx| {
             while let Ok(event) = rx.recv().await {
                 if this.update_in(cx, |ws, w, cx| {
-                    if let Some(_prep) = event.get("sandbox_prep") {
+                    if let Some(prefs) = event.get("preferences") {
+                        ws.apply_preferences(prefs.clone(), w, cx);
+                        #[cfg(target_os="macos")]
+                        dock_download(prefs,&ws.desktop.sandbox_prep);
+                        ws.open_pending_links(w,cx);
+                        if let Some(error) = event["preferenceError"].as_str() {
+                            ws.preference_error(error.to_owned());
+                        }
+                    } else if let Some(_prep) = event.get("sandbox_prep") {
                         #[cfg(target_os = "macos")]
                         {
-                            ws.desktop.sandbox_prep = _prep.clone();
+                            if ws.desktop.sandbox_prep!=*_prep {
+                                ws.desktop.sandbox_prep = _prep.clone();
+                                dock_download(&ws.desktop.preferences,_prep);
+                            }
                         }
                     } else if let Some(action) = event["action"].as_str() {
+                        if matches!(action,"activate"|"toggle"|"files"|"screenshot"){cx.set_activation_policy(ActivationPolicy::Regular)}
                         match action {
+                            "files"=>{
+                                if let Ok(paths)=serde_json::from_value::<Vec<std::path::PathBuf>>(event["paths"].clone()){
+                                    ws.desktop.pending_files.extend(paths);
+                                    ws.open_pending_links(w,cx);
+                                }
+                            }
+                            "menu-only"=>{cx.hide();cx.set_activation_policy(ActivationPolicy::Accessory);}
                             "quit" => cx.quit(),
+                            "restart-app" if ws.flush_desktop(cx) => cx.restart(),
+                            "refresh-settings" if ws.route() == Some(Route::Settings) => ws.refresh_hub(w,cx),
                             "hide" => cx.hide(),
                             "toggle" if w.is_window_active() => cx.hide(),
                             "toggle" | "activate" => { cx.activate(true); w.activate_window(); }
@@ -205,8 +265,10 @@ impl Workspace {
                             _ => {}
                         }
                     } else if let Some(path) = event["open"].as_str() {
-                        if internal(path) {
-                            ws.desktop.links.push(path.to_owned());
+                        if internal(path) && (event["external"] != true || ws.desktop.preferences["deepLinks"]["enabled"] != false) {
+                            if event["external"]==true && ws.desktop.preferences.is_null() {
+                                ws.desktop.external_links.push(path.to_owned());
+                            }else { ws.desktop.links.push(path.to_owned()); }
                             ws.open_pending_links(w, cx);
                         }
                     } else if let Some(profile) = connection(&event) {
@@ -231,7 +293,24 @@ impl Workspace {
         if self.client.is_none() {
             return;
         }
+        if self.desktop.preferences.is_object() {
+            let links = std::mem::take(&mut self.desktop.external_links);
+            if self.desktop.preferences["deepLinks"]["enabled"] == true {
+                self.desktop.links.extend(links);
+            }
+            let files = std::mem::take(&mut self.desktop.pending_files);
+            if !files.is_empty() && self.desktop.preferences["files"]["dockDrop"] == true {
+                cx.set_activation_policy(ActivationPolicy::Regular);
+                cx.activate(true);
+                w.activate_window();
+                for group in files.chunks(5) {
+                    self.open_chat(w, cx);
+                    self.pages[self.nav.current()].add_files(group.to_vec());
+                }
+            }
+        }
         for path in std::mem::take(&mut self.desktop.links) {
+            cx.set_activation_policy(ActivationPolicy::Regular);
             cx.activate(true);
             w.activate_window();
             if path == "/capture" {
@@ -311,10 +390,133 @@ fn internal(path: &str) -> bool {
         && !path.chars().any(char::is_control)
 }
 
+/// Match macOS launch services' login-item Apple event, not regular reopens.
+#[cfg(target_os = "macos")]
+fn login_launch() -> bool {
+    objc2_foundation::NSAppleEventManager::sharedAppleEventManager()
+        .currentAppleEvent()
+        .filter(|event| event.eventID() == u32::from_be_bytes(*b"oapp"))
+        .and_then(|event| event.paramDescriptorForKeyword(u32::from_be_bytes(*b"prdt")))
+        .is_some_and(|sender| sender.enumCodeValue() == u32::from_be_bytes(*b"lgit"))
+}
+
+#[cfg(target_os = "macos")]
+fn dock_download(prefs: &Value, prep: &Value) {
+    use objc2_app_kit::NSApplication;
+    use objc2_foundation::NSString;
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let progress = vesper_client_shell::settings::dock::sh_set_dock_progress(
+        prep["stage"].as_str().unwrap_or_default().to_lowercase(),
+        prep["downloaded"].as_i64(),
+        prep["total"].as_i64(),
+    );
+    let badge = (prefs["dock"]["progress"] == true && progress >= 0.)
+        .then(|| NSString::from_str(&format!("{:.0}%", 100. * progress)));
+    NSApplication::sharedApplication(main)
+        .dockTile()
+        .setBadgeLabel(badge.as_deref());
+}
+
+/// File URLs arrive from Launch Services, separately from vesper:// navigation.
+/// They can populate a new draft but never send it or post an attachment by themselves.
+pub fn open_urls(urls: Vec<String>) -> Vec<Value> {
+    let mut files = Vec::new();
+    let mut events = Vec::new();
+    for raw in urls {
+        if let Ok(url) = url::Url::parse(&raw)
+            && url.scheme() == "file"
+            && url.host().is_none()
+            && let Ok(path) = url.to_file_path()
+            && path.is_absolute()
+        {
+            files.push(path);
+        } else if let Some(mut link) = deep_link(raw) {
+            link["external"] = true.into();
+            events.push(link);
+        }
+    }
+    if !files.is_empty() {
+        events.push(serde_json::json!({"action":"files","paths":files}));
+    }
+    events
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    // Run via scripts/check-settings-host.sh with the bundled sibling layout,
+    // an isolated directory and a dummy loopback profile.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "Requires a staged VesperHost and disposable settings directory"]
+    fn staged_host_round_trip() {
+        assert!(managed());
+        assert!(std::env::var("VESPER_USER_DATA_DIR").is_ok_and(|v| !v.is_empty()));
+        assert_eq!(
+            std::env::var("VESPER_DEV_BASE_URL").unwrap(),
+            "http://127.0.0.1:1"
+        );
+        for restart in [false, true] {
+            let (tx, rx) = async_channel::unbounded();
+            let mut control = launch(tx).unwrap();
+            let read = || {
+                let start = std::time::Instant::now();
+                while start.elapsed().as_secs() < 15 {
+                    if let Ok(event) = rx.try_recv() {
+                        return event;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                panic!("Timed out waiting for VesperHost")
+            };
+            let initial = read();
+            assert!(initial["cookie"].is_null());
+            assert_eq!(
+                initial["preferences"]["tabs"]["layout"],
+                if restart { "compact" } else { "separate" }
+            );
+            assert!(connection(&read()).is_some());
+            if !restart {
+                let change = json!({"patch":{"tabs":{"layout":"compact"},"notifications":{"kinds":{"wiki":false}}}});
+                writeln!(control, "{change}").unwrap();
+                let event = read();
+                assert_eq!(event["preferences"]["tabs"]["layout"], "compact");
+                assert_eq!(
+                    event["preferences"]["notifications"]["kinds"]["wiki"],
+                    false
+                );
+                assert!(connection(&event).is_none());
+            } else {
+                assert_eq!(
+                    initial["preferences"]["notifications"]["kinds"]["wiki"],
+                    false
+                );
+            }
+            writeln!(control, "quit").unwrap();
+            assert_eq!(read()["stopped"], true);
+        }
+    }
+
+    #[test]
+    fn finder_files_are_separate_from_navigation() {
+        let events = open_urls(vec![
+            "file:///tmp/photo%20one.png".into(),
+            "file://foreign/share/file".into(),
+            "vesper://mission".into(),
+            "https://example.org".into(),
+        ]);
+        assert_eq!(
+            events,
+            vec![
+                json!({"open":"/mission","external":true}),
+                json!({"action":"files","paths":["/tmp/photo one.png"]})
+            ]
+        );
+    }
+
     #[test]
     fn only_validated_deep_links_reach_the_workspace() {
         assert_eq!(

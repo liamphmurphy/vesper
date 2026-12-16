@@ -321,6 +321,15 @@ impl Workspace {
     ) -> Div {
         let mut nav = stack();
         for &p in Destination::ALL {
+            if selected.is_none()
+                && matches!(
+                    p,
+                    Scheduled | Reports | Recorder | Learn | Evals | Http | Desktops
+                )
+                && !self.visible_home_tool(&format!("/{}", p.slug()))
+            {
+                continue;
+            }
             if p == Calendar && selected.is_none() {
                 continue;
             }

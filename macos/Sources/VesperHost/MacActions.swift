@@ -84,7 +84,7 @@ extension Services {
         switch command {
         case "quit", "last-window":
             if command == "last-window", TrayModel.lastWindowClosedAction(trayEnabled: settings.tray.enabled, policy: settings.tray.onLastWindowClose) != .quit {
-                DesktopHost.emit(["action": "hide"])
+                DesktopHost.emit(["action": settings.tray.enabled && settings.tray.onLastWindowClose == .menuBar ? "menu-only" : "hide"])
             } else {
                 Task {
                     if await prepareToQuit() { DesktopHost.emit(["action": "quit"]) }
@@ -102,6 +102,7 @@ extension Services {
                 vmWindow = window
             }
             vmWindow?.makeKeyAndOrderFront(nil)
+        case "screenshot": screenshot.start()
         case "logs":
             NSWorkspace.shared.open(directory.appendingPathComponent("logs"))
         case "export":
@@ -139,7 +140,10 @@ extension Services {
         if exp.enabled, !exp.folder.isEmpty, !exporting, let client,
            Backups.isExportDue(lastAt: AppStateFile.millis(state, "lastExportAt"), now: now, everyHours: exp.everyHours) {
             exporting = true
-            defer { exporting = false }
+            defer {
+                exporting = false
+                DesktopPreferences.publish(preferences, services: self)
+            }
             do {
                 _ = try await BackupExporter.export(client: client, folder: exp.folder, keep: exp.keep)
                 AppStateFile.update(dataDirectory: directory) {
@@ -175,7 +179,10 @@ extension Services {
     func checkForUpdates(manual: Bool) async {
         guard !updateInProgress else { return }
         updateInProgress = true
-        defer { updateInProgress = false }
+        defer {
+            updateInProgress = false
+            DesktopPreferences.publish(preferences, services: self)
+        }
         let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         do {
             let info = try await UpdateCheck.fetch(feedURL: settings.updates.feedUrl, currentVersion: current)

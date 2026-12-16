@@ -185,8 +185,15 @@ fn markdown_view(
         .link_tooltip(|url, window, cx| {
             gpui_component::tooltip::Tooltip::new(url.clone()).build(window, cx)
         })
-        .on_link_click(|url, _, _, cx| {
+        .on_link_click(|url, _, w, cx| {
             if safe_link(url) {
+                if !w.modifiers().alt && let Some(path)=vesper_client_workbenches::engineering::pr::workbench::en_pr_wb_path_from_github_url(url.to_string())
+                    && let Some(root)=w.root::<gpui_component::Root>().flatten()
+                    && let Ok(workspace)=root.read(cx).view().clone().downcast::<Workspace>()
+                    && workspace.read(cx).desktop.preferences["deepLinks"]["openGitHubPRsInWorkbench"]==true {
+                    workspace.update(cx,|ws,cx|ws.hub_open(&path,w,cx));
+                    return;
+                }
                 cx.open_url(url);
             }
         })

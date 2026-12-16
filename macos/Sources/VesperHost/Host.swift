@@ -43,6 +43,8 @@ enum DesktopHost {
         let config = ConfigFile.url(dataDirectory: directory)
         let settings = ConfigFile.loadNative(from: config)
         let services = scratch ? nil : Services(directory: directory)
+        let preferences = services?.preferences ?? SettingsStore(dataDirectory: directory)
+        DesktopPreferences.publish(preferences, services: services)
         let bridge = AppleFoundationBridge.shared
         let bonjour = services?.bonjour
         let saved = SessionStore.load(from: SessionStore.fileURL(dataDirectory: directory))
@@ -111,7 +113,9 @@ enum DesktopHost {
             }
         }
         for await command in commands {
-            if command == "sandbox-prep" {
+            if command.first == "{" {
+                DesktopPreferences.handle(command, store: preferences, services: services)
+            } else if command == "sandbox-prep" {
                 // Only forward a snapshot of the embedded stack. GPUI owns the card.
                 if let prep = stack?.sandboxPrep {
                     var state: [String: Any] = [
