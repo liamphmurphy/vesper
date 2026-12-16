@@ -167,6 +167,7 @@ impl Workspace {
             .items_center()
             .w_full()
             .child(row::message(
+                &self.account,
                 n,
                 &m.author,
                 &m.body,

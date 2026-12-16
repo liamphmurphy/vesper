@@ -189,6 +189,11 @@ impl Client {
         let _ = self.0.try_send(Work::Watch(tx));
         rx
     }
+    pub fn upload_photo(&self, file: PathBuf) -> Receiver<Result<Value>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::PhotoUpload(file, tx));
+        rx
+    }
     pub fn preview(&self, path: String) -> Receiver<Result<media::Preview>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::Preview(path, false, tx));

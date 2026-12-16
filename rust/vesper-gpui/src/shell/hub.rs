@@ -414,6 +414,13 @@ impl Workspace {
             cx,
             move |ws, result, w, cx| {
                 ws.hub.busy = false;
+                if matches!(action.as_str(), "me" | "me/avatar")
+                    && let Ok(me) = &result
+                {
+                    ws.apply_profile(me, action == "me/avatar", w, cx);
+                    ws.hub.pending.remove("Profile");
+                    ws.hub.data.insert("Profile", me.clone());
+                }
                 if origin.is_some_and(Route::tool)
                     && (origin != ws.route() || revision != ws.hub.tools.serial)
                 {

@@ -4,7 +4,9 @@ use serde_json::Value;
 use vesper_app_core::{ChatSummary, api::parse_chat_summary};
 use vesper_transport::{Method, Profile};
 
+mod photo;
 pub(super) struct Account {
+    photo: photo::Photo,
     pub url: Entity<InputState>,
     pub showing: bool,
     pending: Option<async_channel::Receiver<Login>>,
@@ -19,6 +21,7 @@ pub(super) struct Account {
 impl Account {
     pub fn new(w: &mut Window, cx: &mut Context<Workspace>) -> Self {
         Self {
+            photo: Default::default(),
             url: cx.new(|cx| InputState::new(w, cx).placeholder("https://your-server")),
             showing: false,
             pending: None,
@@ -226,7 +229,7 @@ impl Workspace {
                 view.account.epoch += 1;
                 view.client = Some(client);
                 view.watch_connection(w, cx);
-                view.account.name = data.name;
+                view.apply_profile(&data.profile, true, w, cx);
                 view.spaces = data.spaces;
                 view.update_personas(&data.personas, w, cx);
                 view.repos = data.repos;

@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn message(
+    account: &account::Account,
     id: usize,
     author: &str,
     body: &str,
@@ -9,17 +10,11 @@ pub(super) fn message(
     appearance: hub::Appearance,
     log: Div,
 ) -> impl IntoElement + use<> {
-    let avatar = character::avatar(
-        id,
-        author,
-        meta,
-        streaming && !appearance.still,
-        match appearance.avatar {
-            1 => 24.,
-            2 => 48.,
-            _ => 36.,
-        },
-    );
+    let diameter = match appearance.avatar {
+        1 => 24.,
+        2 => 48.,
+        _ => 36.,
+    };
     let name = div()
         .font_weight(FontWeight::SEMIBOLD)
         .mb(px(7.))
@@ -61,24 +56,33 @@ pub(super) fn message(
             _ => 15.,
         }));
     let row = if author == "You" {
-        row.justify_end().child(
-            div()
-                .min_w_0()
-                .max_w(px(490.))
-                .px_4()
-                .py(px(12.))
-                .rounded(px(16.))
-                .bg(rgb(if appearance.contrast {
-                    0x214f80
-                } else {
-                    0x2c3747
-                }))
-                .border_1()
-                .border_color(rgb(0x3b506a))
-                .child(text),
-        )
+        row.justify_end()
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(px(490.))
+                    .px_4()
+                    .py(px(12.))
+                    .rounded(px(16.))
+                    .bg(rgb(if appearance.contrast {
+                        0x214f80
+                    } else {
+                        0x2c3747
+                    }))
+                    .border_1()
+                    .border_color(rgb(0x3b506a))
+                    .child(text),
+            )
+            .child(account.portrait(diameter))
     } else {
-        row.child(avatar).child(
+        row.child(character::avatar(
+            id,
+            author,
+            meta,
+            streaming && !appearance.still,
+            diameter,
+        ))
+        .child(
             div()
                 .flex_1()
                 .min_w_0()

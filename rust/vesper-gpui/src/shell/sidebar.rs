@@ -503,7 +503,6 @@ impl Workspace {
                     } else {
                         self.account.name.trim()
                     };
-                    let initial = name.chars().take(1).collect::<String>().to_uppercase();
                     v.child(
                         div()
                             .flex()
@@ -525,18 +524,7 @@ impl Workspace {
                                             "Sign out…"
                                         })
                                         .tooltip(self.account.server.clone())
-                                        .child(
-                                            div()
-                                                .size(px(26.))
-                                                .flex_none()
-                                                .rounded_full()
-                                                .bg(rgb(0x344d72))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_size(px(12.))
-                                                .child(initial),
-                                        )
+                                        .child(self.account.portrait(26.))
                                         .child(
                                             div()
                                                 .flex_1()

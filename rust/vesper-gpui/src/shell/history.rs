@@ -132,6 +132,7 @@ impl Workspace {
                 let (log, text) =
                     self.live_log(index, live.partial.as_deref().unwrap_or_default(), cx);
                 return row::message(
+                    &self.account,
                     tab.page.messages.len(),
                     author,
                     text,

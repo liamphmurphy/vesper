@@ -1,4 +1,5 @@
 use super::*;
+mod profile;
 mod resources;
 mod services;
 pub(super) struct Prefs {
@@ -126,6 +127,7 @@ impl Workspace {
     pub(super) fn settings_loaded(&mut self, key: &str, w: &mut Window, cx: &mut Cx) {
         let data = self.hub.data(key);
         match key {
+            "Profile" => self.apply_profile(&data.clone(), false, w, cx),
             "Models" => self.models = data.clone(),
             "Personas" if data["personas"].is_array() => self.update_personas(&data.clone(), w, cx),
             "Repositories" if data.is_array() => {
@@ -252,57 +254,6 @@ impl Workspace {
     fn matches_setting(&self, name: &str, cx: &App) -> bool {
         name.to_lowercase()
             .contains(&self.hub.tools.prefs.search.read(cx).value().to_lowercase())
-    }
-    fn profile_settings(&self, cx: &Cx) -> Div {
-        let v = self.hub.data("Profile").clone();
-        let emails = lines(&v, "emails").join(", ");
-        card()
-            .child(
-                row()
-                    .child(
-                        div()
-                            .size(px(52.))
-                            .rounded_full()
-                            .bg(rgb(0x315078))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(label(string(&v, "initials"))),
-                    )
-                    .child(setting(field(&v, "name"), string(&v, "email"))),
-            )
-            .child(muted(string(&v, "role_title")))
-            .child(muted(emails.clone()))
-            .child(
-                link("edit-profile", "Edit profile", cx, move |s, w, cx| {
-                    s.form(
-                        "Edit profile",
-                        "Save",
-                        vec![
-                            item("Name", field(&v, "name")),
-                            item("Role", field(&v, "role_title")),
-                            item("Additional emails", emails.clone()),
-                        ],
-                        w,
-                        cx,
-                        |s, f, w, cx| {
-                            s.hub_write(
-                                Method::PATCH,
-                                "me".into(),
-                                Some(json!({
-                                    "name":required(&f["Name"])?,
-                                    "role_title":f["Role"],
-                                    "emails":parts(&f["Additional emails"])
-                                })),
-                                w,
-                                cx,
-                            );
-                            Ok(())
-                        },
-                    )
-                })
-                .disabled(self.hub.data("Profile").is_null()),
-            )
     }
     fn appearance_settings(&self, cx: &Cx) -> Div {
         let a = self.hub.appearance;
