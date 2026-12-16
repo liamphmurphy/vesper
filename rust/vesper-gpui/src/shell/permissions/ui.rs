@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use Choice::*;
 
 fn field<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -203,7 +204,7 @@ impl Workspace {
                 .small()
                 .ghost()
                 .icon(IconName::Info)
-                .text_color(rgb(0xffbc61))
+                .text_color(rgb(hig::ORANGE))
                 .accessibility_label(title.clone())
                 .tooltip(title)
                 .disabled(p.remaining != 0 || p.deciding)
@@ -301,7 +302,7 @@ impl Workspace {
                             div()
                                 .id(format!("{key}-summary"))
                                 .overflow_x_scroll()
-                                .text_color(rgb(0xffc77a))
+                                .text_color(rgb(hig::ORANGE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(card.summary(&d.speaker(self.account.demo))),
                         )

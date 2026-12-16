@@ -1,4 +1,5 @@
 //! Chat persona artwork and the built-in Nova proposal character.
+use crate::shell::style as hig;
 use gpui::{prelude::*, *};
 use std::{
     sync::{Arc, LazyLock},
@@ -160,7 +161,7 @@ pub(super) fn avatar(
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(rgb(0x363636))
+            .bg(rgb(hig::HOVER))
             .child(gpui_component::IconName::Info)
             .into_any_element();
     }

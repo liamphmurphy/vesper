@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 #[path = "live.rs"]
 mod live;
 pub(super) use live::Live;
@@ -177,7 +178,7 @@ impl Workspace {
             .accessibility_label(title)
             .tooltip(title)
             .when(phase.is_some(), |b| {
-                b.text_color(rgb(0xff756c)).label(match phase {
+                b.text_color(rgb(hig::RED)).label(match phase {
                     Some(Phase::Listening) => "Stop",
                     Some(Phase::Finishing) => "Finishing…",
                     _ => "Preparing…",

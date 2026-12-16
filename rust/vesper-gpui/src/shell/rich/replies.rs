@@ -456,7 +456,7 @@ impl Workspace {
                                 .h(px(31.))
                                 .px_3()
                                 .border_1()
-                                .border_color(rgb(0x464646))
+                                .border_color(rgb(crate::shell::BORDER))
                                 .label(item.label),
                             item.prompt,
                             self.desktop.preferences["chat"]["action"] == "send",
@@ -471,7 +471,7 @@ impl Workspace {
                     .size(px(31.))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(0x464646))
+                    .border_color(rgb(crate::shell::BORDER))
                     .icon(IconName::Close)
                     .accessibility_label("Dismiss suggestions")
                     .tooltip("Dismiss suggestions")

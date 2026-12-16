@@ -1,6 +1,7 @@
 //! Connected destinations share the window's navigation, account and transport.
 //! Keep document indices dynamic so older saved tabs still identify the same chats.
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::Icon;
 use gpui_kit_assets::IconName as Glyph;
 use serde_json::json;
@@ -20,8 +21,8 @@ use tools::Tools;
 pub(super) use tools::pages::Destination;
 
 type Cx<'a> = Context<'a, Workspace>;
-const BLUE: u32 = 0x4197ff;
-const GREEN: u32 = 0x48cd65;
+const BLUE: u32 = hig::BLUE;
+const GREEN: u32 = hig::GREEN;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Route {
     Home,
@@ -72,6 +73,16 @@ pub(super) struct Appearance {
     pub still: bool,
 }
 impl Appearance {
+    pub(super) fn column(self) -> f32 {
+        if self.wide { 980. } else { 790. }
+    }
+    pub(super) fn diameter(self) -> f32 {
+        match self.avatar {
+            1 => 24.,
+            2 => 48.,
+            _ => 32.,
+        }
+    }
     pub(super) fn content_scale(self) -> f32 {
         if self.reading_scale > 0. {
             self.reading_scale
@@ -208,9 +219,13 @@ fn side_item(id: impl Into<ElementId>, title: impl Into<SharedString>, selected:
         .ghost()
         .small()
         .w_full()
-        .h(px(31.))
+        .h(px(33.))
         .justify_start()
-        .when(selected, |b| b.bg(rgb(0x0b0b0b)))
+        .when(selected, |b| {
+            b.bg(rgb(hig::SELECTED))
+                .text_color(rgb(BLUE))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
         .accessibility_label(text.clone())
         .child(div().flex_1().min_w_0().truncate().child(text))
 }
@@ -239,7 +254,7 @@ impl Workspace {
             doc.editor = cx.new(|cx| {
                 TextareaState::new(w, cx)
                     .rows(1)
-                    .placeholder("Ask Vesper anything, capture a note, or kick off a run…")
+                    .placeholder("Ask Vesper anything, or start a task…")
             });
             cx.observe(&doc.editor, |_, _, cx| cx.notify()).detach();
         }

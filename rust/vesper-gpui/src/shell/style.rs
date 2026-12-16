@@ -6,14 +6,22 @@ use std::time::{Duration, Instant};
 pub(super) fn ease_out_cubic(t: f32) -> f32 {
     1. - (1. - t).powi(3)
 }
-pub(super) const BLUE: u32 = 0x68afff;
-pub(super) const GREEN: u32 = 0x6ed7a0;
-pub(super) const ORANGE: u32 = 0xf9b66c;
+pub(super) const BLUE: u32 = 0xb3a5ff;
+pub(super) const GREEN: u32 = 0x6ddac1;
+pub(super) const ORANGE: u32 = 0xffc28b;
 pub(super) const VIOLET: u32 = 0xc79dff;
-pub(super) const RED: u32 = 0xff827e;
-pub(super) const SOFT: u32 = 0x94949e;
-pub(super) const LINE: u32 = 0x343436;
-pub(super) const SELECTED: u32 = 0x234469;
+pub(super) const RED: u32 = 0xff938e;
+pub(super) const SOFT: u32 = 0x9998af;
+pub(super) const LINE: u32 = 0x30303d;
+pub(super) const SELECTED: u32 = 0x302b4b;
+pub(super) const CHROME: u32 = 0x191921;
+pub(super) const HOVER: u32 = 0x2c2c38;
+pub(super) const SUNKEN: u32 = 0x12121a;
+pub(super) const RAISED: u32 = 0x292937;
+pub(super) const PINK: u32 = 0xf49aba;
+pub(super) const POSITIVE: u32 = 0x1c3333;
+pub(super) const NEGATIVE: u32 = 0x36252f;
+pub(super) const CAUTION: u32 = 0x372d28;
 pub(super) fn icon(g: Glyph, color: u32, size: f32) -> Icon {
     Icon::new(g).size(px(size)).text_color(rgb(color))
 }
@@ -25,7 +33,7 @@ pub(super) fn tile(g: Glyph, color: u32, size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgba((color << 8) | 0x20))
+        .bg(rgb(color).opacity(0.12))
         .child(icon(g, color, 16.))
 }
 pub(super) fn badge(text: impl Into<SharedString>, color: u32, g: Glyph) -> Div {
@@ -38,7 +46,7 @@ pub(super) fn badge(text: impl Into<SharedString>, color: u32, g: Glyph) -> Div 
         .px(px(7.))
         .py(px(3.))
         .rounded(px(6.))
-        .bg(rgba((color << 8) | 0x1d))
+        .bg(rgb(color).opacity(0.11))
         .text_color(rgb(color))
         .font_weight(FontWeight::SEMIBOLD)
         .child(icon(g, color, 13.))

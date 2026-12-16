@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 pub(super) mod palette;
 use gpui_component::{
     Icon,
@@ -317,7 +318,7 @@ impl Workspace {
                 use vesper_client_shell::settings::palette_tokens::*;
                 let current = self.desktop.preferences["appearance"]["textSize"]
                     .as_str()
-                    .or(self.desktop.standalone_text_size.as_deref())
+                    .or(self.desktop.local_appearance["textSize"].as_str())
                     .unwrap_or("default")
                     .to_owned();
                 let size = match direction {
@@ -329,7 +330,7 @@ impl Workspace {
                     self.preferences_request(serde_json::json!({"patch":{"appearance":{"textSize":size}}}), cx);
                 } else {
                     w.set_rem_size(px(16. * sh_set_text_size_scale(size.clone()) as f32));
-                    self.desktop.standalone_text_size = Some(size);
+                    self.desktop.local_appearance["textSize"] = Value::String(size);
                     cx.notify();
                 }
                 return;
@@ -534,9 +535,9 @@ impl Workspace {
             .text_size(px(12.))
             .text_color(rgb(if active { TEXT } else { MUTED }))
             .when(active, |v| {
-                v.bg(rgb(0x39393b)).font_weight(FontWeight::MEDIUM)
+                v.bg(rgb(hig::HOVER)).font_weight(FontWeight::MEDIUM)
             })
-            .hover(|v| v.bg(rgb(0x383838)))
+            .hover(|v| v.bg(rgb(hig::HOVER)))
             .cursor_pointer()
             .child(
                 div()
@@ -669,12 +670,12 @@ impl Workspace {
         div()
             .flex()
             .items_center()
-            .h(px(49.))
+            .h(px(52.))
             .flex_shrink_0()
             .pr_2()
-            .bg(rgb(0x252526))
+            .bg(rgb(hig::CHROME))
             .border_b_1()
-            .border_color(rgb(0x151516))
+            .border_color(rgb(crate::shell::BORDER))
             .child(
                 div()
                     .flex()
@@ -792,13 +793,13 @@ impl Workspace {
             .gap(px(10.))
             .text_size(px(13.5))
             .rounded(px(7.))
-            .text_color(rgb(0xdddde1))
+            .text_color(rgb(crate::shell::TEXT))
             .when(active, |v| {
-                v.bg(rgb(0x1f3048))
-                    .text_color(rgb(0xe2efff))
+                v.bg(rgb(hig::SELECTED))
+                    .text_color(rgb(crate::shell::TEXT))
                     .font_weight(FontWeight::MEDIUM)
             })
-            .when(!active, |v| v.hover(|v| v.bg(rgb(0x2a2a2c))))
+            .when(!active, |v| v.hover(|v| v.bg(rgb(hig::HOVER))))
             .child(style::icon(
                 if index == NOTE {
                     gpui_kit_assets::IconName::BookOpen

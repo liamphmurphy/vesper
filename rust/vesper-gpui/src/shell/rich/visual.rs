@@ -1,6 +1,7 @@
 //! Small diagrams are constructed once when Markdown is parsed. Only numeric
 //! geometry and fixed colors enter the SVG. All labels stay in GPUI.
 use super::*;
+use crate::shell::style as hig;
 use special::*;
 use std::{collections::HashMap, fmt::Write as _};
 use vesper_client_rich_blocks::graphs::*;
@@ -40,7 +41,7 @@ impl Diagram {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(rgb(0x354258))
+                    .bg(rgb(hig::RAISED))
                     .rounded_full()
                     .text_xs()
                     .child(label.clone()),
@@ -68,7 +69,7 @@ pub(super) fn surface(image: &Arc<Image>) -> Div {
     div()
         .relative()
         .rounded_lg()
-        .bg(rgb(0x19191c))
+        .bg(rgb(hig::SUNKEN))
         .w_full()
         .aspect_ratio(640. / 240.)
         .overflow_hidden()

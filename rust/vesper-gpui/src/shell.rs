@@ -50,13 +50,14 @@ use gpui_component::{
 use palette::rgb;
 use session::Session;
 
-// Dark macOS preset in vesper-client-shell/settings/palette_tokens.rs.
-const BG: u32 = 0x1e1e1f;
-const SIDE: u32 = 0x1a1a1b;
-const SURFACE: u32 = 0x262626;
-const BORDER: u32 = 0x424242;
-const TEXT: u32 = 0xf1f1f3;
-const MUTED: u32 = 0xaaaab2;
+// Dusk roles. The palette resolves these at paint time.
+pub(crate) use palette::init_theme;
+const BG: u32 = 0x14141c;
+const SIDE: u32 = 0x101017;
+const SURFACE: u32 = 0x1c1c27;
+const BORDER: u32 = 0x343441;
+const TEXT: u32 = 0xf0eff7;
+const MUTED: u32 = 0xb3b2c5;
 
 struct Document {
     page: Page,
@@ -520,7 +521,7 @@ impl Render for Workspace {
                     .flex_shrink_0()
                     .px_4()
                     .border_b_1()
-                    .border_color(rgb(0x303030))
+                    .border_color(rgb(crate::shell::style::LINE))
                     .when(!narrow, |v| {
                         v.child(
                             div()
@@ -528,15 +529,17 @@ impl Render for Workspace {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .px_2()
+                                .px_1()
                                 .py(px(3.))
-                                .rounded_full()
-                                .bg(rgb(SURFACE))
-                                .border_1()
-                                .border_color(rgb(BORDER))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(div().size(px(7.)).rounded_full().bg(rgb(0x589efa)))
+                                .rounded(px(6.))
+                                .text_size(px(13.))
+                                .text_color(rgb(style::BLUE))
+                                .hover(|v| v.bg(rgb(style::HOVER)))
+                                .child(style::icon(
+                                    gpui_kit_assets::IconName::Layers,
+                                    style::BLUE,
+                                    16.,
+                                ))
                                 .when_some(tab.space_id.clone(), |v, id| {
                                     v.cursor_pointer().on_click(cx.listener(
                                         move |this, _, w, cx| {
@@ -580,7 +583,7 @@ impl Render for Workspace {
                             },
                             gpui_kit_assets::IconName::Bookmark,
                         )
-                        .when(tab.saved, |v| v.text_color(rgb(0x4197ff)))
+                        .when(tab.saved, |v| v.text_color(rgb(crate::shell::style::BLUE)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.pages[index].saved = !this.pages[index].saved;
                             cx.notify();

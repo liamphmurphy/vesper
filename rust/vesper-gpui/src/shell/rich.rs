@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast::Node,
 };
@@ -13,6 +14,7 @@ mod card;
 mod checks;
 mod controls;
 mod displays;
+pub(super) use displays::sparkline;
 mod embeds;
 mod plans;
 mod references;
@@ -167,13 +169,13 @@ fn markdown_view(
     TextView::markdown(id, text)
         .style(
             gpui_component::text::TextViewStyle {
-                is_dark: true,
-                highlight_theme: gpui_component::highlighter::HighlightTheme::default_dark(),
+                is_dark: crate::shell::palette::dark(),
+                highlight_theme: if crate::shell::palette::dark(){gpui_component::highlighter::HighlightTheme::default_dark()}else{gpui_component::highlighter::HighlightTheme::default_light()},
                 ..Default::default()
             }
             .table_head(
                 StyleRefinement::default()
-                    .bg(rgb(0x343436))
+                    .bg(rgb(hig::RAISED))
                     .text_color(rgb(TEXT))
                     .font_weight(FontWeight::SEMIBOLD),
             ),
@@ -352,7 +354,7 @@ impl RenderOnce for Body {
                                     .rounded_md()
                                     .bg(rgb(BG))
                                     .px_2()
-                                    .when(chip.is_parsed, |v| v.text_color(rgb(0x84d6b6)))
+                                    .when(chip.is_parsed, |v| v.text_color(rgb(hig::GREEN)))
                             })),
                     )
             }))

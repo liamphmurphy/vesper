@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::input::InputEvent;
 use std::{
     collections::{HashSet, VecDeque},
@@ -512,7 +513,7 @@ impl Workspace {
             line = line.child(
                 tile.id(("library-tile", ix))
                     .cursor_pointer()
-                    .hover(|v| v.bg(rgb(0x373737)))
+                    .hover(|v| v.bg(rgb(hig::HOVER)))
                     .role(Role::Button)
                     .tab_index(0)
                     .on_click(cx.listener(move |ws, e: &ClickEvent, w, cx| {

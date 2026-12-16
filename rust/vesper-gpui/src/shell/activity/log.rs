@@ -1,5 +1,6 @@
 //! One disclosure per turn, with the same chapter boundaries live and after reload.
 use super::*;
+use crate::shell::style as hig;
 use gpui_kit_assets::IconName as Glyph;
 use style::{BLUE, GREEN, RED, VIOLET, icon};
 use vesper_client_chat::chat::work_note::{
@@ -345,7 +346,7 @@ impl Workspace {
                 .flex()
                 .justify_center()
                 .items_center()
-                .bg(rgba(0x68afff35))
+                .bg(rgb(hig::BLUE).opacity(0.21))
                 .child(div().size(px(7.)).rounded_full().bg(rgb(BLUE)));
             head = head.child(if still {
                 dot.into_any_element()
@@ -373,7 +374,7 @@ impl Workspace {
                     .truncate()
                     .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(if live { TEXT } else { 0xc9c9d0 }))
+                    .text_color(rgb(if live { TEXT } else { crate::shell::MUTED }))
                     .child(title.to_owned()),
             )
             .when(!info.is_empty(), |d| {
@@ -398,8 +399,8 @@ impl Workspace {
             base = base
                 .rounded(px(15.))
                 .border_1()
-                .border_color(rgb(0x3a3a40))
-                .bg(rgb(0x252527));
+                .border_color(rgb(crate::shell::BORDER))
+                .bg(rgb(crate::shell::SURFACE));
             head = head.px_4().py_3();
         }
         base = base.child(head);
@@ -438,7 +439,7 @@ impl Workspace {
                 .gap_2()
                 .py_2()
                 .cursor_pointer()
-                .hover(|v| v.bg(rgb(0x303035)))
+                .hover(|v| v.bg(rgb(hig::HOVER)))
                 .rounded_md()
                 .child(
                     div()
@@ -448,7 +449,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(current, |v| v.bg(rgba(0xc79dff20)))
+                        .when(current, |v| v.bg(rgb(hig::VIOLET).opacity(0.13)))
                         .child(icon(glyph, color, 16.)),
                 )
                 .child(
@@ -457,7 +458,7 @@ impl Workspace {
                         .min_w_0()
                         .truncate()
                         .text_size(px(14.))
-                        .text_color(rgb(if current { TEXT } else { 0xd1d1d6 }))
+                        .text_color(rgb(if current { TEXT } else { crate::shell::TEXT }))
                         .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .child(title.to_owned()),
                 )
@@ -515,7 +516,7 @@ impl Workspace {
                 let mut body = div()
                     .pl_8()
                     .pb_3()
-                    .text_color(rgb(0xbebec9))
+                    .text_color(rgb(crate::shell::MUTED))
                     .text_size(px(15.))
                     .line_height(px(23.));
                 if !ch.note.is_empty() {
@@ -544,11 +545,15 @@ impl Workspace {
                             .border_1()
                             .cursor_pointer()
                             .border_color(rgb(if selected || pending {
-                                0x54446c
+                                hig::VIOLET
                             } else {
                                 style::LINE
                             }))
-                            .bg(rgb(if pending || selected { 0x332d42 } else { BG }))
+                            .bg(rgb(if pending || selected {
+                                hig::SELECTED
+                            } else {
+                                BG
+                            }))
                             .hover(|v| v.bg(rgb(BORDER)))
                             .child(icon(glyph, color, 14.))
                             .child(div().truncate().max_w(px(210.)).child(label))

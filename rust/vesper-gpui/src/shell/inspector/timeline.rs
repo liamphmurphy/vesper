@@ -1,5 +1,6 @@
 //! Live folds matching starts and completions. Trace keeps every original payload.
 use super::*;
+use crate::shell::style as hig;
 use gpui_kit_assets::IconName as Glyph;
 use style::{BLUE, GREEN, LINE, ORANGE, RED, SOFT, VIOLET};
 
@@ -145,7 +146,7 @@ fn detail(key: &str, data: &Value) -> Div {
         .rounded(px(10.))
         .border_1()
         .border_color(rgb(LINE))
-        .bg(rgb(0x232325))
+        .bg(rgb(hig::CHROME))
         .child(
             row()
                 .h(px(34.))
@@ -164,7 +165,7 @@ fn detail(key: &str, data: &Value) -> Div {
                 .font_family("Menlo")
                 .text_size(px(11.5))
                 .line_height(px(21.))
-                .text_color(rgb(0xd2d2da))
+                .text_color(rgb(crate::shell::TEXT))
                 .child(style::json_text(body)),
         )
 }
@@ -300,7 +301,7 @@ impl Review {
                 .min_h(px(37.))
                 .rounded_md()
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(0x2a2a2d)))
+                .hover(|d| d.bg(rgb(hig::HOVER)))
                 .child(
                     stack()
                         .gap_0()
@@ -352,9 +353,9 @@ impl Review {
                             .p_3()
                             .rounded(px(9.))
                             .border_1()
-                            .border_color(rgb(0x493033))
-                            .bg(rgb(0x271f20))
-                            .text_color(rgb(0xffaaa2))
+                            .border_color(rgb(hig::RED))
+                            .bg(rgb(hig::NEGATIVE))
+                            .text_color(rgb(hig::RED))
                             .text_size(px(12.))
                             .child(short(msg, 420)),
                     )

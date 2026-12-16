@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_kit_assets::IconName as Glyph;
 use vesper_transport::Method;
 
@@ -42,7 +43,7 @@ impl Workspace {
                 {
                     v.child(
                         div()
-                            .w(px(32.))
+                            .w(px(46.))
                             .h(px(5.))
                             .rounded_full()
                             .bg(rgb(BORDER))
@@ -50,7 +51,7 @@ impl Workspace {
                                 div()
                                     .h_full()
                                     .rounded_full()
-                                    .bg(rgb(0x4197ff))
+                                    .bg(rgb(hig::BLUE))
                                     .w(relative((t as f32 / cap as f32).min(1.))),
                             ),
                     )
@@ -79,7 +80,7 @@ impl Workspace {
                     Button::new("canvases")
                         .ghost()
                         .small()
-                        .text_color(rgb(0x4197ff))
+                        .text_color(rgb(hig::BLUE))
                         .icon(Glyph::Layers)
                         .tooltip("Canvases")
                         .when(!narrow, |v| {
@@ -117,11 +118,13 @@ impl Workspace {
             .items_center()
             .gap_1()
             .w_full()
-            .max_w(px(758.))
+            .max_w(px(self.hub.appearance.column()))
             .text_xs()
             .text_color(rgb(MUTED))
             .when(m.author == "You", |v| v.justify_end())
-            .when(m.author != "You", |v| v.pl(px(46.)));
+            .when(m.author != "You", |v| {
+                v.pl(px(self.hub.appearance.diameter() + 10.))
+            });
         let text = m.body.clone();
         let action = |label: &'static str| {
             Button::new((label, n))
@@ -143,7 +146,7 @@ impl Workspace {
                         "Bookmark message"
                     })
                     .icon(Glyph::Bookmark)
-                    .when(bookmarked, |v| v.text_color(rgb(0x589efa)))
+                    .when(bookmarked, |v| v.text_color(rgb(hig::BLUE)))
                     .on_click(cx.listener(move |this, _, w, cx| this.toggle_bookmark(i, n, w, cx))),
                 )
                 .child(
@@ -202,7 +205,7 @@ impl Workspace {
                     div()
                         .id(SharedString::from(format!("html-{i}-{n}-{path}")))
                         .w_full()
-                        .max_w(px(758.))
+                        .max_w(px(self.hub.appearance.column()))
                         .child(embed::Attachment {
                             path,
                             client: client.clone(),
@@ -232,8 +235,8 @@ impl Workspace {
                 div()
                     .flex()
                     .w_full()
-                    .max_w(px(768.))
-                    .pl(px(46.))
+                    .max_w(px(self.hub.appearance.column()))
+                    .pl(px(self.hub.appearance.diameter() + 10.))
                     .py_2()
                     .child(
                         div()
@@ -251,7 +254,9 @@ impl Workspace {
                             .text_xs()
                             .child(
                                 div()
-                                    .when(pr["state"] == "pushed", |v| v.text_color(rgb(0x51cd65)))
+                                    .when(pr["state"] == "pushed", |v| {
+                                        v.text_color(rgb(hig::GREEN))
+                                    })
                                     .flex()
                                     .gap_1()
                                     .items_center()
@@ -270,7 +275,7 @@ impl Workspace {
                                         .to_owned(),
                                     ),
                             )
-                            .child(div().text_color(rgb(0x69aafa)).child(label))
+                            .child(div().text_color(rgb(hig::BLUE)).child(label))
                             .when_some(pr["files"].as_array(), |v, f| {
                                 v.child(gpui_component::Icon::new(Glyph::FileText).size(px(13.)))
                                     .child(format!(
@@ -281,12 +286,12 @@ impl Workspace {
                             })
                             .child(
                                 div()
-                                    .text_color(rgb(0x57d888))
+                                    .text_color(rgb(hig::GREEN))
                                     .child(format!("+{}", sum("additions"))),
                             )
                             .child(
                                 div()
-                                    .text_color(rgb(0xf37779))
+                                    .text_color(rgb(hig::RED))
                                     .child(format!("−{}", sum("deletions"))),
                             )
                             .when(live, |v| {
@@ -294,7 +299,7 @@ impl Workspace {
                                     Button::new(("review-pr", k))
                                         .small()
                                         .ghost()
-                                        .text_color(rgb(0x4197ff))
+                                        .text_color(rgb(hig::BLUE))
                                         .label("View changes ›")
                                         .on_click(cx.listener(|this, _, w, cx| {
                                             this.inspect_chat(true, w, cx)

@@ -1,6 +1,7 @@
 //! Compile the shared catalog once. Only animated SVG attributes change between frames.
 use super::character::{escape, frame};
-use gpui::{Animation, AnimationExt, div, prelude::*, px, rgb};
+use crate::shell::style as hig;
+use gpui::{Animation, AnimationExt, div, prelude::*, px};
 use std::{
     cell::RefCell,
     fmt::Write as _,
@@ -59,7 +60,7 @@ impl Stage {
             .flex_shrink_0()
             .rounded_md()
             .overflow_hidden()
-            .bg(rgb(0x181722))
+            .bg(crate::shell::rgb(hig::SUNKEN))
             .with_animation(
                 ("tool-scene", i),
                 Animation::new(Duration::from_secs(60))

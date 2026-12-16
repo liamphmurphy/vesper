@@ -1,5 +1,6 @@
 use super::*;
 use crate::live::console::{COLS, Output};
+use crate::shell::style as hig;
 use std::{cell::Cell, rc::Rc, sync::Arc};
 use vesper_client_workbenches::engineering::tools::desktop_viewer as dt;
 
@@ -181,7 +182,7 @@ impl Console {
         let mut surface = div()
             .id("desktop-view")
             .relative()
-            .bg(rgb(0x101114))
+            .bg(rgb(hig::SUNKEN))
             .w_full()
             .h(px(422.))
             .overflow_hidden()

@@ -1,6 +1,7 @@
 //! Shared preference paths are the same paths read by NativeSettings. Never
 //! send this document to the connected server, even for a remote workspace.
 use super::*;
+use crate::shell::style as hig;
 use vesper_client_shell::settings::{
     native_settings::*, notification_policy::sh_set_notif_kind_labels,
 };
@@ -253,7 +254,7 @@ impl Workspace {
         .disabled(!active)
         .accessibility_label(format!("{name} · {}", if on { "On" } else { "Off" }))
         .debug_selector(move || format!("setting-{path}"))
-        .when(on, |b| b.bg(rgb(0x214a74)).text_color(rgb(0xbadaff)));
+        .when(on, |b| b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE)));
         row()
             .py_1()
             .when(!active, |v| v.opacity(0.55))
@@ -312,34 +313,94 @@ impl Workspace {
 
     fn palette_controls(&self, cx: &Cx) -> Div {
         use vesper_client_shell::settings::palette_tokens::*;
-        let pref = sh_set_normalize_appearance_json(
-            self.desktop.preferences["appearance"].to_string(),
-            Default::default(),
-        );
+        let pref = self.appearance_preference();
         let select =
             |path: &'static str, title: &'static str, current: &str, options: &[(&str, &str)]| {
                 let mut r = row().flex_wrap().child(label(title).flex_1());
                 for (i, &(id, name)) in options.iter().enumerate() {
                     let change = patch(path, json!(id));
                     r = r.child(tab((path, i), name.to_owned(), current == id).on_click(
-                        cx.listener(move |s, _, _, cx| {
-                            s.preferences_request(json!({"patch":change}), cx)
-                        }),
+                        cx.listener(move |s, _, w, cx| s.change_appearance(change.clone(), w, cx)),
                     ));
                 }
                 r
             };
         let mut colors = row().flex_wrap();
-        for (i, preset) in sh_set_palette_presets().into_iter().enumerate() {
-            let id = preset.id;
+        let custom = (!pref.custom.dark.is_empty()
+            || !pref.custom.light.is_empty()
+            || pref.palette == "custom")
+            .then(|| {
+                (
+                    "custom".to_string(),
+                    "Custom".to_string(),
+                    format!("Based on {}", pref.custom.base),
+                )
+            });
+        let presets = sh_set_palette_presets()
+            .into_iter()
+            .map(|p| (p.id, p.name, p.description))
+            .chain(custom);
+        for (i, (id, name, hint)) in presets.enumerate() {
+            let active = pref.palette == id;
+            let sample = ShSetAppearancePreference {
+                palette: id.clone(),
+                ..pref.clone()
+            };
+            let dark = crate::shell::palette::tokens(&sample, true);
+            let light = crate::shell::palette::tokens(&sample, false);
+            let swatches = [
+                &dark["bg"],
+                &light["bg"],
+                &dark["accent"],
+                &dark["state-done"],
+                &dark["state-human"],
+            ];
+            let strip = row()
+                .w_full()
+                .gap(px(2.))
+                .children(swatches.into_iter().map(|hex| {
+                    // Swatches show the preset itself, even if it matches another role key.
+                    let c =
+                        u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or_default();
+                    div()
+                        .flex_1()
+                        .h(px(20.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .bg(gpui::rgb(c))
+                }));
             colors = colors.child(
-                tab(("palette", i), preset.name, id == pref.palette)
-                    .tooltip(preset.description)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.preferences_request(json!({"patch":{"appearance":{"palette":id}}}), cx)
+                Button::new(("palette", i))
+                    .ghost()
+                    .w(px(167.))
+                    .h(px(70.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(rgb(if active { BLUE } else { BORDER }))
+                    .bg(rgb(if active { hig::SELECTED } else { BG }))
+                    .accessibility_label(if active {
+                        format!("{name}, selected")
+                    } else {
+                        name.clone()
+                    })
+                    .tooltip(hint)
+                    .child(
+                        stack().w_full().gap_2().child(strip).child(
+                            row()
+                                .child(label(name).text_size(px(13.)).flex_1().truncate())
+                                .when(active, |r| r.child(hig::icon(Glyph::Check, BLUE, 15.))),
+                        ),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.change_appearance(json!({"appearance":{"palette":id}}), w, cx)
                     })),
             );
         }
+        let contrast = sh_set_palette_contrast(
+            format!("#{:06x}", crate::shell::palette::raw(TEXT)),
+            format!("#{:06x}", crate::shell::palette::raw(SURFACE)),
+        );
         let mut scale = row().child(label("Reading size").flex_1()).child(muted(
             sh_set_content_text_percent_label(pref.content_text_scale),
         ));
@@ -348,15 +409,25 @@ impl Workspace {
             ("Reset", 1.),
             ("+", pref.content_text_scale + 0.05),
         ] {
-            scale=scale.child(link(text,text,cx,move|s,_,cx|s.preferences_request(json!({"patch":{"appearance":{"contentTextScale":sh_set_clamp_content_text_scale(next)}}}),cx)));
+            scale=scale.child(link(text,text,cx,move|s,w,cx|s.change_appearance(json!({"appearance":{"contentTextScale":sh_set_clamp_content_text_scale(next)}}),w,cx)));
         }
-        section("Appearance")
+        section("Theme and typography")
             .child(select(
                 "appearance.mode",
                 "Mode",
                 &pref.mode,
                 &[("system", "System"), ("dark", "Dark"), ("light", "Light")],
             ))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(label("Color palette").flex_1())
+                    .child(muted(format!("Text contrast  {contrast:.1}∶1"))),
+            )
+            .child(muted(
+                "Dark background, light background, accent, success and attention",
+            ))
+            .child(colors)
             .child(select(
                 "appearance.textSize",
                 "Interface text size",
@@ -379,14 +450,16 @@ impl Workspace {
                 &pref.chat_avatar_size,
                 &[("small", "Small"), ("medium", "Medium"), ("large", "Large")],
             ))
-            .child(label("Color palette"))
-            .child(colors)
     }
 
     pub(super) fn native_settings(&self, page: &str, cx: &Cx) -> Div {
         let n = &self.desktop.preferences;
         if !n.is_object() {
-            return div();
+            return if page == "appearance" && !host::managed() {
+                self.palette_controls(cx)
+            } else {
+                div()
+            };
         }
         let flag = |k: &'static str, title: &'static str| self.flag(k, title, cx);
         let field = |k, title| self.edit_pref(k, title, cx);

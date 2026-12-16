@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::{Icon, input::InputEvent};
 use gpui_kit_assets::IconName as Glyph;
 use jiff::{Timestamp, Zoned};
@@ -18,10 +19,10 @@ mod view;
 use data::{Feed, Vault};
 
 const API: &str = "/api/v1/knowledge";
-const ACCENT: u32 = 0x59aaff;
-const DIM: u32 = 0x9b9b9f;
-const LINE: u32 = 0x3a3a3a;
-const HOVER: u32 = 0x333333;
+const ACCENT: u32 = hig::BLUE;
+const DIM: u32 = hig::SOFT;
+const LINE: u32 = hig::LINE;
+const HOVER: u32 = hig::HOVER;
 
 type Cx<'a> = Context<'a, Workspace>;
 

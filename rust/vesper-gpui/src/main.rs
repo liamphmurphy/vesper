@@ -8,7 +8,7 @@ mod navigation;
 mod shell;
 
 use gpui::{prelude::*, *};
-use gpui_component::{Root, Theme, ThemeMode};
+use gpui_component::Root;
 use shell::Workspace;
 
 fn main() {
@@ -76,21 +76,7 @@ fn main() {
         }
         gpui_component::init(cx);
         shell::install_menu(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
-        Theme::update(cx, |theme| {
-            theme.colors.primary = rgb(0x0a84ff).into();
-            theme.colors.link = rgb(0x68afff).into();
-            theme.colors.link_hover = rgb(0x91c4ff).into();
-            theme.colors.table = rgb(0x242426).into();
-            theme.colors.table_even = rgb(0x252527).into();
-            theme.colors.table_head = rgb(0x303033).into();
-            theme.colors.table_head_foreground = rgb(0xf2f2f4).into();
-            theme.colors.table_row_border = rgb(0x38383b).into();
-            theme.colors.button_primary = theme.colors.primary;
-            theme.colors.button_primary_hover = rgb(0x379aff).into();
-            theme.colors.button_primary_active = rgb(0x0066cc).into();
-            theme.colors.button_primary_foreground = rgb(0xffffff).into();
-        });
+        shell::init_theme(cx);
         let width = 1160.;
         #[cfg(feature = "snapshots")]
         let width = if std::env::var_os("VESPER_GPUI_NARROW").is_some() {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 
 const TASKS: &str = "/api/v1/scheduled-tasks";
 const LIBRARIAN: &str = "Weekly Knowledge librarian";
@@ -266,7 +267,7 @@ impl Librarian {
             .child(hint(help));
         if let Some(result) = self.status {
             info = info.child(match result {
-                Ok(msg) => hint(msg).text_color(rgb(0x6fcf97)),
+                Ok(msg) => hint(msg).text_color(rgb(hig::GREEN)),
                 Err(e) => hint(e).text_color(rgb(RED)),
             });
         }
@@ -277,7 +278,7 @@ impl Librarian {
                 .justify_center()
                 .size(px(36.))
                 .rounded_full()
-                .bg(rgb(0x203953))
+                .bg(rgb(hig::SELECTED))
                 .child(
                     Icon::new(Glyph::Lightbulb)
                         .size(px(18.))

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use serde_json::json;
 use std::{collections::HashMap, ops::Range, rc::Rc, time::Duration};
 use vesper_client_chat::chat::{composer_commands::*, composer_context::*, prompt_template::*};
@@ -627,7 +628,7 @@ impl Workspace {
                     .px_2()
                     .py_1()
                     .when(index == m.selected, |v| v.bg(rgb(BORDER)))
-                    .hover(|v| v.bg(rgb(0x505050)))
+                    .hover(|v| v.bg(rgb(hig::HOVER)))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(short(&row.label))

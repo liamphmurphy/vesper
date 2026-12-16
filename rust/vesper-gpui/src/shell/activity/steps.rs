@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 
 #[derive(Default)]
 pub(super) struct Run {
@@ -157,8 +158,8 @@ impl Step {
     }
     pub fn row(&self) -> Div {
         let (mark, color) = match self.done {
-            Some(true) => ("✓", 0x61ca92),
-            Some(false) => ("×", 0xf37779),
+            Some(true) => ("✓", hig::GREEN),
+            Some(false) => ("×", hig::RED),
             None => ("•", MUTED),
         };
         let mut text = div().flex_1().min_w_0().flex().flex_col().child(

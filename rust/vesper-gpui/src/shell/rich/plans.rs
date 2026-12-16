@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use controls::{State, chip};
 use interactive::{
     briefing::RbBriefing, itinerary::RbItinerary, recipe::RbRecipe, week::RbWeek,
@@ -76,7 +77,7 @@ pub(super) fn estimate(base: Div, v: &RbEstimate) -> Div {
             {
                 cell = cell.child(meter(&[
                     (a.low, BLUE),
-                    (a.high - a.low, 0x4c6a92),
+                    (a.high - a.low, hig::BLUE),
                     (max - a.high, BORDER),
                 ]))
             }
@@ -90,7 +91,7 @@ pub(super) fn decision(base: Div, v: &RbDecision) -> Div {
         .children(v.options.iter().map(|o| {
             let mut item = section()
                 .gap_1()
-                .when(o.chosen, |a| a.border_color(rgb(0x386750)))
+                .when(o.chosen, |a| a.border_color(rgb(hig::GREEN)))
                 .child(
                     row()
                         .child(strong(o.name.clone()).flex_1())
@@ -165,7 +166,7 @@ pub(super) fn annotate(
         .relative()
         .h(px(185.))
         .rounded_md()
-        .bg(rgb(0x15171c))
+        .bg(rgb(hig::SUNKEN))
         .overflow_hidden();
     let mut base = title(base, &v.title);
     if let Some((picture, control)) = reply.and_then(|r| r.picture(&v.image, 0, cx)) {
@@ -400,7 +401,7 @@ pub(super) fn itinerary(base: Div, v: &RbItinerary, state: &Entity<State>, s: &S
                         .gap_1()
                         .pl_3()
                         .border_l_2()
-                        .border_color(rgb(0x42618d))
+                        .border_color(rgb(hig::BLUE))
                         .child(
                             row()
                                 .child(pill(item.kind.wire_name(), BLUE))

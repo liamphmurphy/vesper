@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::Icon;
 use gpui_kit_assets::IconName as Glyph;
 
@@ -170,7 +171,9 @@ impl Workspace {
                     ))
                     .accessibility_label(label)
                     .tooltip(label)
-                    .when(selected, |v| v.bg(rgb(0x192d46)).text_color(rgb(0x68afff)))
+                    .when(selected, |v| {
+                        v.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                    })
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.area = area;
                         this.archive_view = false;
@@ -272,7 +275,7 @@ impl Workspace {
             .flex_shrink_0()
             .bg(rgb(SIDE))
             .border_r_1()
-            .border_color(rgb(0x303032))
+            .border_color(rgb(hig::LINE))
             .p_3()
             .gap_1()
             .child(
@@ -306,7 +309,7 @@ impl Workspace {
                                 .debug_selector(|| "sidebar-compose".into())
                                 .w(px(30.))
                                 .h(px(28.))
-                                .text_color(rgb(0x4197ff))
+                                .text_color(rgb(hig::BLUE))
                                 .on_click(cx.listener(|this, _, w, cx| this.open_chat(w, cx))),
                         )
                     })
@@ -425,7 +428,7 @@ impl Workspace {
                                         .items_center()
                                         .justify_center()
                                         .rounded_full()
-                                        .bg(rgb(0x589efa))
+                                        .bg(rgb(hig::BLUE))
                                         .child(space.name.chars().take(1).collect::<String>()),
                                 )
                                 .child(div().flex_1().truncate().child(space.name.clone()))
@@ -549,7 +552,7 @@ impl Workspace {
                                                 .size(px(26.))
                                                 .flex_none()
                                                 .rounded_full()
-                                                .bg(rgb(0x344d72))
+                                                .bg(rgb(hig::SELECTED))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()

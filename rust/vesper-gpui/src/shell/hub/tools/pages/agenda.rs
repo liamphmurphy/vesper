@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use vesper_client_shell::workspace::reports::*;
 
 fn money(v: &Value) -> String {
@@ -541,7 +542,14 @@ impl Workspace {
             return block.child(muted("No spend recorded in this range."));
         }
         let max = sh_ws_reports_axis_max(max).max(max);
-        let colors = [BLUE, 0xa18afa, 0x42c1ad, 0xfcb062, 0xf07799, 0x91969c];
+        let colors = [
+            BLUE,
+            hig::VIOLET,
+            0x42c1ad,
+            hig::ORANGE,
+            hig::PINK,
+            hig::SOFT,
+        ];
         let mut bars = div()
             .w_full()
             .h(px(176.))

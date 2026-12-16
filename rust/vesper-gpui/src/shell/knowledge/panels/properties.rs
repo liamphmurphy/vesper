@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use logic::KlPropertyType as Kind;
 use serde_json::Map;
 use vesper_client_knowledge::editor::syntax::parse_wiki_target;
@@ -390,7 +391,7 @@ impl Workspace {
                     row()
                         .gap_0()
                         .rounded_full()
-                        .bg(rgba(0x0a84ff26))
+                        .bg(rgb(hig::BLUE).opacity(0.15))
                         .child(
                             button(
                                 format!("tag-{i}"),

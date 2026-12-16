@@ -1,5 +1,6 @@
 //! Local speech only. Never pass message text in process arguments.
 use super::*;
+use crate::shell::style as hig;
 use gpui_kit_assets::IconName as Glyph;
 use std::{
     io::Write,
@@ -103,7 +104,7 @@ impl Workspace {
             let recording = false;
             if !recording {
                 let control = if playing {
-                    button("Stop reading", Glyph::Square).text_color(rgb(0x589efa))
+                    button("Stop reading", Glyph::Square).text_color(rgb(hig::BLUE))
                 } else {
                     button("Read aloud", Glyph::Volume2)
                 };

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use controls::{State, chip};
 
 pub(super) struct Table {
@@ -320,18 +321,21 @@ fn trend(index: usize, name: String, points: Vec<(String, f64)>, compact: bool) 
         .x(|p: &(String, f64)| p.0.clone())
         .y(|p| p.1)
         .linear()
-        .stroke(rgb([0x7aafff, 0x66caad, 0xc395ee][index % 3]))
+        .interactive(true)
+        .appear(false)
+        .dot()
+        .stroke(rgb([hig::BLUE, hig::GREEN, hig::VIOLET][index % 3]))
         .x_axis(!compact)
         .y_axis(!compact)
         .x_tick_count(4)
         .grid(!compact);
     div()
         .w_full()
-        .h(px(if compact { 48. } else { 170. }))
+        .h(px(if compact { 76. } else { 170. }))
         .child(line)
 }
 
-fn sparkline(index: usize, name: String, values: &[f64]) -> Div {
+pub(in crate::shell) fn sparkline(index: usize, name: String, values: &[f64]) -> Div {
     let points = values
         .iter()
         .enumerate()
@@ -433,8 +437,8 @@ pub(super) fn stats(base: Div, v: &charts::RbStatsSpec) -> Div {
                         .children(i.delta.clone().map(|d| {
                             div()
                                 .text_color(rgb(match i.tone.as_deref() {
-                                    Some("positive") => 0x84d6b6,
-                                    Some("negative") => 0xe48a88,
+                                    Some("positive") => hig::GREEN,
+                                    Some("negative") => hig::RED,
                                     _ => MUTED,
                                 }))
                                 .child(d)
@@ -450,7 +454,10 @@ pub(super) fn gauge(base: Div, v: &planning::RbGauge) -> Div {
             div()
                 .child(i.label.clone())
                 .child(muted(i.progress_text()))
-                .child(bar(i.fraction(), if i.met() { 0x84d6b6 } else { 0x7aafff }))
+                .child(bar(
+                    i.fraction(),
+                    if i.met() { hig::GREEN } else { hig::BLUE },
+                ))
                 .children(i.note.clone().map(muted))
         }))
 }
@@ -485,9 +492,9 @@ pub(super) fn diff(base: Div, v: &comparisons::RbDiffSpec) -> Div {
                 .text_size(px(12.))
                 .children(v.lines.iter().map(|l| {
                     let (symbol, bg, fg) = match l.kind {
-                        Added => ("+", 0x19382d, 0xa1edc4),
-                        Removed => ("-", 0x43262b, 0xffacaa),
-                        HunkHeader => (" ", 0x253347, 0x99c8ff),
+                        Added => ("+", hig::POSITIVE, hig::GREEN),
+                        Removed => ("-", hig::NEGATIVE, hig::RED),
+                        HunkHeader => (" ", hig::SELECTED, hig::BLUE),
                         Context => (" ", BG, TEXT),
                     };
                     let num = |n: Option<i64>| n.map(|v| v.to_string()).unwrap_or_default();

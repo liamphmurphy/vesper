@@ -369,7 +369,7 @@ impl Workspace {
                 72.,
             ));
         }
-        panel = panel.border_color(rgba((color << 8) | 0x66)).child(
+        panel = panel.border_color(rgb(color).opacity(0.40)).child(
             head.child(
                 // Fill the row and shrink with it so a long summary (a repo
                 // URL, branch and PR title) wraps instead of overflowing.

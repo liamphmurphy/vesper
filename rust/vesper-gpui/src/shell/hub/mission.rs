@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::input::InputEvent;
 use vesper_client_shell::workspace::mission_control::*;
 mod data;
@@ -149,18 +150,19 @@ impl Workspace {
                     .px_1()
                     .accessibility_label(*name)
                     .when(m.lane == i && m.inbox.is_none() && !m.rules, |b| {
-                        b.bg(rgb(0x090909))
+                        b.bg(rgb(hig::SUNKEN))
                     })
                     .child(
                         row()
                             .flex_1()
                             .gap_1()
-                            .child(
-                                div()
-                                    .size(px(6.))
-                                    .rounded_full()
-                                    .bg(rgb([BLUE, 0xf5b971, BLUE, 0x82c395, MUTED][i])),
-                            )
+                            .child(div().size(px(6.)).rounded_full().bg(rgb([
+                                BLUE,
+                                hig::ORANGE,
+                                BLUE,
+                                hig::GREEN,
+                                MUTED,
+                            ][i])))
                             .child(div().flex_1().truncate().text_size(px(12.)).child(*name))
                             .child(muted(counts[i].to_string())),
                     )
@@ -426,9 +428,13 @@ impl Workspace {
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .bg(rgb(if m.selected == i { 0x243446 } else { SURFACE }))
+                    .bg(rgb(if m.selected == i {
+                        hig::SELECTED
+                    } else {
+                        SURFACE
+                    }))
                     .cursor_pointer()
-                    .hover(|v| v.bg(rgb(0x33383e)))
+                    .hover(|v| v.bg(rgb(hig::HOVER)))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.hub.mission.selected = i;
                         w.focus(&s.focus, cx);

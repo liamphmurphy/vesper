@@ -1,5 +1,6 @@
 //! One selection, backed by the server's model catalog. Some harnesses share IDs.
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::popover::Popover;
 use vesper_client_chat::chat::composer_modes::cc_chat_picker_effort_label;
 
@@ -79,8 +80,8 @@ fn choice(
         .justify_start()
         .accessibility_label(label.clone())
         .when(selected, |v| {
-            v.bg(rgb(0x243d58))
-                .text_color(rgb(0x92c7ff))
+            v.bg(rgb(hig::SELECTED))
+                .text_color(rgb(hig::BLUE))
                 .font_weight(FontWeight::SEMIBOLD)
         })
         .when(level > 0, |b| {
@@ -95,9 +96,9 @@ fn choice(
                             .h(px(4. + 3. * n as f32))
                             .rounded(px(1.))
                             .bg(rgb(if n >= level {
-                                0x58585e
+                                hig::SOFT
                             } else if selected {
-                                0x92c7ff
+                                hig::BLUE
                             } else {
                                 TEXT
                             }))
@@ -129,7 +130,7 @@ fn column(title: &'static str, width: f32, rows: Div, reset: Option<Button>) -> 
                 .px_3()
                 .py_2()
                 .text_size(px(12.5))
-                .text_color(rgb(0xd4d4d9))
+                .text_color(rgb(crate::shell::TEXT))
                 .font_weight(FontWeight::SEMIBOLD)
                 .flex()
                 .items_center()
@@ -202,16 +203,17 @@ impl Workspace {
             .ghost()
             .accessibility_label(format!("Model and reasoning effort · {caption}"))
             .tooltip(caption.clone())
-            .when(open, |v| v.bg(rgb(0x202d3d)))
+            .when(open, |v| v.bg(rgb(hig::SELECTED)))
             .when_some(current.map(|m| m.harness).or(prefer), |v, h| {
                 v.child(self.harness_character("model", h, 21., false))
             })
             .child(
                 div()
-                    .max_w(px(if small { 184. } else { 282. }))
+                    .max_w(px(if small { 126. } else { 245. }))
+                    .text_size(px(12.5))
                     .truncate()
                     .text_color(rgb(ink))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .child(caption),
             )
             .child(
@@ -351,9 +353,9 @@ impl Workspace {
         let surface = div()
             .flex()
             .p_2()
-            .bg(rgb(0x262628))
+            .bg(rgb(crate::shell::SURFACE))
             .border_1()
-            .border_color(rgb(0x47474c))
+            .border_color(rgb(crate::shell::BORDER))
             .rounded(px(15.))
             .shadow_xl()
             .occlude()
@@ -384,7 +386,7 @@ impl Workspace {
                     )
                 })
                 .border_l_1()
-                .border_color(rgb(0x3a3a3d)),
+                .border_color(rgb(hig::LINE)),
             );
         popup.child(style::enter(
             ("model-enter", i),

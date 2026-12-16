@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 fn row() -> Div {
     div().flex().items_center().gap_2()
 }
@@ -10,7 +11,7 @@ fn snippet(s: &str) -> Div {
         .mt_4()
         .text_size(px(13.))
         .line_height(px(20.))
-        .text_color(rgb(0xcdced4));
+        .text_color(rgb(crate::shell::TEXT));
     for line in s.lines() {
         let line = line.trim();
         if let Some((mark, label)) = line.split_once("] ")
@@ -42,8 +43,8 @@ fn key(s: &'static str) -> Div {
     div()
         .rounded(px(5.))
         .border_1()
-        .border_color(rgb(0x515156))
-        .text_color(rgb(0xb9b9bf))
+        .border_color(rgb(crate::shell::BORDER))
+        .text_color(rgb(crate::shell::MUTED))
         .text_size(px(12.))
         .px_1()
         .child(s)
@@ -112,7 +113,7 @@ impl Workspace {
                             div()
                                 .truncate()
                                 .text_size(px(12.))
-                                .text_color(rgb(if selected { 0xbdcee1 } else { SOFT }))
+                                .text_color(rgb(if selected { crate::shell::MUTED } else { SOFT }))
                                 .child(h.subtitle()),
                         ),
                 )
@@ -166,7 +167,7 @@ impl Workspace {
                 .h_full()
                 .w(relative(0.47))
                 .p(px(22.))
-                .bg(rgb(0x212123))
+                .bg(rgb(hig::CHROME))
                 .border_l_1()
                 .border_color(rgb(LINE));
             if let Some(h) = detail {
@@ -234,7 +235,7 @@ impl Workspace {
                     .text_color(rgb(MUTED))
                     .hover(|d| d.bg(rgb(LINE)))
                     .when(scope == p.scope, |d| {
-                        d.bg(rgb(0x22374f)).text_color(rgb(BLUE))
+                        d.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))
                     })
                     .when(scope == Scope::All, |d| {
                         d.child(Icon::new(Glyph::Globe).size(px(13.)))
@@ -321,9 +322,9 @@ impl Workspace {
             .overflow_hidden()
             .occlude()
             .shadow_xl()
-            .bg(rgb(0x252527))
+            .bg(rgb(crate::shell::SURFACE))
             .border_1()
-            .border_color(rgb(0x49494e))
+            .border_color(rgb(crate::shell::BORDER))
             .capture_key_down(cx.listener(Self::palette_key))
             .child(
                 row()

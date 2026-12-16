@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 mod desktop;
 mod profile;
 mod resources;
@@ -117,7 +118,7 @@ fn toggle(
             move |s, _, _| change(s),
         )
         .accessibility_label(format!("{name} · {}", if on { "On" } else { "Off" }))
-        .when(on, |b| b.bg(rgb(0x214a74)).text_color(rgb(0xbadaff))),
+        .when(on, |b| b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))),
     )
 }
 fn remove_button(i: usize, path: String, name: String, cx: &Cx) -> Button {
@@ -334,17 +335,9 @@ impl Workspace {
                     .child(sizes(
                         "chat-font",
                         "Chat text",
-                        "Message text in this GPUI profile.",
+                        "Adjust the size of messages in this window.",
                         a.font,
                     ))
-                    .when(self.desktop.preferences.is_null(), |v| {
-                        v.child(sizes(
-                            "chat-avatar",
-                            "Chat avatar size",
-                            "Persona portraits in the transcript.",
-                            a.avatar,
-                        ))
-                    })
                     .child(toggle(
                         "Wide transcript",
                         "Use more of the window for long answers.",
