@@ -1696,7 +1696,22 @@ fn parse_runner_notice(
     }
 }
 
-fn parse_pr_gate_live(payload: &Map<String, Value>, at: f64) -> Option<TaPrGateLiveState> {
+/// Streaming progress carries output tails that are omitted from stored events.
+pub fn pr_gate_progress(
+    event: &crate::sse_monitors::sse::SeRunEventPushPayload,
+) -> Option<TaPrGateLiveState> {
+    if event.event_type != "lifecycle" {
+        return None;
+    }
+    let payload: Value = serde_json::from_str(&event.payload_json).ok()?;
+    if payload["state"] != "pr_gates" || payload["phase"] != "progress" {
+        return None;
+    }
+    parse_pr_gate_live(payload.as_object()?, parse_epoch(Some(&event.at)))
+}
+
+/// Lifecycle snapshots and stored push reports share the same gate fields.
+pub fn parse_pr_gate_live(payload: &Map<String, Value>, at: f64) -> Option<TaPrGateLiveState> {
     let raw_checks = payload.get("checks").and_then(Value::as_array)?;
     let mut checks = Vec::with_capacity(raw_checks.len());
     for raw in raw_checks {

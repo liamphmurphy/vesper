@@ -111,6 +111,10 @@ pub enum Update {
     Opened(ChatSummary),
     Accepted(String, bool),
     Partial(String),
+    GateProgress(
+        String,
+        Box<vesper_client_store::turn_activity::TaPrGateLiveState>,
+    ),
     Running,
     Settled(Transcript, Option<Proposal>),
     Failed(&'static str),
@@ -490,6 +494,14 @@ async fn observe(
                     if let Some(text)=controller.snapshot().live_text && !text.is_empty() && text!=last {
                         last=text.clone();
                         events.send(Update::Partial(text)).await.ok();
+                    }
+                }
+                Ok(SseEvent::Server(event))=>{
+                    if let Some(push) = event.run_event
+                        && push.chat_id.as_deref() == Some(chat)
+                        && let Some(gate) = vesper_client_store::turn_activity::fold::pr_gate_progress(&push)
+                    {
+                        events.send(Update::GateProgress(push.run_id, Box::new(gate))).await.ok();
                     }
                 }
                 Ok(SseEvent::Disconnected{..})=>{events.send(Update::Connection(false)).await.ok();}

@@ -219,6 +219,7 @@ impl Workspace {
         };
         (
             self.work_log(i, log, cx)
+                .children(self.gate_views(i, id, seq, None, cx))
                 .children(run.cards.get(&seq).map(|c| c.view(true))),
             text,
         )
@@ -270,6 +271,7 @@ impl Workspace {
             log.chapters = chapters;
         }
         log.include_opening();
+        let gates = self.gate_views(i, id, seq, m["id"].as_str(), cx);
         let needs_fetch = history.is_none_or(|h| h.failed);
         if needs_fetch && (log.chapters.is_empty() || history.is_some()) {
             let key = log.key.clone();
@@ -288,9 +290,10 @@ impl Workspace {
                             this.read_activity(i, key.0.clone(), w, cx);
                         })),
                 )
-                .child(self.work_log(i, log, cx));
+                .child(self.work_log(i, log, cx))
+                .children(gates);
         }
-        self.work_log(i, log, cx).children(
+        self.work_log(i, log, cx).children(gates).children(
             history
                 .and_then(|r| r.cards.get(&seq))
                 .map(|c| c.view(false)),

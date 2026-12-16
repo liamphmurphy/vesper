@@ -8,6 +8,7 @@ use std::{
 use vesper_client_scenes::character::ScCharacterState as State;
 use vesper_transport::Method;
 
+mod gates;
 mod log;
 mod progress;
 mod scene;
@@ -19,6 +20,8 @@ pub(super) struct Activity {
     epoch: Rc<()>,
     busy: bool,
     log: log::State,
+    reports: HashMap<String, Vec<gates::Gate>>,
+    gate_toggles: HashMap<String, bool>,
     live: Option<String>,
     runs: HashMap<String, Run>,
     expanded: HashSet<(String, u64)>,
@@ -225,7 +228,21 @@ impl Workspace {
                 history.loading = false;
                 match result {
                     Ok(data) => {
+                        let running = history
+                            .active
+                            .and_then(|seq| history.cards.get(&seq))
+                            .and_then(|c| c.gate.as_ref())
+                            .is_some_and(gates::Gate::running);
                         history.ingest(&data);
+                        if live
+                            && running
+                            && let Some(gate) = history
+                                .active
+                                .and_then(|seq| history.cards.get_mut(&seq))
+                                .and_then(|c| c.gate.as_mut())
+                        {
+                            gate.hold_success(&doc.scroll, cx);
+                        }
                         if live && history.cursor != cursor {
                             let follow = doc.scroll.at_end();
                             let n = doc.scroll.state.item_count();
