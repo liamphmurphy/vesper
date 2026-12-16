@@ -11,6 +11,7 @@ use vesper_harness::agentdef::{Mode, ResolvedScope, Source};
 use super::*;
 use crate::chatmodels::SecretReader;
 use crate::engine::test_support::{Env, setup};
+use crate::prgates::eval::Report;
 use crate::runs::chat::{ChatInput, ChatMessageInput};
 use crate::store::code_review::get_push_request;
 
@@ -543,4 +544,108 @@ async fn stage_push_request_for_node_stages_and_settles_single_request() {
     assert_eq!(r.base_branch.as_deref(), Some("main"));
     assert_eq!(r.head_sha.as_deref(), Some(head.as_str()));
     e.finish().await;
+}
+
+/// Stages a request the person asked to push without the PR gates, through
+/// the host node's control path (the host backend), under a persona whose
+/// gates are on. `extra` is committed to the branch first. `None` when there
+/// is no test database.
+async fn stage_skipping_gates_on_host(
+    extra: Option<(&str, &str)>,
+) -> Option<(PushRequest, Report)> {
+    use crate::personas::prgates_policy::{PRESET_STANDARD, preset_policy};
+    use crate::prgates::skip::with_gates_skipped;
+
+    let mut e = setup().await?;
+    e.use_host_backend();
+    with(&mut e, |r| r.secrets = Some(Arc::new(Token)));
+    let (c, checkout, _bare) = coding_chat(&e).await;
+    if let Some((path, body)) = extra {
+        std::fs::write(checkout.join(path), body).unwrap();
+        git(&checkout, &["add", path]);
+        git(&checkout, &["commit", "-qm", "More"]);
+    }
+    let persona_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO personas (workspace_id, user_id, name, pr_gates)
+         VALUES ($1, $2, 'Iris', $3) RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(serde_json::json!({"preset": PRESET_STANDARD}))
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    // What `request_push` writes when the person asked to skip the gates.
+    let (run_policy, skipped) = with_gates_skipped(&preset_policy(PRESET_STANDARD));
+    let mut initial = Report::new_pending(&run_policy, "Iris", URL, "feat/x");
+    initial.mark_gates_skipped("just push it", &skipped);
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO push_requests (workspace_id, user_id, chat_id, run_id, agent_id, persona_id, repo_url, branch, title, state, gate_report)
+         SELECT $1, $2, c.id, $3, $4, $5, $6, 'feat/x', 'Title', 'staging', $7 FROM chat_sessions c WHERE c.current_run_id = $3 RETURNING id",
+    )
+    .bind(e.ws)
+    .bind(e.me)
+    .bind(c.run.id)
+    .bind(c.run.agent_id)
+    .bind(persona_id)
+    .bind(URL)
+    .bind(serde_json::to_value(&initial).unwrap())
+    .fetch_one(&e.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE push_requests SET staging_ref = $2 WHERE id = $1")
+        .bind(id)
+        .bind(staging_branch(id))
+        .execute(&e.pool)
+        .await
+        .unwrap();
+
+    let outcome = e
+        .runner
+        .stage_push_request_for_node(&e.ctx.cancel, c.run.id, id, None, None)
+        .await
+        .expect("stage_push_request_for_node");
+    assert!(outcome.already_settled);
+    let r = push_request(&e, id).await;
+    let report: Report =
+        serde_json::from_value(r.gate_report.clone().expect("gate report")).expect("a gate report");
+    e.finish().await;
+    Some((r, report))
+}
+
+// A chat run on the host stages through the control service like a microVM
+// one: commits and files recorded, the base known, and the gates evaluated
+// (the secrets scan still runs when the person skipped the rest) so the card
+// can be approved.
+#[tokio::test]
+async fn host_backend_stages_with_gates_evaluated_when_the_person_skipped_them() {
+    let Some((r, report)) = stage_skipping_gates_on_host(None).await else {
+        return;
+    };
+    assert_eq!(r.state, "pending", "{:?}", r.error);
+    assert!(
+        r.commits.as_array().is_some_and(|a| !a.is_empty()),
+        "{:?}",
+        r.commits
+    );
+    assert!(
+        r.files.as_array().is_some_and(|a| !a.is_empty()),
+        "{:?}",
+        r.files
+    );
+    assert_eq!(r.base_branch.as_deref(), Some("main"));
+    assert!(r.base_sha.as_deref().is_some_and(|s| !s.is_empty()));
+    assert!(report.gates_skipped);
+    assert_eq!(report.status, "skipped", "{report:?}");
+}
+
+#[tokio::test]
+async fn host_backend_staging_fails_the_gates_when_the_diff_holds_a_secret() {
+    let key = concat!("AKIA", "ABCDEFGHIJKLMNOP");
+    let Some((r, report)) = stage_skipping_gates_on_host(Some(("creds.txt", key))).await else {
+        return;
+    };
+    assert_eq!(r.state, "pending", "{:?}", r.error);
+    assert!(report.gates_skipped);
+    assert_eq!(report.status, "failed", "{report:?}");
 }

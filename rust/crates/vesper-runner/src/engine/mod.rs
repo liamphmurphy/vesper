@@ -10,6 +10,7 @@ pub mod dependencies;
 pub mod desktop_vm;
 pub mod disk;
 pub mod git_batch;
+pub mod host_backend;
 pub mod microvm_hostfolders;
 pub mod microvm_spare;
 pub mod microvm_trust;

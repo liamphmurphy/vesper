@@ -939,11 +939,18 @@ pub fn host_node_exec_settings(
 
 /// Spawns the in-process host node (`LOOPBACK_HOST_NODE_ID`): turns the person asked to
 /// run on this machine execute directly (no sandbox) under `data_dir`.
+///
+/// `wrap` turns the node's [`ProcessTurnExecutor`] into the executor the node
+/// runs, given the `extra_env` (login-shell `PATH`) the node's children get.
 pub async fn spawn_local_host_node(
     server_url: &str,
     node_token: &str,
     data_dir: PathBuf,
     slot_limit: u32,
+    wrap: impl FnOnce(
+        Arc<ProcessTurnExecutor>,
+        std::collections::BTreeMap<String, String>,
+    ) -> Arc<dyn TurnExecutor>,
 ) -> anyhow::Result<LoopbackNodeLinkHandle> {
     let base_url = validate_loopback_server_url(server_url)?;
     tokio::fs::create_dir_all(&data_dir)
@@ -957,10 +964,12 @@ pub async fn spawn_local_host_node(
         ProcessTurnExecutorConfig::from_env(&data_dir).with_sandbox_mode(NodeSandboxMode::Process);
     let path = resolve_login_shell_path().await;
     let (extra_env, overrides) = host_node_exec_settings(&path, &base.binary_overrides);
-    let mut exec_cfg = base.with_extra_env(extra_env);
+    let mut exec_cfg = base.with_extra_env(extra_env.clone());
     exec_cfg.binary_overrides = overrides;
-    let executor: Arc<dyn TurnExecutor> =
-        Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+    let executor = wrap(
+        Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))),
+        extra_env,
+    );
     spawn_loopback_node_link_with_executor(
         &base_url,
         node_token,

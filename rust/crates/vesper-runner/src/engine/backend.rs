@@ -280,37 +280,63 @@ impl Fake {
         run_id: &str,
         spec: ExecSpec,
     ) -> io::Result<Box<dyn Process>> {
-        let mut dir = self.workspace_path(run_id);
+        spawn_local_process(
+            ctx,
+            self.workspace_path(run_id),
+            Some(&self.bins),
+            self.env.as_ref(),
+            self.dependency_cache_path(),
+            spec,
+        )
+        .await
+    }
+}
+
+/// Spawns `spec` as a host process in `workspace` (or its `spec.dir`). With
+/// `bins`, a harness program in argv is replaced by its stand-in (and
+/// refused without one); without, argv runs as given. `cache` is the shared
+/// dependency cache; `env` is layered over the runner's own.
+pub(crate) async fn spawn_local_process(
+    ctx: &CancellationToken,
+    workspace: PathBuf,
+    bins: Option<&HashMap<String, String>>,
+    env: Option<&FakeEnv>,
+    cache: PathBuf,
+    spec: ExecSpec,
+) -> io::Result<Box<dyn Process>> {
+    {
+        let mut dir = workspace;
         if !spec.dir.is_empty() {
             dir = sub_dir(&dir, &spec.dir)?;
         }
         write_files(&dir, &spec.files)?;
         let mut argv = spec.argv.clone();
-        for a in argv.iter_mut() {
-            if !HARNESS_PROGRAMS.contains(&a.as_str()) {
-                continue;
+        if let Some(bins) = bins {
+            for a in argv.iter_mut() {
+                if !HARNESS_PROGRAMS.contains(&a.as_str()) {
+                    continue;
+                }
+                let Some(b) = bins.get(a.as_str()) else {
+                    return Err(io::Error::other(format!(
+                        "runner: {a:?} has no fake binary configured"
+                    )));
+                };
+                *a = b.clone();
+                break; // the first match is the program; later ones are arguments
             }
-            let Some(b) = self.bins.get(a.as_str()) else {
-                return Err(io::Error::other(format!(
-                    "runner: {a:?} has no fake binary configured"
-                )));
-            };
-            *a = b.clone();
-            break; // the first match is the program; later ones are arguments
         }
         let Some((program, args)) = argv.split_first() else {
             return Err(io::Error::other("runner: empty argv"));
         };
         let mut cmd = Command::new(program);
         cmd.args(args).current_dir(&dir);
-        if let Some(env) = &self.env {
+        if let Some(env) = env {
             for kv in env() {
                 if let Some((k, v)) = kv.split_once('=') {
                     cmd.env(k, v);
                 }
             }
         }
-        let cache = self.dependency_cache_path();
         std::fs::create_dir_all(&cache)?;
         for (k, v) in dependency_env(&cache.to_string_lossy(), &dir.to_string_lossy()) {
             cmd.env(k, v);
