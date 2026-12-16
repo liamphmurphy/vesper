@@ -1428,6 +1428,8 @@ impl CompileBackoff {
     }
 }
 
+/// One dispatch pass with a fresh backoff, for tests; the workers keep theirs across ticks.
+#[cfg(test)]
 async fn dispatch_node_work_once(
     pool: &PgPool,
     compiler: &TurnCompiler,
