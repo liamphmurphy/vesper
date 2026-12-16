@@ -15,7 +15,14 @@ impl Workspace {
                 Some("This PDF source isn’t supported. Open a Library or Knowledge PDF.".into());
             return;
         };
-        self.open_pdf_reader(id, from_library, name, w, cx);
+        let page = href
+            .split_once('?')
+            .and_then(|(_, query)| {
+                url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "page")
+            })
+            .and_then(|(_, value)| value.parse::<u32>().ok())
+            .and_then(|i| i.checked_sub(1));
+        self.open_pdf_at(id, from_library, name, page, w, cx);
     }
 
     pub(in crate::shell) fn open_pdf_reader(
@@ -26,13 +33,29 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        self.open_pdf_at(id, from_library, name, None, w, cx)
+    }
+    fn open_pdf_at(
+        &self,
+        id: String,
+        from_library: bool,
+        name: String,
+        page: Option<u32>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let Some(client) = &self.client else { return };
+        let source = if from_library {
+            format!("/api/v1/library/{id}/content")
+        } else {
+            format!("/api/v1/knowledge/assets/{id}")
+        };
         let rx = if from_library {
             client.library_bytes(id)
         } else {
             client.asset_bytes(id)
         };
-        self.read_asset(rx, name, true, w, cx)
+        self.read_asset(rx, name, Some((source, page)), w, cx)
     }
 
     #[cfg(target_os = "macos")]
@@ -51,23 +74,18 @@ impl Workspace {
             return;
         };
         let name = if video { "Video.mp4" } else { "Audio.mp3" };
-        self.read_asset(
-            client.chat_media(chat, id, video),
-            name.into(),
-            false,
-            w,
-            cx,
-        )
+        self.read_asset(client.chat_media(chat, id, video), name.into(), None, w, cx)
     }
 
     fn read_asset(
         &self,
         rx: async_channel::Receiver<Result<Vec<u8>, &'static str>>,
         name: String,
-        pdf: bool,
+        source: Option<(String, Option<u32>)>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        let pdf = source.is_some();
         let origin = self.nav.current();
         let editor = self.knowledge.editor.entity_id();
         let epoch = self.account.epoch;
@@ -85,6 +103,12 @@ impl Workspace {
             }
             let result = match data {
                 Ok(Ok(bytes)) if !bytes.is_empty() && (!pdf || bytes.starts_with(b"%PDF-")) => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(source) = source {
+                        let _ =
+                            this.update_in(cx, |s, w, cx| s.study_pdf(source, name, bytes, w, cx));
+                        return;
+                    }
                     cx.background_executor()
                         .spawn(async move { library::open_reader(bytes, name) })
                         .await
@@ -168,7 +192,13 @@ impl Workspace {
             },
         )
     }
-    fn print_source(&mut self, title: String, body: String, w: &mut Window, cx: &mut Cx) {
+    pub(in crate::shell) fn print_source(
+        &mut self,
+        title: String,
+        body: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if body.trim().is_empty() {
             self.desktop.warning =
                 Some("Open a chat, Knowledge page or artifact with text to print.");

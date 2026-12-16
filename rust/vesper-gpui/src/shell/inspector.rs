@@ -406,6 +406,9 @@ impl Workspace {
     pub(super) fn inspect_chat(&mut self, push: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.open_panel(if push { Push } else { Outline }, w, cx)
     }
+    pub(super) fn show_threads(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_panel(Threads, w, cx)
+    }
     fn open_panel(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
         let i = self.nav.current();
         let doc = &mut self.pages[i];

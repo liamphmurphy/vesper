@@ -23,6 +23,7 @@ pub(super) fn relevant(p: &Value) -> bool {
 #[derive(Default)]
 pub(super) struct TurnCards {
     pub gate: Option<gates::Gate>,
+    pub memory: Vec<vesper_client_store::turn_activity::TaMemoryDiff>,
     notices: Vec<TaRunnerNotice>,
     recall: Vec<vesper_client_store::turn_activity::TaRecalledContextItem>,
     expanded: bool,
@@ -90,6 +91,22 @@ impl TurnCards {
                 frame()
                     .child(div().text_color(rgb(color)).child(n.title.clone()))
                     .children(n.detail.clone()),
+            );
+        }
+        for diff in &self.memory {
+            let d = diff.clone();
+            let key = format!("{run}-{seq}-{}", diff.id);
+            cards = cards.child(
+                frame()
+                    .child(div().child(format!("{:?} memory · {}", diff.action, diff.title)))
+                    .child(
+                        Button::new(key.clone())
+                            .small()
+                            .label("Review change…")
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.review_memory(i, key.clone(), d.clone(), w, cx)
+                            })),
+                    ),
             );
         }
         if !self.recall.is_empty() {
@@ -262,4 +279,127 @@ fn lifecycle_cards_survive_without_tool_calls() {
         cards.gate.as_ref().unwrap().pipeline.rows[0].name,
         "Compile"
     );
+}
+
+impl Workspace {
+    fn review_memory(
+        &mut self,
+        i: usize,
+        key: String,
+        d: vesper_client_store::turn_activity::TaMemoryDiff,
+        w: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        use serde_json::json;
+        use vesper_client_store::turn_activity::TaMemoryDiffAction::*;
+        let doc = &self.pages[i];
+        if doc.activity.reviewed_memory.contains(&key) {
+            return self.show_sheet(
+                hub::Sheet::new(
+                    "Memory reviewed",
+                    "You already edited or reversed this change.",
+                ),
+                w,
+                cx,
+            );
+        }
+        let id = d.memory_id.as_deref().filter(|id| valid(id));
+        let prev = d.previous_title.is_some() || d.previous_summary.is_some();
+        let mut sh = hub::Sheet::new(
+            format!("{:?} memory · {}", d.action, d.about),
+            if prev {
+                format!(
+                    "Previous · {}\n{}",
+                    d.previous_title.as_deref().unwrap_or(&d.title),
+                    d.previous_summary.as_deref().unwrap_or(&d.summary)
+                )
+            } else {
+                format!("{}\n{}", d.title, d.summary)
+            },
+        );
+        if let Some(id) = id
+            && d.action != Forgotten
+        {
+            let path = format!("/api/v1/memories/{id}");
+            let key = key.clone();
+            sh = sh
+                .line("Title", d.title.clone(), w, cx)
+                .area("Summary", d.summary.clone(), w, cx)
+                .action("Save edits", move |s, f, w, cx| {
+                    if f[0].trim().is_empty() {
+                        return Err("Enter a title.".into());
+                    }
+                    let key = key.clone();
+                    s.sheet_request(
+                        Method::PATCH,
+                        path.clone(),
+                        Some(json!({"title":f[0],"summary":f[1]})),
+                        w,
+                        cx,
+                        move |s, _, _, cx| {
+                            s.pages[i].activity.reviewed_memory.insert(key);
+                            s.close_sheet(cx)
+                        },
+                    );
+                    Ok(())
+                });
+        }
+        let undo = match (d.action, id) {
+            (Created, Some(id)) => Some((
+                Method::DELETE,
+                format!("/api/v1/memories/{id}"),
+                None,
+                "Undo creation · delete memory",
+            )),
+            (Updated, Some(id)) if prev => {
+                let mut body = json!({});
+                if let Some(v) = d.previous_title {
+                    body["title"] = json!(v)
+                }
+                if let Some(v) = d.previous_summary {
+                    body["summary"] = json!(v)
+                }
+                Some((
+                    Method::PATCH,
+                    format!("/api/v1/memories/{id}"),
+                    Some(body),
+                    "Restore previous text",
+                ))
+            }
+            (Forgotten, _)
+                if !d.title.is_empty()
+                    && (d.about != "persona" || doc.extra["persona"]["id"].is_string()) =>
+            {
+                let mut body = json!({"title":d.title,"summary":d.summary,"type":d.memory_type.unwrap_or_default()});
+                if d.about == "persona" {
+                    body["persona_id"] = doc.extra["persona"]["id"].clone()
+                }
+                Some((
+                    Method::POST,
+                    "/api/v1/memories".into(),
+                    Some(body),
+                    "Recreate memory",
+                ))
+            }
+            _ => None,
+        };
+        if let Some((method, path, body, caption)) = undo {
+            sh = sh.action(caption, move |s, _, w, cx| {
+                let key = key.clone();
+                s.sheet_request(
+                    method.clone(),
+                    path.clone(),
+                    body.clone(),
+                    w,
+                    cx,
+                    move |s, _, _, cx| {
+                        s.pages[i].activity.reviewed_memory.insert(key);
+                        s.close_sheet(cx)
+                    },
+                );
+                Ok(())
+            })
+        }
+        self.show_sheet(sh, w, cx)
+    }
 }

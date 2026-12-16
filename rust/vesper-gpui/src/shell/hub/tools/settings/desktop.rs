@@ -152,8 +152,8 @@ impl Workspace {
                 doc.scroll.invalidate()
             }
         }
-        toolbar::dock_menu(native["dock"]["menu"] == true, cx);
         self.desktop.preferences = native;
+        self.refresh_dock(cx);
         if repaint {
             self.apply_palette(w, cx);
         }

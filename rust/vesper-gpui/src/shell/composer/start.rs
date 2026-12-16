@@ -173,6 +173,24 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(if narrow { 23. } else { 28. }))
                     .child(greeting),
+            )
+            .when(
+                self.client.is_some()
+                    && (self.account.needs_setup
+                        || !self
+                            .models
+                            .as_array()
+                            .is_some_and(|m| m.iter().any(|g| g["available"] == true))),
+                |v| {
+                    v.child(
+                        Button::new("new-chat-setup")
+                            .primary()
+                            .label("Set up Vesper · Connect a model…")
+                            .on_click(
+                                cx.listener(move |s, _, w, cx| s.welcome_setup(index, w, cx)),
+                            ),
+                    )
+                },
             );
         let prompts = div()
             .flex()

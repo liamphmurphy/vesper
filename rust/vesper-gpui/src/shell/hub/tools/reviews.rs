@@ -18,6 +18,8 @@ pub(super) struct Review {
     log: Option<i64>,
     filename: String,
     patch_hash: String,
+    stop: Option<usize>,
+    head: String,
 }
 pub(super) fn target(a: &str, b: &str, n: &str) -> bool {
     valid(a)
@@ -54,9 +56,12 @@ impl Review {
             log: None,
             filename: String::new(),
             patch_hash: String::new(),
+            stop: None,
+            head: String::new(),
         }
     }
     pub(super) fn open(&mut self, id: String) {
+        self.stop = None;
         self.target = id;
         self.panel = "Files";
         self.file = 0;
@@ -88,6 +93,32 @@ impl Review {
         }
         k
     }
+    fn focus_stop(&self, stop: &Value) {
+        let Some(line) = stop["line"].as_i64().filter(|l| *l > 0) else {
+            return;
+        };
+        let Some(idx) = self
+            .rows
+            .iter()
+            .position(|r| r.new_line.is_some_and(|l| l == line))
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .position(|r| r.old_line.is_some_and(|l| l == line))
+            })
+        else {
+            return;
+        };
+        let index = if self.split {
+            self.paired
+                .iter()
+                .position(|r| r.left_index == Some(idx) || r.right_index == Some(idx))
+                .unwrap_or(0)
+        } else {
+            idx
+        };
+        self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+    }
     fn file_rows(&mut self, v: &Value, idx: usize) {
         self.file = idx;
         let file = &v["pr"]["files"][idx];
@@ -101,6 +132,7 @@ impl Review {
         if !hash.is_empty() && self.filename == name && self.patch_hash == hash {
             return;
         }
+        self.stop = None;
         self.filename = name.into();
         self.patch_hash = hash.into();
         self.rows = parse_patch(field(file, "patch"));
@@ -138,6 +170,10 @@ impl Workspace {
             .map(|v| string(v, "filename"))
             .collect::<Vec<_>>();
         let g = serde_json::from_value::<guide::EnPrGuide>(d["guide"].clone()).ok();
+        if pr.head != field(&d["pr"], "head_sha") {
+            pr.head = string(&d["pr"], "head_sha");
+            pr.stop = None;
+        }
         pr.order = guide::reading_order(&names, g.as_ref());
         let idx = names
             .iter()
@@ -379,6 +415,49 @@ impl Workspace {
         };
         stack().flex_1().child(header).child(inner)
     }
+    pub(in crate::shell) fn guide_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Cx) {
+        if self.hub.tools.form.is_some()
+            || self.hub.tools.pr.panel != "Files"
+            || self.palette.is_some()
+            || !e.keystroke.modifiers.alt
+        {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "down" => self.step_guide(1, cx),
+            "up" => self.step_guide(-1, cx),
+            _ => return,
+        }
+        cx.stop_propagation()
+    }
+    fn step_guide(&mut self, delta: isize, cx: &mut Cx) {
+        let Some(data) = self.hub.data.get("PR detail") else {
+            return;
+        };
+        let rev = &mut self.hub.tools.pr;
+        let stops = array(&data["guide"], "stops");
+        if stops.is_empty()
+            || slug(&data["pr"]) != rev.target
+            || field(&data["pr"], "head_sha") != rev.head
+        {
+            return;
+        }
+        let index = rev
+            .stop
+            .map_or(if delta < 0 { stops.len() - 1 } else { 0 }, |i| {
+                (i as isize + delta).rem_euclid(stops.len() as isize) as usize
+            });
+        let stop = &stops[index];
+        if let Some(file) = array(&data["pr"], "files")
+            .iter()
+            .position(|f| f["filename"] == stop["path"])
+        {
+            rev.file_rows(data, file);
+            rev.stop = Some(index);
+            rev.focus_stop(stop);
+            cx.notify();
+        }
+    }
     fn reader(&self, v: &Value, cx: &Cx) -> Div {
         let rev = &self.hub.tools.pr;
         let file = &v["pr"]["files"][rev.file];
@@ -419,7 +498,13 @@ impl Workspace {
                 |s, _, _| {
                     let p = &mut s.hub.tools.pr;
                     p.split = !p.split;
-                    p.scroll = UniformListScrollHandle::new()
+                    p.scroll = UniformListScrollHandle::new();
+                    if let Some(stop) = p
+                        .stop
+                        .and_then(|n| s.hub.data.get("PR detail")?["guide"]["stops"].get(n))
+                    {
+                        p.focus_stop(stop)
+                    }
                 },
             ))
             .child(
@@ -440,6 +525,39 @@ impl Workspace {
                 .disabled(field(g, "patch_hash").is_empty()),
             );
         let mut root = stack().flex_1().child(bar);
+        let stops = array(&v["guide"], "stops");
+        if !stops.is_empty() {
+            let mut guide = row()
+                .flex_wrap()
+                .px_2()
+                .child(
+                    link("prior-stop", "↑", cx, |s, _, cx| s.step_guide(-1, cx))
+                        .tooltip("Previous risk · ⌥↑"),
+                )
+                .child(
+                    link("next-stop", "Next risk ↓", cx, |s, _, cx| {
+                        s.step_guide(1, cx)
+                    })
+                    .tooltip("Next risk · ⌥↓"),
+                )
+                .child(muted(format!(
+                    "{} / {}",
+                    rev.stop.map_or(0, |n| n + 1),
+                    stops.len()
+                )));
+            if let Some(stop) = rev.stop.and_then(|n| stops.get(n)) {
+                let why = lines(stop, "reasons").join(" · ");
+                let evidence = array(stop, "evidence")
+                    .iter()
+                    .map(|x| field(x, "label"))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                guide = guide
+                    .child(label(format!("L{} · {}", stop["line"], why)))
+                    .child(muted(evidence));
+            }
+            root = root.child(guide);
+        }
         let split = rev.split;
         let count = if split {
             rev.paired.len()
@@ -940,6 +1058,21 @@ mod tests {
                 s.prepare_diff();
                 assert_eq!(s.hub.tools.pr.file, 1);
                 assert!(std::rc::Rc::ptr_eq(&old.0, &s.hub.tools.pr.scroll.0));
+                let file = s.hub.tools.pr.filename.clone();
+                s.hub.data.get_mut("PR detail").unwrap()["guide"]["stops"] = json!([
+                    {"path":file,"line":1,"reason":"First"},
+                    {"path":file,"line":2,"reason":"Second"}
+                ]);
+                s.step_guide(1, cx);
+                assert_eq!(s.hub.tools.pr.stop, Some(0));
+                s.hub.tools.pr.split = true;
+                s.step_guide(1, cx);
+                assert_eq!(s.hub.tools.pr.stop, Some(1));
+                s.hub.data.get_mut("PR detail").unwrap()["pr"]["head_sha"] = json!("changed");
+                s.prepare_diff();
+                assert_eq!(s.hub.tools.pr.stop, None);
+                s.hub.data.get_mut("PR detail").unwrap()["pr"]["head_sha"] = json!("1234");
+                s.prepare_diff();
                 s
             });
             view = Some(ws.clone());

@@ -498,6 +498,13 @@ impl Review {
             let Some(thread) = asides.iter().find(|t| t["id"] == id.as_str()) else {
                 return v;
             };
+            if thread["second_opinion"] == true {
+                v = v.child(title("Second opinion")).child(muted(format!(
+                    "{} · {}",
+                    field(thread, "harness"),
+                    field(thread, "model")
+                )));
+            }
             if let Some(anchor) = doc
                 .items
                 .iter()
@@ -518,6 +525,18 @@ impl Review {
                         .child(muted(field(reply, "role").to_owned()))
                         .child(field(reply, "body_md").to_owned()),
                 );
+            }
+            let replies = list(self.get("replies"), "messages");
+            if replies.iter().any(|m| m["role"] == "assistant") && thread["state"] != "running" {
+                let replies = replies.to_vec();
+                let t = thread.clone();
+                v = v.child(
+                    button("thread-actions", "Continue…")
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.thread_actions(t.clone(), replies.clone(), w, cx)
+                        })),
+                )
             }
             let id = id.clone();
             return v.child(muted(field(thread, "state").to_owned())).child(

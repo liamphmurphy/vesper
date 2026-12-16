@@ -14,6 +14,7 @@ final class Services {
     var toolsWindow: NSWindow?
     var vmWindow: NSWindow?
     lazy var importer = ImportBackupFlow(aux: self)
+    lazy var capture = QuickCaptureController(aux: self)
     lazy var screenshot = ScreenshotToChat(aux: self)
     lazy var tray = MenuBarController { [weak self] action in self?.perform(action) }
     var items: [InboxItem] = []
@@ -107,6 +108,7 @@ final class Services {
     }
 
     func disconnect() {
+        capture.close()
         eventStream.stop()
         folderSyncWatcher.stop()
         desktopPluginSupervisor.stop()

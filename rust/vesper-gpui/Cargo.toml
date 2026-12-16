@@ -43,6 +43,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 vt100 = "0.16"
 serde_json = "1"
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 ring = "0.17"
 vesper-client-knowledge = { path = "../crates/client/vesper-client-knowledge" }
@@ -56,4 +57,4 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["objc2-core-services"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKContentRuleListStore", "WKContentRuleList", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKNavigation", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKPreferences", "objc2-app-kit", "objc2-core-foundation", "block2"] }
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSDockTile","NSApplication","NSView","NSResponder","NSWindow","NSImage"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard","NSDockTile","NSApplication","NSView","NSResponder","NSWindow","NSImage"] }

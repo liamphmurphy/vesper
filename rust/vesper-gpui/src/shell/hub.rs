@@ -17,6 +17,7 @@ mod library;
 mod mission;
 mod pdf;
 mod tools;
+pub(super) use tools::Sheet;
 use tools::Tools;
 pub(in crate::shell) use tools::model_picker;
 pub(super) use tools::pages::Destination;
@@ -414,7 +415,8 @@ impl Workspace {
                     }
                 }
                 if key == "Inbox" {
-                    ws.update_badge()
+                    ws.update_badge();
+                    ws.refresh_dock(cx)
                 }
                 if ws.hub.pending.is_empty() {
                     ws.rebuild_mission(cx);
@@ -572,26 +574,7 @@ impl Workspace {
             }
             ("workflows" | "workflow-runs" | "prs" | "war-room", _) => self.tool_link(path, w, cx),
             ("mission" | "inbox", _) => self.show_route(Route::Mission, w, cx),
-            ("library", Some(id)) => {
-                self.show_route(Route::Library, w, cx);
-                let id = id.to_owned();
-                self.request(
-                    Method::GET,
-                    format!("/api/v1/library/{id}"),
-                    None,
-                    w,
-                    cx,
-                    move |s, res, w, cx| {
-                        if s.route() != Some(Route::Library) {
-                            return;
-                        }
-                        match res {
-                            Ok(v) if v["id"] == id => s.open_library_item(v, w, cx),
-                            _ => s.hub.notice = Some("Library item unavailable".into()),
-                        }
-                    },
-                )
-            }
+            ("library", Some(id)) => self.open_library_source(id, None, w, cx),
             ("library", _) => self.show_route(Route::Library, w, cx),
             ("spaces", id) => self.show_spaces(id.map(str::to_owned), w, cx),
             ("knowledge" | "wiki", Some(id)) => self.open_note(id.into(), w, cx),
@@ -795,5 +778,45 @@ impl Workspace {
             Route::Library => self.library_screen(width, cx),
             _ => self.tool_screen(r, width, cx),
         })
+    }
+}
+
+impl Workspace {
+    pub(super) fn open_library_source(
+        &mut self,
+        id: &str,
+        target: Option<Value>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if !valid(id) {
+            return;
+        }
+        self.show_route(Route::Library, w, cx);
+        let id = id.to_owned();
+        self.request(
+            Method::GET,
+            format!("/api/v1/library/{id}"),
+            None,
+            w,
+            cx,
+            move |s, res, w, cx| {
+                if s.route() != Some(Route::Library) {
+                    return;
+                }
+                match res {
+                    Ok(v) if v["id"] == id => {
+                        s.open_library_item(v, w, cx);
+                        if target.is_some() {
+                            s.hub.library.study_target = target;
+                            s.hub.library.positions.remove(&id);
+                            s.hub.library.positions.entry(id).or_default();
+                            s.read_link(w, cx);
+                        }
+                    }
+                    _ => s.hub.notice = Some("Library item unavailable".into()),
+                }
+            },
+        )
     }
 }

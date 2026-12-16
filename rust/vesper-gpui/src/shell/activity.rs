@@ -13,6 +13,7 @@ mod log;
 mod progress;
 mod scene;
 mod steps;
+pub(super) use steps::Run as ExportRun;
 use steps::{Run, Step};
 
 #[derive(Default)]
@@ -24,6 +25,7 @@ pub(super) struct Activity {
     gate_toggles: HashMap<String, bool>,
     live: Option<String>,
     runs: HashMap<String, Run>,
+    reviewed_memory: HashSet<String>,
     expanded: HashSet<(String, u64)>,
     stage: scene::Stage,
     characters: HashMap<String, String>,

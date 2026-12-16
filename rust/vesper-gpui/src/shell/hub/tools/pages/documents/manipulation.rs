@@ -1,13 +1,16 @@
 use super::*;
 use std::cell::Cell;
 
-type LayerEdit = (
-    usize,
-    &'static str,
-    Option<Value>,
-    &'static str,
-    Option<Value>,
-);
+pub(in crate::shell::hub::tools::pages) enum LayerEdit {
+    Structure(Value),
+    Geometry(
+        usize,
+        &'static str,
+        Option<Value>,
+        &'static str,
+        Option<Value>,
+    ),
+}
 #[derive(Default)]
 pub(in crate::shell::hub::tools::pages) struct CanvasState {
     pub(super) selected: Option<usize>,
@@ -44,6 +47,9 @@ pub(super) fn move_layer(doc: &mut DocumentView, i: usize, resize: bool, dx: f32
     let page = doc.index;
     let items = &doc.json[page_key(p)][page][elements(p)];
     let Some(item) = items.get(i) else { return };
+    if item["locked"] == true {
+        return;
+    }
     let frame = geom(item, p);
     let [a, b] = if resize { ["w", "h"] } else { ["x", "y"] };
     let round = |v: f32| {
@@ -70,9 +76,13 @@ pub(super) fn move_layer(doc: &mut DocumentView, i: usize, resize: bool, dx: f32
     if doc.canvas.undo.len() >= 128 {
         doc.canvas.undo.remove(1);
     }
-    doc.canvas
-        .undo
-        .push((i, a, frame.get(a).cloned(), b, frame.get(b).cloned()));
+    doc.canvas.undo.push(LayerEdit::Geometry(
+        i,
+        a,
+        frame.get(a).cloned(),
+        b,
+        frame.get(b).cloned(),
+    ));
     let item = &mut doc.json[page_key(p)][page][elements(p)][i];
     let frame = if p == Slides {
         &mut item["frame"]
@@ -100,8 +110,15 @@ impl DocumentView {
         }
     }
     pub(super) fn undo_layer(&mut self) {
-        let Some((i, a, x, b, y)) = self.canvas.undo.pop() else {
-            return;
+        let (i, a, x, b, y) = match self.canvas.undo.pop() {
+            Some(LayerEdit::Structure(previous)) => {
+                self.json = previous;
+                self.canvas.selected = None;
+                self.show(self.kind, self.index);
+                return;
+            }
+            Some(LayerEdit::Geometry(i, a, x, b, y)) => (i, a, x, b, y),
+            None => return,
         };
         if self.canvas.undo.is_empty() {
             if let Ok(original) = serde_json::from_str(&self.source) {
@@ -350,6 +367,15 @@ fn slide_and_design_geometry_round_trip_without_touching_other_fields() {
             presenting: false,
             canvas: CanvasState::default(),
         };
+        let mut locked = original.clone();
+        locked[page_key(kind)][0][elements(kind)][0]["locked"] = json!(true);
+        doc.stage_structure(locked.clone());
+        move_layer(&mut doc, 0, false, 10., -5.);
+        move_layer(&mut doc, 0, true, 20., 12.);
+        assert_eq!(doc.json, locked);
+        assert_eq!(doc.canvas.undo.len(), 1);
+        doc.undo_layer();
+        assert_eq!(doc.json, original);
         move_layer(&mut doc, 0, false, 10., -5.);
         let moved = doc.json.clone();
         assert_ne!(moved, original);

@@ -81,6 +81,42 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
     .into()
 }
 
+fn calendar_summary(v: &Value) -> String {
+    let event = payload(v);
+    let mut parts = vec![
+        field(v, "kind").replace('_', " "),
+        first(event, &["title", "summary", "event_id", "reminder_id"]).to_owned(),
+    ];
+    for k in ["start_at", "end_at", "due_at"] {
+        let t = field(event, k);
+        if t.is_empty() {
+            continue;
+        }
+        let time = t
+            .parse::<jiff::Timestamp>()
+            .map(|ts| {
+                if event["all_day"] == true {
+                    format!("{} · all day", t.get(..10).unwrap_or(t))
+                } else {
+                    ts.to_zoned(jiff::tz::TimeZone::system())
+                        .strftime("%a %b %-d, %-I:%M %p %Z")
+                        .to_string()
+                }
+            })
+            .unwrap_or_else(|_| t.into());
+        parts.push(time)
+    }
+    parts.push(
+        first(
+            event,
+            &["calendar_name", "calendar_id", "list_name", "list_id"],
+        )
+        .into(),
+    );
+    parts.push(field(event, "location").into());
+    parts.retain(|x| !x.is_empty());
+    parts.join(" · ")
+}
 pub(super) fn summary(t: &Ticket) -> String {
     let v = t.data();
     let mut parts = vec![];
@@ -112,13 +148,12 @@ pub(super) fn summary(t: &Ticket) -> String {
             parts.extend([m.activity_headline, m.source_label])
         }
         Calendar => {
-            for row in &t.rows {
-                parts.push(format!(
-                    "{} {}",
-                    field(row, "kind").replace('_', " "),
-                    first(payload(row), &["summary", "title", "event_id"])
-                ))
-            }
+            return t
+                .rows
+                .iter()
+                .map(calendar_summary)
+                .collect::<Vec<_>>()
+                .join("\n");
         }
         Vm => parts.extend([
             first(v, &["capability", "kind"]).replace('_', " "),
@@ -509,6 +544,21 @@ impl Workspace {
         if kind == Calendar
             && let Some(event) = payload(v).as_object()
         {
+            if let (Some(lat), Some(lng)) = (
+                event.get("location_lat").and_then(Value::as_f64),
+                event.get("location_lng").and_then(Value::as_f64),
+            ) && lat.abs() <= 90.
+                && lng.abs() <= 180.
+            {
+                panel = panel.child(rich::event_map(lat, lng)).child(
+                    Button::new(format!("map-{key}"))
+                        .small()
+                        .label("Open in Apple Maps ↗")
+                        .on_click(move |_, _, cx| {
+                            cx.open_url(&format!("https://maps.apple.com/?ll={lat},{lng}&q=Event"))
+                        }),
+                )
+            }
             for (name, value) in event {
                 if matches!(name.as_str(), "summary" | "title")
                     && value.as_str() == Some(first(payload(v), &["summary", "title"]))
@@ -756,4 +806,15 @@ impl Workspace {
         }
         frame.child(panel.child(bar)).into_any_element()
     }
+}
+
+#[core::prelude::v1::test]
+fn calendar_review_distinguishes_same_title_and_preserves_all_day_date() {
+    let mut event = serde_json::json!({"kind":"create_event","payload":{"title":"Review","start_at":"2026-12-16T00:00:00Z","all_day":true,"calendar_name":"Work","location":"Studio"}});
+    let work = calendar_summary(&event);
+    for text in ["Review", "2026-12-16", "all day", "Work", "Studio"] {
+        assert!(work.contains(text));
+    }
+    event["payload"]["calendar_name"] = serde_json::json!("Home");
+    assert_ne!(calendar_summary(&event), work);
 }

@@ -11,8 +11,18 @@ final class LibraryReader: NSObject, NSWindowDelegate {
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                   backing: .buffered, defer: false)
     private var temporaryDirectory: URL?
+    private var session: [String: Any]?
+    private var savedPosition = ""
+    private var notes: [(PDFPage, String)] = []
+
 
     static func main() throws {
+        if CommandLine.arguments.dropFirst(2).first == "--speak" {
+            let voice = MessageVoice()
+            try voice.start()
+            withExtendedLifetime(voice) { RunLoop.main.run() }
+            return
+        }
         // Render one bounded page without opening a window or writing the PDF to disk.
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--inline-page" {
             let data = FileHandle.standardInput.readDataToEndOfFile()
@@ -38,11 +48,33 @@ final class LibraryReader: NSObject, NSWindowDelegate {
             FileHandle.standardOutput.write(bytes)
             return
         }
+        if CommandLine.arguments.dropFirst(2).first == "--export-images" {
+            let images = try JSONDecoder().decode([Data].self, from: FileHandle.standardInput.readDataToEndOfFile())
+            let result = NSMutableData()
+            guard let consumer = CGDataConsumer(data: result as CFMutableData),
+                  let context = CGContext(consumer: consumer, mediaBox: nil, nil) else { exit(1) }
+            for bytes in images {
+                guard let bitmap = NSBitmapImageRep(data: bytes), let image = bitmap.cgImage else { exit(1) }
+                var rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+                let box = NSData(bytes: &rect, length: MemoryLayout<CGRect>.size)
+                context.beginPDFPage([kCGPDFContextMediaBox as String: box] as CFDictionary)
+                context.draw(image, in: rect)
+                context.endPDFPage()
+            }
+            context.closePDF()
+            FileHandle.standardOutput.write(result as Data)
+            return
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let reader = LibraryReader()
         defer { if let dir = reader.temporaryDirectory { try? FileManager.default.removeItem(at: dir) } }
-        let data = FileHandle.standardInput.readDataToEndOfFile()
+        var data = FileHandle.standardInput.readDataToEndOfFile()
+        if CommandLine.arguments.dropFirst(2).first == "--study" {
+            guard let split = data.firstIndex(of: 10) else { exit(1) }
+            reader.session = try JSONSerialization.jsonObject(with: data.prefix(upTo: split)) as? [String: Any]
+            data = Data(data.dropFirst(split + 1))
+        }
         let name = CommandLine.arguments.dropFirst().first ?? "Library"
         try reader.present(data, name)
         app.activate(ignoringOtherApps: true)
@@ -120,6 +152,23 @@ final class LibraryReader: NSObject, NSWindowDelegate {
                 NSButton(title: "Save annotated copy…", target: self, action: #selector(save)),
                 NSButton(title: "Print…", target: self, action: #selector(printPDF))
             ])
+            if session?["restoreFailed"] as? Bool == true {
+                window.subtitle = "Couldn’t restore reading progress. Reopen to retry. Position sync paused."
+            } else if session?["marksFailed"] as? Bool == true {
+                window.subtitle = "Couldn’t load annotations. Reopen to retry."
+            }
+            if session != nil {
+                bar.addArrangedSubview(NSButton(title: "Margin note…", target: self, action: #selector(note)))
+                bar.addArrangedSubview(NSButton(title: "Notes", target: self, action: #selector(listNotes)))
+                bar.addArrangedSubview(NSButton(title: "Flashcard…", target: self, action: #selector(card)))
+            }
+            let zoom = NSSegmentedControl(labels: ["−", "Fit", "+"], trackingMode: .momentary,
+                                          target: self, action: #selector(zoomPage(_:)))
+            zoom.setAccessibilityLabel("PDF zoom")
+            zoom.setToolTip("Zoom out", forSegment: 0)
+            zoom.setToolTip("Fit to window", forSegment: 1)
+            zoom.setToolTip("Zoom in", forSegment: 2)
+            bar.addArrangedSubview(zoom)
             let stack = NSStackView(views: [bar, pdf])
             stack.orientation = .vertical
             stack.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 0, right: 0)
@@ -139,16 +188,95 @@ final class LibraryReader: NSObject, NSWindowDelegate {
         }
         window.center()
         window.makeKeyAndOrderFront(nil)
+        guard let session, let doc = pdf.document else { return }
+        for mark in session["annotations"] as? [[String: Any]] ?? [] {
+            guard let loc = mark["locator"] as? [String: Any], let i = loc["page_index"] as? Int,
+                  i >= 0, i < doc.pageCount, let page = doc.page(at: i) else { continue }
+            annotate(page, loc["rects"] as? [[Double]] ?? [], mark["note"] as? String ?? "")
+        }
+        let pos = session["position"] as? [String: Any] ?? [:]
+        if let scale = pos["zoom"] as? Double, (0.2...6.0).contains(scale) { pdf.autoScales = false; pdf.scaleFactor = scale }
+        if let i = pos["page_index"] as? Int, i >= 0, i < doc.pageCount, let page = doc.page(at: i) { pdf.go(to: page) }
+        NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .PDFViewPageChanged, object: pdf)
+        NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .PDFViewScaleChanged, object: pdf)
+    }
+    @objc private func zoomPage(_ sender: NSSegmentedControl) {
+        switch sender.selectedSegment {
+        case 0: pdf.zoomOut(nil)
+        case 1: pdf.autoScales = true
+        case 2: pdf.zoomIn(nil)
+        default: break
+        }
     }
     @objc private func copyText() { pdf.copy(nil) }
-    @objc private func highlight() {
-        guard let selection = pdf.currentSelection else { NSSound.beep(); return }
-        for line in selection.selectionsByLine() {
-            for page in line.pages {
-                let mark = PDFAnnotation(bounds: line.bounds(for: page), forType: .highlight, withProperties: nil)
-                mark.color = .yellow
-                page.addAnnotation(mark)
+    private func publish(_ event: [String: Any]) {
+        guard session != nil, var data = try? JSONSerialization.data(withJSONObject: event) else { return }
+        data.append(10)
+        FileHandle.standardOutput.write(data)
+    }
+    @objc private func changed() {
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(savePosition), object: nil)
+        perform(#selector(savePosition), with: nil, afterDelay: 0.6)
+    }
+    @objc private func savePosition() {
+        guard session?["restoreFailed"] as? Bool != true,
+              let doc = pdf.document, let page = pdf.currentPage, doc.pageCount > 0 else { return }
+        let index = doc.index(for: page)
+        let key = "\(index):\(pdf.scaleFactor)"
+        guard savedPosition != key else { return }
+        savedPosition = key
+        publish(["position": ["page_index": index, "total_pages": doc.pageCount, "zoom": pdf.scaleFactor],
+                 "percent": 100 * Double(index + 1) / Double(doc.pageCount)])
+    }
+    private func annotate(_ page: PDFPage, _ rects: [[Double]], _ note: String) {
+        for r in rects where r.count == 4 && r[2] > 0 && r[3] > 0 {
+            let mark = PDFAnnotation(bounds: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), forType: .highlight, withProperties: nil)
+            mark.color = .yellow
+            mark.contents = note
+            page.addAnnotation(mark)
+        }
+        if !note.isEmpty { notes.append((page, note)) }
+    }
+    @objc private func listNotes() {
+        let menu = NSMenu()
+        for (i, entry) in notes.enumerated() {
+            let item = menu.addItem(withTitle: String(entry.1.prefix(80)), action: #selector(goToNote(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = i
+        }
+        if notes.isEmpty { menu.addItem(withTitle: "No margin notes", action: nil, keyEquivalent: "") }
+        menu.popUp(positioning: nil, at: window.mouseLocationOutsideOfEventStream, in: window.contentView)
+    }
+    @objc private func goToNote(_ item: NSMenuItem) { pdf.go(to: notes[item.tag].0) }
+    @objc private func note() { capture("note") }
+    @objc private func card() { capture("card") }
+    @objc private func highlight() { capture("highlight") }
+    private func capture(_ kind: String) {
+        guard let doc = pdf.document, let selection = pdf.currentSelection,
+              let text = selection.string, !text.isEmpty else { NSSound.beep(); return }
+        var input = ""
+        if kind != "highlight" {
+            let alert = NSAlert()
+            alert.messageText = kind == "card" ? "Question for this passage" : "Margin note"
+            alert.informativeText = String(text.prefix(180))
+            let field = NSTextField(frame: CGRect(x: 0, y: 0, width: 340, height: 26))
+            alert.accessoryView = field
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Cancel")
+            alert.window.initialFirstResponder = field
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            input = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !input.isEmpty else { return }
+        }
+        for (idx, page) in selection.pages.enumerated() {
+            let rects = selection.selectionsByLine().filter { $0.pages.contains(page) }.map { line -> [Double] in
+                let r = line.bounds(for: page)
+                return [r.minX, r.minY, r.width, r.height]
             }
+            let note = kind == "note" && idx == 0 ? input : ""
+            annotate(page, rects, note)
+            publish(["quote": text, "note": note, "color": "yellow", "locator": ["page_index": doc.index(for: page), "rects": rects],
+                     "question": kind == "card" && idx == 0 ? input : ""])
         }
         pdf.clearSelection()
     }
@@ -165,5 +293,69 @@ final class LibraryReader: NSObject, NSWindowDelegate {
             alert.runModal()
         }
     }
-    func windowWillClose(_ notification: Notification) { NSApp.stop(nil) }
+    func windowWillClose(_ notification: Notification) { savePosition(); NSApp.stop(nil) }
+}
+
+// One child per playback. No server URL or credentials are passed to the helper.
+@MainActor
+private final class MessageVoice: NSObject, AVAudioPlayerDelegate, @preconcurrency AVSpeechSynthesizerDelegate {
+    private var player: AVAudioPlayer?
+    private let system = AVSpeechSynthesizer()
+    private var current: AVSpeechUtterance?
+    private var offset = 0
+    private var paused = false
+    private var rate: Float = 1
+
+    func start() throws {
+        guard let first = readLine(), let input = try JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any] else { exit(1) }
+        if let encoded = input["speech"] as? String, let data = Data(base64Encoded: encoded),
+           let audio = try? AVAudioPlayer(data: data) {
+            audio.enableRate = true
+            audio.delegate = self
+            if audio.play() { player = audio }
+        }
+        if player == nil {
+            system.delegate = self
+            guard let body = input["body"] as? String, !body.isEmpty else { exit(1) }
+            speak(body)
+        }
+        FileHandle.standardOutput.write(Data((player == nil ? "System voice\n" : "Persona voice\n").utf8))
+        DispatchQueue.global().async {
+            while let cmd = readLine() {
+                DispatchQueue.main.async { self.command(cmd) }
+            }
+            exit(0)
+        }
+    }
+    private func speak(_ text: String) {
+        let next = AVSpeechUtterance(string: text)
+        next.rate = min(AVSpeechUtteranceMaximumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * rate)
+        offset = 0
+        current = next
+        system.speak(next)
+        if paused { system.pauseSpeaking(at: .immediate) }
+    }
+    private func command(_ line: String) {
+        if line == "toggle" {
+            paused.toggle()
+            if let player {
+                if paused { player.pause() } else { player.play() }
+            } else if paused { system.pauseSpeaking(at: .immediate) } else { system.continueSpeaking() }
+        } else if line.hasPrefix("rate "), let value = Float(line.dropFirst(5)), (0.5...2).contains(value) {
+            rate = value
+            if let player { player.rate = rate }
+            else if let current {
+                let text = (current.speechString as NSString).substring(from: offset)
+                system.stopSpeaking(at: .immediate)
+                speak(text)
+            }
+        }
+    }
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully: Bool) { exit(successfully ? 0 : 1) }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        if utterance === current { exit(0) }
+    }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
+        if utterance === current { offset = range.location }
+    }
 }

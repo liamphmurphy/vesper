@@ -79,6 +79,9 @@ impl Workspace {
             }
             _ => unreachable!(),
         }
+        if let Ok(sheet) = std::env::var("VESPER_GPUI_SHEET") {
+            self.workflow_fixture(&sheet, w, cx);
+        }
         true
     }
     pub(in crate::shell) fn bench_anchor(&self) -> ListOffset {

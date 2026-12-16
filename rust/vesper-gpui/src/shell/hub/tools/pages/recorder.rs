@@ -1,5 +1,7 @@
 use super::*;
 pub(super) struct Recording {
+    notes: String,
+    attach: Option<bool>,
     bytes: Vec<u8>,
     segments: Vec<Value>,
     combined: bool,
@@ -8,6 +10,37 @@ pub(super) struct Recording {
     duration: i64,
     id: String,
 }
+fn recording_payload(notes: &str, attach: Option<bool>) -> Option<Value> {
+    if !notes.trim().is_empty() && attach.is_none() {
+        return None;
+    }
+    let title = jiff::Zoned::now()
+        .strftime("Recording · %b %-d %H:%M")
+        .to_string();
+    let mut data = json!({"title":title,"status":"transcribing"});
+    if attach == Some(true) {
+        data["notes_md"] = json!(notes)
+    }
+    Some(data)
+}
+
+#[core::prelude::v1::test]
+fn scratchpad_requires_consent() {
+    assert!(recording_payload("private", None).is_none());
+    for (text, consent) in [("", None), ("private", Some(false))] {
+        assert!(
+            recording_payload(text, consent)
+                .unwrap()
+                .get("notes_md")
+                .is_none()
+        );
+    }
+    assert_eq!(
+        recording_payload("private", Some(true)).unwrap()["notes_md"],
+        "private"
+    );
+}
+
 impl Recording {
     fn capture() -> Result<Option<Self>, &'static str> {
         let path = std::env::current_exe()
@@ -38,6 +71,8 @@ impl Recording {
             return Err("No audio captured");
         }
         Ok(Some(Self {
+            notes: string(&meta, "notes"),
+            attach: None,
             bytes,
             segments: array(&meta, "segments").to_vec(),
             combined: meta["combined"] == true,
@@ -101,7 +136,9 @@ impl Workspace {
             self.upload_audio(audio.id.clone(), w, cx);
             return;
         }
-        let data = json!({"title":jiff::Zoned::now().strftime("Recording · %b %-d %H:%M").to_string(),"status":"transcribing"});
+        let Some(data) = recording_payload(&audio.notes, audio.attach) else {
+            return;
+        };
         self.hub.busy = true;
         self.request(
             Method::POST,
@@ -267,7 +304,8 @@ impl Workspace {
                 .child(heading("Recordings"));
         }
         if let Some(audio) = &pages.pending_audio {
-            let mut controls = row();
+            let has_notes = !audio.notes.trim().is_empty();
+            let mut controls = row().flex_wrap();
             if pages.confirm_discard {
                 controls = controls
                     .child(link("keep", "Keep recording", cx, |s, _, cx| {
@@ -295,7 +333,7 @@ impl Workspace {
                     .child(
                         link("upload", "Save to server", cx, Self::save_audio)
                             .primary()
-                            .disabled(self.hub.busy),
+                            .disabled(self.hub.busy || (has_notes && audio.attach.is_none())),
                     )
                     .child(
                         link("discard-prompt", "Discard…", cx, |s, _, cx| {
@@ -309,6 +347,12 @@ impl Workspace {
                 card()
                     .child(label(format!("Unsaved {} · {} seconds", if audio.combined {"microphone and system audio"}else{"microphone recording"}, audio.duration / 1000)))
                     .child(muted("Audio is in memory until you quit. Save uploads audio and available transcript to your server."))
+                    .when(has_notes,|v|v.child(label("Private scratchpad")).child(stack().id("notes-review").max_h(px(155.)).overflow_y_scroll().child(audio.notes.clone()))
+                        .child(row().flex_wrap().children([(true,"Attach to recording"),(false,"Discard notes after save")].into_iter().map(|(attach,name)|
+                            tab(name,name,audio.attach==Some(attach)).disabled(self.hub.busy||valid(&audio.id)).on_click(cx.listener(move|s,_,_,cx|{
+                                if let Some(a)=&mut s.hub.tools.pages.pending_audio{a.attach=Some(attach)}cx.notify()
+                            })))))
+                        .child(muted("Notes stay in memory until you save, discard or quit.")))
                     .children(audio.speakers.iter().map(|(channel,input)|row().child(label(format!("{channel} speaker"))).child(Input::new(input).aria_label(format!("{channel} speaker")).disabled(self.hub.busy))))
                     .when(audio.segments.is_empty(), |d|d.child(muted("No local transcript available.")))
                     .child(stack().id("speaker-review").max_h(px(300.)).overflow_y_scroll().children(audio.segments.iter().map(|t|{
@@ -433,6 +477,8 @@ impl Workspace {
         // Only demo.py's temporary account. Exercise blob transfer and transcript
         // writes without asking for device access or invoking the microphone helper.
         self.hub.tools.pages.pending_audio = Some(Recording {
+            notes: String::new(),
+            attach: None,
             segments: vec![
                 json!({"id":"one","start_ms":0,"end_ms":450,"text":"Test transcript","speaker":"Microphone"}),
                 json!({"id":"two","start_ms":500,"end_ms":950,"text":"Another voice","speaker":"System"}),

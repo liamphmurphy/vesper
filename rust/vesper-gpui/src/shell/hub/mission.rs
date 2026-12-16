@@ -78,7 +78,24 @@ impl Workspace {
             .filter(|r| r["read"] == false && r["resolved"] == false && r["needs_you"] == true)
             .count();
     }
-    pub(super) fn open_waiting_item(&mut self, item: &str, w: &mut Window, cx: &mut Cx) {
+    pub(in crate::shell) fn dock_requests(&self) -> Vec<(String, String)> {
+        self.hub
+            .rows("Inbox", "items")
+            .iter()
+            .filter(|v| v["needs_you"] == true && v["resolved"] != true && valid(field(v, "id")))
+            .take(6)
+            .map(|v| {
+                (
+                    string(v, "id"),
+                    format!(
+                        "Review · {}",
+                        field(v, "title").chars().take(60).collect::<String>()
+                    ),
+                )
+            })
+            .collect()
+    }
+    pub(in crate::shell) fn open_waiting_item(&mut self, item: &str, w: &mut Window, cx: &mut Cx) {
         self.show_route(Route::Mission, w, cx);
         self.choose_lane(0, None, w, cx);
         self.hub.mission.requested = Some(item.to_owned());

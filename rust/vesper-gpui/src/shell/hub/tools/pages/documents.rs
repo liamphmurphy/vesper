@@ -5,6 +5,7 @@ use std::sync::Arc;
 use vesper_client_scenes::{designs as ds, slides as sl};
 mod artwork;
 mod manipulation;
+mod studio;
 
 pub(super) struct DocumentView {
     pub(super) kind: Destination,
@@ -384,7 +385,13 @@ impl Workspace {
             Err(e) => self.hub.notice = Some(e),
         }
     }
-    fn export_artwork(&self, name: String, bytes: Vec<u8>, w: &mut Window, cx: &mut Cx) {
+    pub(in crate::shell) fn export_artwork(
+        &self,
+        name: String,
+        bytes: Vec<u8>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let dir = std::env::home_dir().unwrap_or_else(std::env::temp_dir);
         let pick = cx.prompt_for_new_path(&dir, Some(&knowledge::suggested_name(&name)));
         let epoch = self.account.epoch;
@@ -709,6 +716,22 @@ impl Workspace {
                 .primary(),
             );
         }
+        if !doc.presenting && p == Slides {
+            actions = actions.child(link(
+                "slide-format",
+                "Notes & layout…",
+                cx,
+                Self::slide_format,
+            ))
+        }
+        if !doc.presenting && p == Designs {
+            actions = actions.child(link(
+                "layer-organizer",
+                "Organize…",
+                cx,
+                Self::organize_design,
+            ))
+        }
         if !doc.presenting && !doc.canvas.undo.is_empty() {
             return d
                 .child(actions)
@@ -751,23 +774,11 @@ impl Workspace {
                         Some("Images aren’t ready. Refresh before exporting the document.".into());
                     return;
                 }
-                let (ext, data) = match p {
-                    Slides => {
-                        let Ok(deck) = sl::sl_parse_deck(doc.source.clone()) else {
-                            return;
-                        };
-                        ("pptx", export_pptx(deck, &doc.images))
-                    }
-                    Designs => {
-                        let Some(svg) = artwork::render(p, &doc.json, doc.index, &doc.images)
-                        else {
-                            return;
-                        };
-                        ("svg", svg.into_bytes())
-                    }
-                    _ => ("md", doc.source.as_bytes().to_vec()),
-                };
-                s.export_artwork(format!("{name}.{ext}"), data, w, cx)
+                if p == Canvases {
+                    s.export_artwork(format!("{name}.md"), doc.source.as_bytes().to_vec(), w, cx)
+                } else {
+                    s.export_studio(name.clone(), w, cx)
+                }
             }));
         }
         if p == Canvases {
@@ -903,9 +914,29 @@ impl Workspace {
                             .flex_1()
                             .truncate(),
                         )
-                        .child(link(("edit-layer", i), "Edit…", cx, move |s, w, cx| {
-                            s.layer_form(p, idx, Some(i), w, cx)
-                        })),
+                        .when(p == Designs, |r| {
+                            let locked = element["locked"] == true;
+                            r.child(link(
+                                ("lock-layer", i),
+                                if locked { "Unlock" } else { "Lock" },
+                                cx,
+                                move |s, _, cx| {
+                                    if let Some(d) = &mut s.hub.tools.pages.document {
+                                        let mut changed = d.json.clone();
+                                        changed["pages"][idx]["children"][i]["locked"] =
+                                            json!(!locked);
+                                        d.stage_structure(changed);
+                                        cx.notify()
+                                    }
+                                },
+                            ))
+                        })
+                        .child(
+                            link(("edit-layer", i), "Edit…", cx, move |s, w, cx| {
+                                s.layer_form(p, idx, Some(i), w, cx)
+                            })
+                            .disabled(element["locked"] == true),
+                        ),
                 )
             }
         }
@@ -956,6 +987,9 @@ impl Workspace {
         let original = doc.json.clone();
         let key = if p == Slides { "elements" } else { "children" };
         let existing = layer.and_then(|i| array(&original[page_key(p)][index], key).get(i));
+        if existing.is_some_and(|v| v["locked"] == true) {
+            return;
+        }
         let v = existing.unwrap_or(&Value::Null);
         let frame = if p == Slides { &v["frame"] } else { v };
         let is_text = existing.is_none() || v["type"] == "text";

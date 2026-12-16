@@ -334,6 +334,7 @@ impl Workspace {
                             4 => {
                                 assert_eq!(view.pages[0].page.title, "Renamed");
                                 view.fork_at(0, 1, w, cx);
+                                view.submit_sheet(0, w, cx);
                             }
                             5 => {
                                 assert_ne!(view.nav.current(), 0);

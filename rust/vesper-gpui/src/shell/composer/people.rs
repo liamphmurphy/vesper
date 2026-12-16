@@ -40,6 +40,7 @@ impl Workspace {
                 ))
             })
             .collect();
+        self.refresh_dock(cx);
         for i in 0..self.pages.len() {
             if self.pages[i].session.is_some() || self.pages[i].existing.is_some() {
                 let before = self.pages[i].speaker(self.account.demo);

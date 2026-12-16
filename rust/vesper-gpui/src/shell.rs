@@ -636,7 +636,11 @@ impl Render for Workspace {
         } else {
             active
         };
-        self.commands(div().track_focus(&self.focus), cx)
+        let shell = self
+            .commands(div().track_focus(&self.focus), cx)
+            .when(route == Some(Route::Reviews), |v| {
+                v.on_key_down(cx.listener(Self::guide_key))
+            })
             .when(
                 route == Some(Route::Settings) && self.recording_shortcut(),
                 |v| v.capture_key_down(cx.listener(Self::record_shortcut)),
@@ -709,7 +713,12 @@ impl Render for Workspace {
             )
             .when_some(self.palette.as_ref(), |d, p| {
                 d.child(self.palette_view(p, window, cx))
-            })
+            });
+        if let Some(sheet) = self.sheet_view(cx) {
+            div().relative().size_full().child(shell).child(sheet)
+        } else {
+            shell
+        }
     }
 }
 

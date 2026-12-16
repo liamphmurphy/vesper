@@ -161,6 +161,19 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, w, cx| this.toggle_bookmark(i, n, w, cx))),
                 )
                 .child(
+                    action("Save to Knowledge")
+                        .icon(Glyph::BookOpen)
+                        .on_click(cx.listener(move |s, _, w, cx| s.share_chat(i, Some(n), w, cx))),
+                )
+                .child(
+                    action("Second opinion")
+                        .icon(Glyph::MessagesSquare)
+                        .disabled(!editable)
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.second_opinion(i, Some(n), w, cx)),
+                        ),
+                )
+                .child(
                     action("Fork conversation here")
                         .icon(Glyph::GitBranch)
                         .disabled(!editable)

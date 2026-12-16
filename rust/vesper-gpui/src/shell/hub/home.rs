@@ -136,9 +136,13 @@ impl Workspace {
             )
             .child(self.destination_links(None, cx));
         let apps = self.hub.rows("Apps", "apps");
-        if !apps.is_empty() {
-            nav = nav.child(sidebar_group("APPS"))
-        }
+        nav = nav.child(
+            row().child(sidebar_group("APPS").flex_1()).child(
+                button("create-app", "+ New app")
+                    .disabled(self.client.is_none())
+                    .on_click(cx.listener(|s, _, w, cx| s.create_custom_app(w, cx))),
+            ),
+        );
         nav = nav.children(apps.iter().enumerate().map(|(i, app)| {
             let slug = string(app, "slug");
             side_item(
@@ -151,6 +155,79 @@ impl Workspace {
             .on_click(cx.listener(move |ws, _, w, cx| ws.home_app(&slug, w, cx)))
         }));
         nav
+    }
+    pub(in crate::shell::hub) fn create_custom_app(&mut self, w: &mut Window, cx: &mut Cx) {
+        use vesper_client_shell::workspace::apps_and_setup::*;
+        let sh = Sheet::new(
+            "New app",
+            "Start with an empty workspace, a tracker or a financial ledger.",
+        )
+        .choices(
+            "Starter",
+            vec![
+                ("blank".into(), "Blank".into()),
+                ("tracker".into(), "Tracker".into()),
+                ("ledger".into(), "Ledger".into()),
+            ],
+            vec!["blank".into()],
+            false,
+        )
+        .line("Name", "", w, cx)
+        .line("Slug · defaults to the name", "", w, cx)
+        .choices(
+            "Icon",
+            [
+                ("dashboard", "▦ Dashboard"),
+                ("board", "▥ Board"),
+                ("graph", "⌁ Graph"),
+                ("dollar", "$ Finance"),
+                ("bolt", "ϟ Bolt"),
+                ("clock", "◷ Clock"),
+                ("dice", "⚄ Dice"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+            vec!["dashboard".into()],
+            false,
+        )
+        .line("Description · optional", "", w, cx);
+        self.show_sheet(
+            sh.action("Create app", |s, f, w, cx| {
+                let name = f[1].trim();
+                if name.is_empty() {
+                    return Err("Enter an app name.".into());
+                }
+                let slug = if f[2].trim().is_empty() {
+                    sh_ws_apps_slugify(name.into())
+                } else {
+                    f[2].trim().to_ascii_lowercase()
+                };
+                if let Some(e) = sh_ws_apps_validate_slug(slug.clone()) {
+                    return Err(e);
+                }
+                if s.hub.rows("Apps", "apps").iter().any(|v| v["slug"] == slug) {
+                    return Err("That slug is in use. Choose another.".into());
+                }
+                let data =
+                    json!({"name":name,"slug":slug,"template":f[0],"icon":f[3],"description":f[4]});
+                s.sheet_request(
+                    Method::POST,
+                    "/api/v1/custom-apps".into(),
+                    Some(data),
+                    w,
+                    cx,
+                    move |s, _, w, cx| {
+                        s.close_sheet(cx);
+                        s.fetch_hub("Apps", "custom-apps".into(), w, cx);
+                        s.home_app(&slug, w, cx)
+                    },
+                );
+                Ok(())
+            }),
+            w,
+            cx,
+        )
     }
     pub(super) fn home_app(&mut self, slug: &str, w: &mut Window, cx: &mut Cx) {
         if !valid(slug) {

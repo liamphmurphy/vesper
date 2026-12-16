@@ -52,6 +52,7 @@ impl Workspace {
             return;
         }
         let l = &mut self.hub.library;
+        l.study_target = None;
         l.archive_folder.clear();
         l.positions.entry(id.clone()).or_default();
         l.name.update(cx, |v, cx| v.set_value(title(&it), w, cx));
@@ -143,6 +144,12 @@ impl Workspace {
                             .text_color(rgb(hig::ORANGE))
                             .flex_1(),
                     )
+                    .child({
+                        let a = a.clone();
+                        button(("study-highlight", i), "Flashcard…").on_click(
+                            cx.listener(move |s, _, w, cx| s.study_card(a.clone(), w, cx)),
+                        )
+                    })
                     .child(
                         button(("erase-highlight", i), "Remove…")
                             .disabled(!valid(&key))
@@ -177,21 +184,55 @@ impl Workspace {
                     (
                         String::new(),
                         text.into(),
-                        json!({"percent":i as f64/total as f64}),
+                        json!({"percent":i as f64/total as f64,"paragraph":i}),
                     )
                 })
                 .collect()
         };
+        if let Some(target) = self.hub.library.study_target.as_ref() {
+            let mark = self
+                .hub
+                .rows("Highlights", "annotations")
+                .iter()
+                .find(|a| a["id"].is_string() && a["id"] == target["annotation_id"]);
+            let passage = study::study_passage(&chunks, target, mark);
+            let mut focus = card().child(row().child(label("Flashcard source")).child(
+                button("all-passages", "Show full reader").on_click(cx.listener(|s, _, _, cx| {
+                    s.hub.library.study_target = None;
+                    cx.notify()
+                })),
+            ));
+            if let Some(i) = passage {
+                for (j, (stamp, text, _)) in chunks
+                    .iter()
+                    .enumerate()
+                    .take(i + 2)
+                    .skip(i.saturating_sub(1))
+                {
+                    focus = focus.child(
+                        div()
+                            .when(i == j, |v| v.text_color(rgb(hig::ORANGE)))
+                            .child(format!("{stamp} {text}")),
+                    );
+                }
+            } else {
+                focus = focus.child(muted(
+                    "This passage could not be located in the current source.",
+                ));
+            }
+            return stack().child(focus);
+        }
         let paragraphs=chunks.into_iter().enumerate().map(|(i,(stamp,quote,locator))|{
             let value=json!({
                 "source_kind":reader_kind(it),"source_id":id,"source_title":title(it),
                 "source_url":field(it,"url"),"quote":quote,"note":"","color":"yellow","locator":locator
             });
+            let card_data=value.clone();
             let highlight=button(("highlight",i),"Highlight").on_click(cx.listener(move|s,_,w,cx|{
                 s.hub_write(Method::POST,"reader/annotations".into(),Some(value.clone()),w,cx)
             }));
             row().items_start().when(!stamp.is_empty(),|v|v.child(muted(stamp)))
-                .child(div().flex_1().child(quote)).child(highlight)
+                .child(div().flex_1().child(quote)).child(highlight).child(button(("study",i),"Flashcard…").on_click(cx.listener(move|s,_,w,cx|s.study_card(card_data.clone(),w,cx))))
         });
         body.child(label("Reader")).children(paragraphs)
     }

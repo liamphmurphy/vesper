@@ -3,9 +3,14 @@
 use super::*;
 use crate::shell::style as hig;
 use std::rc::Rc;
+mod checkpoints;
 #[cfg(feature = "snapshots")]
 mod checks;
+mod conversations;
 mod fields;
+mod sharing;
+mod sheets;
+pub(in crate::shell) use sheets::Sheet;
 mod flows;
 pub(in crate::shell) mod pages;
 mod reviews;
@@ -24,6 +29,7 @@ impl Route {
 pub(super) struct Tools {
     pub(super) serial: u64,
     poll: u64,
+    sheet: Option<Sheet>,
     form: Option<Form>,
     submitting: Option<Rc<Submit>>,
     drafts: HashMap<String, Form>,
@@ -57,6 +63,7 @@ impl Tools {
         Self {
             serial: 0,
             poll: 0,
+            sheet: None,
             form: None,
             submitting: None,
             drafts: HashMap::new(),

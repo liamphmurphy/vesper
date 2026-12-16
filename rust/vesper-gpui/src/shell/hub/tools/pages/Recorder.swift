@@ -73,6 +73,7 @@ private struct Segment: Encodable, Sendable {
 private struct Metadata: Encodable {
     let duration: String
     let segments: [Segment]
+    let notes: String
     let transcript: String
     let combined: Bool
 }
@@ -114,7 +115,7 @@ struct Recorder {
         let source = combined ? "Microphone + system audio" : "Microphone"
         let panel = NSAlert()
         panel.messageText = source
-        panel.informativeText = "Mic level and private scratchpad. Copy any notes you need before finishing. Closing this window erases them."
+        panel.informativeText = "Mic level and private scratchpad. Finish to review your notes locally. Choose whether to attach them before uploading."
         let meter = NSLevelIndicator(frame: NSRect(x: 0, y: 0, width: 310, height: 12))
         meter.levelIndicatorStyle = .continuousCapacity
         meter.maxValue = 60
@@ -172,7 +173,7 @@ struct Recorder {
             turns.sort { $0.start_ms < $1.start_ms }
         }
         let meta = Metadata(duration: String(ms), segments: turns,
-                            transcript: turns.map(\.text).joined(separator: "\n"), combined: combined)
+                            notes: notes.string, transcript: turns.map(\.text).joined(separator: "\n"), combined: combined)
         guard getppid() == owner else { return }
         FileHandle.standardOutput.write(try JSONEncoder().encode(meta) + Data([10]))
         FileHandle.standardOutput.write(try Data(contentsOf: combined ? mix : url))
