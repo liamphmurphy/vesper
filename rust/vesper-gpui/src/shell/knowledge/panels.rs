@@ -66,7 +66,7 @@ fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v[k].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn when_written(raw: &str) -> String {
+pub(in crate::shell) fn when_written(raw: &str) -> String {
     let Ok(at) = raw.parse::<jiff::Timestamp>() else {
         return raw.to_owned();
     };

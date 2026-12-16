@@ -15,6 +15,7 @@ mod graph;
 mod highlight;
 mod home;
 mod panels;
+pub(super) use panels::when_written;
 mod view;
 use gpui_component::input::EditorState;
 #[cfg(feature = "snapshots")]

@@ -82,15 +82,24 @@ fn metadata(path: String, reply: &Reply, w: &mut Window, cx: &mut App) -> Value 
     let mut hash = DefaultHasher::new();
     (reply, &path).hash(&mut hash);
     let state = w.use_keyed_state(("chat-reference", hash.finish() as usize), cx, |w, cx| {
+        let page = path.starts_with("/api/v1/wiki/page?");
         let rx = client.request(Method::GET, path, None);
         cx.spawn_in(w, async move |this, cx| {
-            if let Ok(Ok(data)) = rx.recv().await {
-                let _ = this.update_in(cx, |state, w, cx| {
-                    *state = data;
-                    cx.notify();
-                    w.refresh()
-                });
+            let mut data = rx
+                .recv()
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_else(|| serde_json::json!({"unavailable":true}));
+            // Retain only the card metadata, never an entire Knowledge document.
+            if page && let Some(map) = data.as_object_mut() {
+                map.retain(|k, _| matches!(k.as_str(), "title" | "updated_at" | "path" | "id"));
             }
+            let _ = this.update_in(cx, |state, w, cx| {
+                *state = data;
+                cx.notify();
+                w.refresh()
+            });
         })
         .detach();
         Value::Null
@@ -214,6 +223,33 @@ fn collect(text: &mut String, citations: &[Value]) -> Vec<Reference> {
     unique
 }
 
+fn page_details(link: &Value, page: &Value) -> (String, String) {
+    use vesper_client_chat::chat::entity_ref::cc_chat_entity_ref_folder_path;
+    let mut title = field(link, "title");
+    let mut path = field(link, "path");
+    let mut edited = None;
+    if !field(link, "id").is_empty() && page["id"] == link["id"] {
+        if !field(page, "title").is_empty() {
+            title = field(page, "title");
+        }
+        if !field(page, "path").is_empty() {
+            path = field(page, "path");
+        }
+        if let Some(raw) = page["updated_at"].as_str().filter(|s| !s.is_empty()) {
+            edited = Some(format!("edited {}", knowledge::when_written(raw)));
+        }
+    }
+    let folder = cc_chat_entity_ref_folder_path(Some(path.to_owned()));
+    (
+        title.into(),
+        folder
+            .into_iter()
+            .chain(edited)
+            .collect::<Vec<_>>()
+            .join(" · "),
+    )
+}
+
 pub(super) fn strip(
     text: &mut String,
     id: usize,
@@ -243,6 +279,7 @@ pub(super) fn strip(
         let mut label = r.title;
         let mut badge = style::BLUE;
         let mut to = r.to;
+        let mut detail = String::new();
         if let Destination::Page(path) = &to {
             badge = style::VIOLET;
             let query = url::form_urlencoded::Serializer::new(String::new())
@@ -254,9 +291,25 @@ pub(super) fn strip(
                 && !field(link, "id").is_empty()
             {
                 to = Destination::Local(format!("/knowledge/{}", field(link, "id")));
-                if !field(link, "title").is_empty() {
-                    label = field(link, "title").to_owned()
+                let page = if let Some(path) = link["path"].as_str().filter(|s| !s.is_empty()) {
+                    let query = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("path", path)
+                        .finish();
+                    metadata(format!("/api/v1/wiki/page?{query}"), &reply, w, cx)
+                } else {
+                    Value::Null
+                };
+                let (title, meta) = page_details(link, &page);
+                if !title.is_empty() {
+                    label = title;
                 }
+                detail = meta;
+            } else if info.is_null() {
+                detail = "Loading…".into();
+            } else if info["unavailable"] == true {
+                detail = "Unavailable".into();
+            } else {
+                detail = "Not found".into();
             }
         }
         let hint = match &to {
@@ -267,7 +320,10 @@ pub(super) fn strip(
                 .small()
                 .tooltip(hint)
                 .child(style::icon(Glyph::BookOpen, badge, 13.))
-                .label(label.chars().take(60).collect::<String>())
+                .child(div().max_w(px(280.)).truncate().child(label))
+                .when(!detail.is_empty(), |button| {
+                    button.child(muted(detail).max_w(px(250.)).truncate())
+                })
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
                     let _ = target.owner.update(cx, |ws, cx| {
@@ -291,6 +347,22 @@ pub(super) fn strip(
 }
 
 #[cfg(test)]
+#[test]
+fn page_metadata_only_overrides_the_matching_reference() {
+    use serde_json::json;
+    let target = json!({"id":"a","path":"Design/Notes","title":"Notes"});
+    let mut page =
+        json!({"id":"b","path":"New/Plans","title":"Plans","updated_at":"2026-12-01T15:04:05Z"});
+    assert_eq!(
+        page_details(&target, &page),
+        ("Notes".into(), "Design".into())
+    );
+    page["id"] = json!("a");
+    let (title, detail) = page_details(&target, &page);
+    assert_eq!(title, "Plans");
+    assert!(detail.starts_with("New · edited "));
+}
+
 #[cfg(test)]
 #[test]
 fn references_are_deduplicated_and_inert_in_code() {
