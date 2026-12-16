@@ -357,7 +357,7 @@ fn details(check: &Check) -> String {
         lines.push(if check.reused {
             "Reused cached result".into()
         } else {
-            check.status.raw_value().into()
+            check.status.raw_value()
         })
     }
     let output = lines.join("\n");
