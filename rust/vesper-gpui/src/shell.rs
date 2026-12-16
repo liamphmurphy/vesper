@@ -5,6 +5,7 @@ mod actions;
 mod activity;
 mod character;
 mod composer;
+mod harness;
 mod history;
 pub mod host;
 mod hub;

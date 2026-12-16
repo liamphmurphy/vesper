@@ -51,13 +51,6 @@ fn resolve(rows: &[Model], harness: Option<&str>, id: Option<&str>) -> Option<us
 fn effort_label(e: &str) -> String {
     cc_chat_picker_effort_label(e.to_owned())
 }
-fn provider(harness: &str) -> Icon {
-    match harness {
-        "codex" => style::icon(Glyph::Aperture, style::BLUE, 15.),
-        "claude-code" => style::icon(Glyph::Asterisk, style::ORANGE, 15.),
-        _ => style::icon(Glyph::Sparkles, style::VIOLET, 15.),
-    }
-}
 fn effort_hint(e: &str) -> Option<&'static str> {
     Some(match e {
         "low" => "Fast answers for simple questions.",
@@ -184,7 +177,9 @@ impl Workspace {
             .accessibility_label(format!("Model and reasoning effort · {caption}"))
             .tooltip(caption.clone())
             .when(open, |v| v.bg(rgb(0x202d3d)))
-            .when_some(current, |v, m| v.child(provider(m.harness)))
+            .when_some(current.map(|m| m.harness).or(prefer), |v, h| {
+                v.child(self.harness_character("model", h, 21., false))
+            })
             .child(
                 div()
                     .max_w(px(if small { 184. } else { 282. }))
@@ -239,7 +234,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(provider(m.harness))
+                        .child(self.harness_character("group", m.harness, 22., false))
                         .child(m.group.to_owned()),
                 );
             }
@@ -412,11 +407,22 @@ mod tests {
         let view = view.unwrap();
         let mut ui = VisualTestContext::from_window(handle.into(), cx);
         ui.run_until_parked();
+        assert!(ui.debug_bounds("model-character-codex").is_some());
         for name in ["picker-trigger", "option-Opus 5.5", "option-Medium"] {
+            if name == "option-Opus 5.5" {
+                for selector in [
+                    "group-character-claude-code",
+                    "group-character-codex",
+                    "group-character-antigravity",
+                ] {
+                    assert!(ui.debug_bounds(selector).is_some());
+                }
+            }
             let point = ui.debug_bounds(name).expect(name).center();
             ui.simulate_click(point, Default::default());
             ui.run_until_parked();
         }
+        assert!(ui.debug_bounds("model-character-claude-code").is_some());
         cx.read(|cx| {
             let ws = view.read(cx);
             let d = &ws.pages[0];
