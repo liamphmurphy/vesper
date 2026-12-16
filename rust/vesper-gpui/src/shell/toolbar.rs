@@ -260,7 +260,26 @@ impl Workspace {
     }
 
     pub(super) fn commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
-        root.on_action(cx.listener(|this, command: &Command, w, cx| this.command(*command, w, cx)))
+        // macOS also emits a single Navigate down for a completed mouse swipe.
+        // Handle the press once, even when the pointer is over a child control.
+        root.capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, w, cx| {
+            if let MouseButton::Navigate(direction) = event.button {
+                let back = direction == NavigationDirection::Back;
+                if this.nav.can_step(back) {
+                    cx.stop_propagation();
+                    this.command(
+                        if back {
+                            Command::Back
+                        } else {
+                            Command::Forward
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }
+        }))
+        .on_action(cx.listener(|this, command: &Command, w, cx| this.command(*command, w, cx)))
     }
 
     fn command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {

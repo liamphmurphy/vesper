@@ -998,6 +998,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mouse_navigation_follows_active_tab_history(cx: &mut TestAppContext) {
+        use gpui::{
+            MouseButton::Navigate,
+            NavigationDirection::{Back, Forward},
+            VisualTestContext,
+        };
+        cx.update(gpui_component::init);
+        cx.update(super::install_menu);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1280.), px(760.)), |w, cx| {
+            let workspace = cx.new(|cx| Workspace::new(w, cx));
+            view = Some(workspace.clone());
+            Root::new(workspace, w, cx)
+        });
+        let view = view.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_keystrokes("secondary-k k n o w enter");
+        visual.run_until_parked();
+        let target = visual.debug_bounds("tab-0").unwrap().center();
+        for (direction, expected) in [(Back, 0), (Back, 0), (Forward, NOTE), (Forward, NOTE)] {
+            visual.simulate_mouse_down(target, Navigate(direction), Default::default());
+            visual.run_until_parked();
+            assert_eq!(cx.read(|cx| view.read(cx).nav.current()), expected);
+            visual.simulate_mouse_up(target, Navigate(direction), Default::default());
+            visual.run_until_parked();
+            cx.read(|cx| {
+                let nav = &view.read(cx).nav;
+                assert_eq!(
+                    (nav.active(), nav.current(), nav.page(1)),
+                    (0, expected, NOTE)
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
     fn tab_mouse_actions_and_overflow_keep_the_selected_tab_visible(cx: &mut TestAppContext) {
         use gpui::{MouseButton, VisualTestContext};
         cx.update(gpui_component::init);
