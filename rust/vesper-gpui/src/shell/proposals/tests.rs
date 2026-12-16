@@ -225,6 +225,60 @@ fn chat_without_reply_loads_and_reviews_skill(cx: &mut TestAppContext) {
     assert!(requests.is_empty());
 }
 
+/// On macOS the confirmation sheet becomes the key window and answers before
+/// the chat window regains key status, so the confirmed decision must not
+/// depend on the window being active again.
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn confirmed_approval_posts_while_the_sheet_holds_focus(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut requests = None;
+    let handle = cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+        let mut sample = Cards::default();
+        sample.skill_sample(false);
+        let (client, rx) = crate::live::review_fixture_with(cx, move |path| {
+            if path == "/api/v1/skill-proposals?status=pending" {
+                return json!({"proposals":[sample.rows[&Skill][0].clone()]});
+            }
+            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+        });
+        requests = Some(rx);
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            let d = &mut ws.pages[0];
+            d.existing = Some("review".into());
+            d.page.messages.clear();
+            d.items.clear();
+            d.meta.clear();
+            ws.sync_cards(0, w, cx);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let requests = requests.unwrap();
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    visual.update(|w, _| w.activate_window());
+    visual.run_until_parked();
+    let bounds = visual
+        .debug_bounds("Skill-Approve")
+        .expect("skill card missing");
+    visual.simulate_click(bounds.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.has_pending_prompt());
+    visual.deactivate_window();
+    visual.simulate_prompt_answer("Confirm");
+    visual.run_until_parked();
+    assert_eq!(
+        requests.try_recv().ok(),
+        Some((
+            "/api/v1/skill-proposals/skill-1/approve".into(),
+            Value::Null
+        ))
+    );
+}
+
 #[test]
 fn vm_scope_and_decision_are_separate_fields() {
     let t = ticket(

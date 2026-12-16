@@ -214,7 +214,7 @@ impl Workspace {
                     this.finish_permission(i,Some("Mac authentication was not confirmed. Use the Vesper GPUI bundle for desktop connector approvals.".into()),w,cx);
                     return;
                 }
-                if !confirmed || !this.can_grant(i, &card, w) {
+                if !confirmed || !this.can_grant(i, &card) {
                     this.finish_permission(i, None, w, cx);
                     return;
                 }
@@ -232,7 +232,7 @@ impl Workspace {
                         }
                         let p = &this.pages[i].permissions;
                         let fresh = result.ok().and_then(|v| card.kind.pending(&p.chat, v));
-                        if this.can_grant(i, &card, w)
+                        if this.can_grant(i, &card)
                             && fresh.is_some_and(|rows| {
                                 rows.contains(&card.data)
                                     && (choice != Choice::AllInChat
@@ -258,10 +258,11 @@ impl Workspace {
         .detach();
     }
 
-    fn can_grant(&self, i: usize, card: &Card, w: &Window) -> bool {
+    // Deliberately not gated on window focus: the confirmation sheet holds key
+    // status when it answers, so the chat window is not yet active here.
+    fn can_grant(&self, i: usize, card: &Card) -> bool {
         let d = &self.pages[i];
         self.nav.current() == i
-            && w.is_window_active()
             && !d.archived
             && !d.permissions.dirty
             && d.permissions.contains(card, &d.execution)
@@ -323,6 +324,67 @@ impl Workspace {
         p.error = error;
         self.sync_permissions(i, w, cx);
         cx.notify();
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// On macOS the confirmation sheet becomes the key window and answers before
+    /// the chat window regains key status, so a confirmed host install must
+    /// still be sent.
+    #[gpui::test]
+    fn confirmed_host_install_posts_while_the_sheet_holds_focus(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut requests = None;
+        let handle = cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+            let (client, rx) = crate::live::review_fixture_with(cx, |path| {
+                if path == "/api/v1/chats/review/tool-approvals" {
+                    return json!({"approvals":[{
+                        "id":"t","chat_id":"review","state":"pending",
+                        "action_summary":"Install on your Mac: brew install jq",
+                        "risk_summary":"Installs software on your Mac.",
+                        "action_detail":{"command":"brew install jq"},
+                        "command_kind":"install"
+                    }]});
+                }
+                json!({"approvals":[],"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+            });
+            requests = Some(rx);
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.client = Some(client);
+                let d = &mut ws.pages[0];
+                d.existing = Some("review".into());
+                d.execution = json!({"current_backend":"host"});
+                d.page.messages.clear();
+                d.items.clear();
+                d.meta.clear();
+                ws.sync_permissions(0, w, cx);
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let requests = requests.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        visual.update(|w, _| w.activate_window());
+        visual.run_until_parked();
+        let bounds = visual
+            .debug_bounds("Tool-Once")
+            .expect("host install card missing");
+        visual.simulate_click(bounds.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.has_pending_prompt());
+        visual.deactivate_window();
+        visual.simulate_prompt_answer("Confirm");
+        visual.run_until_parked();
+        assert_eq!(
+            requests.try_recv().ok(),
+            Some(("/api/v1/approvals/t/approve".into(), Value::Null))
+        );
     }
 }
 
