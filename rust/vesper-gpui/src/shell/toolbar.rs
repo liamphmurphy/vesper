@@ -391,13 +391,17 @@ impl Workspace {
             }
             Sidebar => return self.toggle_sidebar(w, cx),
             Inspector => {
-                self.inspector ^= true;
-                self.overlay_sidebar = false;
-                let i = self.nav.current();
-                if self.inspector && self.route().is_none() && !matches!(i, NOTE | SPACES) {
-                    self.refresh_inspector(i, w, cx);
+                if self.inspector {
+                    self.close_inspector(cx);
+                } else {
+                    self.inspector = true;
+                    self.overlay_sidebar = false;
+                    let i = self.nav.current();
+                    if self.route().is_none() && !matches!(i, NOTE | SPACES) {
+                        self.refresh_inspector(i, w, cx);
+                    }
+                    cx.notify();
                 }
-                cx.notify();
                 return;
             }
             Compact if host::managed() => self.preferences_request(serde_json::json!({"patch":{"tabs":{"layout":if self.compact{"separate"}else{"compact"}}}}),cx),

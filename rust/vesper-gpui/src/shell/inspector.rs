@@ -45,6 +45,9 @@ impl Panel {
     fn workbench(self) -> bool {
         matches!(self, Live | Branch | Visual | Trace)
     }
+    fn same_rail_tab(self, other: Panel) -> bool {
+        self == other || (self.workbench() && other.workbench())
+    }
     fn sources(self) -> &'static [&'static str] {
         match self {
             Live => &["code-review", "messages?limit=200", "steers"],
@@ -389,8 +392,25 @@ impl Workspace {
             };
         }
         self.inspector = true;
+        self.overlay_sidebar = false;
         self.select_panel(p, w, cx);
         cx.notify();
+    }
+
+    pub(super) fn close_inspector(&mut self, cx: &mut Context<Self>) {
+        self.inspector = false;
+        self.overlay_sidebar = false;
+        self.pages[self.nav.current()].review.confirm = None;
+        cx.notify();
+    }
+
+    fn toggle_panel(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
+        let i = self.nav.current();
+        if self.inspector && self.pages[i].review.panel.same_rail_tab(p) {
+            self.close_inspector(cx);
+        } else {
+            self.open_panel(p, w, cx);
+        }
     }
 
     fn select_panel(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
@@ -441,11 +461,7 @@ impl Workspace {
             .child(
                 tool("Close inspector", IconName::Close)
                     .text_color(rgb(MUTED))
-                    .on_click(cx.listener(|ws, _, _, cx| {
-                        ws.inspector = false;
-                        ws.pages[ws.nav.current()].review.confirm = None;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|ws, _, _, cx| ws.close_inspector(cx))),
             );
         for (tab, name, icon) in [
             (r.last_mode, "Turn workbench", Glyph::Activity),
@@ -455,17 +471,19 @@ impl Workspace {
             (Threads, "Threads", Glyph::MessagesSquare),
             (Panel::Usage, "Context", Glyph::Layers),
         ] {
+            let active = self.inspector && tab.same_rail_tab(p);
             rail = rail.child(
                 div()
                     .rounded_md()
-                    .when(tab == p, |d| d.bg(rgb(0x1c2b3e)))
+                    .when(active, |d| d.bg(rgb(0x1c2b3e)))
                     .child(
                         tool(
                             name,
-                            style::icon(icon, if tab == p { style::BLUE } else { MUTED }, 16.),
+                            style::icon(icon, if active { style::BLUE } else { MUTED }, 16.),
                         )
-                        .disabled(!connected || r.sending || r.prompt.is_some())
-                        .on_click(cx.listener(move |ws, _, w, cx| ws.select_panel(tab, w, cx))),
+                        .debug_selector(move || format!("inspector-rail-{name}"))
+                        .disabled(!active && (!connected || r.sending || r.prompt.is_some()))
+                        .on_click(cx.listener(move |ws, _, w, cx| ws.toggle_panel(tab, w, cx))),
                     ),
             );
         }
