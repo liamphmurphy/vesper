@@ -84,7 +84,12 @@ impl Workspace {
                     Err(e) => s.hub.notice = Some(e.into()),
                     Ok(v) => {
                         if let Some(&(kind, _)) = KINDS.iter().find(|(k, _)| v["kind"] == *k) {
-                            s.library_choose(kind, false, w, cx)
+                            s.library_choose(kind, false, w, cx);
+                            // The virtualized grid may not paint while the window is obscured.
+                            // Prime the uploaded image using the same bounded preview cache.
+                            if kind == "image" {
+                                s.library_preview(field(&v, "id"), v["has_poster"] == true, w, cx);
+                            }
                         }
                         s.hub.notice = Some(format!("Uploaded {}", title(&v)))
                     }
