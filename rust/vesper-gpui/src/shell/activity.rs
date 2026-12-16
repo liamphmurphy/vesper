@@ -28,6 +28,7 @@ pub(super) struct Activity {
     reviewed_memory: HashSet<String>,
     expanded: HashSet<(String, u64)>,
     stage: scene::Stage,
+    pub(super) fences: vesper_client_rich_blocks::streaming::StreamingFenceState,
     characters: HashMap<String, String>,
     fetching: bool,
 }
@@ -308,15 +309,60 @@ impl Workspace {
         {
             return div().flex().justify_center().px_6().py_1().child(card);
         }
-        let active = calls.iter().rev().find(|s| s.done.is_none());
-        let (kind, label, state) = if let Some(call) = active {
-            (call.scene.0, call.heading(), call.scene.2)
+        let active = calls.iter().rev().find(|s| {
+            s.done.is_none() && !vesper_client_store::turn_activity::events::is_bookkeeping(&s.tool)
+        });
+        let pending = session
+            .partial
+            .as_ref()
+            .and_then(|_| a.fences.pending_kind())
+            .map(steps::reply_scene);
+        let reply = pending
+            .as_ref()
+            .or_else(|| {
+                let run = a.runs.get(a.live.as_ref()?)?;
+                run.reply
+                    .as_ref()
+                    .filter(|(seq, _)| Some(*seq) == run.active)
+                    .map(|(_, s)| s)
+            })
+            .filter(|s| s.kind != "thinking");
+        let completed;
+        let (kind, label) = if let Some(call) = active {
+            (call.scene.kind.as_str(), call.heading())
+        } else if let Some(s) = reply {
+            (s.kind.as_str(), s.phrase.as_str())
         } else if session.partial.is_some() {
-            ("writing-reply", "Writing a reply", State::Creating)
+            ("writing-reply", "Writing a reply")
+        } else if let Some(call) = calls
+            .iter()
+            .rev()
+            .find(|s| !vesper_client_store::turn_activity::events::is_bookkeeping(&s.tool))
+            .filter(|s| s.just_finished(jiff::Timestamp::now().as_second()))
+        {
+            completed = format!("Finished · {}", call.label());
+            (call.scene.kind.as_str(), completed.as_str())
         } else if !calls.is_empty() {
-            ("next-step", "Planning the next step", State::Thinking)
+            ("next-step", "Planning the next step")
         } else {
-            ("thinking", "Thinking", State::Thinking)
+            ("thinking", "Thinking")
+        };
+        use vesper_client_chat::chat::character_state::{
+            CcChatCharacterState as Actor, cc_chat_character_state_for_activity,
+        };
+        let state = match cc_chat_character_state_for_activity(
+            kind.into(),
+            d.permissions.needs_attention(),
+            false,
+        ) {
+            Actor::StaticState => State::StaticState,
+            Actor::Thinking => State::Thinking,
+            Actor::Idle => State::Idle,
+            Actor::Working => State::Working,
+            Actor::Reading => State::Reading,
+            Actor::Creating => State::Creating,
+            Actor::Coding => State::Coding,
+            Actor::NeedsYou => State::NeedsYou,
         };
         let author = d.speaker(self.account.demo);
         let avatar = character::portrait(usize::MAX - i, &author, &d.extra["persona"], state);

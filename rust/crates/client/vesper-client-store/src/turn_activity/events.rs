@@ -502,7 +502,18 @@ fn github_connector_status(tool: &str) -> Option<TaStatusInfo> {
 }
 
 fn reply_block_status(kind: &str) -> TaStatusInfo {
-    match kind {
+    let kind = vesper_client_rich_blocks::streaming::rb_streaming_canonical_kind(kind.to_owned());
+    match kind.as_str() {
+        "mockup" => TaStatusInfo::new("design", "creating a mockup"),
+        "canvas" => TaStatusInfo::new("canvas", "working on a canvas"),
+        "research-plan" => TaStatusInfo::new("research", "planning research"),
+        "base" => TaStatusInfo::new("database", "preparing a database view"),
+        "math" => TaStatusInfo::new("writing-reply", "typesetting an equation"),
+        "sheet-range" => TaStatusInfo::new("sheets", "preparing a sheet"),
+        "sheet-chart" => TaStatusInfo::new("chart", "drawing a sheet chart"),
+        "gallery" => TaStatusInfo::new("image", "arranging a gallery"),
+        "product" => TaStatusInfo::new("web", "comparing products"),
+        "map" => TaStatusInfo::new("web", "plotting locations"),
         "app" => TaStatusInfo::new("app", "building an interactive app"),
         "svg-image" => TaStatusInfo::new("image", "drawing an image"),
         "svg-steps" => TaStatusInfo::new("image", "drawing a step-through"),

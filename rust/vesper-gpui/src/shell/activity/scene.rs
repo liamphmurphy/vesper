@@ -43,18 +43,14 @@ fn hex(c: ShNavRgba) -> String {
 #[derive(Default)]
 pub(super) struct Stage(RefCell<Option<(Instant, ScTransitionerState)>>);
 impl Stage {
-    pub(super) fn view(
-        &self,
-        i: usize,
-        kind: &'static str,
-        reduce: bool,
-    ) -> impl IntoElement + use<> {
+    pub(super) fn view(&self, i: usize, kind: &str, reduce: bool) -> impl IntoElement + use<> {
         let mut clock = self.0.borrow_mut();
         let (start, state) =
             clock.get_or_insert_with(|| (Instant::now(), sc_transitioner_init(kind.into(), 0.)));
         *state = sc_transitioner_request(state.clone(), kind.into(), start.elapsed().as_secs_f64());
         let start = *start;
         let state = state.clone();
+        let kind = kind.to_owned();
         div()
             .w(px(132.))
             .h(px(56.))
@@ -69,10 +65,11 @@ impl Stage {
                     .with_max_fps(30.),
                 move |v, _| {
                     let state = state.clone();
+                    let kind = kind.clone();
                     v.child(frame(move |paused| {
                         let mut out = STAGE.replace("#9b8cff", &hex(scene_palette().accent));
                         if paused || reduce {
-                            paint(&mut out, kind, None, 1., 1.);
+                            paint(&mut out, &kind, None, 1., 1.);
                         } else {
                             let f =
                                 sc_transitioner_advance_frame(state, start.elapsed().as_secs_f64());
@@ -524,7 +521,20 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{kind} {e:?}"));
             out
         };
-        for plan in compile() {
+        let catalog: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../protocol/activity-scenes/fixtures.json"
+        ))
+        .unwrap();
+        let plans = compile();
+        let kinds = catalog["kinds"].as_array().unwrap();
+        assert_eq!(kinds.len(), 71);
+        for kind in kinds {
+            let kind = kind.as_str().unwrap();
+            let base = catalog["splitAliases"][kind].as_str().unwrap_or(kind);
+            assert!(plans.iter().any(|p| p.kind == base), "{kind}");
+            assert_eq!(draw(kind, None), draw(base, None), "{kind}");
+        }
+        for plan in plans {
             draw(&plan.kind, None);
             draw(&plan.kind, Some(0.5));
         }

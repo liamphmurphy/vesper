@@ -357,6 +357,14 @@ impl StreamingFenceState {
         self.has_visible_lines = true;
     }
 
+    /// Live status only needs the fence tag, without inspecting or copying its body.
+    pub fn pending_kind(&self) -> Option<&str> {
+        self.open_fence
+            .as_ref()
+            .map(|f| f.lang.as_str())
+            .filter(|lang| is_rich_fence(lang))
+    }
+
     pub fn advance(&mut self, raw: &str) {
         if raw.len() < self.scanned_bytes {
             self.reset();
@@ -1872,6 +1880,23 @@ mod tests {
         );
         assert_eq!(hero.chips[1], chip("items", "stories (1)", true));
         assert_eq!(hero.chips[2], chip("links", "links", true));
+    }
+
+    #[test]
+    fn live_activity_identifies_only_the_current_rich_fence() {
+        let mut state = StreamingFenceState::default();
+        let mut text = String::from("~~~mock");
+        state.advance(&text);
+        assert_eq!(state.pending_kind(), None);
+        text.push_str("up\n{\"title\":");
+        state.advance(&text);
+        assert_eq!(state.pending_kind(), Some("mockup"));
+        text.push_str("\"preview\"}\n~~~\n");
+        state.advance(&text);
+        assert_eq!(state.pending_kind(), None);
+        state.reset();
+        state.advance("~~~rust\n```mockup\n");
+        assert_eq!(state.pending_kind(), None);
     }
 
     #[test]
