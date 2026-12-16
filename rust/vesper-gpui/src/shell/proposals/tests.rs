@@ -472,3 +472,75 @@ fn repository_grant_requires_its_own_choice_and_an_eligible_push() {
             .contains("example/desktop")
     );
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn repository_grant_needs_review_confirmation_and_the_same_request(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut requests = None;
+    let changed = Rc::new(std::cell::Cell::new(false));
+    let observe = changed.clone();
+    let handle = cx.open_window(size(px(1030.), px(1200.)), |w, cx| {
+        let mut sample = Cards::default();
+        sample.push_sample();
+        let (client, rx) = crate::live::review_fixture_with(cx, move |path| {
+            if path == "/api/v1/chats/review/push-requests" {
+                let mut v = sample.rows[&Push][0].clone();
+                if observe.get() {
+                    v["head_sha"] = json!("new-commit");
+                }
+                return json!({"requests":[v]});
+            }
+            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+        });
+        requests = Some(rx);
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            let d = &mut ws.pages[0];
+            d.existing = Some("review".into());
+            d.page.messages.clear();
+            d.items.clear();
+            d.meta.clear();
+            ws.sync_cards(0, w, cx);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    visual.update(|w, _| w.activate_window());
+    visual.run_until_parked();
+    let requests = requests.unwrap();
+    let click = |visual: &mut VisualTestContext, selector: &'static str| {
+        let bounds = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Missing {selector}"));
+        visual.simulate_click(bounds.center(), Default::default());
+        visual.run_until_parked();
+    };
+    click(&mut visual, "Push-AlwaysPush");
+    assert!(!visual.has_pending_prompt());
+    click(&mut visual, "Push-details");
+    for (answer, edit) in [("Cancel", false), ("Confirm", true), ("Confirm", false)] {
+        if changed.get() {
+            click(&mut visual, "Push-details");
+        }
+        click(&mut visual, "Push-AlwaysPush");
+        assert!(visual.has_pending_prompt());
+        assert!(requests.is_empty());
+        if edit {
+            changed.set(true);
+        }
+        visual.simulate_prompt_answer(answer);
+        visual.run_until_parked();
+    }
+    assert_eq!(
+        requests.try_recv().unwrap(),
+        (
+            "/api/v1/push-requests/push-1".into(),
+            json!({"decision":"always"})
+        )
+    );
+    assert!(requests.is_empty());
+}

@@ -677,8 +677,11 @@ impl Workspace {
                 })));
         }
         if kind != Mining {
+            let preview = Button::new(format!("{key}-preview"));
+            #[cfg(all(test, feature = "snapshots"))]
+            let preview = preview.debug_selector(move || format!("{kind:?}-details"));
             bar = bar.child(
-                Button::new(format!("{key}-preview"))
+                preview
                     .small()
                     .ghost()
                     .label(match (kind, expanded) {
