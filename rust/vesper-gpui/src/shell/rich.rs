@@ -15,6 +15,7 @@ mod controls;
 mod displays;
 mod embeds;
 mod plans;
+mod references;
 mod replies;
 #[cfg(any(test, feature = "snapshots"))]
 pub(super) mod samples;
@@ -270,6 +271,7 @@ impl RenderOnce for Body {
             } else {
                 Reply::for_body(id, &text, window, cx)
             };
+        let references = references::strip(&mut text, id, streaming, window, cx);
         let checklist = reply
             .as_ref()
             .and_then(|r| r.checklist(&mut text, window, cx));
@@ -324,6 +326,7 @@ impl RenderOnce for Body {
                     view
                 })
             })
+            .children(references)
             .children(pending.map(|p| {
                 let label = streaming::rb_streaming_badge_label(p.kind);
                 panel()

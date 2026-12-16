@@ -6,9 +6,28 @@ use vesper_transport::Method;
 pub(super) enum Content {
     Mockup(EmMockupCard),
     App(String),
+    Pdf(String),
+    Canvas(String),
 }
 
 pub(super) fn parse(language: &str, source: &str) -> Option<Content> {
+    if matches!(language, "canvas" | "pdf") {
+        use vesper_client_store::chat_stream::transcript::{
+            CsSegment, cs_parse_transcript_segments,
+        };
+        if source.len() > 128 {
+            return None;
+        }
+        let code = format!("~~~{language}\n{source}\n~~~");
+        return match cs_parse_transcript_segments(code, vec![], false, false)
+            .segments
+            .as_slice()
+        {
+            [CsSegment::Canvas { id }] => Some(Content::Canvas(id.clone())),
+            [CsSegment::Pdf { id }] => Some(Content::Pdf(id.clone())),
+            _ => None,
+        };
+    }
     match em_block_classify(Some(language.to_owned()))? {
         EmBlockKind::Mockup => em_mockup_parse(source.to_owned()).map(Content::Mockup),
         EmBlockKind::App
@@ -33,6 +52,8 @@ impl RenderOnce for View {
             return div();
         }
         match self.0.as_ref() {
+            Content::Canvas(id) => references::canvas(self.1, id, ws),
+            Content::Pdf(id) => references::pdf(self.1, id, w, cx),
             Content::Mockup(card) => {
                 let Some(client) = ws.client.clone() else {
                     return panel().child("Sign in to view this mockup");
@@ -408,4 +429,16 @@ fn assistant_fence_requires_confirmation_and_posts_to_the_shown_version(cx: &mut
     );
     assert_eq!(body, json!({"decision":"approved","note":""}));
     assert!(requests.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn references_accept_only_the_swift_transcript_id_format() {
+    let id = "12345678-1234-4012-8111-123456789012";
+    assert!(matches!(parse("pdf",id),Some(Content::Pdf(v)) if v==id));
+    assert!(matches!(parse("canvas",id),Some(Content::Canvas(v)) if v==id));
+    for bad in ["https://example.com/file", "../secrets", "id", ""] {
+        assert!(parse("pdf", bad).is_none());
+        assert!(parse("canvas", bad).is_none());
+    }
 }

@@ -7946,6 +7946,7 @@ dependencies = [
  "vesper-client-rich-blocks",
  "vesper-client-scenes",
  "vesper-client-shell",
+ "vesper-client-store",
  "vesper-client-workbenches",
  "vesper-transport",
  "vt100",
