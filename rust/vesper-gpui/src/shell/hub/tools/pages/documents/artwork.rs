@@ -216,7 +216,12 @@ fn append(ops: &mut Vec<Draw>, op: Slide) {
         ops.push(draw)
     }
 }
-fn scene(p: Destination, doc: &Value, index: usize, images: &Artwork) -> Option<usvg::Tree> {
+pub(super) fn scene(
+    p: Destination,
+    doc: &Value,
+    index: usize,
+    images: &Artwork,
+) -> Option<usvg::Tree> {
     let (bounds, ops, bg) = match p {
         Designs => {
             let page = array(doc, "pages").get(index)?;

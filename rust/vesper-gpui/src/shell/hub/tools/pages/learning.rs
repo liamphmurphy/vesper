@@ -280,6 +280,26 @@ impl Workspace {
             let mut panel = card()
                 .child(muted(string(c, "deck")))
                 .child(heading(string(c, "front")));
+            if let Some(url) = super::super::super::library::card_source(c) {
+                let source = c.clone();
+                panel = panel.child(link(
+                    "card-source",
+                    format!("Open source · {}", field(c, "source_title")),
+                    cx,
+                    move |s, w, cx| {
+                        if field(&source, "source_kind") == "pdf" {
+                            s.hub_open(&url, w, cx)
+                        } else {
+                            s.open_library_source(
+                                field(&source, "source_id"),
+                                Some(source.clone()),
+                                w,
+                                cx,
+                            )
+                        }
+                    },
+                ));
+            }
             if self.hub.tools.pages.reveal {
                 let mut actions = row().flex_wrap();
                 for (i, t) in ["Again", "Hard", "Good", "Easy"].into_iter().enumerate() {

@@ -56,10 +56,14 @@ impl Workspace {
                     ("Attach files…", 1),
                     ("Import Markdown…", 2),
                     ("Export Markdown…", 3),
+                    ("Export Word…", 6),
+                    ("Copy selection as Markdown", 7),
+                    #[cfg(target_os = "macos")]
+                    ("Copy rich text", 8),
                     ("Vault graph", 4),
                     ("Refresh", 5),
                 ] {
-                    if !editable && matches!(command, 1 | 3) {
+                    if !editable && matches!(command, 1 | 3 | 6..=8) {
                         continue;
                     }
                     let owner = owner.clone();
@@ -78,6 +82,53 @@ impl Workspace {
                                 2 => ws.import_document(w, cx),
                                 3 => ws.export_document(w, cx),
                                 4 => ws.show_graph(w, cx),
+                                6..=8 => {
+                                    use vesper_client_knowledge::panels::doc_editor::*;
+                                    let e = ws.knowledge.editor.read(cx);
+                                    let md = e.value();
+                                    let selected =
+                                        md.get(e.selected_range()).filter(|t| !t.is_empty());
+                                    let name =
+                                        ws.knowledge.page["title"].as_str().unwrap_or("Document");
+                                    match command {
+                                        6 => ws.export_artwork(
+                                            format!("{name}.docx"),
+                                            kl_doc_export_docx(md.to_string(), name.to_string()),
+                                            w,
+                                            cx,
+                                        ),
+                                        7 => {
+                                            if let Some(t) = selected {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    t.to_string(),
+                                                ))
+                                            } else {
+                                                ws.knowledge.error =
+                                                    Some("Select text in the editor first.".into())
+                                            }
+                                        }
+                                        #[cfg(target_os = "macos")]
+                                        8 => {
+                                            use objc2_app_kit::NSPasteboard;
+                                            use objc2_foundation::NSString;
+                                            let pb = NSPasteboard::generalPasteboard();
+                                            let text = selected.unwrap_or(md.as_ref());
+                                            let html =
+                                                kl_doc_render_html(text.to_string(), name.into());
+                                            pb.clearContents();
+                                            pb.setString_forType(
+                                                &NSString::from_str(&html),
+                                                &NSString::from_str("public.html"),
+                                            );
+                                            pb.setString_forType(
+                                                &NSString::from_str(text),
+                                                &NSString::from_str("public.utf8-plain-text"),
+                                            );
+                                        }
+                                        _ => {}
+                                    }
+                                    cx.notify()
+                                }
                                 _ => ws.sync_knowledge(w, cx),
                             }
                         });

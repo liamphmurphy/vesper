@@ -5,7 +5,7 @@ import VesperCore
 extension Services {
     func configureSystemUI() {
         if settings.tray.enabled { tray.ensure() }
-        shortcuts.setHandler(.quickCapture) { DesktopHost.emit(["open": "/capture"]) }
+        shortcuts.setHandler(.quickCapture) { [weak self] in self?.capture.show() }
         shortcuts.setHandler(.showHide) { DesktopHost.emit(["action": "toggle"]) }
         shortcuts.setHandler(.screenshot) { [weak self] in self?.screenshot.start() }
         _ = shortcuts.apply(settings)
@@ -49,7 +49,7 @@ extension Services {
         switch action {
         case .open: DesktopHost.emit(["action": "activate"])
         case .openHref(let path): DesktopHost.emit(["open": path])
-        case .quickCapture: DesktopHost.emit(["open": "/capture"])
+        case .quickCapture: capture.show()
         case .screenshot: screenshot.start()
         case .pauseRuns: Task { await pauseRuns(RunLogic.pausableRuns(liveRuns)) }
         case .resumeRuns: Task { await resumeRuns() }
@@ -102,6 +102,7 @@ extension Services {
                 vmWindow = window
             }
             vmWindow?.makeKeyAndOrderFront(nil)
+        case "quick-capture": capture.show()
         case "screenshot": screenshot.start()
         case "logs":
             NSWorkspace.shared.open(directory.appendingPathComponent("logs"))

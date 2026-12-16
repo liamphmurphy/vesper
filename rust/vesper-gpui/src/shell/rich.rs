@@ -463,3 +463,20 @@ impl RenderOnce for Body {
             }))
     }
 }
+
+pub(super) fn event_map(lat: f64, lon: f64) -> Div {
+    visual::map(charts::RbMapSpec {
+        title: None,
+        subtitle: None,
+        pins: vec![charts::RbMapPin {
+            id: "event".into(),
+            label: "Event".into(),
+            lat,
+            lon,
+            detail: None,
+            color: None,
+        }],
+        routes: vec![],
+    })
+    .render(div().flex().flex_col().max_w(px(310.)).w_full())
+}

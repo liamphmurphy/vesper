@@ -94,6 +94,9 @@ pub(super) enum Work {
     Watch(Sender<Change>),
     Recording(String, Option<Vec<u8>>, Sender<Result<Vec<u8>>>),
     ProfilePhoto(PathBuf, Sender<Result<Value>>),
+    Export(String, Vec<u8>, Sender<Result<Value>>),
+    #[cfg(target_os = "macos")]
+    Speech(String, String, Sender<Result<Vec<u8>>>),
     LibraryUpload(PathBuf, Sender<Result<Value>>),
     LibraryBytes(String, Sender<Result<Vec<u8>>>),
     #[cfg(target_os = "macos")]
@@ -162,6 +165,33 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                             )
                             .await
                             .unwrap_or(Err("Photo upload timed out"));
+                            let _ = tx.send(result).await;
+                        }
+                        Work::Export(name, bytes, tx) => {
+                            let result = timeout(
+                                Duration::from_secs(90),
+                                multipart_bytes(&app, name, bytes, "library"),
+                            )
+                            .await
+                            .unwrap_or(Err("Upload timed out"));
+                            let _ = tx.send(result).await;
+                        }
+                        #[cfg(target_os = "macos")]
+                        Work::Speech(chat, id, tx) => {
+                            let result = if [&chat, &id].iter().all(|k| {
+                                !k.is_empty()
+                                    && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                            }) {
+                                let path = format!(
+                                    "{}/api/v1/chats/{chat}/messages/{id}/speech",
+                                    app.http().base_url().trim_end_matches('/')
+                                );
+                                timeout(Duration::from_secs(60), download_asset(&app, path))
+                                    .await
+                                    .unwrap_or(Err("Speech timed out"))
+                            } else {
+                                Err("Invalid message")
+                            };
                             let _ = tx.send(result).await;
                         }
                         Work::LibraryUpload(path, tx) => {

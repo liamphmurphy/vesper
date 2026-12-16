@@ -16,6 +16,7 @@ pub(super) struct Account {
     pub loading: bool,
     pub server: String,
     pub name: String,
+    pub needs_setup: bool,
 }
 impl Account {
     pub fn new(w: &mut Window, cx: &mut Context<Workspace>) -> Self {
@@ -30,6 +31,7 @@ impl Account {
             loading: false,
             server: String::new(),
             name: String::new(),
+            needs_setup: false,
         }
     }
 }
@@ -275,6 +277,22 @@ impl Workspace {
                 view.update_personas(&data.personas, w, cx);
                 view.repos = data.repos;
                 view.models = data.models;
+                if host::managed() && !view.account.demo {
+                    view.request(
+                        Method::GET,
+                        "/api/v1/me".into(),
+                        None,
+                        w,
+                        cx,
+                        |s, r, _, cx| {
+                            if let Ok(me) = r {
+                                s.account.needs_setup = me["onboarded_at"].is_null()
+                                    || me["harness_connected"] == false;
+                                cx.notify()
+                            }
+                        },
+                    )
+                }
                 view.offset = if data.chats.len() == 50 { 50 } else { 0 };
                 for chat in data.chats.into_iter().rev() {
                     view.register_row(chat, false, w, cx);

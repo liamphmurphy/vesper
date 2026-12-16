@@ -204,36 +204,6 @@ impl Workspace {
         );
     }
 
-    pub(super) fn fork_at(&mut self, i: usize, n: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let d = &mut self.pages[i];
-        let (Some(chat), Some(item)) = (&d.existing, d.items.get(n)) else {
-            return;
-        };
-        if d.mutating {
-            return;
-        }
-        d.mutating = true;
-        let path = format!("/api/v1/chats/{chat}/fork");
-        let body = json!({"message_id":item.id,"branch_repo":false});
-        self.request(
-            Method::POST,
-            path,
-            Some(body),
-            w,
-            cx,
-            move |this, result, w, cx| {
-                this.pages[i].mutating = false;
-                match result.and_then(|v| {
-                    parse_chat_summary(v.get("chat").unwrap_or(&v).clone())
-                        .ok_or("Cannot open fork")
-                }) {
-                    Ok(chat) => this.open_server_chat(chat, w, cx),
-                    Err(e) => this.pages[i].notice = Some(e.into()),
-                }
-            },
-        );
-    }
-
     pub(super) fn change_chat(
         &mut self,
         i: usize,
@@ -406,6 +376,19 @@ impl Workspace {
                             });
                         }),
                 );
+                for name in [
+                    "Participants and roundtable…",
+                    "Second opinion…",
+                    "Restore checkpoint…",
+                    "Export or save to Knowledge…",
+                ] {
+                    let view = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(name).disabled(!ready).on_click(
+                        move |_, w, cx| {
+                            let _ = view.update(cx, |s, cx| s.chat_workflow(i, name, w, cx));
+                        },
+                    ));
+                }
                 for (name, kind, enabled) in [
                     ("Rename", Prompt::Rename, ready),
                     ("Retry last turn", Prompt::Retry, can_retry),

@@ -8,6 +8,14 @@ use gpui_component::{
 
 pub(super) const SIDEBAR: f32 = 220.;
 
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace=vesper,no_json)]
+struct DockTarget {
+    persona: bool,
+    id: String,
+    epoch: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Action)]
 #[action(namespace = vesper, no_json)]
 enum Command {
@@ -304,6 +312,26 @@ impl Workspace {
                 }
             }
         }))
+        .on_action(cx.listener(|s, target: &DockTarget, w, cx| {
+            if s.account.epoch != target.epoch || s.desktop.preferences["dock"]["menu"] != true {
+                return;
+            }
+            if target.persona {
+                if s.hidden_personas.contains(&target.id)
+                    || !s.personas.iter().any(|p| p.id == target.id)
+                {
+                    return;
+                }
+                s.new_in_space(None, w, cx);
+                let i = s.nav.current();
+                s.pages[i].options.persona = Some(target.id.clone());
+                s.refresh_speaker(i, w, cx)
+            } else {
+                s.open_waiting_item(&target.id, w, cx)
+            }
+            w.activate_window();
+            cx.notify()
+        }))
         .on_action(cx.listener(|this, command: &Command, w, cx| this.command(*command, w, cx)))
     }
 
@@ -421,6 +449,7 @@ impl Workspace {
             }
             Compact if host::managed() => self.preferences_request(serde_json::json!({"patch":{"tabs":{"layout":if self.compact{"separate"}else{"compact"}}}}),cx),
             Compact => self.compact = !self.compact,
+            Capture if host::managed()=>return host::send("quick-capture",cx),
             Capture=>{self.navigate_to(NOTE,true,w,cx);return self.quick_capture(w,cx)},
             Screenshot=>return host::send("screenshot",cx),
             Search => return self.show_palette(palette::Mode::All, w, cx),
@@ -871,7 +900,7 @@ fn sidebar_toggles_preserve_every_destination(cx: &mut TestAppContext) {
     }
 }
 
-pub(super) fn dock_menu(enabled: bool, cx: &App) {
+pub(super) fn dock_menu(enabled: bool, extra: Vec<MenuItem>, cx: &App) {
     use Command::*;
     cx.set_dock_menu(if enabled {
         vec![
@@ -880,7 +909,45 @@ pub(super) fn dock_menu(enabled: bool, cx: &App) {
             MenuItem::action("Quick Capture", Capture),
             MenuItem::action("Screenshot to Chat", Screenshot),
         ]
+        .into_iter()
+        .chain(extra)
+        .collect()
     } else {
         vec![]
     })
+}
+
+impl Workspace {
+    pub(in crate::shell) fn refresh_dock(&self, cx: &App) {
+        let enabled = self.desktop.preferences["dock"]["menu"] == true;
+        let epoch = self.account.epoch;
+        let mut items = vec![];
+        if enabled {
+            for (id, title) in self.dock_requests() {
+                items.push(MenuItem::action(
+                    title,
+                    DockTarget {
+                        persona: false,
+                        id,
+                        epoch,
+                    },
+                ))
+            }
+            for p in self
+                .personas
+                .iter()
+                .filter(|p| !self.hidden_personas.contains(&p.id))
+            {
+                items.push(MenuItem::action(
+                    format!("New chat with {}", p.name),
+                    DockTarget {
+                        persona: true,
+                        id: p.id.clone(),
+                        epoch,
+                    },
+                ))
+            }
+        }
+        dock_menu(enabled, items, cx)
+    }
 }

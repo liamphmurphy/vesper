@@ -10,6 +10,8 @@ use vesper_client_knowledge::panels::{
     library_selection::{KlLibrarySelectionState, KlSelectionModifier, tap_modifier},
 };
 mod detail;
+mod study;
+pub(super) use study::card_source;
 mod files;
 pub(super) use files::open_reader;
 #[cfg(target_os = "macos")]
@@ -53,6 +55,7 @@ pub(super) struct Library {
     selecting: bool,
     selected: KlLibrarySelectionState,
     pub(super) detail: Option<Value>,
+    pub(super) study_target: Option<Value>,
     pub(super) preview: String,
     archive_folder: String,
     pub(super) positions: HashMap<String, ScrollHandle>,
@@ -86,6 +89,7 @@ impl Library {
             selecting: false,
             selected: Default::default(),
             detail: None,
+            study_target: None,
             preview: String::new(),
             archive_folder: String::new(),
             positions: HashMap::new(),

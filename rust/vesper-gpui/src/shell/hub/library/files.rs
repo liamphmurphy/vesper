@@ -106,6 +106,12 @@ impl Workspace {
             return;
         }
         let name = knowledge::suggested_name(field(v, "filename"));
+        if preview
+            && (logic::is_pdf(v["content_type"].as_str()) || name.to_lowercase().ends_with(".pdf"))
+        {
+            self.open_pdf_reader(id, true, name, w, cx);
+            return;
+        }
         let epoch = self.account.epoch;
         let pick = (!preview).then(|| {
             cx.prompt_for_new_path(

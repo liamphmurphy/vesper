@@ -2,9 +2,9 @@ use super::*;
 use crate::shell::style as hig;
 
 #[derive(Default)]
-pub(super) struct Run {
+pub(in crate::shell) struct Run {
     pub cursor: u64,
-    pub cards: HashMap<u64, progress::TurnCards>,
+    pub(super) cards: HashMap<u64, progress::TurnCards>,
     pub active: Option<u64>,
     pub started: HashMap<u64, i64>,
     pub notes: HashMap<u64, Vec<Note>>,
@@ -15,15 +15,16 @@ pub(super) struct Run {
     pub loading: bool,
 }
 
-pub(super) struct Note {
+pub(in crate::shell) struct Note {
     pub first_step: usize,
     pub text: String,
 }
 
-pub(super) struct Step {
+pub(in crate::shell) struct Step {
     pub started: Option<i64>,
     pub ended: Option<i64>,
     id: String,
+    memory: Option<(i64, String)>,
     tool: String,
     caption: String,
     target: String,
@@ -99,6 +100,7 @@ impl Step {
             .filter(|s| s.len() <= 16384)
             .map(str::to_owned);
         Self {
+            memory: None,
             started: None,
             ended: None,
             caption: short(input, &["description", "title"]),
@@ -284,6 +286,12 @@ impl Run {
                 Some("tool_call") => {
                     let mut step = Step::new(p);
                     step.started = at;
+                    if matches!(
+                        step.tool.as_str(),
+                        "save_memory" | "update_memory" | "forget_memory"
+                    ) {
+                        step.memory = Some((seq as i64, p["input"].to_string()));
+                    }
                     if !step.tool.is_empty() {
                         let calls = self.turns.entry(turn).or_default();
                         if let Some(text) = self.pending.remove(&turn) {
@@ -302,6 +310,24 @@ impl Run {
                         .get_mut(&turn)
                         .and_then(|v| v.iter_mut().rev().find(|s| s.id == id && s.done.is_none()))
                     {
+                        if let Some((key, input_json)) = call.memory.take() {
+                            let output = p["output"]
+                                .as_str()
+                                .map(str::to_string)
+                                .unwrap_or_else(|| p["output"].to_string());
+                            let diff =
+                                vesper_client_store::turn_activity::ta_extract_memory_diffs(vec![
+                                    vesper_client_store::turn_activity::TaToolCall {
+                                        key,
+                                        input_json,
+                                        tool: call.tool.clone(),
+                                        done: true,
+                                        failed: p["is_error"] == true,
+                                        output: Some(output),
+                                    },
+                                ]);
+                            self.cards.entry(turn).or_default().memory.extend(diff);
+                        }
                         call.ended = at;
                         call.done = Some(p["is_error"] != true);
                         let summary = short(p, &["summary", "error", "output"]);
@@ -415,6 +441,25 @@ mod tests {
                 .command
                 .is_none()
         );
+    }
+
+    #[test]
+    fn only_successful_memory_actions_are_reviewable_once() {
+        let events = json!({"events":[
+            {"turn_seq":1,"seq":1,"type":"tool_call","payload":{"id":"a","tool":"mcp__vesper__save_memory","input":{"title":"Prefers Rust","summary":"Uses cargo"}}},
+            {"turn_seq":1,"seq":2,"type":"tool_result","payload":{"id":"a","output":{"id":"m1","action":"created"}}},
+            {"turn_seq":1,"seq":3,"type":"tool_call","payload":{"id":"b","tool":"forget_memory","input":{"id":"m2"}}},
+            {"turn_seq":1,"seq":4,"type":"tool_result","payload":{"id":"b","is_error":true}},
+            {"turn_seq":1,"seq":5,"type":"tool_call","payload":{"id":"c","tool":"forget_memory","input":{"id":"m3"}}},
+            {"turn_seq":1,"seq":6,"type":"tool_result","payload":{"id":"c","output":{"forgotten":"m3","title":"Obsolete"}}}
+        ]});
+        let mut run = Run::default();
+        run.ingest(&events);
+        run.ingest(&events);
+        let review = &run.cards[&1].memory;
+        assert_eq!(review.len(), 2);
+        assert_eq!(review[0].id, "mem:1:m1");
+        assert_eq!(review[1].title, "Obsolete");
     }
 
     #[test]
