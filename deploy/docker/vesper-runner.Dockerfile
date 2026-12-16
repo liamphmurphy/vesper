@@ -2,7 +2,7 @@
 # Plane 2 — Vesper Zero-DB Execution Plane OCI image (linux/amd64, linux/arm64).
 # Build context: repository root (`.`).
 
-ARG RUST_IMAGE=rust:1.99.1-bookworm
+ARG RUST_IMAGE=rust:1.100.1-bookworm
 
 FROM debian:bookworm-slim AS vmm-fetch
 

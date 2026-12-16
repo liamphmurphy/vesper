@@ -43,7 +43,7 @@ if [[ -e "$app" ]]; then
 fi
 
 env -i HOME="$HOME" USER="$USER" PATH="$PATH" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 \
-    cargo +stable build --locked --target-dir "$target" --bin vesper-gpui "$@"
+    cargo build --locked --target-dir "$target" --bin vesper-gpui "$@"
 
 mkdir -p "$dev"
 stage=$(mktemp -d "$dev/.bundle.XXXXXXXX")

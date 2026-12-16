@@ -243,9 +243,9 @@ jobs:
             swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift', 'macos/staged/rust-ffi/.stamp') }}-
             swiftpm-ci-${{ runner.os }}-${{ hashFiles('macos/Package.resolved', 'macos/Package.swift') }}-
             swiftpm-ci-${{ runner.os }}-
-      - name: Install the GPUI toolchain
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         if: needs.changes.outputs.docs_only != 'true'
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install
       - name: Cache GPUI dependencies
         if: needs.changes.outputs.docs_only != 'true'
         uses: Swatinem/rust-cache@v2

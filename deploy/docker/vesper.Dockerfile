@@ -2,7 +2,7 @@
 # Plane 1 — Vesper Control Plane OCI image (linux/amd64, linux/arm64).
 # Build context: repository root (`.`).
 
-ARG RUST_IMAGE=rust:1.99.1-bookworm
+ARG RUST_IMAGE=rust:1.100.1-bookworm
 FROM ${RUST_IMAGE} AS builder
 
 ARG CARGO_BUILD_JOBS=4

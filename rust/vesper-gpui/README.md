@@ -25,14 +25,14 @@ text preview for chats, Knowledge pages and artifacts in the Mac bundle.
 
 ## Build on macOS
 
-Use Rust 1.100 or newer. The repository's 1.99.1 pin predates the
-`trim_prefix` API used by gpui-macros 0.3.0. With rustup, select stable
-for these commands only. Start at the repository root.
+The app needs Rust 1.100 or newer (gpui-macros 0.3.0 uses `trim_prefix`).
+rustup picks up the repository's `rust-toolchain.toml` pin, so no override is
+needed. Start at the repository root.
 
 ```sh
 cd rust/vesper-gpui
-cargo +stable build --locked
-cargo +stable run --locked
+cargo build --locked
+cargo run --locked
 ```
 
 The first launch opens local samples. File drops insert names only in this mode.
@@ -184,10 +184,10 @@ provides the PostgreSQL tools. From the repository root, use the default
 Cargo target directories for both workspaces.
 
 ```sh
-CARGO_PROFILE_DEV_DEBUG=0 cargo +stable build --locked --manifest-path rust/Cargo.toml \
+CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --manifest-path rust/Cargo.toml \
   -p vesper --bin vesper -p fake-harness --bin fake-harness
 cd rust/vesper-gpui
-cargo +stable build --locked --features snapshots
+cargo build --locked --features snapshots
 python3 demo.py
 ```
 
@@ -246,10 +246,10 @@ following. Each decision check starts its own disposable server. The automated
 checks drive the same send and decision handlers as the buttons.
 
 ```sh
-cargo +stable fmt --check
-cargo +stable test --locked --features snapshots
-cargo +stable clippy --locked --all-targets --features snapshots -- -D warnings
-cargo +stable build --locked --features snapshots
+cargo fmt --check
+cargo test --locked --features snapshots
+cargo clippy --locked --all-targets --features snapshots -- -D warnings
+cargo build --locked --features snapshots
 python3 demo.py --smoke
 VESPER_GPUI_NARROW=1 python3 demo.py --decline
 python3 demo.py --multi
@@ -296,7 +296,7 @@ The Knowledge check uses two client processes, one disposable server and a
 temporary state directory. It covers version-checked writes, an intervening
 edit, a conflicting write, draft recovery, expired login, a version comparison
 and server read-back. Screenshots are written as `target/kn-*.png`.
-On a Mac with an unlocked Keychain, `cargo +stable test --locked
+On a Mac with an unlocked Keychain, `cargo test --locked
 isolated_keychain_round_trip -- --ignored` tests sign-in storage with a unique
 temporary service and removes its test entries.
 
@@ -315,7 +315,7 @@ compare sizes. The Metal scene omits system traffic lights, window shadow
 and native overlays. The separate macOS WebKit check saves
 `target/planner.tiff` directly from WebKit.
 
-For the shared Rust client, run `cargo +stable test --locked --manifest-path ../Cargo.toml -p vesper-app-core`.
+For the shared Rust client, run `cargo test --locked --manifest-path ../Cargo.toml -p vesper-app-core`.
 The demo and capture checks require a graphical session. Linux builds and
 native window behavior remain unverified.
 
@@ -338,7 +338,7 @@ Run the following from this directory with a foreground Mac desktop session.
 Keep the window visible and the machine idle for consistent comparisons.
 
 ```sh
-cargo +stable build --release --locked --features snapshots
+cargo build --release --locked --features snapshots
 target/release/vesper-gpui --scroll-bench 200
 target/release/vesper-gpui --scroll-bench 1000
 VESPER_GPUI_PAGE=prs target/release/vesper-gpui --scroll-bench 1000
