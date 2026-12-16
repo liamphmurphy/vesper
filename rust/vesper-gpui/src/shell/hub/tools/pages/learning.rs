@@ -181,6 +181,21 @@ impl Workspace {
                 d = match field(b, "kind") {
                     "heading" => d.child(label(text).text_size(px(18.))),
                     "code" => d.child(card().child(lines_view(text).font_family("Menlo"))),
+                    kind @ ("chart" | "diagram") => {
+                        let (format, source) = if kind == "chart" {
+                            ("chart", text)
+                        } else if array(b, "steps").is_empty() {
+                            ("svg-image", text)
+                        } else {
+                            (
+                                "svg-steps",
+                                format!("{}\n{}", text, lines(b, "steps").join("\n")),
+                            )
+                        };
+                        d.child(rich::lesson_block(format, &source))
+                            .child(muted(string(b, "alt")))
+                            .child(lines_view(string(b, "caption")))
+                    }
                     _ => d.child(rich::body(900000 + i, &text, false)),
                 }
             }
@@ -199,6 +214,7 @@ impl Workspace {
                         .child(chip("Solved", GREEN))
                         .child(lines_view(string(&c["reveal"], "explanation")))
                 } else {
+                    let options = lines(c, "options");
                     q = q.child(link(("answer", i), "Answer…", cx, move |s, w, cx| {
                         let submit = submit.clone();
                         s.form(
@@ -212,7 +228,8 @@ impl Workspace {
                                 s.hub_write(Method::POST, submit.clone(), Some(data), w, cx);
                                 Ok(())
                             },
-                        )
+                        );
+                        if let Some(form)=&mut s.hub.tools.form{form.answers=options.clone()}
                     }))
                 }
                 let attempt = field(c, "ungraded_attempt_id");
@@ -289,6 +306,26 @@ impl Workspace {
             d = d.child(muted("Review queue is clear."))
         }
         d
+    }
+    pub(in crate::shell) fn promote_eval(
+        &mut self,
+        prompt: String,
+        expected: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.open_page(Evals, "", w, cx);
+        if self.hub.tools.form.is_some() {
+            self.hub.notice =
+                Some("Finish the open evaluation draft before promoting another answer.".into());
+            return;
+        }
+        self.form("Promote to Eval · review the prompt and answer","Create suite",vec![item("Suite name","Chat regression"),item("Case name","Selected answer"),area("Prompt",prompt),area("Expected output",expected),item("Assertion","exact")],w,cx,|s,f,w,cx|{
+           let expected=required(&f["Expected output"])?;
+           let data=json!({"name":required(&f["Suite name"])?,"cases":[{"name":required(&f["Case name"])?,"prompt":required(&f["Prompt"])?,"expected_output":expected,"assertions":[{"kind":f["Assertion"],"value":expected}]}]});
+           s.hub_write(Method::POST,"evals/suites".into(),Some(data),w,cx);
+           Ok(())
+        });
     }
     pub(super) fn evals_page(&self, cx: &Cx) -> Div {
         let id = self.selected(Evals);
@@ -372,6 +409,8 @@ impl Workspace {
         d = d.child(label("Runs"));
         for (i, r) in self.hub.rows("Evaluations", "runs").iter().enumerate() {
             let rid = string(r, "id");
+            let baseline = (id.to_owned(), rid.clone());
+            let chosen = self.hub.tools.pages.baseline.as_ref() == Some(&baseline);
             d = d.child(
                 row()
                     .child(link(("run", i), string(r, "label"), cx, move |s, w, cx| {
@@ -379,8 +418,60 @@ impl Workspace {
                         s.choose_tool(Route::Page(Evals), w, cx)
                     }))
                     .child(status(field(r, "status")))
-                    .child(muted(string(r, "model"))),
+                    .child(muted(string(r, "model")))
+                    .child(link(
+                        ("baseline", i),
+                        if chosen {
+                            "Clear baseline"
+                        } else {
+                            "Set baseline"
+                        },
+                        cx,
+                        move |s, w, cx| {
+                            s.hub.tools.pages.baseline = (!chosen).then(|| baseline.clone());
+                            s.refresh_tool(Route::Page(Evals), w, cx)
+                        },
+                    )),
             )
+        }
+        let comparison = self.hub.data("Evaluation comparison");
+        if let Some((suite, base)) = &self.hub.tools.pages.baseline
+            && suite == id
+            && comparison["baseline_run"]["id"] == *base
+            && comparison["candidate_run"]["id"] == self.sub(Evals)
+            && base != self.sub(Evals)
+        {
+            let mut summary = card().child(label(format!(
+                "{} regressed · {} improved · {} unchanged",
+                n(comparison, "regressed_count"),
+                n(comparison, "improved_count"),
+                n(comparison, "unchanged_count")
+            )));
+            for case in array(comparison, "cases")
+                .iter()
+                .filter(|c| c["status"] != "unchanged")
+            {
+                summary = summary.child(
+                    row()
+                        .flex_wrap()
+                        .child(chip(
+                            string(case, "status"),
+                            match field(case, "status") {
+                                "regressed" => RED,
+                                "improved" => GREEN,
+                                _ => BLUE,
+                            },
+                        ))
+                        .child(label(string(case, "case_name")))
+                        .child(muted(format!(
+                            "{} → {} · {:+} ms",
+                            case["baseline_score"],
+                            case["candidate_score"],
+                            n(case, "latency_delta_ms")
+                        ))),
+                );
+            }
+            d = d.child(summary);
         }
         let detail = self.hub.data("Evaluation");
         if detail["run"]["id"] == self.sub(Evals) {
@@ -415,13 +506,17 @@ impl Workspace {
         self.form(
             "Evaluation suite",
             "Save",
-            vec![item("Name", field(&v, "name")), area("Description", field(&v, "description")), area("Cases · JSON", cases)],
+            vec![item("Name", field(&v, "name")), area("Description", field(&v, "description")), area("Cases · JSON", cases),item("Add case · name",""),area("Prompt",""),item("Assertion","contains"),area("Expected output","")],
             w,
             cx,
             move |s, f, w, cx| {
-                let cases = read_json(&f["Cases · JSON"])?;
+                let mut cases = read_json(&f["Cases · JSON"])?;
                 if !cases.is_array() {
                     return Err("Use a list of cases.".into());
+                }
+                if let Some(list)=cases.as_array_mut() && ["Add case · name","Prompt","Expected output"].iter().any(|k| !f[k].trim().is_empty()){
+                    let expected=required(&f["Expected output"])?;
+                    list.push(json!({"name":required(&f["Add case · name"])?,"prompt":required(&f["Prompt"])?,"expected_output":expected,"assertions":[{"kind":f["Assertion"],"value":expected}]}));
                 }
                 let data = json!({"name":required(&f["Name"])?,"description":f["Description"],"cases":cases});
                 let (m, path) = if id.is_empty() { (Method::POST, "evals/suites".into()) } else { (Method::PATCH, format!("evals/suites/{id}")) };

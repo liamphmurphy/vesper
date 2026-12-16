@@ -520,6 +520,7 @@ impl Workspace {
                     _ => (Glyph::Inbox, hig::VIOLET),
                 };
                 let href = string(item, "href");
+                let mission_id = string(item, "id");
                 let mut link = row()
                     .w_full()
                     .gap_1()
@@ -563,7 +564,13 @@ impl Workspace {
                             .text_size(px(12.))
                             .text_color(rgb(BLUE))
                             .bg(rgb(hig::SELECTED))
-                            .on_click(cx.listener(move |s, _, w, cx| s.hub_open(&href, w, cx))),
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if href == "/mission" && mission_id.starts_with("inbox:") {
+                                    s.open_waiting_item(&mission_id, w, cx)
+                                } else {
+                                    s.hub_open(&href, w, cx)
+                                }
+                            })),
                     );
                 }
                 queue = queue.child(link);
@@ -576,7 +583,10 @@ impl Workspace {
                     row().child(
                         button(
                             "all-waiting",
-                            format!("View all {waiting_count} in Mission Control"),
+                            format!(
+                                "Showing {} of {waiting_count} · Open Mission Control",
+                                items.len()
+                            ),
                         )
                         .text_color(rgb(BLUE))
                         .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::Mission, w, cx))),

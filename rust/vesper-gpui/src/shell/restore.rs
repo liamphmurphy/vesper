@@ -65,6 +65,8 @@ struct Snapshot {
     parked_notes: HashMap<u64, knowledge::Recovery>,
     #[serde(default)]
     destinations: (String, bool, String),
+    #[serde(default)]
+    reader_offsets: std::collections::BTreeMap<String, i32>,
 }
 #[derive(Serialize, Deserialize)]
 struct Draft {
@@ -237,6 +239,7 @@ impl Workspace {
                 )
                 .collect(),
             destinations: self.hub.preferences(),
+            reader_offsets: self.hub.reading_positions(),
         }
     }
 
@@ -404,6 +407,7 @@ impl Workspace {
                 .update(cx, |s, cx| s.set_value(draft.text, w, cx));
         }
         self.hub.restore_preferences(saved.destinations);
+        self.hub.restore_reading_positions(saved.reader_offsets);
         self.area = saved.area;
         self.sidebar_open = saved.sidebar;
         self.compact = saved.compact;
@@ -718,6 +722,8 @@ fn restored_routes_do_not_reuse_chat_slots_or_submit_home_drafts(cx: &mut TestAp
             s.show_route(Route::Library, w, cx);
             s.show_route(Route::Reviews, w, cx);
             s.show_route(Route::Settings, w, cx);
+            s.hub
+                .restore_reading_positions([("library-record".into(), -340)].into_iter().collect());
             s.hub.appearance.font = 2;
             s.hub.appearance.avatar = 1;
             s.hub.appearance.still = true;
@@ -726,6 +732,7 @@ fn restored_routes_do_not_reuse_chat_slots_or_submit_home_drafts(cx: &mut TestAp
         let restored = cx.new(|cx| Workspace::new(w, cx));
         restored.update(cx, |s, cx| {
             assert!(s.apply_snapshot(state, w, cx));
+            assert_eq!(s.hub.reading_positions().get("library-record"), Some(&-340));
             assert!(s.hub.appearance.still);
             assert_eq!(s.hub.appearance.font, 2);
             assert_eq!(s.hub.appearance.avatar, 1);

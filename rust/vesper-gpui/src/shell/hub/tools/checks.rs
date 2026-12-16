@@ -14,12 +14,17 @@ impl Workspace {
                 .find(|f| f.0 == name)
                 .expect("form field");
             match editor {
+                Editor::Pairs(_) => panic!("Use row controls in pair fixtures"),
                 Editor::Area(e) => e.update(cx, |s, cx| s.set_value(text, w, cx)),
                 Editor::Line(e) => e.update(cx, |s, cx| s.set_value(text, w, cx)),
             }
         }
         self.submit_form(w, cx);
-        assert!(self.hub.busy, "Form did not submit")
+        assert!(
+            self.hub.busy,
+            "Form did not submit: {:?}",
+            self.hub.tools.form.as_ref().and_then(|f| f.error.as_ref())
+        )
     }
     pub(in crate::shell) fn engineering_check(&self, w: &Window, cx: &mut Cx) {
         cx.spawn_in(w, async move |this, cx| {
@@ -248,6 +253,19 @@ impl Workspace {
                                         field(h.data("Recording"), "transcript_text")
                                             .contains("Test transcript")
                                     );
+                                    s.promote_eval(
+                                        "Only this prompt".into(),
+                                        "Expected result".into(),
+                                        w,
+                                        cx,
+                                    );
+                                    s.fill_form(&[("Assertion", "contains")], w, cx)
+                                }
+                                30 => {
+                                    let cases = array(h.data("Suite"), "cases");
+                                    assert_eq!(cases.len(), 1);
+                                    assert_eq!(cases[0]["prompt"], "Only this prompt");
+                                    assert_eq!(cases[0]["assertions"][0]["kind"], "contains");
                                     println!("Connected destination checks passed");
                                     cx.quit();
                                     return true;

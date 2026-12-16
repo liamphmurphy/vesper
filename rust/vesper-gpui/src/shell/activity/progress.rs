@@ -24,7 +24,10 @@ pub(super) fn relevant(p: &Value) -> bool {
 pub(super) struct TurnCards {
     pub gate: Option<gates::Gate>,
     notices: Vec<TaRunnerNotice>,
-    recall: Vec<String>,
+    recall: Vec<vesper_client_store::turn_activity::TaRecalledContextItem>,
+    expanded: bool,
+    saving: bool,
+    feedback: Option<String>,
 }
 
 fn frame() -> Div {
@@ -60,19 +63,21 @@ impl TurnCards {
             self.gate = Some(gates::Gate::event(g, self.gate.take()));
         }
         if let Some(r) = data.recalled_context {
-            self.recall = r
-                .items
-                .into_iter()
-                .map(|i| i.title)
-                .filter(|t| !t.is_empty())
-                .collect();
+            self.recall = r.items;
         }
         for notice in data.runner_notices {
             self.notices.retain(|n| n.id != notice.id);
             self.notices.push(notice);
         }
     }
-    pub fn view(&self, live: bool) -> Div {
+    pub fn view(
+        &self,
+        i: usize,
+        run: &str,
+        seq: u64,
+        chat: Option<&str>,
+        cx: &Context<Workspace>,
+    ) -> Div {
         let mut cards = div().flex().flex_col().min_w_0();
         for n in &self.notices {
             let color = match n.tone {
@@ -87,29 +92,94 @@ impl TurnCards {
                     .children(n.detail.clone()),
             );
         }
-        if live && !self.recall.is_empty() {
-            cards = cards.child(
-                frame()
-                    .child(
-                        div()
-                            .text_color(rgb(style::VIOLET))
-                            .child("Recalled context"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .children(self.recall.iter().map(|label| {
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(rgb(BG))
-                                    .child(label.clone())
-                            })),
-                    ),
+        if !self.recall.is_empty() {
+            let run = run.to_string();
+            let key = run.clone();
+            let mut detail = frame().child(
+                Button::new(format!("recall-{run}-{seq}"))
+                    .small()
+                    .ghost()
+                    .label(format!(
+                        "{} Recalled {} sources",
+                        if self.expanded { "▾" } else { "▸" },
+                        self.recall.len()
+                    ))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(c) = s
+                            .pages
+                            .get_mut(i)
+                            .and_then(|d| d.activity.runs.get_mut(&key))
+                            .and_then(|r| r.cards.get_mut(&seq))
+                        {
+                            c.expanded = !c.expanded;
+                            cx.notify()
+                        }
+                    })),
             );
+            if self.expanded {
+                for (j, item) in self.recall.iter().enumerate() {
+                    let id = &item.id;
+                    if !valid(id) {
+                        continue;
+                    }
+                    let href = match item.kind.as_str() {
+                        "page" => format!("/knowledge/{id}"),
+                        "chat" => format!("/chat/{id}"),
+                        "library" => format!("/library/{id}"),
+                        "memory" => "/settings/memory".into(),
+                        _ => continue,
+                    };
+                    detail = detail
+                        .child(
+                            Button::new(("source", j))
+                                .small()
+                                .ghost()
+                                .label(format!("{} · {}", item.kind, item.title))
+                                .on_click(cx.listener(move |s, _, w, cx| s.hub_open(&href, w, cx))),
+                        )
+                        .child(div().text_color(rgb(MUTED)).child(item.snippet.clone()));
+                    let Some(chat) = chat.filter(|s| valid(s)) else {
+                        continue;
+                    };
+                    let mut controls = div().flex().flex_wrap().gap_1();
+                    for (caption, mode, local) in [
+                        ("Pin here", "pin", true),
+                        ("Mute here", "mute", true),
+                        ("Pin always", "pin", false),
+                        ("Mute always", "mute", false),
+                        ("Reset here", "", true),
+                        ("Reset globally", "", false),
+                    ] {
+                        let chat = chat.to_owned();
+                        let key = run.clone();
+                        let kind = item.kind.clone();
+                        let id = id.clone();
+                        controls=controls.child(Button::new((caption,j)).small().ghost().disabled(self.saving).label(caption)
+                         .on_click(cx.listener(move|s,_,w,cx|{
+                            let Some(d)=s.pages.get_mut(i).filter(|d|d.existing.as_ref()==Some(&chat)) else{return};
+                            let Some(c)=d.activity.runs.get_mut(&key).and_then(|r|r.cards.get_mut(&seq)) else{return};
+                            if c.saving{return}
+                            c.saving=true;c.feedback=Some("Saving…".into());cx.notify();
+                            let mut path="/api/v1/search/context-preferences".to_string();
+                            let (method,body)=if mode.is_empty(){
+                                path.push_str(&format!("?kind={kind}&id={id}"));
+                                if local{path.push_str(&format!("&chat_id={chat}"))}
+                                (Method::DELETE,None)
+                            }else{(Method::PUT,Some(serde_json::json!({"kind":kind,"id":id,"mode":mode,"chat_id":local.then_some(&chat)})))};
+                            let key=key.clone();
+                            let chat=chat.clone();
+                            s.request(method,path,body,w,cx,move|s,result,_,cx|{
+                                if let Some(c)=s.pages.get_mut(i).filter(|d|d.existing.as_ref()==Some(&chat)).and_then(|d|d.activity.runs.get_mut(&key)).and_then(|r|r.cards.get_mut(&seq)){
+                                    c.saving=false;c.feedback=Some(match result{Ok(_)=>format!("{caption} · saved"),Err(e)=>e.into()});cx.notify()
+                                }
+                            })
+                         })));
+                    }
+                    detail = detail.child(controls);
+                }
+                detail = detail.children(self.feedback.clone());
+            }
+            cards = cards.child(detail)
         }
         cards
     }

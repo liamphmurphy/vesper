@@ -54,6 +54,9 @@ pub(super) struct Library {
     selected: KlLibrarySelectionState,
     pub(super) detail: Option<Value>,
     pub(super) preview: String,
+    archive_folder: String,
+    pub(super) positions: HashMap<String, ScrollHandle>,
+    structured: Value,
     cache: VecDeque<(String, Photo)>,
     pending: HashSet<String>,
 }
@@ -84,6 +87,9 @@ impl Library {
             selected: Default::default(),
             detail: None,
             preview: String::new(),
+            archive_folder: String::new(),
+            positions: HashMap::new(),
+            structured: Value::Null,
             cache: VecDeque::new(),
             pending: HashSet::new(),
         }

@@ -1,5 +1,5 @@
 //! Small diagrams are constructed once when Markdown is parsed. Only numeric
-//! geometry and fixed colors enter the SVG. All labels stay in GPUI.
+//! geometry and fixed colors enter the rendered SVG. Clipboard labels are XML escaped.
 use super::*;
 mod explore;
 use crate::shell::palette;
@@ -63,9 +63,43 @@ impl Diagram {
         });
         image
     }
+    pub(super) fn labeled_svg(&self, focus: Option<usize>) -> String {
+        let image = self.image(focus);
+        let svg = String::from_utf8_lossy(&image.bytes);
+        let labels = self
+            .legend
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| focus.is_none_or(|n| n == *i));
+        let mut extra = String::new();
+        let mut height = 240;
+        for (i, (color, label)) in labels {
+            let safe = label
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            let y = height + 16;
+            height += 22;
+            let _ = write!(
+                extra,
+                "<path d='M10 {}h23' stroke='#{color:06x}' stroke-width='2' stroke-dasharray='{}'/><text x='40' y='{y}' font-family='sans-serif' font-size='12' fill='#{:06x}'>{safe}</text>",
+                y - 4,
+                curve_dash(i),
+                crate::shell::TEXT
+            );
+        }
+        format!(
+            "{}<rect y='240' width='640' height='{}' fill='#{:06x}'/>{extra}</svg>",
+            svg.trim_end_matches("</svg>")
+                .replace("height='480'", &format!("height='{}'", height * 2))
+                .replace("640 240'", &format!("640 {height}'")),
+            height - 240,
+            SURFACE
+        )
+    }
     pub(super) fn legend(&self, base: Div) -> Div {
         base.child(
-            row().children(
+            row().flex_wrap().children(
                 self.legend
                     .iter()
                     .map(|(color, label)| pill(label.clone(), *color)),
@@ -353,6 +387,9 @@ fn sample(
     }
     values[ast.root as usize]
 }
+fn curve_dash(i: usize) -> &'static str {
+    ["none", "7 4", "2 3", "9 3 2 3"][i % 4]
+}
 pub(super) fn plot(v: RbPlotSpec) -> Diagram {
     let mut values = vec![];
     let mut body = grid();
@@ -434,8 +471,9 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
         }
         let _ = write!(
             body,
-            "<path d='{path}' fill='none' stroke='#{:06x}' stroke-width='2.5'/>",
-            color(i)
+            "<path d='{path}' fill='none' stroke='#{:06x}' stroke-width='2.5' stroke-dasharray='{}'/>",
+            color(i),
+            curve_dash(i)
         );
     }
     Diagram {

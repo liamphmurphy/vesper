@@ -56,7 +56,71 @@ impl Workspace {
             height = height.max(y + 124.);
             points.insert(node.id.clone(), (x, y));
         }
-        let mut navigator = row();
+        let flow = &self.hub.tools.flow;
+        let selected = if run.is_some() && flow.follow {
+            states
+                .last()
+                .map(|v| string(v, "node_id"))
+                .unwrap_or_default()
+        } else {
+            selected
+        };
+        let scale = flow.zoom.unwrap_or_else(|| {
+            ((self.pane_width - 72.).max(220.) / width)
+                .min(350. / height)
+                .clamp(0.3, 1.)
+        });
+        let mut navigator = row().flex_wrap();
+        for (id, name, factor) in [
+            ("fit-flow", "Fit", 0.),
+            ("smaller-flow", "−", 0.8),
+            ("reset-flow", "100%", 1.),
+            ("larger-flow", "+", 1.25),
+        ] {
+            navigator = navigator.child(link(id, name, cx, move |s, _, cx| {
+                let f = &mut s.hub.tools.flow;
+                let viewport = f.graph_scroll.bounds().size;
+                let z = if factor == 0. {
+                    (f32::from(viewport.width) / width)
+                        .min(350. / height)
+                        .min(1.)
+                } else if factor == 1. {
+                    1.
+                } else {
+                    scale * factor
+                };
+                f.zoom = Some(z.clamp(0.05, 2.));
+                f.graph_scroll.set_offset(Point::default());
+                cx.notify();
+            }));
+        }
+        if let Some(&(x, y)) = points.get(&selected) {
+            navigator = navigator.child(link("focus-node", "Zoom to step", cx, move |s, _, _| {
+                let f = &mut s.hub.tools.flow;
+                let size = f.graph_scroll.bounds().size;
+                f.zoom = Some(1.25);
+                f.graph_scroll.set_offset(point(
+                    size.width * 0.5 - px((x + 88.) * 1.25),
+                    size.height * 0.5 - px((y + 36.) * 1.25),
+                ));
+            }));
+        }
+        if run.is_some() {
+            navigator = navigator.child(link(
+                "follow-flow",
+                if flow.follow {
+                    "Following live"
+                } else {
+                    "Follow live"
+                },
+                cx,
+                |s, _, _| {
+                    let f = &mut s.hub.tools.flow;
+                    f.follow = !f.follow;
+                },
+            ))
+        }
+
         if editable && !document.nodes.is_empty() {
             let index = document.nodes.iter().position(|n| n.id == selected);
             navigator = navigator.child(muted(match index {
@@ -88,8 +152,8 @@ impl Workspace {
                                 flow.node = id.clone();
                                 let size = flow.graph_scroll.bounds().size;
                                 flow.graph_scroll.set_offset(point(
-                                    size.width * 0.5 - px(*x + 88.),
-                                    size.height * 0.5 - px(*y + 36.),
+                                    size.width * 0.5 - px((*x + 88.) * scale),
+                                    size.height * 0.5 - px((*y + 36.) * scale),
                                 ));
                                 cx.notify();
                             }
@@ -108,12 +172,14 @@ impl Workspace {
                     v + 36.,
                     selected == edge.from || selected == edge.to,
                 ));
-                if let Some(name) = edge.label {
+                if let Some(name) = edge.label
+                    && scale >= 0.8
+                {
                     labels.push(
                         muted(name)
                             .absolute()
-                            .left(px((x + u + 176.) * 0.5 - 12.))
-                            .top(px((y + v) * 0.5 + 13.))
+                            .left(px(((x + u + 176.) * 0.5 - 12.) * scale))
+                            .top(px(((y + v) * 0.5 + 13.) * scale))
                             .bg(rgb(hig::SUNKEN)),
                     )
                 }
@@ -126,7 +192,7 @@ impl Workspace {
             move |a, _, w, _| {
                 for (x, y, u, v, highlight) in paths {
                     let mut path = PathBuilder::stroke(px(1.6));
-                    let pt = |x: f32, y: f32| a.origin + point(px(x), px(y));
+                    let pt = |x: f32, y: f32| a.origin + point(px(x * scale), px(y * scale));
                     let bend = ((u - x).abs() * 0.45).max(25.);
                     path.move_to(pt(x, y));
                     path.cubic_bezier_to(pt(u, v), pt(x + bend, y), pt(u - bend, v));
@@ -144,8 +210,8 @@ impl Workspace {
         let key = self.hub.tools.flow.workflow.clone().unwrap_or_default();
         let mut diagram = div()
             .relative()
-            .w(px(width))
-            .h(px(height))
+            .w(px(width * scale))
+            .h(px(height * scale))
             .flex_shrink_0()
             .child(plot)
             .children(labels);
@@ -166,19 +232,26 @@ impl Workspace {
                 .unwrap_or_default();
             let content = stack()
                 .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(176.))
-                .h(px(72.))
+                .left(px(x * scale))
+                .top(px(y * scale))
+                .w(px(176. * scale))
+                .h(px(72. * scale))
+                .overflow_hidden()
                 .justify_center()
-                .px_3()
-                .rounded_lg()
+                .px(px(10. * scale))
+                .rounded_md()
                 .border_1()
                 .border_color(rgb(if active { BLUE } else { BORDER }))
                 .bg(rgb(if active { hig::SELECTED } else { SURFACE }))
-                .child(muted(eyebrow).text_color(rgb(tint)).truncate())
-                .child(label(node.title.clone()).truncate())
-                .child(muted(node.subtitle).truncate())
+                .when(scale >= 0.84, |v| {
+                    v.child(muted(eyebrow).text_color(rgb(tint)).truncate())
+                })
+                .child(
+                    label(node.title.clone())
+                        .text_size(px((14. * scale).clamp(10., 18.)))
+                        .truncate(),
+                )
+                .when(scale >= 0.9, |v| v.child(muted(node.subtitle).truncate()))
                 .id(("node", i))
                 .debug_selector(move || format!("workflow-step-{i}"))
                 .tab_index(0)
@@ -187,6 +260,7 @@ impl Workspace {
                 .focus(|d| d.border_color(rgb(BLUE)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |s, _, _, cx| {
+                    s.hub.tools.flow.follow = false;
                     s.hub.tools.flow.node = id.clone();
                     cx.notify()
                 }))
@@ -210,54 +284,56 @@ impl Workspace {
         }
         let frame = div()
             .id("flow-graph")
-            .h(px(height.min(350.)))
+            .h(px((height * scale).clamp(150., 350.)))
             .w_full()
             .flex_shrink_0()
             .overflow_scroll()
             .rounded_lg()
             .bg(rgb(hig::SUNKEN))
             .child(diagram)
+            .track_scroll(&self.hub.tools.flow.graph_scroll)
+            .on_scroll(cx.listener(|ws, _, _, cx| {
+                if ws.hub.tools.flow.follow {
+                    ws.hub.tools.flow.follow = false;
+                    cx.notify()
+                }
+            }))
             .when(editable, |d| {
-                d.track_scroll(&self.hub.tools.flow.graph_scroll)
-                    .on_drop(cx.listener(move |s, drag: &MoveNode, w, cx| {
-                        if drag.workflow != key || s.hub.busy {
-                            return;
+                d.on_drop(cx.listener(move |s, drag: &MoveNode, w, cx| {
+                    if drag.workflow != key || s.hub.busy {
+                        return;
+                    }
+                    let Some(flow) = s
+                        .hub
+                        .rows("Automation", "workflows")
+                        .iter()
+                        .find(|v| v["id"] == key)
+                    else {
+                        return;
+                    };
+                    let original = flow["draft"].clone();
+                    let mut g = original.clone();
+                    if let Some(node) = g["nodes"]
+                        .as_array_mut()
+                        .and_then(|nodes| nodes.iter_mut().find(|v| v["id"] == drag.id))
+                    {
+                        let p = w.mouse_position() - origin.get() - drag.offset;
+                        node["x"] = json!((f64::from(p.x) / f64::from(scale) - 16. + minx).max(0.));
+                        node["y"] = json!((f64::from(p.y) / f64::from(scale) - 32. + miny).max(0.));
+                        s.hub.tools.flow.node = drag.id.clone();
+                        if let Err(e) = s.save_graph(&key, &original, g, w, cx) {
+                            s.hub.notice = Some(e)
                         }
-                        let Some(flow) = s
-                            .hub
-                            .rows("Automation", "workflows")
-                            .iter()
-                            .find(|v| v["id"] == key)
-                        else {
-                            return;
-                        };
-                        let original = flow["draft"].clone();
-                        let mut g = original.clone();
-                        if let Some(node) = g["nodes"]
-                            .as_array_mut()
-                            .and_then(|nodes| nodes.iter_mut().find(|v| v["id"] == drag.id))
-                        {
-                            let p = w.mouse_position() - origin.get() - drag.offset;
-                            node["x"] = json!((f64::from(p.x) - 16. + minx).max(0.));
-                            node["y"] = json!((f64::from(p.y) - 32. + miny).max(0.));
-                            s.hub.tools.flow.node = drag.id.clone();
-                            if let Err(e) = s.save_graph(&key, &original, g, w, cx) {
-                                s.hub.notice = Some(e)
-                            }
-                        }
-                    }))
+                    }
+                }))
             });
         stack()
             .flex_shrink_0()
             .gap_1()
+            .child(navigator)
             .child(frame)
             .when(editable, |d| {
-                d.child(
-                    row()
-                        .flex_wrap()
-                        .child(muted("Select a step to edit. Drag to reposition.").flex_1())
-                        .child(navigator),
-                )
+                d.child(muted("Select a step to edit. Drag to reposition."))
             })
     }
 }

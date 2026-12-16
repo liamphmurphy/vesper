@@ -8,6 +8,7 @@ use vesper_client_shell::workspace::spaces as logic;
 use vesper_transport::Method;
 
 mod forms;
+pub(super) use forms::advanced::{policy_for as gate_policy, preset as gate_preset};
 mod hub;
 mod resources;
 #[cfg(test)]

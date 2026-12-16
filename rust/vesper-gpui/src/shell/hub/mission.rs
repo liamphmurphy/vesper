@@ -23,6 +23,8 @@ pub(super) struct Mission {
     inbox: Option<bool>,
     mail: &'static str,
     selected: usize,
+    expanded: bool,
+    requested: Option<String>,
     pub(super) scroll: UniformListScrollHandle,
     pub(super) cleared: Value,
     tray: bool,
@@ -50,6 +52,8 @@ impl Mission {
             inbox: None,
             mail: "all",
             selected: 0,
+            expanded: false,
+            requested: None,
             scroll: UniformListScrollHandle::new(),
             cleared: Value::Null,
             tray: false,
@@ -73,6 +77,13 @@ impl Workspace {
             .iter()
             .filter(|r| r["read"] == false && r["resolved"] == false && r["needs_you"] == true)
             .count();
+    }
+    pub(super) fn open_waiting_item(&mut self, item: &str, w: &mut Window, cx: &mut Cx) {
+        self.show_route(Route::Mission, w, cx);
+        self.choose_lane(0, None, w, cx);
+        self.hub.mission.requested = Some(item.to_owned());
+        self.rebuild_mission(cx);
+        cx.notify()
     }
     pub(super) fn rebuild_mission(&mut self, cx: &mut Cx) {
         if self.route() != Some(Route::Mission) {
@@ -101,6 +112,23 @@ impl Workspace {
             .iter()
             .position(|r| Some(&r.id) == old)
             .unwrap_or_else(|| m.selected.min(q.items.len().saturating_sub(1)));
+        let wanted = m
+            .requested
+            .as_ref()
+            .and_then(|id| q.items.iter().position(|r| r.id == *id));
+        let ix = wanted.unwrap_or(ix);
+        if let Some(ix) = wanted {
+            if self.hub.pending.is_empty() {
+                self.hub.mission.requested = None;
+            }
+            self.hub.mission.expanded = true;
+            self.hub
+                .mission
+                .scroll
+                .scroll_to_item(ix, ScrollStrategy::Center);
+        } else if self.hub.pending.is_empty() && self.hub.mission.requested.take().is_some() {
+            self.hub.notice = Some("That item is no longer in the queue.".into());
+        }
         self.hub.mission.fleet = self.hub.fleet();
         self.hub.mission.selected = ix;
         self.hub.mission.queue = Some(q);
@@ -117,6 +145,8 @@ impl Workspace {
         m.lane = lane;
         m.inbox = inbox;
         m.mail = "all";
+        m.expanded = false;
+        m.requested = None;
         m.selected = 0;
         m.query.update(cx, |s, cx| s.set_value("", w, cx));
         m.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -288,6 +318,7 @@ impl Workspace {
             w.focus(&self.focus, cx);
             self.hub.confirmation = None;
             m.target = None;
+            m.expanded = false;
             cx.notify();
             return;
         }
@@ -428,18 +459,19 @@ impl Workspace {
                 .hover(|v| v.bg(rgb(hig::HOVER)))
                 .on_click(cx.listener(move |s, _, w, cx| {
                     s.hub.mission.selected = i;
+                    s.hub.mission.expanded = true;
                     w.focus(&s.focus, cx);
                     cx.notify()
                 })),
         )
     }
-    fn mission_detail(&self, item: &Item, i: usize, width: f32, cx: &mut Cx) -> Div {
+    fn mission_detail(&self, item: &Item, i: usize, _width: f32, cx: &mut Cx) -> Div {
         let mut actions = row().flex_wrap().gap_1();
         for (key, caption, visible) in [
             ("a", "Approve", self.hub.decision(item, true).is_some()),
             ("d", "Deny", self.hub.decision(item, false).is_some()),
             ("u", "Undo", item.can_undo),
-            ("pin", "Undo & pin", item.can_undo && width > 700.),
+            ("pin", "Undo & pin", item.can_undo),
             (
                 "e",
                 "Done",
@@ -678,23 +710,44 @@ impl Workspace {
             );
         } else {
             let owner = cx.entity();
-            root = root.child(
-                uniform_list("mission-queue", m.items().len(), move |range, _, cx| {
-                    owner.update(cx, |s, cx| range.map(|i| s.mission_row(i, cx)).collect())
-                })
-                .track_scroll(&m.scroll)
+            let list = uniform_list("mission-queue", m.items().len(), move |range, _, cx| {
+                owner.update(cx, |s, cx| range.map(|i| s.mission_row(i, cx)).collect())
+            })
+            .track_scroll(&m.scroll)
+            .flex_1()
+            .min_h_0()
+            .min_w_0();
+            let mut split = div()
+                .flex()
                 .flex_1()
-                .min_h_0(),
-            )
-        }
-        if let Some(item) = m.items().get(m.selected) {
-            root = root.child(
-                div()
-                    .id("mission-detail")
-                    .max_h(px(208.))
-                    .overflow_y_scroll()
-                    .child(self.mission_detail(item, m.selected, width, cx)),
-            );
+                .min_h_0()
+                .when(width < 830., |v| v.flex_col())
+                .when(width >= 830. || !m.expanded, |v| v.child(list));
+            if width < 830. && m.expanded {
+                split = split.child(row().px_3().py_1().child(
+                    button("back-queue", "‹ Back to queue").on_click(cx.listener(|s, _, _, cx| {
+                        let m = &mut s.hub.mission;
+                        m.expanded = false;
+                        m.scroll.scroll_to_item(m.selected, ScrollStrategy::Center);
+                        cx.notify()
+                    })),
+                ));
+            }
+            if let Some(item) = m.items().get(m.selected) {
+                split = split.child(
+                    div()
+                        .id(("mission-detail", m.selected))
+                        .when(width >= 830., |v| {
+                            v.w(relative(0.46)).border_l_1().border_color(rgb(BORDER))
+                        })
+                        .when(width < 830. && !m.expanded, |v| v.max_h(relative(0.55)))
+                        .when(width < 830. && m.expanded, |v| v.flex_1().min_h_0())
+                        .bg(rgb(SURFACE))
+                        .overflow_y_scroll()
+                        .child(self.mission_detail(item, m.selected, width, cx)),
+                );
+            }
+            root = root.child(split);
         }
         root.child(muted("J K  move     A  approve     D  deny     E  done     U  undo     ↵  open     /  filter     1–5  lists").truncate().border_t_1().border_color(rgb(BORDER)).px_4().py_2())
     }
@@ -704,6 +757,38 @@ impl Workspace {
 mod tests {
     use super::*;
     use gpui_component::Root;
+
+    #[gpui::test]
+    fn home_lens_and_selection_survive_a_queue_larger_than_the_home_sample(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        cx.update(install_menu);
+        let _handle=cx.open_window(size(px(760.),px(720.)),|w,cx|{
+            let ws=cx.new(|cx|{
+                let mut s=Workspace::new(w,cx);
+                s.show_route(Route::Home,w,cx);
+                s.hub.home.lens="engineering";
+                let home=s.nav.current();
+                s.pages[home].editor.update(cx,|v,cx|v.set_value("Unsent draft",w,cx));
+                let items=(0..15).map(|i|json!({"id":format!("approval:{i}"),"title":format!("Request {i}"),"kind":"approval","needs_you":true,"resolved":false,"read":false})).collect::<Vec<_>>();
+                s.hub.data.insert("Inbox",json!({"items":items}));
+                s.open_waiting_item("inbox:approval:12",w,cx);
+                let m=&s.hub.mission;
+                assert_eq!(m.items().len(),15);
+                assert_eq!(m.items()[m.selected].id,"inbox:approval:12");
+                assert!(m.expanded);
+                s.hub.data.get_mut("Inbox").unwrap()["items"][12]["resolved"]=json!(true);
+                s.rebuild_mission(cx);
+                assert_eq!(s.hub.mission.items().len(),14);
+                s.show_route(Route::Home,w,cx);
+                assert_eq!(s.hub.home.lens,"engineering");
+                assert_eq!(s.pages[home].editor.read(cx).value().as_ref(),"Unsent draft");
+                s
+            });
+            Root::new(ws,w,cx)
+        });
+    }
 
     #[gpui::test]
     fn lane_shortcuts_and_bulk_clear_use_only_visible_open_items(cx: &mut TestAppContext) {

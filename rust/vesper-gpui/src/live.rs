@@ -227,7 +227,6 @@ impl Client {
         let _ = self.0.try_send(Work::Preview(path, false, tx));
         rx
     }
-    #[cfg(target_os = "macos")]
     pub fn html_preview(&self, path: String) -> Receiver<Result<media::Preview>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::Preview(path, true, tx));

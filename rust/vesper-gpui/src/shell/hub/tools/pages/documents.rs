@@ -4,10 +4,11 @@ use crate::shell::style as hig;
 use std::sync::Arc;
 use vesper_client_scenes::{designs as ds, slides as sl};
 mod artwork;
+mod manipulation;
 
 pub(super) struct DocumentView {
-    kind: Destination,
-    id: String,
+    pub(super) kind: Destination,
+    pub(super) id: String,
     seq: i64,
     source: String,
     json: Value,
@@ -15,6 +16,7 @@ pub(super) struct DocumentView {
     images: Artwork,
     image: Option<Arc<RenderImage>>,
     presenting: bool,
+    pub(super) canvas: manipulation::CanvasState,
 }
 fn export_pptx(mut deck: sl::SlDeck, images: &Artwork) -> Vec<u8> {
     let assets = images
@@ -31,6 +33,85 @@ fn export_pptx(mut deck: sl::SlDeck, images: &Artwork) -> Vec<u8> {
         .collect();
     sl::sl_export_pptx_zip(deck, assets)
 }
+// The plain-text field cannot express run boundaries. Keep every existing
+// paragraph and run, including unknown attributes. Refuse ambiguous edits.
+fn edit_paragraphs(value: &mut Value, text: &str) -> Result<(), String> {
+    let mut next = value.clone();
+    let paragraphs = next.as_array_mut().ok_or("Invalid text layer")?;
+    let lines = text.split('\n').collect::<Vec<_>>();
+    if paragraphs.len() != lines.len() {
+        if paragraphs.len() != 1
+            || paragraphs[0]["runs"]
+                .as_array()
+                .is_none_or(|r| r.len() != 1)
+        {
+            return Err(
+                "To preserve formatted paragraphs, edit one line at a time or use Source.".into(),
+            );
+        }
+        paragraphs.resize(lines.len(), paragraphs[0].clone());
+    }
+    for (p, new) in paragraphs.iter_mut().zip(lines) {
+        let runs = p["runs"].as_array_mut().ok_or("Invalid text runs")?;
+        let old = runs.iter().map(|r| field(r, "text")).collect::<String>();
+        if old == new {
+            continue;
+        }
+        if runs.is_empty() {
+            runs.push(json!({"text":new}));
+            continue;
+        }
+        let start = old
+            .chars()
+            .zip(new.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let len = old.chars().count();
+        let tail = old
+            .chars()
+            .rev()
+            .zip(new.chars().rev())
+            .take((len.min(new.chars().count())) - start)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut offset = 0;
+        let mut changed = false;
+        for run in runs {
+            let s = field(run, "text");
+            let end = offset + s.chars().count();
+            if start >= offset && start <= end && len - tail <= end {
+                let before = s.chars().take(start - offset);
+                let replacement = new
+                    .chars()
+                    .skip(start)
+                    .take(new.chars().count() - start - tail);
+                let after = s.chars().skip(len - tail - offset);
+                run["text"] = json!(before.chain(replacement).chain(after).collect::<String>());
+                changed = true;
+                break;
+            }
+            offset = end;
+        }
+        if !changed {
+            return Err("The change spans multiple styles. Save one styled section at a time to preserve formatting.".into());
+        }
+    }
+    *value = next;
+    Ok(())
+}
+
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn mixed_text_preserves_attributes_and_rejects_ambiguous_changes() {
+    let mut ps = json!([{"indent":2,"runs":[{"text":"A ","bold":true},{"text":"café","link":"page"}]},{"runs":[{"text":"end"}]}]);
+    edit_paragraphs(&mut ps, "A cafés\nend").unwrap();
+    assert_eq!(ps[0]["runs"][1], json!({"text":"cafés","link":"page"}));
+    assert_eq!(ps[0]["indent"], 2);
+    let before = ps.clone();
+    assert!(edit_paragraphs(&mut ps, "other\nend").is_err());
+    assert_eq!(before, ps);
+}
+
 fn page_key(p: Destination) -> &'static str {
     if p == Slides { "slides" } else { "pages" }
 }
@@ -83,7 +164,11 @@ fn append_page(p: Destination, doc: &mut Value) -> Result<usize, String> {
 }
 impl DocumentView {
     fn show(&mut self, p: Destination, index: usize) {
+        if index != self.index {
+            self.canvas.selected = None;
+        }
         self.index = index.min(array(&self.json, page_key(p)).len().saturating_sub(1));
+        self.canvas.bounds = self.canvas_bounds();
         self.image = artwork::preview(p, &self.json, self.index, &self.images)
             .map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
     }
@@ -112,10 +197,28 @@ impl Workspace {
             .pages
             .document
             .as_mut()
-            .filter(|d| d.kind == p && d.presenting)
+            .filter(|d| d.kind == p)
         else {
             return;
         };
+        if !doc.presenting {
+            if self.hub.busy || self.hub.confirmation.is_some() {
+                return;
+            }
+            let Some(i) = doc.canvas.selected else { return };
+            let unit = if doc.canvas.snap { 8. } else { 1. };
+            match e.keystroke.key.as_str() {
+                "escape" => doc.canvas.selected = None,
+                "left" => manipulation::move_layer(doc, i, false, -unit, 0.),
+                "right" => manipulation::move_layer(doc, i, false, unit, 0.),
+                "up" => manipulation::move_layer(doc, i, false, 0., -unit),
+                "down" => manipulation::move_layer(doc, i, false, 0., unit),
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         match e.keystroke.key.as_str() {
             "left" | "up" | "pageup" => doc.show(p, doc.index.saturating_sub(1)),
             "space" | "right" | "down" | "pagedown" => doc.show(p, doc.index + 1),
@@ -167,6 +270,11 @@ impl Workspace {
             .as_ref()
             .filter(|d| d.id == id && d.kind == p);
         let index = old.map_or(0, |d| d.index);
+        if old.is_some_and(|d| !d.canvas.undo.is_empty() && d.seq != seq) {
+            self.hub.notice =
+                Some("A newer version is available. Undo local moves before reloading it.".into());
+            return;
+        }
         if old.is_some_and(|d| d.seq == seq) {
             return;
         }
@@ -185,6 +293,7 @@ impl Workspace {
             index,
             images: Artwork::new(),
             image: None,
+            canvas: manipulation::CanvasState::default(),
             presenting: old.map_or(self.hub.tools.pages.present, |d| d.presenting),
         };
         d.show(p, index);
@@ -319,14 +428,121 @@ impl Workspace {
         let version = field(current, "id");
         if valid(version) {
             let mut actions = row().flex_wrap();
+            let content = format!("/api/v1/artifacts/{id}/versions/{version}/content");
+            let current_image = self.media.picture(&content).ok().flatten();
             if v["type"] == "mockup" {
+                if let Some(image) = current_image.clone() {
+                    let key = version.to_owned();
+                    let bounds = Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+                    let mark = bounds.clone();
+                    let dims = image::ImageReader::new(std::io::Cursor::new(&image.bytes))
+                        .with_guessed_format()
+                        .ok()
+                        .and_then(|r| r.into_dimensions().ok());
+                    let pin = self
+                        .hub
+                        .tools
+                        .pages
+                        .pin
+                        .as_ref()
+                        .filter(|(k, _, _)| k == version);
+                    if let Some((width, height)) = dims {
+                        let zoomed = self.hub.tools.pages.zoom_mockup;
+                        d = d
+                            .child(
+                                row()
+                                    .flex_wrap()
+                                    .child(muted(
+                                        "Click the current mockup to attach your review note.",
+                                    ))
+                                    .child(link(
+                                        "mockup-zoom",
+                                        if zoomed { "Fit" } else { "200%" },
+                                        cx,
+                                        |s, _, _| {
+                                            s.hub.tools.pages.zoom_mockup =
+                                                !s.hub.tools.pages.zoom_mockup
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("pin-viewport")
+                                    .w_full()
+                                    .max_h(px(620.))
+                                    .overflow_scroll()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .id("pin-target")
+                                            .flex_shrink_0()
+                                            .w(relative(if zoomed { 2. } else { 1. }))
+                                            .aspect_ratio(width as f32 / height as f32)
+                                            .child(img(image).size_full())
+                                            .child(
+                                                canvas(move |b, _, _| mark.set(b), |_, _, _, _| {})
+                                                    .absolute()
+                                                    .inset_0(),
+                                            )
+                                            .when_some(pin, |d, (_, x, y)| {
+                                                d.child(
+                                                    div()
+                                                        .absolute()
+                                                        .left(relative(*x))
+                                                        .top(relative(*y))
+                                                        .size(px(16.))
+                                                        .rounded_full()
+                                                        .bg(rgb(BLUE))
+                                                        .ml(px(-8.))
+                                                        .mt(px(-8.))
+                                                        .border_2()
+                                                        .border_color(rgb(TEXT)),
+                                                )
+                                            })
+                                            .on_click(cx.listener(
+                                                move |s, e: &ClickEvent, _, cx| {
+                                                    let b = bounds.get();
+                                                    let pos = e.position() - b.origin;
+                                                    s.hub.tools.pages.pin = Some((
+                                                        key.clone(),
+                                                        (f32::from(pos.x)
+                                                            / f32::from(b.size.width))
+                                                        .clamp(0., 1.),
+                                                        (f32::from(pos.y)
+                                                            / f32::from(b.size.height))
+                                                        .clamp(0., 1.),
+                                                    ));
+                                                    cx.notify()
+                                                },
+                                            )),
+                                    ),
+                            );
+                        if pin.is_some() {
+                            actions =
+                                actions.child(link("clear-pin", "Remove pin", cx, |s, _, _| {
+                                    s.hub.tools.pages.pin = None
+                                }));
+                        }
+                    }
+                }
+
                 for (action, label) in [
                     ("approved", "Approve…"),
                     ("changes_requested", "Request changes…"),
                 ] {
                     let path = format!("artifacts/{id}/versions/{version}/review");
+                    let pin = self
+                        .hub
+                        .tools
+                        .pages
+                        .pin
+                        .as_ref()
+                        .filter(|(k, _, _)| k == version)
+                        .map(|(_, x, y)| (*x, *y));
+                    let expected = version.to_string();
                     actions = actions.child(link(action, label, cx, move |s, w, cx| {
                         let path = path.clone();
+                        let expected = expected.clone();
                         s.form(
                             "Review the current mockup · this may resume waiting runs",
                             "Submit review",
@@ -334,28 +550,76 @@ impl Workspace {
                             w,
                             cx,
                             move |s, f, w, cx| {
-                                s.hub_write(
-                                    Method::POST,
-                                    path.clone(),
-                                    Some(json!({"decision":action,"note":f["Review note"]})),
-                                    w,
-                                    cx,
-                                );
+                                if s.hub.data("Artifact")["current_version"]["id"] != expected {
+                                    return Err(
+                                        "Version changed. Review the latest version.".into()
+                                    );
+                                }
+                                let mut data = json!({"decision":action,"note":f["Review note"]});
+                                if let Some((x, y)) = pin {
+                                    let text = required(&f["Review note"])?;
+                                    if text.chars().count() > 500 {
+                                        return Err(
+                                            "Use up to 500 characters for a pinned comment.".into(),
+                                        );
+                                    }
+                                    data["pins"] = json!([{"x":x,"y":y,"text":text}]);
+                                }
+                                s.hub_write(Method::POST, path.clone(), Some(data), w, cx);
                                 Ok(())
                             },
                         )
                     }))
                 }
             }
-            d = d.child(actions).child(self.preview_card(
-                "Preview current version".into(),
-                format!("/api/v1/artifacts/{id}/versions/{version}/content"),
-                false,
-                cx,
-            ))
+            d = d.child(actions);
+            if let Some(image) = current_image.as_ref() {
+                for older in array(v, "versions") {
+                    let prev = field(older, "id");
+                    if prev == version || !valid(prev) {
+                        continue;
+                    }
+                    let path = format!("/api/v1/artifacts/{id}/versions/{prev}/content");
+                    if let Ok(Some(old)) = self.media.picture(&path) {
+                        d = d.child(
+                            stack()
+                                .id(format!("compare-{prev}"))
+                                .child(muted(format!("v{}   /   current", n(older, "seq"))))
+                                .child(rich::comparison(old, image.clone())),
+                        );
+                    }
+                }
+            }
+            if current_image.is_none() || v["type"] != "mockup" {
+                d = d.child(self.preview_card(
+                    "Preview current version".into(),
+                    format!("/api/v1/artifacts/{id}/versions/{version}/content"),
+                    false,
+                    cx,
+                ))
+            }
         }
         d = d.child(label("Versions"));
         for version in array(v, "versions") {
+            let ver = field(version, "id");
+            if valid(ver) && ver != field(current, "id") {
+                let path = format!("/api/v1/artifacts/{id}/versions/{ver}/content");
+                d = d.child(self.preview_card(
+                    format!("Compare v{} with current", n(version, "seq")),
+                    path,
+                    false,
+                    cx,
+                ));
+            }
+            for pin in array(&version["review"], "pins") {
+                d = d.child(muted(format!(
+                    "v{} · {:.0}%, {:.0}% · {}",
+                    n(version, "seq"),
+                    pin["x"].as_f64().unwrap_or_default() * 100.,
+                    pin["y"].as_f64().unwrap_or_default() * 100.,
+                    field(pin, "text")
+                )))
+            }
             d = d.child(
                 card()
                     .child(label(format!(
@@ -444,6 +708,11 @@ impl Workspace {
                 })
                 .primary(),
             );
+        }
+        if !doc.presenting && !doc.canvas.undo.is_empty() {
+            return d
+                .child(actions)
+                .child(self.manipulate_canvas(doc, width, 440., cx));
         }
         if !doc.presenting {
             actions = actions.child(link(
@@ -598,7 +867,11 @@ impl Workspace {
         d = d.child(actions).child(bar);
         let h = ((width - 48.) * 0.5625).clamp(200., if doc.presenting { 690. } else { 440. });
         if let Some(image) = &doc.image {
-            d = d.child(hig::preview(image.clone(), h).bg(rgb(hig::SUNKEN)))
+            if doc.presenting {
+                d = d.child(hig::preview(image.clone(), h).bg(rgb(hig::SUNKEN)))
+            } else {
+                d = d.child(self.manipulate_canvas(doc, width, h, cx))
+            }
         } else {
             d = d.child(card().child(muted(
                 "Empty page or unsupported preview. Use the layer controls or Source.",
@@ -709,17 +982,7 @@ impl Workspace {
                 items.last_mut().unwrap()
             };
             if is_text && ds::ds_plain_text(el["paragraphs"].to_string()) != f["Text"] {
-                let style = el["paragraphs"][0]["runs"][0].clone();
-                el["paragraphs"] = Value::Array(
-                    f["Text"]
-                        .split('\n')
-                        .map(|t| {
-                            let mut r = if style.is_object() { style.clone() } else { json!({"size":32}) };
-                            r["text"] = json!(t);
-                            json!({"runs":[r]})
-                        })
-                        .collect(),
-                );
+                edit_paragraphs(&mut el["paragraphs"], &f["Text"])?;
             }
             for (name, k, _) in geometry {
                 let value = f[name]
@@ -774,6 +1037,7 @@ impl Workspace {
             json: data,
             index: 0,
             presenting: false,
+            canvas: Default::default(),
             images: Artwork::new(),
             image: None,
         };

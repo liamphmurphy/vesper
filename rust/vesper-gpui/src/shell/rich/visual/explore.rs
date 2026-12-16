@@ -49,6 +49,7 @@ impl Diagram {
         if self.plot_spec.is_some() {
             let current = s.adjusted.as_deref().unwrap_or(self);
             let spec = current.plot_spec.as_ref().unwrap();
+            base = current.legend(base);
             if !current.marks.empty() {
                 base = marks::inspect(base, current, state, s);
             } else {
@@ -122,14 +123,25 @@ impl Diagram {
                         ),
                 );
             }
-            base = base.child(row().child(inspection::copy_plot(current, state, s)).when(
-                s.adjusted.is_some(),
-                |d| {
-                    d.child(chip("reset-plot", "Reset parameters", false, state, |s| {
-                        *s = State::default()
-                    }))
-                },
-            ));
+            let source = current.labeled_svg(s.isolate);
+            base = base.child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        Button::new("labeled-svg")
+                            .small()
+                            .label("Copy labeled SVG")
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(source.clone()))
+                            }),
+                    )
+                    .child(inspection::copy_plot(current, state, s))
+                    .when(s.adjusted.is_some(), |d| {
+                        d.child(chip("reset-plot", "Reset parameters", false, state, |s| {
+                            *s = State::default()
+                        }))
+                    }),
+            );
             return current.legend(base);
         }
         let count = self.routes.unwrap_or(0);

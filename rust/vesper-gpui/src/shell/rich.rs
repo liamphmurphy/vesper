@@ -21,6 +21,7 @@ mod inspection;
 pub(super) mod linked;
 mod marks;
 mod plans;
+pub(super) use plans::comparison;
 mod references;
 mod replies;
 #[cfg(any(test, feature = "snapshots"))]
@@ -240,6 +241,7 @@ pub(super) fn note_extensions() -> MarkdownExtensions {
                     | "scene"
                     | "tree"
                     | "compare"
+                    | "compare-images"
                     | "code-group"
                     | "tabs"
                     | "details"
@@ -342,6 +344,12 @@ fn prepare(
     }
 }
 
+pub(super) fn lesson_block(kind: &str, source: &str) -> Div {
+    match card::parse(kind, None, source) {
+        Some(card) => div().child(card::View(Arc::new(card), None)),
+        None => div().child(muted("Lesson visual unavailable".into())),
+    }
+}
 pub(super) fn body(id: usize, markdown: &str, streaming: bool) -> impl IntoElement + use<> {
     Body {
         id,

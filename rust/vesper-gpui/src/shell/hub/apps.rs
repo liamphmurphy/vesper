@@ -27,6 +27,7 @@ const RAIL: f32 = 45.;
 pub(super) struct Inspector {
     panel: Panel,
     open: bool,
+    acknowledged: bool,
     slide: style::Slide,
     progress: f32,
     file: Option<String>,
@@ -59,6 +60,21 @@ impl Workspace {
         self.close_custom_app();
     }
 
+    fn missing_app_capabilities(&self) -> Vec<String> {
+        let app = self.hub.data("App");
+        [
+            &app["capabilities"],
+            &app["manifest"]["requested_capabilities"],
+        ]
+        .into_iter()
+        .filter_map(Value::as_object)
+        .flat_map(|v| v.keys())
+        .filter(|k| k.starts_with("os.") || !cfg!(target_os = "macos"))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+    }
     pub(super) fn app_loaded(&mut self, data: Value, w: &mut Window, cx: &mut Cx) {
         if !self.in_app() {
             return;
@@ -73,6 +89,7 @@ impl Workspace {
         }
         if previous["current_seq"] != data["current_seq"] {
             self.hub.home.inspector.file = None;
+            self.hub.home.inspector.acknowledged = false;
         }
         if previous["name"] != data["name"] {
             let name = input("App name", w, cx);
@@ -83,7 +100,11 @@ impl Workspace {
         }
         self.hub.data.insert("App", data);
         #[cfg(target_os = "macos")]
-        self.sync_app(w, cx);
+        if self.missing_app_capabilities().is_empty() || self.hub.home.inspector.acknowledged {
+            self.sync_app(w, cx);
+        } else {
+            self.close_custom_app()
+        }
         cx.notify();
     }
 
@@ -199,6 +220,42 @@ impl Workspace {
                     .justify_center()
                     .child(muted(status).p_4()),
             };
+        }
+        let missing = self.missing_app_capabilities();
+        if ready && !headless && !missing.is_empty() && !self.hub.home.inspector.acknowledged {
+            canvas =
+                stack()
+                    .flex_1()
+                    .gap_3()
+                    .p_5()
+                    .child(label("Some features are unavailable on this desktop"))
+                    .child(muted(missing.join(", ")))
+                    .child(muted(
+                        "Inspect the source and permissions without running the app.",
+                    ))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(button("inspect-app", "Inspect permissions").on_click(
+                                cx.listener(|s, _, _, cx| {
+                                    s.hub.home.inspector.panel = Permissions;
+                                    s.hub.home.inspector.open = true;
+                                    cx.notify()
+                                }),
+                            ))
+                            .when(cfg!(target_os = "macos"), |row| {
+                                row.child(
+                                    button("limited-app", "Open with limited features").on_click(
+                                        cx.listener(|s, _, _w, cx| {
+                                            s.hub.home.inspector.acknowledged = true;
+                                            #[cfg(target_os = "macos")]
+                                            s.sync_app(_w, cx);
+                                            cx.notify()
+                                        }),
+                                    ),
+                                )
+                            }),
+                    );
         }
         let p = &self.hub.home.inspector;
         let available = (width - RAIL).max(0.);
@@ -431,7 +488,9 @@ impl Workspace {
     }
 
     fn app_permissions(&self, app: &Value, cx: &Cx) -> Div {
-        let mut body = stack().gap_3();
+        let mut body = stack().gap_3().child(muted(if cfg!(target_os="macos"){
+            "This desktop supports scoped SQL, API and connector requests. Check the requested permissions below before running an app. Other bridge operations are unavailable."
+        }else{"This build can inspect app details and permissions. Interactive custom apps need the Mac host."}));
         let caps = &app["capabilities"];
         let requests = &app["manifest"]["requested_capabilities"];
         let keys = [caps, requests]

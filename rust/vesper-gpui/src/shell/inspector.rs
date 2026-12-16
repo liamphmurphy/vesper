@@ -248,7 +248,7 @@ impl Workspace {
         for &key in r.panel.sources() {
             reads.push((key, format!("{root}/{key}")));
         }
-        if r.panel == Panel::Usage
+        if matches!(r.panel, Panel::Usage | Threads)
             && let Some(id) = doc.space_id.as_deref().filter(|s| valid(s))
         {
             reads.push(("space", format!("/api/v1/chat-spaces/{id}")));
@@ -299,6 +299,31 @@ impl Workspace {
                     r.data.remove(key);
                     r.errors.insert(key, e);
                 }
+            }
+            if key == "space"
+                && r.panel == Threads
+                && r.get("space")["coordinator_chat_id"] == r.chat
+                && let Some(id) = doc.space_id.clone().filter(|v| valid(v))
+            {
+                r.pending += 2;
+                ws.read_inspector(
+                    index,
+                    generation.clone(),
+                    "coordinator",
+                    format!("/api/v1/chat-spaces/{id}/coordinator/threads"),
+                    w,
+                    cx,
+                );
+                ws.read_inspector(
+                    index,
+                    generation,
+                    "proposals",
+                    format!("/api/v1/chat-spaces/{id}/memory-proposals?state=pending"),
+                    w,
+                    cx,
+                );
+                cx.notify();
+                return;
             }
             if key == "canvases"
                 && let Some(path) = r.canvas_path()

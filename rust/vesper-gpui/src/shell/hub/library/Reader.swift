@@ -32,6 +32,12 @@ final class LibraryReader: NSObject, NSWindowDelegate {
             output.write(png)
             return
         }
+        if CommandLine.arguments.dropFirst(2).first == "--render-document" {
+            let source = FileHandle.standardInput.readDataToEndOfFile()
+            let bytes = try printDocument(source, title: CommandLine.arguments[1])
+            FileHandle.standardOutput.write(bytes)
+            return
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let reader = LibraryReader()
@@ -43,43 +49,69 @@ final class LibraryReader: NSObject, NSWindowDelegate {
         withExtendedLifetime(reader) { app.run() }
     }
 
+    // Preview and print the same pages. Never fetch an attachment while printing.
+    private static func printDocument(_ data: Data, title: String) throws -> Data {
+        let bytes = NSMutableData()
+        var page = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let consumer = CGDataConsumer(data: bytes),
+              let context = CGContext(consumer: consumer, mediaBox: &page, nil)
+        else { throw CocoaError(.fileWriteUnknown) }
+        let path = CGPath(rect: page.insetBy(dx: 48, dy: 54), transform: nil)
+        let document = NSMutableAttributedString(string: title + "\n\n", attributes: [
+            .font: NSFont.boldSystemFont(ofSize: 22), .foregroundColor: NSColor.black])
+        func flush() throws {
+            let setter = CTFramesetterCreateWithAttributedString(document)
+            var start = 0
+            while start < document.length {
+                let frame = CTFramesetterCreateFrame(setter, CFRange(location: start, length: 0), path, nil)
+                let count = CTFrameGetVisibleStringRange(frame).length
+                guard count > 0 else { throw CocoaError(.fileWriteUnknown) }
+                context.beginPDFPage(nil)
+                context.textMatrix = .identity
+                CTFrameDraw(frame, context)
+                context.endPDFPage()
+                start += count
+            }
+            document.mutableString.setString("")
+        }
+        var code = false
+        for line in String(decoding: data, as: UTF8.self).components(separatedBy: "\n") {
+            let raw = line.trimmingCharacters(in: .whitespaces)
+            if raw.hasPrefix("```") { code.toggle(); continue }
+            if !code && (raw == "<!-- pagebreak -->" || raw == "\u{c}") {
+                try flush()
+                continue
+            }
+            let literal = code || raw.hasPrefix("|")
+            let level = line.prefix(while: { $0 == "#" }).count
+            let heading = !literal && (1...6).contains(level) && line.dropFirst(level).first == " "
+            let content = heading ? String(line.dropFirst(level + 1)) : line
+            let safe = literal ? line : content.replacingOccurrences(of: "![", with: "📎 [")
+            let style = NSMutableParagraphStyle()
+            style.paragraphSpacing = literal ? 2 : 5
+            style.lineBreakMode = literal ? .byCharWrapping : .byWordWrapping
+            let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            let parsed = literal ? nil : try? AttributedString(markdown: safe, options: options)
+            let value = NSMutableAttributedString(attributedString: NSAttributedString(parsed ?? AttributedString(safe)))
+            value.append(NSAttributedString(string: "\n"))
+            let font = heading ? NSFont.boldSystemFont(ofSize: CGFloat(20 - level)) : NSFont.systemFont(ofSize: 12)
+            let face = literal ? NSFont.monospacedSystemFont(ofSize: 10, weight: .regular) : font
+            value.addAttributes([.font: face, .foregroundColor: NSColor.black, .paragraphStyle: style],
+                                range: NSRange(location: 0, length: value.length))
+            document.append(value)
+        }
+        try flush()
+        context.closePDF()
+        return bytes as Data
+    }
+
     private func present(_ data: Data, _ name: String) throws {
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.title = name
-        if CommandLine.arguments.dropFirst(2).first == "--print-preview" {
-            let scroll = NSTextView.scrollableTextView()
-            guard let text = scroll.documentView as? NSTextView else { return }
-            text.isEditable = false
-            text.isSelectable = true
-            text.textContainerInset = NSSize(width: 32, height: 28)
-            text.backgroundColor = .white
-            let document = NSMutableAttributedString(
-                string: name + "\n\n",
-                attributes: [.font: NSFont.boldSystemFont(ofSize: 24), .foregroundColor: NSColor.black])
-            let body = String(decoding: data, as: UTF8.self)
-            for line in body.components(separatedBy: "\n") {
-                let level = line.prefix(while: { $0 == "#" }).count
-                let isHeading = (1...6).contains(level) && line.dropFirst(level).first == " "
-                let content = isHeading ? String(line.dropFirst(level + 1)) : line
-                let font = isHeading ? NSFont.boldSystemFont(ofSize: CGFloat(21 - level)) : NSFont.systemFont(ofSize: 14)
-                let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-                let parsed = try? AttributedString(markdown: content, options: options)
-                let rendered = NSMutableAttributedString(attributedString: NSAttributedString(parsed ?? AttributedString(content)))
-                rendered.addAttributes([.font: font, .foregroundColor: NSColor.black],
-                                       range: NSRange(location: 0, length: rendered.length))
-                document.append(rendered)
-                document.append(NSAttributedString(string: "\n"))
-            }
-            text.textStorage?.setAttributedString(document)
-            let button = NSButton(title: "Print…", target: text, action: #selector(NSView.printView(_:)))
-            let stack = NSStackView(views: [button, scroll])
-            stack.orientation = .vertical
-            stack.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 12, right: 12)
-            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
-            window.contentView = stack
-            window.setContentSize(NSSize(width: 780, height: 680))
-        } else if data.starts(with: Data("%PDF-".utf8)), let document = PDFDocument(data: data) {
+        let printing = CommandLine.arguments.dropFirst(2).first == "--print-preview"
+        let bytes = printing ? try Self.printDocument(data, title: name) : data
+        if bytes.starts(with: Data("%PDF-".utf8)), let document = PDFDocument(data: bytes) {
             pdf.document = document
             pdf.autoScales = true
             let bar = NSStackView(views: [

@@ -158,9 +158,92 @@ impl Editor {
         Ok(t)
     }
 
-    pub fn render(&self, busy: bool) -> Div {
+    pub fn render(&self, busy: bool, ws: &Workspace, cx: &Context<Workspace>) -> Div {
         let mut fields = div().flex().flex_wrap().gap_2();
+        let get = |name: &str| {
+            self.inputs
+                .iter()
+                .find(|(k, _, _)| *k == name)
+                .map(|(_, _, i)| i.clone())
+                .unwrap()
+        };
+        let harness = get("harness").read(cx).value().to_string();
+        let model = get("model").read(cx).value().to_string();
+        let groups = ws
+            .models
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["available"] == true)
+            .collect::<Vec<_>>();
+        let models = groups
+            .iter()
+            .find(|v| v["harness"] == harness)
+            .map(|v| array(v, "models"))
+            .unwrap_or_default();
         for (key, label, input) in &self.inputs {
+            let choices: Vec<(String, String)> = match *key {
+                "persona_id" => std::iter::once((String::new(), "Default".to_string()))
+                    .chain(ws.personas.iter().map(|p| (p.id.clone(), p.name.clone())))
+                    .collect(),
+                "harness" => groups
+                    .iter()
+                    .map(|g| {
+                        let id = field(g, "harness").to_string();
+                        (id.clone(), g["label"].as_str().unwrap_or(&id).to_owned())
+                    })
+                    .collect(),
+                "model" => models
+                    .iter()
+                    .map(|m| {
+                        let id = field(m, "id").to_string();
+                        (id.clone(), m["label"].as_str().unwrap_or(&id).to_owned())
+                    })
+                    .collect(),
+                "effort" => models
+                    .iter()
+                    .find(|m| m["id"] == model)
+                    .into_iter()
+                    .flat_map(|m| array(m, "efforts"))
+                    .filter_map(Value::as_str)
+                    .map(|s| (s.into(), s.into()))
+                    .collect(),
+                _ => vec![],
+            };
+            if !choices.is_empty() {
+                let target = input.clone();
+                let key = *key;
+                let model = get("model");
+                let effort = get("effort");
+                let control = hub::model_picker(
+                    format!("verifier-{key}"),
+                    label.to_string(),
+                    &input.read(cx).value(),
+                    choices,
+                    busy,
+                    cx,
+                    move |_, value, w, cx| {
+                        if key == "harness" && target.read(cx).value() != value {
+                            model.update(cx, |i, cx| i.set_value("", w, cx));
+                        }
+                        if matches!(key, "model" | "harness") && target.read(cx).value() != value {
+                            effort.update(cx, |i, cx| i.set_value("", w, cx));
+                        }
+                        target.update(cx, |i, cx| i.set_value(value, w, cx));
+                        cx.notify()
+                    },
+                );
+                fields = fields.child(
+                    div()
+                        .child(if key == "persona_id" {
+                            "Verifier persona"
+                        } else {
+                            *label
+                        })
+                        .child(control),
+                );
+                continue;
+            }
             fields = fields.child(
                 div()
                     .when(*key == "title", |d| d.w_full())

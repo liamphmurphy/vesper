@@ -8,7 +8,7 @@ type Rules = HashMap<String, ShSetSubagentTierModels>;
 
 /// Keep stable identifiers separate from display labels, including saved IDs
 /// that have since disappeared from the provider's catalog.
-pub(super) fn picker(
+pub(in crate::shell) fn picker(
     id: String,
     name: String,
     selected: &str,
@@ -216,7 +216,14 @@ impl Workspace {
                         } else {
                             title
                         }))
-                        .child(control),
+                        .child(control)
+                        .child(muted(if missing {
+                            "Unavailable · check override"
+                        } else if id.is_empty() {
+                            "Inherits parent · scales effort"
+                        } else {
+                            "Override · parent ceiling applies"
+                        })),
                 );
             }
             block = block.child(tiers);

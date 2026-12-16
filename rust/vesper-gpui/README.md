@@ -94,6 +94,11 @@ the disposable server below to evaluate destructive actions or test credentials.
 - On macOS, assistant `app` and `html-app` fences and HTML attachments up
   to 1 MiB use an isolated offline WebKit preview. Scripts and styles must
   be self-contained. Ordinary `html` code blocks remain source code.
+- The experimental Linux preview requires util-linux at /usr/bin/unshare,
+  /usr/bin/python3 with PyQt6, QtTest and Qt WebEngine, and permission to
+  create unprivileged user and network namespaces. Only self-contained
+  generated apps can use it. If isolation or rendering fails, use Retry
+  or Source in the reply. Keep the Chromium sandbox enabled.
 - Inspect a rich block with **Source**, expand individual command outputs
   in run cards, or switch charts to their data view. Map previews are offline
   diagrams. Comparison and annotation previews require an explicit load
@@ -127,9 +132,13 @@ Starting a task or evaluation, sending HTTP requests, accepting proposals,
 saving a recording or controlling a desktop can affect the connected server.
 Closing a console disconnects the viewer and leaves the guest running.
 
-The Mac bundle built with the macOS 26 SDK can capture microphone audio
-for up to an hour. Choose Finish to review or Discard to cancel. Transcription
-requires an installed speech model. Save explicitly to upload the recording.
+With the macOS 26 SDK, Recorder can capture up to an hour of microphone
+audio. Including system audio requires a separate choice and permission.
+Scratchpad notes disappear when the dialog closes. Choose Finish to review
+or Discard to cancel. Transcription requires an installed speech model.
+Speaker labels apply to the microphone and system channels. Save explicitly
+to upload audio and the available transcript. Review extracted commitments
+individually before saving them to the Meetings list.
 Use the arrow keys to move through a presentation and Escape to leave it.
 PNG and JPEG assets load from the connected canvas. Export waits for
 the images to be available. The client limits downloads to 128 images,

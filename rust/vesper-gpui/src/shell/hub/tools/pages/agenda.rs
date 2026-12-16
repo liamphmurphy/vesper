@@ -109,8 +109,95 @@ impl Workspace {
             .child(top.child(self.tool_actions(Route::Page(Reports), cx)))
             .child(self.page_tabs(Reports, &["Costs", "Highlights"], cx));
         if self.section(Reports) == 1 {
-            let buckets = self.hub.rows("Highlights", "buckets");
-            for b in buckets {
+            let state = &self.hub.tools.pages;
+            let all = self.hub.rows("Highlights", "buckets");
+            let mut filters = stack().gap_1();
+            for (key, caption, chosen) in [
+                ("persona", "Persona", &state.report_persona),
+                ("effort", "Effort", &state.report_effort),
+            ] {
+                let mut bar = row().flex_wrap().child(muted(caption));
+                let options = all
+                    .iter()
+                    .map(|v| field(v, key))
+                    .collect::<std::collections::BTreeSet<_>>();
+                for (i, value) in std::iter::once("")
+                    .chain(options.into_iter().filter(|s| !s.is_empty()))
+                    .enumerate()
+                {
+                    let value = value.to_owned();
+                    bar = bar.child(
+                        tab(
+                            (key, i),
+                            if value.is_empty() {
+                                "All".into()
+                            } else {
+                                value.clone()
+                            },
+                            *chosen == value,
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            let p = &mut s.hub.tools.pages;
+                            if key == "persona" {
+                                p.report_persona = value.clone()
+                            } else {
+                                p.report_effort = value.clone()
+                            }
+                            cx.notify()
+                        })),
+                    );
+                }
+                filters = filters.child(bar);
+            }
+            d = d.child(filters);
+            let buckets = all
+                .iter()
+                .filter(|v| {
+                    (state.report_persona.is_empty() || v["persona"] == state.report_persona)
+                        && (state.report_effort.is_empty() || v["effort"] == state.report_effort)
+                })
+                .collect::<Vec<_>>();
+            let values = buckets
+                .iter()
+                .map(|v| serde_json::from_value((*v).clone()))
+                .collect::<Result<Vec<_>, _>>();
+            if let Ok(values) = values
+                && !buckets.is_empty()
+            {
+                let report = sh_ws_reports_routing_highlights(values);
+                let latency = report
+                    .average_ms
+                    .map(|ms| format!("{:.1} s", ms / 1000.))
+                    .unwrap_or_else(|| "—".into());
+                let mut summary = card()
+                    .child(label(format!(
+                        "{} turns    ·    {} automatic    ·    {} manual    ·    {} unknown",
+                        report.turns.0, report.automatic.0, report.chosen.0, report.unknown.0
+                    )))
+                    .child(muted(format!(
+                        "{} raised · {} adjusted · {latency} average across {} timed turns",
+                        report.raised.0, report.adjusted.0, report.timed.0
+                    )));
+                for bin in report.efforts {
+                    let part = (bin.turns.0 as f32 / report.turns.0.max(1) as f32).clamp(0., 1.);
+                    summary = summary.child(
+                        row()
+                            .child(muted(bin.label).w(px(95.)))
+                            .child(
+                                div().flex_1().bg(rgb(BORDER)).rounded_full().child(
+                                    div()
+                                        .h(px(8.))
+                                        .rounded_full()
+                                        .bg(rgb(BLUE))
+                                        .w(relative(part)),
+                                ),
+                            )
+                            .child(label(bin.turns.0.to_string())),
+                    );
+                }
+                d = d.child(summary);
+            }
+            for &b in &buckets {
                 d = d.child(
                     card()
                         .child(
@@ -326,21 +413,36 @@ impl Workspace {
         if id.is_empty() {
             data = json!({"kind":"prompt","enabled":false,"fresh_context_per_run":true})
         }
+        let zone = fields::device_zone();
         let mut fields = vec![];
         for (label, k, default) in [
             ("Name", "name", ""),
-            (
-                "Frequency · daily, weekly, monthly or cron",
-                "frequency",
-                "daily",
-            ),
+            ("Task kind", "kind", "prompt"),
+            ("Workflow", "workflow_id", ""),
+            ("Run as", "persona_id", ""),
+            ("In space", "space_id", ""),
+            ("Frequency", "frequency", "daily"),
             ("Time · HH:MM", "at_time", "09:00"),
-            ("Time zone", "timezone", "UTC"),
+            ("Time zone", "timezone", zone.as_str()),
             ("Cron expression", "cron", ""),
         ] {
             fields.push(item(label, initial(&v, k, default)));
             data.as_object_mut().unwrap().remove(k);
         }
+        fields.push(item(
+            "Weekdays",
+            array(&v, "weekdays")
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        ));
+        fields.push(item(
+            "Month day",
+            v["month_day"].as_i64().unwrap_or(1).max(1).to_string(),
+        ));
+        data.as_object_mut().unwrap().remove("weekdays");
+        data.as_object_mut().unwrap().remove("month_day");
         fields.push(area("Instructions", string(&v, "instructions")));
         data.as_object_mut().unwrap().remove("instructions");
         fields.push(area("Options · JSON", data.to_string()));
@@ -362,9 +464,29 @@ impl Workspace {
                     data["revision"] = v["revision"].clone();
                     data["enabled"] = v["enabled"].clone()
                 }
+                data["kind"] = json!(required(&f["Task kind"])?);
+                for (label, key) in [
+                    ("Workflow", "workflow_id"),
+                    ("In space", "space_id"),
+                    ("Run as", "persona_id"),
+                ] {
+                    if !f[label].is_empty() && (key != "workflow_id" || data["kind"] == "workflow")
+                    {
+                        data[key] = json!(f[label]);
+                    }
+                }
+                if data["kind"] == "workflow" && data["workflow_id"].is_null() {
+                    return Err("Choose a workflow.".into());
+                }
+                if f["Frequency"] == "weekly" {
+                    data["weekdays"] = json!(fields::weekdays(&f["Weekdays"])?);
+                }
+                if f["Frequency"] == "monthly" {
+                    data["month_day"] = json!(number(&f["Month day"], 1, 31)?);
+                }
                 for (k, key) in [
                     ("Name", "name"),
-                    ("Frequency · daily, weekly, monthly or cron", "frequency"),
+                    ("Frequency", "frequency"),
                     ("Time · HH:MM", "at_time"),
                     ("Time zone", "timezone"),
                 ] {
@@ -572,7 +694,7 @@ impl Workspace {
         fields.push(area("Notes", field(&v, "notes")));
         self.form(
             if reminder {
-                "Reminder"
+                if v["meeting_ref"].is_string(){"Meetings · Save adds a meeting reference to Notes"}else{"Reminder"}
             } else {
                 "Event · YYYY-MM-DD HH:MM local time"
             },
@@ -589,6 +711,16 @@ impl Workspace {
                 }
                 .to_owned();
                 if reminder {
+                    if let Some(marker)=v["meeting_ref"].as_str(){
+                        if s.hub.pending.contains_key("Meeting reminders") || s.hub.failed.contains(&"Meeting reminders") || s.hub.data("Meeting reminders").is_null(){
+                            return Err("Wait for meeting reminders to load, then try again.".into())
+                        }
+                        if s.hub.rows("Meeting reminders","reminders").iter().any(|r|field(r,"notes").contains(marker)){
+                            return Err("This commitment already has a reminder.".into())
+                        }
+                        data["list_name"]=json!("Meetings");
+                        data["notes"]=json!(format!("{}\n{}",f["Notes"],marker));
+                    }
                     if !f["Due · optional"].is_empty() {
                         data["due_at"] = json!(date_input(&f["Due · optional"])?)
                     } else if !id.is_empty() {

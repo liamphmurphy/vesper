@@ -65,7 +65,7 @@ impl Workspace {
             .child(self.setup_checklist(cx))
     }
 
-    fn compaction_card(&self, v: &Value, cx: &Cx) -> Div {
+    pub(super) fn compaction_card(&self, v: &Value, cx: &Cx) -> Div {
         let current = v["default_auto_rollover_tokens"].as_i64();
         let effective = n(v, "effective_default_auto_rollover_tokens");
         let busy = self.saving_setting("Runner");

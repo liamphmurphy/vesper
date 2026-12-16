@@ -354,13 +354,25 @@ impl Workspace {
                 .child(c.view(cx))
                 .child(muted("Disconnect leaves the desktop running."))
         } else {
-            stack().child(bar)
+            stack().gap_2().child(muted("Remote session · Display and Terminal connect to the guest. Manage local VMs separately in Virtual Machines.")).child(bar)
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terminal_input_keeps_unicode_and_reserves_platform_shortcuts() {
+        let mut key = Keystroke::parse("a").unwrap();
+        key.key_char = Some("é".into());
+        assert_eq!(key_sequence(&key).unwrap(), "é".as_bytes());
+        key.modifiers.platform = true;
+        assert_eq!(key_sequence(&key), None);
+        assert_eq!(
+            key_sequence(&Keystroke::parse("ctrl-c").unwrap()),
+            Some(vec![3])
+        );
+    }
     #[test]
     fn letterbox_is_not_part_of_guest_display() {
         assert_eq!(
