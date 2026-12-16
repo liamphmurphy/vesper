@@ -14,6 +14,8 @@ pub(super) struct Desktop {
     pub(super) host_status: Option<String>,
     pub(super) host_error: bool,
     pub(super) embedded: bool,
+    #[cfg(target_os = "macos")]
+    pub(super) sandbox_prep: Value,
     pub(super) legacy: Option<Value>,
     pub(super) links: Vec<String>,
     windows: std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<u32>>>,

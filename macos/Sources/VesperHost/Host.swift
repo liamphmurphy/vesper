@@ -111,7 +111,22 @@ enum DesktopHost {
             }
         }
         for await command in commands {
-            if command == "restart", let stack {
+            if command == "sandbox-prep" {
+                // Only forward a snapshot of the embedded stack. GPUI owns the card.
+                if let prep = stack?.sandboxPrep {
+                    var state: [String: Any] = [
+                        "stage": String(describing: prep.stage),
+                        "downloaded": prep.downloadedBytes,
+                        "total": prep.totalBytes,
+                    ]
+                    state["fraction"] = prep.fraction
+                    state["rate"] = prep.bytesPerSecond
+                    state["error"] = prep.errorDetail
+                    emit(["sandbox_prep": state])
+                } else {
+                    emit(["sandbox_prep": NSNull()])
+                }
+            } else if command == "restart", let stack {
                 stack.apply(ConfigFile.loadNative(from: config).stack)
                 await stack.restart()
                 if stack.startError != nil { emit(["error": stack.health.title]) }

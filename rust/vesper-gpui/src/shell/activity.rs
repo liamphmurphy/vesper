@@ -9,6 +9,7 @@ use vesper_client_scenes::character::ScCharacterState as State;
 use vesper_transport::Method;
 
 mod log;
+mod progress;
 mod scene;
 mod steps;
 use steps::{Run, Step};
@@ -179,6 +180,10 @@ impl Workspace {
                 }) else {
                     return;
                 };
+                #[cfg(target_os = "macos")]
+                if this.desktop.embedded && this.nav.current() == i && !doc.activity.has_steps() {
+                    host::send("sandbox-prep", cx);
+                }
                 if let Some(run) = doc.activity.live.clone() {
                     this.read_activity(i, run, w, cx);
                 } else if let Some(chat) = doc.existing.clone() {
@@ -276,6 +281,14 @@ impl Workspace {
             .and_then(|run| run.turns.get(&run.active?))
             .map(Vec::as_slice)
             .unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        if self.desktop.embedded
+            && !a.has_steps()
+            && session.partial.is_none()
+            && let Some(card) = progress::sandbox(&self.desktop.sandbox_prep, cx)
+        {
+            return div().flex().justify_center().px_6().py_1().child(card);
+        }
         let active = calls.iter().rev().find(|s| s.done.is_none());
         let (kind, label, state) = if let Some(call) = active {
             (call.scene.0, call.heading(), call.scene.2)
