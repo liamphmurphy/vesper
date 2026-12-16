@@ -8,7 +8,7 @@
 # macos/staged/, where it stays across later `mac` calls. The VM's own build then finds the stamp
 # current and runs no cargo.
 #
-# Usage: scripts/mac-rust-ffi.sh && mac make -C macos build
+# Usage: scripts/mac-rust-ffi.sh && mac make -C macos swift-build
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

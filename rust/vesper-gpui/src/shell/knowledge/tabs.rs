@@ -64,6 +64,7 @@ impl Workspace {
             self.schedule_note_save(w, cx);
         }
         self.update_media_references(cx);
+        self.update_link_brackets(cx);
         self.pages[NOTE].page.title = self.document_title(self.nav.active());
     }
 

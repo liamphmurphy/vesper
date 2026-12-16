@@ -147,3 +147,154 @@ fn outline_matches_metadata_and_literal_markdown() {
     );
     assert_eq!(short("🦀λa", 2), "🦀λ…");
 }
+
+#[test]
+fn workbench_modes_share_one_right_rail_toggle() {
+    for a in [Live, Branch, Visual, Trace] {
+        for b in [Live, Branch, Visual, Trace] {
+            assert!(a.same_rail_tab(b), "{a:?} should match {b:?}");
+        }
+        for other in [Push, Goals, Outline, Threads, Panel::Usage] {
+            assert!(!a.same_rail_tab(other), "{a:?} should not match {other:?}");
+        }
+    }
+    for panel in [Push, Goals, Outline, Threads, Panel::Usage] {
+        assert!(panel.same_rail_tab(panel));
+    }
+    assert!(!Push.same_rail_tab(Outline));
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn right_rail_buttons_toggle_chat_inspector(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, VisualTestContext};
+
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(780.)), |w, cx| {
+        let (client, _) = crate::live::review_fixture_with(cx, |_| json!({}));
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.hub.appearance.still = true;
+            ws.client = Some(client);
+            ws.pages[0].existing = Some("chat-1".into());
+            ws.pages[0].review.chat = "chat-1".into();
+            ws.inspector = true;
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+
+    // Switching from Live to Outline keeps the inspector open on Outline.
+    let outline_btn = ui
+        .debug_bounds("inspector-rail-Outline")
+        .expect("Outline rail button");
+    ui.simulate_click(outline_btn.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let s = view.read(cx);
+        assert!(s.inspector);
+        assert_eq!(s.pages[0].review.panel, Outline);
+    });
+
+    // Clicking the active Outline button toggles the inspector closed.
+    let outline_btn = ui
+        .debug_bounds("inspector-rail-Outline")
+        .expect("Outline rail button while active");
+    ui.simulate_click(outline_btn.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| assert!(!view.read(cx).inspector));
+    assert!(ui.debug_bounds("inspector-rail-Outline").is_none());
+
+    // Reopen on Branch (a Turn workbench sub-mode); clicking Turn workbench closes it.
+    ui.update(|w, cx| view.update(cx, |s, cx| s.review_branch(w, cx)));
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let s = view.read(cx);
+        assert!(s.inspector);
+        assert_eq!(s.pages[0].review.panel, Branch);
+    });
+    let workbench_btn = ui
+        .debug_bounds("inspector-rail-Turn workbench")
+        .expect("Turn workbench rail button");
+    ui.simulate_click(workbench_btn.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| assert!(!view.read(cx).inspector));
+
+    // Stepping across the remaining rail buttons switches panels, and clicking the active one closes it.
+    ui.update(|w, cx| view.update(cx, |s, cx| s.open_panel(Live, w, cx)));
+    ui.run_until_parked();
+    for (panel, id) in [
+        (Push, "inspector-rail-Push review"),
+        (Goals, "inspector-rail-Goals"),
+        (Threads, "inspector-rail-Threads"),
+        (Panel::Usage, "inspector-rail-Context"),
+    ] {
+        let btn = ui.debug_bounds(id).expect(id);
+        ui.simulate_click(btn.center(), Default::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            let s = view.read(cx);
+            assert!(s.inspector);
+            assert_eq!(s.pages[0].review.panel, panel);
+        });
+    }
+    let context_btn = ui
+        .debug_bounds("inspector-rail-Context")
+        .expect("Context rail button");
+    ui.simulate_click(context_btn.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| assert!(!view.read(cx).inspector));
+
+    // While an inspector prompt is open, inactive tabs stay blocked, but the active tab still closes.
+    ui.update(|w, cx| {
+        view.update(cx, |s, cx| {
+            s.open_panel(Threads, w, cx);
+            let editor = cx.new(|cx| InputState::new(w, cx));
+            s.pages[0].review.prompt = Some((Target::Thread("m1".into()), editor));
+            cx.notify();
+        })
+    });
+    ui.run_until_parked();
+    let goals_btn = ui
+        .debug_bounds("inspector-rail-Goals")
+        .expect("Goals rail button");
+    ui.simulate_click(goals_btn.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let s = view.read(cx);
+        assert!(s.inspector);
+        assert_eq!(s.pages[0].review.panel, Threads);
+    });
+    let threads_btn = ui
+        .debug_bounds("inspector-rail-Threads")
+        .expect("Threads rail button");
+    ui.simulate_click(threads_btn.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let s = view.read(cx);
+        assert!(!s.inspector);
+        assert!(s.pages[0].review.prompt.is_some());
+    });
+
+    // Even when offline/unconnected, clicking the active rail button still toggles the pane closed.
+    ui.update(|_, cx| {
+        view.update(cx, |s, cx| {
+            s.client = None;
+            s.pages[0].review = Review::default();
+            s.inspector = true;
+            cx.notify();
+        })
+    });
+    ui.run_until_parked();
+    let workbench_btn = ui
+        .debug_bounds("inspector-rail-Turn workbench")
+        .expect("Turn workbench rail button while offline");
+    ui.simulate_click(workbench_btn.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| assert!(!view.read(cx).inspector));
+}

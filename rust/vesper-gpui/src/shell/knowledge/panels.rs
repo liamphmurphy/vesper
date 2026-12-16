@@ -9,6 +9,8 @@ mod links;
 mod properties;
 mod query;
 mod reviews;
+#[cfg(all(test, feature = "snapshots"))]
+mod tests;
 
 type Cx<'a> = Context<'a, Workspace>;
 const ACCENT: u32 = hig::BLUE;
@@ -304,6 +306,23 @@ impl Workspace {
         );
     }
 
+    fn toggle_note_panel_tab(&mut self, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
+        if self.knowledge.panel && self.knowledge.panels.tab == tab {
+            self.toggle_note_panel(w, cx);
+            return;
+        }
+        let was_open = self.knowledge.panel;
+        self.overlay_sidebar = false;
+        self.knowledge.panel = true;
+        self.knowledge.panels.tab = tab;
+        if was_open {
+            self.load_inspector_tab(w, cx);
+        } else {
+            self.refresh_note_panels(w, cx);
+        }
+        cx.notify();
+    }
+
     pub(in crate::shell) fn knowledge_panels(&self, cx: &mut Context<Self>) -> Div {
         let k = &self.knowledge;
         let p = &k.panels;
@@ -321,17 +340,19 @@ impl Workspace {
             (Tab::History, "History", Glyph::Clock),
             (Tab::Reviews, "Reviews", Glyph::Lightbulb),
         ] {
-            let selected = tab == p.tab;
+            let selected = k.panel && tab == p.tab;
             bar = bar.child(
                 div()
                     .relative()
                     .rounded_md()
                     .when(selected, |d| d.bg(rgb(BORDER)))
-                    .child(tool(title, icon).on_click(cx.listener(move |ws, _, w, cx| {
-                        ws.knowledge.panels.tab = tab;
-                        ws.load_inspector_tab(w, cx);
-                        cx.notify();
-                    })))
+                    .child(
+                        tool(title, icon)
+                            .debug_selector(move || format!("knowledge-panel-{title}"))
+                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                ws.toggle_note_panel_tab(tab, w, cx);
+                            })),
+                    )
                     .when(tab == Tab::Reviews && reviews::has_pending(&k.page), |d| {
                         d.child(
                             div()
