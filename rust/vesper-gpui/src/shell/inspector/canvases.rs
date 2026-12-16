@@ -21,6 +21,27 @@ fn version(v: &Value) -> Option<u64> {
     v.as_u64().filter(|n| (1..=i32::MAX as u64).contains(n))
 }
 
+impl Workspace {
+    pub(in crate::shell) fn open_chat_canvas(
+        &mut self,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let i = self.nav.current();
+        if !valid(id) || !self.pages[i].canvases.iter().any(|c| c["id"] == id) {
+            return;
+        }
+        self.inspect_chat(false, w, cx);
+        let r = &mut self.pages[i].review;
+        if r.panel == Outline && !r.sending && r.prompt.is_none() {
+            r.canvas = Some(Selection {
+                id: id.into(),
+                ..Default::default()
+            });
+        }
+    }
+}
 impl Review {
     fn summaries(&self) -> &[Value] {
         list(self.get("canvases"), "canvases")

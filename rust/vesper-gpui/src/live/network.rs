@@ -95,6 +95,13 @@ pub(super) enum Work {
     Recording(String, Option<Vec<u8>>, Sender<Result<Vec<u8>>>),
     LibraryUpload(PathBuf, Sender<Result<Value>>),
     LibraryBytes(String, Sender<Result<Vec<u8>>>),
+    #[cfg(target_os = "macos")]
+    ChatMedia {
+        chat: String,
+        id: String,
+        video: bool,
+        reply: Sender<Result<Vec<u8>>>,
+    },
     AssetUpload(PathBuf, Sender<Result<Value>>),
     Artwork(bool, String, Vec<String>, Sender<Result<Artwork>>),
     AssetBytes(String, Sender<Result<Vec<u8>>>),
@@ -155,6 +162,27 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                             .await
                             .unwrap_or(Err("Upload timed out"));
                             let _ = tx.send(result).await;
+                        }
+                        #[cfg(target_os = "macos")]
+                        Work::ChatMedia {
+                            chat,
+                            id,
+                            video,
+                            reply,
+                        } => {
+                            let result = match chat_media_path(&chat, &id, video) {
+                                Some(path) => {
+                                    let base = app.http().base_url().trim_end_matches('/');
+                                    timeout(
+                                        Duration::from_secs(90),
+                                        download_asset(&app, format!("{base}{path}")),
+                                    )
+                                    .await
+                                    .unwrap_or(Err("Download timed out"))
+                                }
+                                None => Err("Invalid chat media reference"),
+                            };
+                            let _ = reply.send(result).await;
                         }
                         Work::LibraryBytes(id, tx) => {
                             let result =
@@ -236,6 +264,8 @@ async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
     let mut disconnected = false;
     let mut dirty = false;
     let mut hub_dirty = true;
+    let mut cards_dirty = std::collections::HashSet::new();
+    let mut card_tick = tokio::time::interval(Duration::from_millis(900));
     let mut hub_tick = tokio::time::interval(Duration::from_millis(1200));
     hub_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next = tokio::time::interval(Duration::from_millis(450));
@@ -248,17 +278,21 @@ async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
             _=check.tick(),if disconnected=>{
                 if matches!(request(app,Method::GET,"/api/v1/me",None).await,Err(EXPIRED)){Some(Change::Expired)}else{None}
             }
+            _=card_tick.tick(),if !cards_dirty.is_empty()=>{Some(Change::Cards(cards_dirty.drain().collect()))}
             _=hub_tick.tick(),if hub_dirty=>{hub_dirty=false;Some(Change::Hub)}
             _=next.tick(), if dirty=>{dirty=false;Some(Change::Knowledge)}
             event=events.recv()=>match event {
                 Ok(SseEvent::Disconnected{..})=>{disconnected=true;Some(Change::Online(false))}
-                Ok(SseEvent::Connected{reconnected})=>{disconnected=false;dirty|=reconnected;hub_dirty|=reconnected;Some(Change::Online(true))}
+                Ok(SseEvent::Connected{reconnected})=>{disconnected=false;dirty|=reconnected;hub_dirty|=reconnected;if reconnected{cards_dirty.insert("reset");}Some(Change::Online(true))}
                 Ok(SseEvent::Server(ev))=>{
+                    if let Some(topic)=["reset","push","skill","vm_dep","connector","api_secret","persona","pr_gate","calendar","workflow","chat_audio","chat_video","goal"].into_iter().find(|prefix| ev.event_type.starts_with(prefix)){
+                        cards_dirty.insert(topic);
+                    }
                     hub_dirty |= ["reset","inbox","chat.","chat_","workflow","mail","knowledge","wiki","push","approval","home","calendar","reminder","custom_app","artifact","library"].iter().any(|prefix| ev.event_type.starts_with(prefix)) && !ev.event_type.contains("delta");
                     dirty|=ev.event_type=="reset"||["knowledge","artifact","wiki"].iter().any(|prefix|ev.event_type.starts_with(prefix));
                     None
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{dirty=true;hub_dirty=true;None}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{dirty=true;hub_dirty=true;cards_dirty.insert("reset");None}
                 Err(_)=>return,
             }
         };
@@ -532,6 +566,20 @@ async fn recording_audio(
     }
     Ok(buffer)
 }
+#[cfg(any(target_os = "macos", test))]
+fn chat_media_path(chat: &str, id: &str, video: bool) -> Option<String> {
+    if [chat, id].iter().any(|s| {
+        s.is_empty()
+            || !s
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }) {
+        return None;
+    }
+    let kind = if video { "videos" } else { "audio" };
+    Some(format!("/api/v1/chats/{chat}/{kind}/{id}/content"))
+}
+
 async fn asset_bytes(app: &VesperAppRuntime, id: String, library: bool) -> Result<Vec<u8>> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err("Invalid asset identifier");
@@ -630,6 +678,15 @@ async fn download_asset(app: &VesperAppRuntime, url: String) -> Result<Vec<u8>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chat_media_paths_never_follow_transcript_urls() {
+        assert_eq!(
+            chat_media_path("a", "b", true).unwrap(),
+            "/api/v1/chats/a/videos/b/content"
+        );
+        assert!(chat_media_path("a", "../b", false).is_none());
+        assert!(chat_media_path("https://invalid", "b", false).is_none());
+    }
     #[test]
     fn artwork_keys_are_confined_to_the_canvas() {
         assert_eq!(

@@ -1,0 +1,718 @@
+use super::*;
+use Decision::*;
+use Kind::*;
+use gpui_kit_assets::IconName as Glyph;
+use vesper_client_workbenches::personal::agents::skills::*;
+
+fn first<'a>(v: &'a Value, keys: &[&str]) -> &'a str {
+    keys.iter()
+        .map(|k| field(v, k))
+        .find(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+fn lines(v: &Value, k: &str) -> String {
+    array(v, k)
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+fn skill(v: &Value) -> ProposalDisplayOut {
+    proposal_display(&ProposalDisplayInput {
+        kind: field(v, "kind").into(),
+        scope: field(v, "scope").into(),
+        target_id: field(v, "target_id").into(),
+        project_key: v["project_key"].as_str().map(str::to_owned),
+        replaces_skill: v["replaces_skill"].as_str().map(str::to_owned),
+        guard_status: field(v, "guard_status").into(),
+        resolved_skill_count: v["resolved_skill_count"].as_i64().unwrap_or_default(),
+        max_skills: v["max_skills"].as_i64().unwrap_or(i64::MAX),
+        source_kind: v["source_kind"].as_str().map(str::to_owned),
+    })
+}
+
+pub(super) fn label(t: &Ticket, a: Decision) -> String {
+    let v = t.data();
+    match a {
+        Approve => match t.kind {
+            Skill if skill(v).is_curator_cleanup => "Approve removal",
+            Skill => "Approve skill",
+            Push => "Push once",
+            Goal => "Start goal",
+            Secret => "Save secret",
+            Connector if v["auth_kind"] == "oauth" => "Connect with OAuth",
+            Connector => "Add connector",
+            Character => "Apply character",
+            Gate => "Apply gates",
+            Persona => "Approve persona",
+            _ => "Approve",
+        },
+        Reject => match t.kind {
+            Vm => "Deny",
+            Goal => "Dismiss",
+            _ => "Reject",
+        },
+        Batch => return format!("Approve all {} events", t.rows.len()),
+        Scope(s) => match s {
+            "once" => "Allow once",
+            "chat" => "Allow in chat",
+            "space" => "Save to Space",
+            "repo" => "Save to repository",
+            "persona" => "Allow for persona",
+            _ => "Always allow",
+        },
+        Stop => "Stop",
+        GoalAction(a) => match a {
+            "suppress" => "Don’t suggest in this chat",
+            "accept-done" => "Accept as done",
+            "continue" => "Continue",
+            "continue-edited" => "Edit brief and continue",
+            "pause" => "Pause",
+            "retry_now" => "Retry now",
+            "extend_budget" => "Add 4 iterations, 2M tokens and $10",
+            "stop_and_draft_pr" => "Stop and draft PR",
+            "custom_reply" => "Reply",
+            _ => "Stop",
+        },
+        WorkflowChoice("approve") => "Approve step",
+        WorkflowChoice("changes") => "Request changes",
+        WorkflowChoice(_) => "Reject step",
+    }
+    .into()
+}
+
+pub(super) fn summary(t: &Ticket) -> String {
+    let v = t.data();
+    let mut parts = vec![];
+    match t.kind {
+        Skill => {
+            let s = skill(v);
+            if s.is_curator_cleanup {
+                parts.push("Remove skill".into());
+            }
+            parts.push(field(v, "name").into());
+            let target = field(v, "target_id");
+            if s.scope_display_label.contains(target) {
+                parts.push(s.scope_display_label);
+            } else {
+                parts.push(format!("{} · {target}", s.scope_display_label));
+            }
+            if let Some(source) = s.source_badge_label {
+                parts.push(source)
+            }
+            if !field(v, "replaces_skill").is_empty() {
+                parts.push(format!("Replaces {}", field(v, "replaces_skill")))
+            }
+        }
+        Mining => {
+            let m = mining_job_display(&MiningJobDisplayInput {
+                status: field(v, "status").into(),
+                source_kind: field(v, "source_kind").into(),
+            });
+            parts.extend([m.activity_headline, m.source_label])
+        }
+        Calendar => {
+            for row in &t.rows {
+                parts.push(format!(
+                    "{} {}",
+                    field(row, "kind").replace('_', " "),
+                    first(payload(row), &["summary", "title", "event_id"])
+                ))
+            }
+        }
+        Vm => parts.extend([
+            first(v, &["capability", "kind"]).replace('_', " "),
+            lines(v, "packages"),
+            if !array(v, "remove_packages").is_empty() {
+                format!("Remove {}", lines(v, "remove_packages"))
+            } else {
+                String::new()
+            },
+            if v["replace_packages"] == true {
+                "Replace existing packages".into()
+            } else {
+                String::new()
+            },
+            field(v, "repo_key").into(),
+            field(v, "space_id").into(),
+            field(v, "state").into(),
+        ]),
+        Goal if v["draft_contract"].is_null() => parts.push(format!(
+            "{} · {} · Iteration {} of {}",
+            field(v, "title"),
+            field(v, "status").replace('_', " "),
+            v["current_iteration"],
+            v["max_iterations"]
+        )),
+        Goal => {
+            let draft = &v["draft_contract"];
+            parts.push(field(draft, "title").into());
+            parts.push(format!(
+                "{} iterations · {} tokens · ${} · {} s",
+                draft["max_iterations"],
+                draft["max_tokens"],
+                draft["max_spend_usd"],
+                draft["max_wall_clock_sec"]
+            ))
+        }
+        Push => parts.push(format!(
+            "{} · {} · {} · {}",
+            field(v, "repository"),
+            field(v, "branch"),
+            field(v, "title"),
+            field(v, "head_sha")
+        )),
+        _ => {
+            for key in [
+                "name",
+                "title",
+                "summary",
+                "stage",
+                "stage_note",
+                "repository",
+                "url",
+                "host",
+                "placement",
+                "placement_key",
+                "kind",
+                "auth_kind",
+                "state",
+            ] {
+                let s = field(v, key);
+                if !s.is_empty() && !parts.iter().any(|p| p == s) {
+                    parts.push(s.into())
+                }
+            }
+            for key in ["target_persona", "target_space", "graph"] {
+                parts.push(first(&v[key], &["name", "title"]).into())
+            }
+            if let Some((node, _, _)) = gate(v) {
+                parts.push(first(node, &["label", "name", "id"]).into())
+            }
+        }
+    }
+    parts.retain(|s| !s.is_empty());
+    if parts.is_empty() {
+        parts.push(t.kind.title().into())
+    }
+    parts.join(" · ")
+}
+
+fn actions(t: &Ticket) -> Vec<Decision> {
+    match t.kind {
+        Mining | Video => vec![],
+        Audio => vec![Stop],
+        Goal if t.data()["draft_contract"].is_null() => goal_actions(t.data()),
+        Goal if t.data()["mode"] != "contract" => vec![Approve, Reject, GoalAction("suppress")],
+        Goal => vec![Approve, Reject],
+        Vm => scopes(t.data())
+            .into_iter()
+            .map(Scope)
+            .chain([Reject])
+            .collect(),
+        Workflow => {
+            let mut a = vec![];
+            if let Some((_, ok, changes)) = gate(t.data()) {
+                if ok {
+                    a.push(WorkflowChoice("approve"))
+                }
+                if changes {
+                    a.push(WorkflowChoice("changes"))
+                }
+                a.push(WorkflowChoice("reject"))
+            }
+            a.push(Stop);
+            a
+        }
+        _ => vec![Approve, Reject],
+    }
+}
+
+impl Workspace {
+    pub(in crate::shell) fn message_cards(
+        &self,
+        i: usize,
+        mid: &str,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let d = &self.pages[i];
+        if d.existing.as_ref() != Some(&d.proposals.chat)
+            || d.deleted
+            || mid.is_empty()
+            || d.proposals.anchors.is_empty()
+        {
+            return vec![];
+        }
+        (0..d.cards(Some(mid)).count())
+            .map(|ix| self.proposal_card(i, ix, Some(mid), cx))
+            .collect()
+    }
+
+    pub(in crate::shell) fn proposal_card(
+        &self,
+        i: usize,
+        ix: usize,
+        anchor: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let d = &self.pages[i];
+        let p = &d.proposals;
+        let frame = div().w_full().flex().justify_center().mb_3();
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .min_w_0()
+            .max_w(px(758.))
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(SURFACE))
+            .text_sm()
+            .text_color(rgb(TEXT));
+        let Some((kind, v)) = d.cards(anchor).nth(ix) else {
+            if !d.canvases.is_empty() && ix == d.cards(None).count() {
+                let mut strip = div().flex().flex_wrap().gap_2();
+                for canvas in &d.canvases {
+                    let id = field(canvas, "id").to_owned();
+                    if !valid(&id) {
+                        continue;
+                    }
+                    let title = first(canvas, &["title", "kind", "id"]).to_owned();
+                    strip = strip.child(
+                        Button::new(format!("canvas-{i}-{id}"))
+                            .small()
+                            .label(title)
+                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                if ws.nav.current() == i {
+                                    ws.open_chat_canvas(&id, w, cx)
+                                }
+                            })),
+                    );
+                }
+                return frame
+                    .child(panel.child("Canvases").child(strip))
+                    .into_any_element();
+            }
+            let names = ALL
+                .into_iter()
+                .filter(|k| p.failures.contains(k))
+                .map(Kind::title)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !names.is_empty() {
+                panel = panel.child(format!("Couldn’t refresh {names}"))
+            }
+            return frame
+                .child(
+                    panel.children(p.error.clone()).child(
+                        Button::new(("retry-cards", i))
+                            .small()
+                            .label("Refresh cards")
+                            .disabled(p.busy || p.remaining != 0)
+                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                ws.pages[i].proposals.error = None;
+                                ws.sync_cards(i, w, cx)
+                            })),
+                    ),
+                )
+                .into_any_element();
+        };
+        let id = field(v, "id").to_owned();
+        let key = format!("card-{i}-{kind:?}-{id}");
+        let t = Ticket {
+            kind,
+            rows: vec![v.clone()],
+        };
+        let locked = p.busy || d.archived || p.failures.contains(&kind);
+        let expanded = p.expanded.contains(&(kind, id.clone()));
+        let warn = kind == Skill && t.post(&p.chat, Approve, "").is_none();
+        let color = if warn || matches!(field(v, "state"), "failed" | "denied") {
+            style::RED
+        } else if matches!(
+            field(v, "state"),
+            "done" | "completed" | "installed" | "approved"
+        ) {
+            style::GREEN
+        } else if matches!(kind, Mining | Audio | Video) {
+            style::VIOLET
+        } else {
+            style::ORANGE
+        };
+        let mut head = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .child(style::badge(
+                kind.title(),
+                color,
+                match kind {
+                    Skill | Mining | Character | Persona => Glyph::Sparkles,
+                    Gate | Workflow => Glyph::GitBranch,
+                    _ => Glyph::CircleAlert,
+                },
+            ));
+        if kind == Character {
+            let mut persona = v["target_persona"].clone();
+            if !persona.is_object() {
+                persona = serde_json::json!({})
+            }
+            persona["character_svg"] = v["character_svg"].clone();
+            head = head.child(character::sized_portrait(
+                ix,
+                field(&persona, "name"),
+                &persona,
+                vesper_client_scenes::character::ScCharacterState::Idle,
+                72.,
+            ));
+        }
+        panel = panel
+            .border_color(rgba((color << 8) | 0x66))
+            .child(head.child(div().font_weight(FontWeight::SEMIBOLD).child(summary(&t))));
+        for k in [
+            "description",
+            "rationale",
+            "reason",
+            "evidence_summary",
+            "diff_summary",
+            "error",
+            "progress",
+            "custom_instructions",
+        ] {
+            if !field(v, k).is_empty() {
+                panel = panel.child(field(v, k).to_owned())
+            }
+        }
+        if kind == Skill {
+            let s = skill(v);
+            if v["max_skills"].is_number() {
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(if s.hits_capacity {
+                            style::ORANGE
+                        } else {
+                            MUTED
+                        }))
+                        .child(format!(
+                            "{} / {} skills{}",
+                            v["resolved_skill_count"],
+                            v["max_skills"],
+                            if s.hits_capacity {
+                                " · Adding may truncate the active set"
+                            } else {
+                                ""
+                            }
+                        )),
+                )
+            }
+            if warn {
+                panel = panel.child(div().text_color(rgb(style::RED)).child(format!(
+                    "Approval locked by skill checks. {}",
+                    lines(v, "guard_findings")
+                )))
+            }
+        }
+        if kind == Vm {
+            for note in array(v, "boundary_notes").iter().filter_map(Value::as_str) {
+                panel = panel.child(div().text_color(rgb(style::ORANGE)).child(note.to_owned()))
+            }
+            let stage = first(&v["progress"], &["message", "stage", "error"]);
+            if !stage.is_empty() {
+                panel = panel.child(stage.to_owned())
+            }
+        }
+        if kind == Push {
+            let gate = &v["gate_report"];
+            panel = panel.child(format!(
+                "{} files · {} commits · {}",
+                array(v, "files").len(),
+                array(v, "commits").len(),
+                if gate.is_null() {
+                    "No gate report"
+                } else {
+                    field(gate, "status")
+                }
+            ));
+            if !inspector::push_allowed(v) {
+                panel = panel.child(
+                    div()
+                        .text_color(rgb(style::RED))
+                        .child("Push blocked. Review PR gates in the inspector."),
+                )
+            }
+        }
+        if kind == Goal {
+            let contract = if v["draft_contract"].is_object() {
+                &v["draft_contract"]
+            } else {
+                v
+            };
+            for c in array(contract, "criteria") {
+                let met = c["status"] == "met";
+                panel = panel.child(
+                    div()
+                        .text_color(rgb(if met { style::GREEN } else { TEXT }))
+                        .child(format!(
+                            "{} {}",
+                            if met { "✓" } else { "○" },
+                            field(c, "text")
+                        )),
+                )
+            }
+            for text in [
+                field(v, "pause_summary"),
+                first(
+                    &v["iteration"],
+                    &["verdict_summary", "summary", "next_brief"],
+                ),
+            ] {
+                if !text.is_empty() {
+                    panel = panel.child(text.to_owned())
+                }
+            }
+
+            panel = panel.child(lines(v, "rationale_bullets"))
+        }
+        if kind == Workflow {
+            for step in array(v, "steps") {
+                panel = panel.child(format!(
+                    "{}   {}",
+                    field(step, "node_id"),
+                    field(step, "state")
+                ))
+            }
+            if gate(v).is_some_and(|(_, ok, _)| !ok) {
+                panel = panel.child("Required check failed. Approval is locked.")
+            }
+        }
+        if kind == Calendar {
+            panel = panel.child(rich::source_code(
+                format!("{key}-event"),
+                &serde_json::to_string_pretty(payload(v)).unwrap_or_default(),
+                "json",
+            ))
+        }
+        if expanded {
+            let (body, lang) = if kind == Skill {
+                (field(v, "body").to_owned(), "markdown")
+            } else {
+                (serde_json::to_string_pretty(v).unwrap_or_default(), "json")
+            };
+            panel = panel.child(rich::source_code(format!("{key}-source"), &body, lang))
+        }
+        let editing = p.input.as_ref().filter(|(ticket, _)| ticket == &t);
+        if let Some((_, input)) = editing {
+            panel = panel.child(Input::new(input))
+        }
+        let mut bar = div().flex().flex_wrap().items_center().gap_2();
+        if matches!(kind, Push | Goal | Connector | Gate) && !expanded {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("Review details before approving."),
+            );
+        }
+        if kind == Push {
+            bar = bar.child(
+                Button::new(format!("{key}-changes"))
+                    .small()
+                    .label("View changes")
+                    .on_click(cx.listener(move |ws, _, w, cx| ws.inspect_chat(true, w, cx))),
+            );
+        }
+        let goal_editor = p.goal_editor.as_ref().filter(|e| e.source == t);
+        if kind == Goal && v["draft_contract"].is_object() {
+            let target = t.clone();
+            let editing = goal_editor.is_some();
+            if let Some(editor) = goal_editor {
+                panel = panel.child(editor.render(locked));
+            }
+            bar = bar.child(
+                Button::new(format!("{key}-edit"))
+                    .small()
+                    .disabled(locked)
+                    .label(if editing {
+                        "Discard edits"
+                    } else if v["mode"] == "contract" {
+                        "Edit goal"
+                    } else {
+                        "Set up goal"
+                    })
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        if !ws.card_allowed(i, &target, w) {
+                            return;
+                        }
+                        let d = &mut ws.pages[i];
+                        d.proposals.goal_editor = if editing {
+                            None
+                        } else {
+                            d.proposals
+                                .expanded
+                                .insert((Goal, field(target.data(), "id").to_owned()));
+                            Some(goal::Editor::new(target.clone(), w, cx))
+                        };
+                        d.scroll.invalidate();
+                        cx.notify()
+                    })),
+            );
+        }
+        if kind == Vm && settled_receipt(v) {
+            let receipt = id.clone();
+            bar = bar.child(Button::new(format!("{key}-dismiss")).small().ghost()
+                .label("Dismiss receipt")
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    use vesper_client_workbenches::engineering::tools::vm_deps::adding_dismissed_receipt_id;
+                    let ids = &mut ws.desktop.dismissed_receipts;
+                    *ids = adding_dismissed_receipt_id(&receipt, ids, 500);
+                    for d in &mut ws.pages {
+                        if d.proposals.hide_receipts(ids) {
+                            d.proposals.place(&d.meta, d.more);
+                            d.scroll.invalidate();
+                        }
+                    }
+                    cx.notify()
+                })));
+        }
+        if kind != Mining {
+            bar = bar.child(
+                Button::new(format!("{key}-preview"))
+                    .small()
+                    .ghost()
+                    .label(match (kind, expanded) {
+                        (Skill, false) => "Preview SKILL.md",
+                        (Skill, true) => "Hide SKILL.md",
+                        (_, true) => "Less",
+                        _ => "Details",
+                    })
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        let d = &mut ws.pages[i];
+                        let k = (kind, id.clone());
+                        if !d.proposals.expanded.remove(&k) {
+                            d.proposals.expanded.insert(k);
+                        }
+                        d.scroll.invalidate();
+                        cx.notify()
+                    })),
+            );
+        }
+        if editing.is_some() {
+            bar = bar.child(
+                Button::new(format!("{key}-cancel"))
+                    .small()
+                    .label("Cancel")
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.pages[i].proposals.input = None;
+                        ws.pages[i].scroll.invalidate();
+                        cx.notify()
+                    })),
+            )
+        }
+        if matches!(kind, Audio | Video) {
+            let total = v["frames_total"].as_u64().unwrap_or(0);
+            let progress = if total > 0 {
+                Some(format!("{} / {total} frames", v["frames_done"]))
+            } else {
+                v["percent"].as_u64().map(|n| format!("{n}%"))
+            };
+            if v["state"] == "running" {
+                panel = panel.children(progress);
+            }
+            #[cfg(target_os = "macos")]
+            if v["state"] == "done" {
+                let chat = p.chat.clone();
+                let media_id = field(v, "id").to_owned();
+                bar = bar.child(
+                    Button::new(format!("{key}-play"))
+                        .small()
+                        .primary()
+                        .label(if kind == Video {
+                            "Play video"
+                        } else {
+                            "Listen"
+                        })
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            ws.play_chat_media(
+                                chat.clone(),
+                                media_id.clone(),
+                                kind == Video,
+                                w,
+                                cx,
+                            );
+                        })),
+                );
+            }
+        }
+        if matches!(kind, Audio | Video)
+            && let Some(item) = v["library_item_id"].as_str().filter(|s| valid(s))
+        {
+            let href = format!("/library/{item}");
+            bar = bar.child(
+                Button::new(format!("{key}-library"))
+                    .small()
+                    .label("Open in Library")
+                    .on_click(cx.listener(move |ws, _, w, cx| ws.hub_open(&href, w, cx))),
+            );
+        }
+        let mut choices = actions(&t)
+            .into_iter()
+            .map(|a| (t.clone(), a))
+            .collect::<Vec<_>>();
+        if kind == Calendar
+            && let Some(rows) = p.rows.get(&Calendar)
+            && rows.len() > 1
+            && rows.last() == Some(v)
+        {
+            choices.push((
+                Ticket {
+                    kind,
+                    rows: rows.clone(),
+                },
+                Batch,
+            ))
+        }
+        for (ticket, action) in choices {
+            if kind == Goal && action == Approve && v["mode"] != "contract" && goal_editor.is_none()
+            {
+                continue;
+            }
+            let possible = (goal_editor.is_some() && action == Approve)
+                || ticket.post(&p.chat, action, "input").is_some();
+            if !possible && !(warn && action == Approve) {
+                continue;
+            }
+            let text = if action == Approve && t.needs_secret() && editing.is_none() {
+                "Enter secret".into()
+            } else {
+                label(&ticket, action)
+            };
+            let button = Button::new(format!("{key}-{action:?}"));
+            #[cfg(all(test, feature = "snapshots"))]
+            let button = button.debug_selector(move || format!("{kind:?}-{action:?}"));
+            bar = bar.child(
+                button
+                    .small()
+                    .label(text)
+                    .when(
+                        matches!(action, Approve | WorkflowChoice("approve") | Scope("once")),
+                        |b| b.primary(),
+                    )
+                    .disabled(
+                        locked
+                            || !possible
+                            || (action == Approve
+                                && matches!(kind, Push | Goal | Connector | Gate)
+                                && !expanded),
+                    )
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        ws.decide_card(i, ticket.clone(), action, w, cx)
+                    })),
+            );
+        }
+        frame.child(panel.child(bar)).into_any_element()
+    }
+}

@@ -11,9 +11,12 @@ use std::{collections::HashMap, time::Duration};
 #[derive(Default)]
 pub(super) struct Desktop {
     pub(super) slot: u32,
+    pub(super) dismissed_receipts: Vec<String>,
     pub(super) host_status: Option<String>,
     pub(super) host_error: bool,
     pub(super) embedded: bool,
+    #[cfg(target_os = "macos")]
+    pub(super) sandbox_prep: Value,
     pub(super) legacy: Option<Value>,
     pub(super) links: Vec<String>,
     windows: std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<u32>>>,
@@ -35,6 +38,8 @@ pub(super) struct Desktop {
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     version: u32,
+    #[serde(default)]
+    dismissed_receipts: Vec<String>,
     tabs: SavedTabs,
     #[serde(default)]
     split: Option<(usize, bool, bool, bool)>,
@@ -193,6 +198,7 @@ impl Workspace {
             .collect();
         Snapshot {
             version: 1,
+            dismissed_receipts: self.desktop.dismissed_receipts.clone(),
             tabs: self.nav.snapshot(),
             split: self
                 .split
@@ -290,6 +296,7 @@ impl Workspace {
         };
         self.desktop.scope = None;
         self.desktop.pastes.clear();
+        self.desktop.dismissed_receipts.clear();
         self.desktop.hash = None;
         let scope = window_scope(scope, self.desktop.slot);
         let data = match store.read(&scope) {
@@ -337,6 +344,7 @@ impl Workspace {
 
     fn apply_snapshot(&mut self, saved: Snapshot, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut ids = HashMap::new();
+        self.desktop.dismissed_receipts = saved.dismissed_receipts;
         for draft in saved.pages {
             let index = if let Some(route) = draft.route {
                 self.route_index(route, w, cx)
@@ -537,6 +545,7 @@ impl Workspace {
                                 }
                             }
                             crate::live::Change::Expired => ws.desktop.expired = true,
+                            crate::live::Change::Cards(topics) => ws.cards_changed(&topics, w, cx),
                             crate::live::Change::Hub => ws.hub_changed(w, cx),
                             crate::live::Change::Knowledge => ws.sync_knowledge(w, cx),
                         }

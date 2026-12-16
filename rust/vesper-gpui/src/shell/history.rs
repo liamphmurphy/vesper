@@ -62,7 +62,7 @@ impl Workspace {
         let d = &self.pages[index];
         let messages = d.page.messages.len();
         let first = usize::from(d.more);
-        let mut count = first + messages;
+        let mut count = first + messages + d.card_count();
         if d.deleted {
             count += 1;
         }
@@ -122,9 +122,11 @@ impl Workspace {
             return self.message_row(index, ix, m, cx).into_any_element();
         }
         ix -= tab.page.messages.len();
-        if let Some(live) = &tab.session {
-            let speaker = tab.speaker(self.account.demo);
-            if ix == 0 && (live.partial.is_some() || (live.busy && tab.activity.has_steps())) {
+        if let Some(live) = &tab.session
+            && (live.partial.is_some() || (live.busy && tab.activity.has_steps()))
+        {
+            if ix == 0 {
+                let speaker = tab.speaker(self.account.demo);
                 let author = live
                     .proposal
                     .as_ref()
@@ -142,6 +144,10 @@ impl Workspace {
                 )
                 .into_any_element();
             }
+            ix -= 1;
+        }
+        if ix < tab.card_count() {
+            return self.proposal_card(index, ix, None, cx);
         }
         #[cfg(target_os = "macos")]
         if index == 0

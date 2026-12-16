@@ -15,6 +15,7 @@ mod graph;
 mod highlight;
 mod home;
 mod panels;
+pub(super) use panels::when_written;
 mod view;
 use gpui_component::input::EditorState;
 #[cfg(feature = "snapshots")]
@@ -566,7 +567,7 @@ impl Workspace {
     fn follow_wiki(&mut self, target: String, w: &mut Window, cx: &mut Context<Self>) {
         self.resolve_wiki(target, self.wants_tab(w, cx), w, cx)
     }
-    fn resolve_wiki(
+    pub(super) fn resolve_wiki(
         &mut self,
         target: String,
         new_tab: bool,

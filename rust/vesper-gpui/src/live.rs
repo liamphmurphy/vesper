@@ -126,6 +126,7 @@ pub enum Change {
     Online(bool),
     Expired,
     Hub,
+    Cards(Vec<&'static str>),
     Knowledge,
 }
 #[derive(Clone)]
@@ -143,16 +144,24 @@ pub(crate) fn review_fixture(
     cx: &mut gpui::App,
     data: Value,
 ) -> (Client, Receiver<(String, Value)>) {
+    review_fixture_with(cx, move |_| data.clone())
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+pub(crate) fn review_fixture_with(
+    cx: &mut gpui::App,
+    mut get: impl FnMut(&str) -> Value + 'static,
+) -> (Client, Receiver<(String, Value)>) {
     let (tx, rx) = async_channel::unbounded();
     let (post, requests) = async_channel::unbounded();
     cx.spawn(async move |_| {
         while let Ok(work) = rx.recv().await {
             match work {
-                Work::Request(Method::GET, _, _, reply) => {
-                    reply.try_send(Ok(data.clone())).unwrap()
+                Work::Request(Method::GET, path, _, reply) => {
+                    reply.try_send(Ok(get(&path))).unwrap()
                 }
-                Work::Request(Method::POST, path, Some(body), reply) => {
-                    post.try_send((path, body)).unwrap();
+                Work::Request(Method::POST, path, body, reply) => {
+                    post.try_send((path, body.unwrap_or_default())).unwrap();
                     reply.try_send(Ok(Value::Null)).unwrap();
                 }
                 Work::Preview(_, false, reply) => {
@@ -208,6 +217,17 @@ impl Client {
     pub fn library_upload(&self, file: PathBuf) -> Receiver<Result<Value>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::LibraryUpload(file, tx));
+        rx
+    }
+    #[cfg(target_os = "macos")]
+    pub fn chat_media(&self, chat: String, id: String, video: bool) -> Receiver<Result<Vec<u8>>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::ChatMedia {
+            chat,
+            id,
+            video,
+            reply: tx,
+        });
         rx
     }
     pub fn library_bytes(&self, id: String) -> Receiver<Result<Vec<u8>>> {
@@ -341,7 +361,7 @@ async fn restore(app: &VesperAppRuntime, chat: &str, events: &Sender<Update>) ->
     let busy = summary.active_run_id.is_some();
     events.send(Update::Opened(summary)).await.ok();
     let messages = load_messages(app, chat).await?;
-    let proposal = pending(app, chat).await?;
+    let proposal = pending(app, chat).await.unwrap_or_default();
     events.send(Update::Settled(messages, proposal)).await.ok();
     if busy {
         events.send(Update::Running).await.ok();
@@ -478,7 +498,7 @@ async fn observe(
                         failures=0;
                         if summary.active_run_id.is_none(){
                             let messages=load_messages(app,chat).await?;
-                            let proposal=pending(app,chat).await?;
+                            let proposal=pending(app,chat).await.unwrap_or_default();
                             events.send(Update::Settled(messages,proposal)).await.ok();
                             return Ok(());
                         }

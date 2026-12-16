@@ -59,6 +59,21 @@ impl Workspace {
                     v.child(format!("{} tokens", label(t)))
                 }
             })
+            .when_some(d.pending_card(), |v, item| {
+                v.child(
+                    Button::new(("pending-card", i))
+                        .small()
+                        .ghost()
+                        .text_color(rgb(style::ORANGE))
+                        .icon(Glyph::CircleAlert)
+                        .tooltip("Jump to pending review")
+                        .when(!narrow, |b| b.label("Review"))
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            ws.pages[i].scroll.scroll_to_top_of_item(item);
+                            cx.notify();
+                        })),
+                )
+            })
             .when(!d.canvases.is_empty(), |v| {
                 v.child(
                     Button::new("canvases")
@@ -198,12 +213,9 @@ impl Workspace {
             }
             row = row.child(self.attachment(file, false, cx));
         }
-        for (k, pr) in d
-            .pushes
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| meta["id"].is_string() && p["message_id"] == meta["id"])
-        {
+        for (k, pr) in d.pushes.iter().enumerate().filter(|(_, p)| {
+            p["state"] != "pending" && meta["id"].is_string() && p["message_id"] == meta["id"]
+        }) {
             let sum = |key: &str| {
                 pr["files"]
                     .as_array()
@@ -292,7 +304,8 @@ impl Workspace {
                     ),
             );
         }
-        row.child(self.research_controls(i, n, cx))
+        row.children(self.message_cards(i, meta["id"].as_str().unwrap_or_default(), cx))
+            .child(self.research_controls(i, n, cx))
             .child(
                 actions
                     .child(self.media_actions(i, n, cx))

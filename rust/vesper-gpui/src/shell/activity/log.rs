@@ -81,7 +81,7 @@ impl Activity {
     }
     pub(in crate::shell) fn has_steps(&self) -> bool {
         self.active()
-            .is_some_and(|(_, seq, r)| r.turns.contains_key(&seq))
+            .is_some_and(|(_, seq, r)| r.turns.contains_key(&seq) || r.cards.contains_key(&seq))
     }
 }
 
@@ -217,7 +217,11 @@ impl Workspace {
         } else {
             text
         };
-        (self.work_log(i, log, cx), text)
+        (
+            self.work_log(i, log, cx)
+                .children(run.cards.get(&seq).map(|c| c.view(true))),
+            text,
+        )
     }
 
     pub(in crate::shell) fn turn_steps(&self, i: usize, n: usize, cx: &mut Context<Self>) -> Div {
@@ -286,7 +290,11 @@ impl Workspace {
                 )
                 .child(self.work_log(i, log, cx));
         }
-        self.work_log(i, log, cx)
+        self.work_log(i, log, cx).children(
+            history
+                .and_then(|r| r.cards.get(&seq))
+                .map(|c| c.view(false)),
+        )
     }
 
     fn work_log(&self, i: usize, log: Log<'_>, cx: &mut Context<Self>) -> Div {

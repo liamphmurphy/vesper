@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Run {
     pub cursor: u64,
+    pub cards: HashMap<u64, progress::TurnCards>,
     pub active: Option<u64>,
     pub started: HashMap<u64, i64>,
     pub notes: HashMap<u64, Vec<Note>>,
@@ -265,6 +266,9 @@ impl Run {
                 .as_str()
                 .and_then(|v| v.parse::<jiff::Timestamp>().ok())
                 .map(|t| t.as_second());
+            if e["type"] == "lifecycle" && progress::relevant(p) {
+                self.cards.entry(turn).or_default().ingest(e, seq);
+            }
             match e["type"].as_str() {
                 // Only a visible assistant message followed by another tool
                 // becomes a work note. The final reply stays in the transcript.

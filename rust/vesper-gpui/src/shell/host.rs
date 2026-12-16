@@ -92,7 +92,9 @@ pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
                             event["error"] = reason.into();
                         }
                     }
-                    host.last = Some(event.clone());
+                    if event.get("sandbox_prep").is_none() {
+                        host.last = Some(event.clone());
+                    }
                     for window in &host.windows {
                         let _ = window.try_send(event.clone());
                     }
@@ -181,7 +183,9 @@ impl Workspace {
         cx.spawn_in(w, async move |this, cx| {
             while let Ok(event) = rx.recv().await {
                 if this.update_in(cx, |ws, w, cx| {
-                    if let Some(action) = event["action"].as_str() {
+                    if let Some(prep)=event.get("sandbox_prep"){
+                        ws.desktop.sandbox_prep=prep.clone();
+                    } else if let Some(action) = event["action"].as_str() {
                         match action {
                             "quit" => cx.quit(),
                             "hide" => cx.hide(),
