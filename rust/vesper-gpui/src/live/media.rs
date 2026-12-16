@@ -41,7 +41,6 @@ pub fn attachment_path(file: &Value) -> Option<String> {
 
 pub const MAX_HTML: usize = 1024 * 1024;
 
-#[cfg(target_os = "macos")]
 pub fn assistant_html(file: &Value, role: &str) -> Option<String> {
     let mime = file["content_type"].as_str()?.split(';').next()?.trim();
     let name = file["filename"].as_str()?.to_ascii_lowercase();

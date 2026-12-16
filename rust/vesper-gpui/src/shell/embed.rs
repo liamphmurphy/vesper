@@ -247,6 +247,7 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
         InlinePreview {
             app: Embed::build(w, cx, html.clone(), true),
             large: false,
+            source: false,
             html,
         }
     });
@@ -255,9 +256,33 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
         .flex()
         .items_center()
         .gap_2()
-        .child(div().flex_1().child("Interactive preview · Offline"));
+        .flex_wrap()
+        .child(style::icon(
+            gpui_kit_assets::IconName::Layers,
+            style::BLUE,
+            16.,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .text_color(rgb(TEXT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Interactive preview"),
+        )
+        .child(div().text_xs().child("Offline"));
+    let mode = state.clone();
+    header = header.child(
+        Button::new("source")
+            .small()
+            .ghost()
+            .label(if preview.source { "Preview" } else { "Source" })
+            .on_click(move |_, w, cx| {
+                mode.update(cx, |s, _| s.source = !s.source);
+                w.refresh()
+            }),
+    );
     let zoom = state.clone();
-    if preview.app.is_some() {
+    if preview.app.is_some() && !preview.source {
         header = header.child(
             Button::new("expand")
                 .small()
@@ -292,7 +317,23 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
         .gap_2()
         .text_sm()
         .text_color(rgb(MUTED))
-        .child(header);
+        .border_1()
+        .border_color(rgb(BORDER))
+        .rounded(px(13.))
+        .overflow_hidden()
+        .bg(rgb(SURFACE))
+        .child(header.px_3().pt_2());
+    if preview.source {
+        return panel.child(
+            div()
+                .id("preview-source")
+                .max_h(px(420.))
+                .overflow_y_scroll()
+                .p_3()
+                .text_color(rgb(TEXT))
+                .child(rich::source_code("interactive-source", source, "html")),
+        );
+    }
     if let Some(app) = &preview.app {
         panel = panel.child(
             div()
@@ -308,6 +349,7 @@ struct InlinePreview {
     html: String,
     app: Option<Embed>,
     large: bool,
+    source: bool,
 }
 
 impl Workspace {
@@ -329,7 +371,8 @@ pub(super) struct Attachment {
 }
 impl RenderOnce for Attachment {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let result = w.use_state(cx, |w, cx| {
+        let attempt = w.use_keyed_state("html-attempt", cx, |_, _| 0usize);
+        let result = w.use_keyed_state(("html-load", *attempt.read(cx)), cx, |w, cx| {
             let rx = self.client.html_preview(self.path);
             cx.spawn_in(w, async move |this, cx| {
                 let result = match rx.recv().await {
@@ -346,8 +389,21 @@ impl RenderOnce for Attachment {
             None
         });
         match result.read(cx).clone() {
-            None => div().child("Loading interactive preview…"),
-            Some(Err(e)) => div().child(e),
+            None => div()
+                .p_4()
+                .text_color(rgb(MUTED))
+                .rounded_xl()
+                .bg(rgb(SURFACE))
+                .child("Loading interactive preview…"),
+            Some(Err(e)) => div().flex().items_center().gap_2().p_3().child(e).child(
+                Button::new("retry-html")
+                    .small()
+                    .label("Retry")
+                    .on_click(move |_, w, cx| {
+                        attempt.update(cx, |n, _| *n += 1);
+                        w.refresh()
+                    }),
+            ),
             Some(Ok(html)) => inline(&html, self.hidden, w, cx),
         }
     }

@@ -6,6 +6,7 @@ use vesper_transport::Method;
 pub(super) enum Content {
     Mockup(EmMockupCard),
     App(String),
+    SavedApp(String),
     Pdf(String),
     Canvas(String),
 }
@@ -33,6 +34,15 @@ pub(super) fn parse(language: &str, source: &str) -> Option<Content> {
         EmBlockKind::App
             if !source.trim().is_empty() && source.len() <= crate::live::media::MAX_HTML =>
         {
+            if let Some(id) = source.trim().strip_prefix("library:") {
+                if id.len() > 64
+                    || id.is_empty()
+                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    return None;
+                }
+                return Some(Content::SavedApp(id.into()));
+            }
             Some(Content::App(source.into()))
         }
         _ => None,
@@ -81,6 +91,35 @@ impl RenderOnce for View {
                 });
                 state.read(cx).panel(&state, cx)
             }
+            Content::SavedApp(id) => {
+                let item = references::metadata(format!("/api/v1/library/{id}"), &self.1, w, cx);
+                let ws = owner.read(cx);
+                if item.is_null() {
+                    return panel().child(muted("Loading interactive preview…".into()));
+                }
+                let chat = self.1.current(ws).and_then(|d| d.existing.as_deref());
+                let Some(path) = saved_app_path(&item, id, chat) else {
+                    return panel().child(muted(
+                        "This preview is unavailable in this conversation.".into(),
+                    ));
+                };
+                #[cfg(target_os = "macos")]
+                {
+                    let Some(client) = ws.client.clone() else {
+                        return panel().child("Reconnect to load the preview");
+                    };
+                    div().child(embed::Attachment {
+                        path,
+                        client,
+                        hidden: ws.hide_preview(),
+                    })
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = path;
+                    panel().child(muted("Interactive previews need WebKit on macOS.".into()))
+                }
+            }
             Content::App(source) => {
                 #[cfg(target_os = "macos")]
                 {
@@ -92,6 +131,56 @@ impl RenderOnce for View {
                     .child(source_code("html", source, "html"))
             }
         }
+    }
+}
+
+// Only a generated HTML result from this conversation can be embedded.
+// A Markdown URL, an upload or a reference to a different chat is inert.
+fn saved_app_path(item: &Value, id: &str, chat: Option<&str>) -> Option<String> {
+    let chat = chat.filter(|v| !v.is_empty())?;
+    if item["id"] != id
+        || item["chat_id"] != chat
+        || item["source"] != "generated"
+        || item["kind"] != "file"
+        || !(1..=crate::live::media::MAX_HTML as u64).contains(&item["size_bytes"].as_u64()?)
+    {
+        return None;
+    }
+    let path = format!("/api/v1/library/{id}/content");
+    let mut file = item.clone();
+    file["url"] = Value::String(path);
+    crate::live::media::assistant_html(&file, "assistant")
+}
+
+#[cfg(test)]
+#[test]
+fn saved_app_requires_an_explicit_reference_and_this_chats_generated_html() {
+    use serde_json::json;
+    assert!(matches!(
+        parse("app", "library:abc-1"),
+        Some(Content::SavedApp(_))
+    ));
+    assert!(parse("app", "library:../x").is_none());
+    assert!(parse("html", "library:abc-1").is_none());
+    let mut file = json!({"id":"abc-1","chat_id":"a","kind":"file","source":"generated","size_bytes":1024,"content_type":"text/plain; charset=utf-8","filename":"example.HTML"});
+    let path = |v: &Value| saved_app_path(v, "abc-1", Some("a"));
+    assert_eq!(
+        path(&file).as_deref(),
+        Some("/api/v1/library/abc-1/content")
+    );
+    assert!(saved_app_path(&file, "abc-1", Some("b")).is_none());
+    assert!(saved_app_path(&file, "abc-1", None).is_none());
+    for (key, value) in [
+        ("id", json!("other")),
+        ("source", json!("upload")),
+        ("kind", json!("image")),
+        ("filename", json!("note.txt")),
+        ("size_bytes", json!(1048577)),
+    ] {
+        let last = file[key].take();
+        file[key] = value;
+        assert!(path(&file).is_none());
+        file[key] = last;
     }
 }
 
@@ -350,6 +439,7 @@ impl Review {
 }
 
 #[cfg(test)]
+#[cfg(test)]
 #[test]
 fn reviews_are_bound_to_the_artifact_and_exact_version() {
     use serde_json::json;
@@ -431,6 +521,7 @@ fn assistant_fence_requires_confirmation_and_posts_to_the_shown_version(cx: &mut
     assert!(requests.is_empty());
 }
 
+#[cfg(test)]
 #[cfg(test)]
 #[test]
 fn references_accept_only_the_swift_transcript_id_format() {
