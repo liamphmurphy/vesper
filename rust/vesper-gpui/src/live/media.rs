@@ -141,9 +141,9 @@ fn decode(content: &str, data: Vec<u8>) -> Result<Preview> {
         .map_err(|_| "Could not create preview")?;
     Ok(Preview::Png(out.into_inner()))
 }
-// Only rasterize versioned artwork. Disable usvg's default filesystem lookup
+// Rasterize versioned artwork and local diagram frames. Disable usvg's default filesystem lookup
 // and nested SVG resolution, including in data URLs.
-fn mockup(bytes: &[u8]) -> Result<Preview> {
+pub(crate) fn mockup(bytes: &[u8]) -> Result<Preview> {
     use std::sync::{Arc, OnceLock};
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| {

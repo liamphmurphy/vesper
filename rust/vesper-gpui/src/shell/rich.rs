@@ -16,6 +16,7 @@ mod controls;
 mod displays;
 pub(super) use displays::sparkline;
 mod embeds;
+mod illustration;
 mod inspection;
 mod plans;
 mod references;
@@ -191,7 +192,11 @@ pub(super) fn note_extensions() -> MarkdownExtensions {
             let kind = streaming::rb_streaming_canonical_kind(language.to_owned());
             if !matches!(
                 kind.as_str(),
-                "chart"
+                "math"
+                    | "mermaid"
+                    | "svg-image"
+                    | "svg-steps"
+                    | "chart"
                     | "graph"
                     | "plot"
                     | "map"

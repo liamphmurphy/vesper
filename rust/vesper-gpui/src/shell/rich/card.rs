@@ -8,6 +8,7 @@ pub(super) struct Card {
 }
 
 enum Content {
+    Illustration(illustration::Drawing),
     Diagram(visual::Diagram),
     Timeline(comparisons::RbTimelineSpec),
     Scene(Box<tabletop::RbScene>),
@@ -58,6 +59,10 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
     let raw = || source.to_owned();
     let invalid = || RbError::invalid(format!("Invalid {kind} block"));
     let content = match kind.as_str() {
+        "mermaid" | "svg-image" | "svg-steps" | "math" if source.len() <= 256 * 1024 => {
+            let kind = vesper_client_scenes::embeds::em_block_classify(Some(kind.clone()))?;
+            Ok(Illustration(illustration::Drawing::new(kind, source)))
+        }
         "choices" => cards::parse_rb_choices(raw())
             .map(Choices)
             .ok_or_else(invalid),
@@ -256,6 +261,7 @@ impl RenderOnce for View {
             }
         };
         match content {
+            Illustration(v) => v.view(base, &state, &s, window, cx),
             Diagram(v) => v.render(base),
             Timeline(v) => visual::timeline(base, v),
             Scene(v) => story::scene(base, v),

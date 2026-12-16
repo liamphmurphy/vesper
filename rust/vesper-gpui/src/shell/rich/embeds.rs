@@ -439,7 +439,6 @@ impl Review {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 #[test]
 fn reviews_are_bound_to_the_artifact_and_exact_version() {
     use serde_json::json;
@@ -521,7 +520,6 @@ fn assistant_fence_requires_confirmation_and_posts_to_the_shown_version(cx: &mut
     assert!(requests.is_empty());
 }
 
-#[cfg(test)]
 #[cfg(test)]
 #[test]
 fn references_accept_only_the_swift_transcript_id_format() {
