@@ -1428,6 +1428,9 @@ impl CompileBackoff {
     }
 }
 
+// The dispatcher loop keeps one CompileBackoff across passes; tests drive a
+// single pass with a fresh one.
+#[cfg(test)]
 async fn dispatch_node_work_once(
     pool: &PgPool,
     compiler: &TurnCompiler,
