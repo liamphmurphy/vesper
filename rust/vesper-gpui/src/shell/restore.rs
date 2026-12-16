@@ -167,11 +167,7 @@ impl Workspace {
                 }
                 let inline = self.is_inline_draft(i);
                 let text = d.editor.read(cx).value();
-                let blank = text.is_empty()
-                    && d.options.files.is_empty()
-                    && d.options.context_refs.is_empty();
-                let visible = (0..self.nav.len()).any(|n| self.nav.page(n) == i);
-                if i > SPACES && blank && !visible && !d.saved && d.existing.is_none() && inline {
+                if !self.nav.references(i) && self.unsent_blank(i, cx) {
                     return None;
                 }
                 let mut choices = d.options.clone();
@@ -546,7 +542,10 @@ impl Workspace {
                             }
                             crate::live::Change::Expired => ws.desktop.expired = true,
                             crate::live::Change::Cards(topics) => ws.cards_changed(&topics, w, cx),
-                            crate::live::Change::Hub => ws.hub_changed(w, cx),
+                            crate::live::Change::Hub => {
+                                ws.hub_changed(w, cx);
+                                ws.refresh_recent(w, cx);
+                            }
                             crate::live::Change::Knowledge => ws.sync_knowledge(w, cx),
                         }
                         cx.notify();
@@ -641,6 +640,38 @@ mod tests {
                 })
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn abandoned_empty_chats_are_not_restored(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.open_window(size(px(900.), px(680.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            view.update(cx, |ws, cx| {
+                ws.open_chat(w, cx);
+                let reachable = ws.nav.current();
+                let mut keep = vec![reachable];
+                let mut drop = vec![];
+                for text in ["", "  ", "Keep me"] {
+                    let i = ws.pages.len();
+                    ws.pages
+                        .push(Document::new(Page::chat("New chat"), false, w, cx));
+                    ws.pages[i]
+                        .editor
+                        .update(cx, |s, cx| s.set_value(text, w, cx));
+                    let list = if text.trim().is_empty() {
+                        &mut drop
+                    } else {
+                        &mut keep
+                    };
+                    list.push(i);
+                }
+                let saved: Vec<_> = ws.snapshot(cx).pages.iter().map(|d| d.index).collect();
+                assert!(keep.iter().all(|i| saved.contains(i)), "{saved:?}");
+                assert!(!drop.iter().any(|i| saved.contains(i)), "{saved:?}");
+            });
+            Root::new(view, w, cx)
+        });
     }
 }
 

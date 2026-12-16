@@ -58,6 +58,15 @@ impl Navigation {
             .parse()
             .unwrap()
     }
+    /// Whether Back, Forward or Reopen Closed Tab can still reach the page.
+    pub fn references(&self, page: usize) -> bool {
+        let route = path(page);
+        self.tabs
+            .iter()
+            .flat_map(|t| &t.entries)
+            .chain(&self.closed)
+            .any(|e| *e == route)
+    }
     pub fn visit(&mut self, page: usize) {
         let tab = &mut self.tabs[self.active as usize];
         *tab = sh_nav_history_navigate(tab.clone(), path(page), false).state;

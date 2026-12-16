@@ -450,21 +450,13 @@ impl Workspace {
         let active = self.nav.active() == index;
         let title = self.document_title(index);
         let doc = &self.pages[page];
-        let activity = doc
-            .session
-            .as_ref()
-            .and_then(|s| s.activity(doc.unread, active));
+        let activity = doc.activity(active);
         let label = vesper_client_shell::nav::tab_list::sh_nav_tab_strip_tooltip(
             title.clone(),
             activity.clone(),
             active,
         );
-        let dot = match activity.as_deref() {
-            Some("running") => Some(0x4197ff),
-            Some("needsAttention") => Some(0xff9f0a),
-            Some("unread") => Some(0xbf5af2),
-            _ => None,
-        };
+        let dot = activity.as_deref().and_then(session::activity_color);
         let workspace = cx.weak_entity();
         let can_reopen = self.nav.can_reopen();
         let count = self.nav.len();
@@ -708,11 +700,35 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let title = self.pages[index].page.title.clone();
         let active = self.nav.current() == index;
+        let activity = self.pages[index].activity(active);
+        let light = activity
+            .as_deref()
+            .and_then(session::activity_color)
+            .map(|color| {
+                let dot = div().flex_none().size(px(7.)).rounded_full().bg(rgb(color));
+                if activity.as_deref() == Some("running")
+                    && !(self.hub.appearance.still || cx.reduce_motion())
+                {
+                    dot.with_animation(
+                        ("side-light", index),
+                        Animation::new(std::time::Duration::from_millis(1500)).repeat(),
+                        |d, t| d.opacity(0.65 + 0.35 * (t * std::f32::consts::TAU).cos()),
+                    )
+                    .into_any_element()
+                } else {
+                    dot.into_any_element()
+                }
+            });
+        let label = vesper_client_shell::nav::tab_list::sh_nav_tab_strip_tooltip(
+            title.clone(),
+            activity,
+            active,
+        );
         div()
             .id(("side", index))
             .debug_selector(move || format!("side-{index}"))
             .role(Role::Button)
-            .aria_label(title.clone())
+            .aria_label(label)
             .tab_index(0)
             .flex()
             .items_center()
@@ -743,9 +759,7 @@ impl Workspace {
             ))
             .cursor_pointer()
             .child(div().flex_1().truncate().child(title))
-            .when(self.pages[index].unread && !active, |d| {
-                d.child(div().size(px(6.)).rounded_full().bg(rgb(style::BLUE)))
-            })
+            .children(light)
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 this.searching = false;
                 this.navigate_to(index, event.modifiers().secondary(cx), w, cx);

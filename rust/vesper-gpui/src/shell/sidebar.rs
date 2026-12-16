@@ -71,6 +71,21 @@ impl Workspace {
                 .is_none_or(|id| Some(id) == self.default_persona.as_ref())
     }
 
+    /// A chat opened but never sent: the server has no record of it and the
+    /// composer holds nothing worth keeping.
+    pub(super) fn unsent_blank(&self, i: usize, cx: &App) -> bool {
+        let d = &self.pages[i];
+        i > SPACES
+            && d.route.is_none()
+            && d.existing.is_none()
+            && !d.saved
+            && d.page.messages.is_empty()
+            && d.options.files.is_empty()
+            && d.options.context_refs.is_empty()
+            && d.session.as_ref().is_none_or(|s| !s.busy)
+            && d.editor.read(cx).value().trim().is_empty()
+    }
+
     fn show_personal_chat(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let target = self
             .personal_chat
@@ -111,6 +126,8 @@ impl Workspace {
                         && page.session.is_none()
                         && page.existing.is_none())
                     && !self.is_inline_draft(index)
+                    // Leaving an empty new chat discards it from the list.
+                    && (self.nav.current() == index || !self.unsent_blank(index, cx))
                     && !page.deleted
                     && page.archived
                         == (self.archive_view && self.area == Area::Chats && !self.searching)
@@ -121,11 +138,13 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         results.reverse();
-        if self.area == Area::Chats && !self.searching {
+        if matches!(self.area, Area::Chats | Area::Spaces) && !self.searching {
+            // Spaces lists recent chats without a Pinned group.
+            let pinned = self.area == Area::Chats;
             results.sort_by_key(|&i| {
                 let d = &self.pages[i];
                 std::cmp::Reverse((
-                    d.saved,
+                    pinned && d.saved,
                     d.last_activity.is_none() && d.existing.is_none(),
                     d.last_activity,
                 ))
@@ -578,6 +597,95 @@ mod tests {
         assert_eq!(group(true, None, today).1, "Pinned");
         assert_eq!(group(false, None, today).1, "Earlier");
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn leaving_an_empty_new_chat_drops_it_from_the_sidebar(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(1100.), px(720.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.open_chat(w, cx);
+            let empty = s.nav.current();
+            assert!(s.results(cx).contains(&empty));
+            s.open_chat(w, cx);
+            let drafted = s.nav.current();
+            assert!(!s.results(cx).contains(&empty));
+            s.pages[drafted]
+                .editor
+                .update(cx, |e, cx| e.set_value("Half a thought", w, cx));
+            s.open_chat(w, cx);
+            let results = s.results(cx);
+            assert!(results.contains(&drafted));
+            assert!(!results.contains(&empty));
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn server_activity_reorders_chats_and_lights_them(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+    cx.update(gpui_component::init);
+    let later = Rc::new(Cell::new(false));
+    let mut view = None;
+    let handle = cx.open_window(size(px(1100.), px(720.)), |w, cx| {
+        let rows = later.clone();
+        let (client, _) = crate::live::review_fixture_with(cx, move |path| {
+            assert_eq!(path, "/api/v1/chats?space=all&persona_id=all&archived=false");
+            let (a, b) = if rows.get() {
+                (("2026-12-03T00:00:00Z", 2, "idle"), ("2026-12-02T00:00:00Z", 0, "idle"))
+            } else {
+                (("2026-12-01T00:00:00Z", 0, "idle"), ("2026-12-02T00:00:00Z", 0, "running"))
+            };
+            let row = |id, (at, unread, state)| {
+                serde_json::json!({"id":id,"title":id,"last_message_at":at,"unread":unread,"state":state})
+            };
+            serde_json::json!({"chats":[row("b", b), row("a", a)]})
+        });
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            ws.area = Area::Chats;
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let state = |cx: &mut TestAppContext| {
+        handle
+            .update(cx, |_, _, cx| {
+                view.read_with(cx, |s, cx| {
+                    s.results(cx)
+                        .into_iter()
+                        .map(|i| (s.pages[i].page.title.clone(), s.pages[i].activity(false)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap()
+    };
+    let refresh = |cx: &mut TestAppContext| {
+        handle
+            .update(cx, |_, w, cx| {
+                view.update(cx, |s, cx| s.refresh_recent(w, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    refresh(cx);
+    assert_eq!(
+        state(cx),
+        [("b".into(), Some("running".into())), ("a".into(), None)]
+    );
+    later.set(true);
+    refresh(cx);
+    assert_eq!(
+        state(cx),
+        [("a".into(), Some("unread".into())), ("b".into(), None)]
+    );
 }
 
 #[cfg(all(test, feature = "snapshots"))]
