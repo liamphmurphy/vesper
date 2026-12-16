@@ -19,6 +19,12 @@ impl Workspace {
             .filter(|id| !id.is_empty())
             .or_else(|| rows.iter().find(|p| p["is_default"] == true)?["id"].as_str())
             .map(str::to_owned);
+        // Keep hidden personas available to existing conversations and profiles.
+        self.hidden_personas = rows
+            .iter()
+            .filter(|p| p["in_chat_list"] == false)
+            .filter_map(|p| p["id"].as_str().map(str::to_owned))
+            .collect();
         self.personas = rows
             .iter()
             .filter_map(|p| serde_json::from_value(p.clone()).ok())

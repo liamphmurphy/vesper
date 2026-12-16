@@ -576,8 +576,15 @@ struct UpdateRunnerSettingsBody {
     max_concurrent_subagents: Option<i32>,
     subagent_tier_routing: Option<bool>,
     subagent_tier_models: Option<HashMap<String, TierModelEntry>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_threshold")]
     default_auto_rollover_tokens: Option<Option<i64>>,
+}
+
+// An omitted field leaves the workspace alone. Explicit null restores the server default.
+fn present_threshold<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<i64>>, D::Error> {
+    Option::<i64>::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -2643,6 +2650,28 @@ async fn codegraph_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runner_threshold_distinguishes_untouched_inherited_and_disabled() {
+        let threshold = |body| {
+            serde_json::from_value::<UpdateRunnerSettingsBody>(body)
+                .unwrap()
+                .default_auto_rollover_tokens
+        };
+        assert_eq!(threshold(json!({"subagent_tier_routing": false})), None);
+        assert_eq!(
+            threshold(json!({"default_auto_rollover_tokens": null})),
+            Some(None)
+        );
+        assert_eq!(
+            threshold(json!({"default_auto_rollover_tokens": 0})),
+            Some(Some(0))
+        );
+        assert_eq!(
+            threshold(json!({"default_auto_rollover_tokens": 50000})),
+            Some(Some(50000))
+        );
+    }
 
     #[test]
     fn openapi_routes_non_empty_and_unique() {

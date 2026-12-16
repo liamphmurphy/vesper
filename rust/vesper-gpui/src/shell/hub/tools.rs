@@ -306,11 +306,13 @@ impl Workspace {
             ),
             "Run" => flows::active(self.hub.data(key)),
             "Session" => war::active(&self.hub.data(key)["session"]),
-            _ => false,
+            "Models" if self.route() == Some(Route::Settings) => self
+                .hub
+                .data(key)
+                .as_array()
+                .is_some_and(|groups| groups.iter().any(|g| g["checking"] == true)),
+            _ => return,
         };
-        if !matches!(key, "Run" | "Session" | "Course") {
-            return;
-        }
         self.hub.tools.poll += 1;
         let poll = self.hub.tools.poll;
         if !active {
@@ -500,7 +502,8 @@ impl Workspace {
                 t.prefs.select(
                     &std::env::var("VESPER_GPUI_PANE").unwrap_or_else(|_| "appearance".into()),
                 );
-                data.insert("Personas",json!({"personas":[{"id":"a","name":"Judy","is_default":true,"capabilities":{"code":true,"images":true},"custom_instructions":"Review code, explain decisions and check the results.","tone":"friendly","default_model":"GPT-6.3-Astra"},{"id":"b","name":"Iris","tone":"concise","capabilities":{"images":true}}]}));
+                settings::settings_fixture(data);
+                data.insert("Personas",json!({"personas":[{"id":"a","name":"Judy","is_default":true,"capabilities":{"code":true,"images":true},"custom_instructions":"Review code, explain decisions and check the results.","tone":"friendly","default_harness":"codex","default_model":"gpt-6","default_effort":"high","in_chat_list":true,"suggest_followups":true},{"id":"b","name":"Iris","tone":"concise","capabilities":{"images":true}}]}));
             }
             Route::Workflows => {
                 let key = "demo";

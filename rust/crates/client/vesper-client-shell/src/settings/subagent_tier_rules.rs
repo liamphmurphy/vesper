@@ -14,10 +14,15 @@ pub struct ShSetSubagentHarnessSpec {
 }
 
 /// Per-harness model ladder (`deep`, `standard`, `fast`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize, uniffi::Record,
+)]
 pub struct ShSetSubagentTierModels {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deep: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub standard: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fast: Option<String>,
 }
 

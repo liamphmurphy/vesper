@@ -183,6 +183,26 @@ pub(crate) fn review_fixture_with(
     (Client(tx), requests)
 }
 
+#[cfg(all(test, feature = "snapshots"))]
+pub(crate) fn settings_fixture(
+    cx: &mut gpui::App,
+    mut handle: impl FnMut(Method, &str, Value) -> Value + 'static,
+) -> Client {
+    let (tx, rx) = async_channel::unbounded();
+    cx.spawn(async move |_| {
+        while let Ok(work) = rx.recv().await {
+            let Work::Request(method, path, body, reply) = work else {
+                panic!("Unexpected Settings request");
+            };
+            reply
+                .try_send(Ok(handle(method, &path, body.unwrap_or_default())))
+                .unwrap();
+        }
+    })
+    .detach();
+    Client(tx)
+}
+
 impl Client {
     pub fn start(profile: Profile, demo: bool) -> (Self, Receiver<Result<network::Directory>>) {
         network::client(profile, demo)

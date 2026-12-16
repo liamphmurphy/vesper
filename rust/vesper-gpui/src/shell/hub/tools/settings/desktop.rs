@@ -204,7 +204,7 @@ impl Workspace {
             ),
             "workspace" => (
                 "Workspace preferences",
-                "Setup, media providers, context limits and subagent routing.",
+                "Configure media provider credentials and advanced options.",
             ),
             "local-models" => (
                 "Model preferences",
@@ -212,7 +212,7 @@ impl Workspace {
             ),
             "runners" => (
                 "Manage runners",
-                "Nodes, provisioning, runtime, environment and cache configuration.",
+                "Provision nodes, configure the toolbox and inspect runner caches.",
             ),
             "spaces" => ("Space preferences", "Instructions and memory isolation."),
             "general" => (
