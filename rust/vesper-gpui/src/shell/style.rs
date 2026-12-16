@@ -199,6 +199,27 @@ pub(super) fn json_text(text: String) -> StyledText {
     });
     StyledText::new(text).with_highlights(spans)
 }
+/// GPUI can derive a taller image from the available width, even with
+/// ObjectFit::Contain. Bound the element too so it never covers the next row.
+pub(super) fn preview(source: impl Into<gpui::ImageSource>, height: f32) -> Div {
+    div()
+        .flex_none()
+        .w_full()
+        .h(px(height))
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .child(
+            img(source)
+                .w_full()
+                .h(px(height))
+                .max_w_full()
+                .max_h(px(height))
+                .object_fit(ObjectFit::Contain),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,25 +297,4 @@ mod tests {
             ]
         );
     }
-}
-
-/// GPUI can derive a taller image from the available width, even with
-/// ObjectFit::Contain. Bound the element too so it never covers the next row.
-pub(super) fn preview(source: impl Into<gpui::ImageSource>, height: f32) -> Div {
-    div()
-        .flex_none()
-        .w_full()
-        .h(px(height))
-        .flex()
-        .items_center()
-        .justify_center()
-        .overflow_hidden()
-        .child(
-            img(source)
-                .w_full()
-                .h(px(height))
-                .max_w_full()
-                .max_h(px(height))
-                .object_fit(ObjectFit::Contain),
-        )
 }

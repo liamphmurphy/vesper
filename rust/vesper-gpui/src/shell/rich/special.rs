@@ -396,10 +396,14 @@ pub(super) fn flame(base: Div, v: &eng::RbFlame, state: &Entity<State>, s: &Stat
     let parts = v.placements(id, 0.012);
     let depth = parts.iter().map(|p| p.depth).max().unwrap_or(0);
     let mut layers = div().relative().h(px((depth + 1) as f32 * 25.)).w_full();
+    let colors = [RED, GOLD, hig::PINK, VIOLET, BLUE].map(|role| {
+        let bg = palette::raw(role);
+        (gpui::rgb(bg), gpui::rgb(palette::foreground(bg)))
+    });
     for p in parts {
         let node = &v.nodes[p.id as usize];
-        let colors = [0x853951, 0x944a2c, 0x956124, 0x7c466c, 0x865637];
-        let bg = colors[eng::rb_flame_color_index(node.name.clone(), colors.len() as i64) as usize];
+        let (bg, ink) =
+            colors[eng::rb_flame_color_index(node.name.clone(), colors.len() as i64) as usize];
         let index = p.id as usize;
         let state = state.clone();
         layers = layers.child(
@@ -410,14 +414,15 @@ pub(super) fn flame(base: Div, v: &eng::RbFlame, state: &Entity<State>, s: &Stat
                 .w(relative(p.width as f32))
                 .top(px((depth - p.depth) as f32 * 25.))
                 .h(px(24.))
-                .bg(rgb(bg))
+                .bg(bg)
+                .text_color(ink)
                 .border_r_1()
                 .border_color(rgb(BG))
                 .text_xs()
                 .px_1()
                 .truncate()
                 .cursor_pointer()
-                .hover(|v| v.bg(rgb(0xb25732)))
+                .hover(move |v| v.bg(ink).text_color(bg))
                 .child(format!("{}  {}", node.name, v.percent_text(node.value)))
                 .on_click(move |_, _, cx| {
                     state.update(cx, |s, cx| {

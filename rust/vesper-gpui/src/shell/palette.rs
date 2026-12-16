@@ -156,6 +156,16 @@ pub(super) fn rgb(key: u32) -> Rgba {
     gpui::rgb(raw(key))
 }
 
+/// Pick the higher WCAG contrast for text on an opaque sRGB fill.
+/// Call with a resolved color, including literal user-supplied avatar colors.
+pub(super) fn foreground(fill: u32) -> u32 {
+    if sh_set_palette_luminance(hex(fill)) > 0.179 {
+        0x000000
+    } else {
+        0xffffff
+    }
+}
+
 fn controls(cx: &mut App) {
     Theme::update(cx, |theme| {
         let c = &mut theme.colors;
@@ -242,11 +252,7 @@ fn controls(cx: &mut App) {
             std::array::from_fn(|i| rgb(SERIES[i]).into());
         c.selection = rgb(BLUE).opacity(0.27).into();
         c.drop_target = rgb(BLUE).opacity(0.17).into();
-        let ink = if sh_set_palette_luminance(hex(raw(BLUE))) > 0.179 {
-            0x000000
-        } else {
-            0xffffff
-        };
+        let ink = foreground(raw(BLUE));
         c.primary_foreground = gpui::rgb(ink).into();
         c.button_primary_foreground = c.primary_foreground;
         c.sidebar_primary_foreground = c.primary_foreground;
@@ -340,6 +346,15 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colored_labels_keep_contrast_on_saturated_and_neutral_fills() {
+        for fill in [
+            0xff0000, 0x0000ff, 0x00ff00, 0xff4790, 0xffffff, 0x000000, 0x757575, 0x767676,
+        ] {
+            assert!(sh_set_palette_contrast(hex(fill), hex(foreground(fill))) >= 4.5);
+        }
+    }
 
     #[test]
     fn every_built_in_palette_has_readable_type_and_plots() {
