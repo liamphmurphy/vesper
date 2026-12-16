@@ -213,7 +213,11 @@ fn card() -> Div {
         .border_1()
         .border_color(rgb(BORDER))
 }
-fn side_item(id: impl Into<ElementId>, title: impl Into<SharedString>, selected: bool) -> Button {
+pub(super) fn side_item(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    selected: bool,
+) -> Button {
     let text = title.into();
     Button::new(id)
         .ghost()

@@ -184,6 +184,7 @@ impl Workspace {
                     .primary(),
                 ),
         );
+        let mut visible = false;
         for (i, v) in self.hub.rows(r.key, r.list).iter().enumerate() {
             let title = string(v, r.fields[0].1);
             if !self.matches_setting(&title, cx) {
@@ -367,7 +368,28 @@ impl Workspace {
                     }
                 }
             }
+            visible = true;
             d = d.child(c.child(actions))
+        }
+        if !visible {
+            let message = if !self.hub.rows(r.key, r.list).is_empty() {
+                "No matches. Try a shorter name or clear the filter."
+            } else {
+                match page {
+                    "personas" => "Create a persona to give a chat its own instructions and tools.",
+                    "memory" => {
+                        "Save a preference or fact you want Vesper to remember across chats."
+                    }
+                    "prompt-templates" => {
+                        "Save a prompt you reuse so you can start a chat with it."
+                    }
+                    "connectors" => {
+                        "Add a connector to give selected personas access to a service."
+                    }
+                    _ => "Add a local model, then test the connection before using it in a chat.",
+                }
+            };
+            d = d.child(card().child(muted(message)));
         }
         if page == "connectors" {
             for host in self.hub.rows("Plugin hosts", "hosts") {

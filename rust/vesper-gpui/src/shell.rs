@@ -674,10 +674,11 @@ impl Render for Workspace {
                     .min_h_0()
                     .relative()
                     .when(!overlay && side > 0., |v| {
-                        v.child(
-                            style::sliding_pane(side_width, side)
-                                .child(self.sidebar(side_width, cx)),
-                        )
+                        v.child(style::sliding_pane(side_width, side).child(self.sidebar(
+                            side_width,
+                            window.viewport_size().height,
+                            cx,
+                        )))
                     })
                     .child(workspace)
                     .when(right > 0., |v| {
@@ -697,7 +698,7 @@ impl Render for Workspace {
                                 .left_0()
                                 .shadow_xl()
                                 .occlude()
-                                .child(self.sidebar(side_width, cx)),
+                                .child(self.sidebar(side_width, window.viewport_size().height, cx)),
                         )
                     }),
             )

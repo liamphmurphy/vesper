@@ -36,7 +36,7 @@ pub(super) fn view(width: f32) -> Div {
         .right_0()
         .top_0()
         .w(px(width.min(900.)))
-        .h(px(204.))
+        .h(px(width.min(900.) * 204. / 900.))
         .overflow_hidden()
         .child(img(image).size_full().object_fit(ObjectFit::Fill))
         .when(width < 760., |v| {

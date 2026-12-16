@@ -336,3 +336,49 @@ impl Workspace {
         w.set_rem_size(font);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_built_in_palette_has_readable_type_and_plots() {
+        let presets = sh_set_palette_presets();
+        assert!(presets.iter().any(|p| p.id == "dusk"));
+        for preset in presets {
+            let pref = ShSetAppearancePreference {
+                palette: preset.id,
+                ..Default::default()
+            };
+            for dark in [true, false] {
+                let colors = Palette::new(tokens(&pref, dark), dark, 1).colors;
+                for bg in [BG, SIDE, SURFACE] {
+                    for role in [TEXT, MUTED, SOFT, BLUE, GREEN, RED, ORANGE, PINK, VIOLET]
+                        .into_iter()
+                        .chain(SERIES)
+                    {
+                        let ratio = sh_set_palette_contrast(hex(colors[&role]), hex(colors[&bg]));
+                        let minimum = if SERIES.contains(&role) { 3. } else { 4.5 };
+                        assert!(
+                            ratio >= minimum,
+                            "{} dark={dark} #{role:x} on #{bg:x} has contrast {ratio}",
+                            pref.palette
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dusk_custom_tokens_override_only_their_own_mode() {
+        let mut pref = default_pref();
+        let day = tokens(&pref, false);
+        assert_eq!(tokens(&pref, true)["bg"], hex(BG));
+        pref.palette = "custom".into();
+        pref.custom.base = "dusk".into();
+        pref.custom.dark.insert("bg".into(), "#101522".into());
+        assert_eq!(tokens(&pref, true)["bg"], "#101522");
+        assert_eq!(tokens(&pref, false)["bg"], day["bg"]);
+    }
+}

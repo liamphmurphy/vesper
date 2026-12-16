@@ -154,11 +154,20 @@ impl Workspace {
         results
     }
 
-    pub(super) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let expanded = !self.searching
-            && self.area == Area::Home
-            && self.route() == Some(Route::Home)
-            && !self.in_app();
+    pub(super) fn sidebar(
+        &self,
+        width: f32,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let conversation = !self.searching
+            && matches!(self.area, Area::Chats | Area::Spaces)
+            && height >= px(700.);
+        let expanded = conversation
+            || (!self.searching
+                && self.area == Area::Home
+                && self.route() == Some(Route::Home)
+                && !self.in_app());
         let buttons = SECTIONS
             .into_iter()
             .map(|(area, label, icon)| {
@@ -322,7 +331,23 @@ impl Workspace {
                     .justify_between()
                     .items_center()
                     .when(expanded, |v| v.flex_col().gap(px(2.)))
-                    .children(buttons),
+                    .children(buttons)
+                    .when(conversation, |v| {
+                        v.child(
+                            hub::side_item("go-mission", "Mission Control", false)
+                                .icon(hig::icon(Glyph::Inbox, MUTED, 17.))
+                                .on_click(
+                                    cx.listener(|s, _, w, cx| s.show_route(Route::Mission, w, cx)),
+                                ),
+                        )
+                        .child(
+                            hub::side_item("today", "Calendar", false)
+                                .icon(hig::icon(Glyph::Calendar, MUTED, 17.))
+                                .on_click(
+                                    cx.listener(|s, _, w, cx| s.hub_open("/calendar", w, cx)),
+                                ),
+                        )
+                    }),
             );
         if !self.searching && matches!(self.area, Area::Home | Area::Library) {
             return sidebar

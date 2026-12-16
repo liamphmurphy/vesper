@@ -90,15 +90,19 @@ impl Diagram {
 fn svg(body: &str, isolate: Option<usize>) -> Arc<Image> {
     // Role markers are inserted by our geometry builders only. No message
     // text, title, or category label is interpolated into SVG.
-    let mut body = body.to_owned();
-    for key in palette::SERIES
-        .into_iter()
-        .chain([BLUE, GREEN, RED, GOLD, MUTED, BORDER, hig::SOFT])
-    {
-        body = body.replace(
-            &format!("#{key:06x}"),
-            &format!("#{:06x}", palette::raw(key)),
-        );
+    // Resolve each original marker exactly once. A custom color may itself
+    // equal a different role's key.
+    let mut sections = body.split('#');
+    let mut body = String::from(sections.next().unwrap_or_default());
+    for section in sections {
+        let length = section.bytes().take_while(u8::is_ascii_hexdigit).count();
+        let (marker, rest) = section.split_at(length);
+        if let Ok(key) = u32::from_str_radix(marker, 16) {
+            let _ = write!(body, "#{:06x}{rest}", palette::raw(key));
+        } else {
+            body.push('#');
+            body.push_str(section);
+        }
     }
     if let Some(index) = isolate {
         body = body

@@ -229,13 +229,19 @@ impl RenderOnce for View {
                     &state,
                     |s| s.expanded = Some(!s.expanded.unwrap_or(false)),
                 ))
-                .child(controls::chip(
-                    "expand-chart",
-                    if s.large { "Fit" } else { "Enlarge" },
-                    false,
-                    &state,
-                    |s| s.large = !s.large,
-                ))
+                .when(
+                    s.expanded != Some(true)
+                        && matches!(&card.content, Ok(Chart(_,Some(g))) if g.axis.is_some()),
+                    |h| {
+                        h.child(controls::chip(
+                            "expand-chart",
+                            if s.large { "Fit" } else { "Enlarge" },
+                            false,
+                            &state,
+                            |s| s.large = !s.large,
+                        ))
+                    },
+                )
             })
             .child(controls::chip("source", "Source", s.source, &state, |s| {
                 s.source = !s.source

@@ -25,6 +25,16 @@ impl Workspace {
             page.messages[0].body = format!("Show me an example of the {name} block.");
             page.messages[1].body = rich::samples::fixture(&name);
         }
+        let release = std::env::var("VESPER_GPUI_CARD").as_deref() == Ok("release");
+        if release {
+            page.title = "Release health".into();
+            page.messages[0].body = "Are we under 1.5 seconds on both platforms yet?".into();
+            page.messages[1].body = r#"**macOS is under target.** Linux still needs to shed 120 ms.
+
+```chart
+{"type":"line","title":"Cold launch","subtitle":"Median · 7 days · Target 1.5 s","y":{"unit":"s"},"categories":["Dec 9","Dec 10","Dec 11","Dec 12","Dec 13","Dec 14","Dec 15"],"series":[{"name":"macOS","values":[2.0,1.9,1.65,1.77,1.46,1.32,1.2]},{"name":"Linux","values":[2.24,2.07,2.13,1.94,1.87,1.71,1.62]}]}
+```"#.into();
+        }
         let d = &mut self.pages[0];
         use serde_json::json;
         d.meta = vec![
@@ -34,9 +44,14 @@ impl Workspace {
         d.pushes = vec![
             json!({"message_id":"reply","pr_number":1052,"state":"pushed","title":"Keep Chat controls in the conversation","files":[{"path":"Header.swift","additions":25,"deletions":12}]}),
         ];
+        if release {
+            d.pushes.clear();
+            d.meta[1]["suggested_prompts"] = json!(
+                ["Show daily values", "Run a Linux trace"].map(|s| json!({"label":s,"prompt":s}))
+            );
+        }
         d.execution = json!({"backend":"microVM"});
-        d.extra =
-            json!({"context_tokens":0,"effective_auto_rollover_tokens":500000,"effort":"high"});
+        d.extra = json!({"context_tokens":if release {44000} else {0},"effective_auto_rollover_tokens":500000,"effort":"high"});
         d.items = d
             .meta
             .iter()
