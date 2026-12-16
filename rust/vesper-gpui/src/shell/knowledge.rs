@@ -404,6 +404,7 @@ impl Workspace {
             self.refresh_note_panels(w, cx)
         }
         self.sync_note_media(cx);
+        self.sync_note_links(cx);
         self.refresh_note_preview(cx);
         self.refresh_assets(w, cx);
         cx.notify()
