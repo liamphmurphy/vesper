@@ -50,7 +50,20 @@ pub(super) struct Cards {
     expanded: HashSet<(Kind, String)>,
     input: Option<(Ticket, Entity<InputState>)>,
 }
+fn settled_receipt(v: &Value) -> bool {
+    matches!(field(v, "state"), "installed" | "denied" | "failed")
+}
+
 impl Cards {
+    fn hide_receipts(&mut self, ids: &[String]) -> bool {
+        let Some(vm) = self.rows.get_mut(&Kind::Vm) else {
+            return false;
+        };
+        let before = vm.len();
+        vm.retain(|v| !settled_receipt(v) || !ids.iter().any(|id| v["id"] == *id));
+        vm.len() != before
+    }
+
     fn has_notice(&self) -> bool {
         self.error.is_some() || !self.failures.is_empty()
     }
@@ -289,6 +302,9 @@ impl Workspace {
                         d.scroll.invalidate();
                     }
                     if p.receive(kind, res.ok()) {
+                        if kind == Kind::Vm {
+                            p.hide_receipts(&ws.desktop.dismissed_receipts);
+                        }
                         if matches!(kind, Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm) {
                             p.place(&d.meta, d.more)
                         }

@@ -61,6 +61,25 @@ fn locked_or_unrecognized_guards_never_offer_approval() {
 }
 
 #[test]
+fn dismissed_receipts_never_hide_questions_or_work_in_progress() {
+    let mut cards = Cards {
+        chat: "c".into(),
+        ..Default::default()
+    };
+    for state in ["installed", "failed", "denied", "pending", "approved"] {
+        cards.receive(
+            Vm,
+            Some(json!({"requests":[{"chat_id":"c","id":"r","state":state}]})),
+        );
+        assert!(!cards.hide_receipts(&["other".into()]));
+        assert_eq!(
+            cards.hide_receipts(&["r".into()]),
+            !matches!(state, "pending" | "approved")
+        );
+    }
+}
+
+#[test]
 fn scope_signature_and_gate_requirements_are_not_inferred() {
     let vm = ticket(
         Vm,

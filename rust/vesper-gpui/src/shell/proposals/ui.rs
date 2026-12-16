@@ -523,6 +523,23 @@ impl Workspace {
                     .on_click(cx.listener(move |ws, _, w, cx| ws.inspect_chat(true, w, cx))),
             );
         }
+        if kind == Vm && settled_receipt(v) {
+            let receipt = id.clone();
+            bar = bar.child(Button::new(format!("{key}-dismiss")).small().ghost()
+                .label("Dismiss receipt")
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    use vesper_client_workbenches::engineering::tools::vm_deps::adding_dismissed_receipt_id;
+                    let ids = &mut ws.desktop.dismissed_receipts;
+                    *ids = adding_dismissed_receipt_id(&receipt, ids, 500);
+                    for d in &mut ws.pages {
+                        if d.proposals.hide_receipts(ids) {
+                            d.proposals.place(&d.meta, d.more);
+                            d.scroll.invalidate();
+                        }
+                    }
+                    cx.notify()
+                })));
+        }
         if kind != Mining {
             bar = bar.child(
                 Button::new(format!("{key}-preview"))
