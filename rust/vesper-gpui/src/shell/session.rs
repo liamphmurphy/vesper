@@ -1,6 +1,7 @@
 use super::*;
 use crate::live::{Intent, Proposal, Update};
 use crate::model::Message;
+use crate::shell::style as hig;
 impl Document {
     pub(super) fn rebuild(&mut self) {
         if let Some(time) = self
@@ -46,9 +47,9 @@ impl Document {
 
 pub(super) fn activity_color(activity: &str) -> Option<u32> {
     match activity {
-        "running" => Some(0x4197ff),
-        "needsAttention" => Some(0xff9f0a),
-        "unread" => Some(0xbf5af2),
+        "running" => Some(hig::BLUE),
+        "needsAttention" => Some(hig::ORANGE),
+        "unread" => Some(hig::VIOLET),
         _ => None,
     }
 }
@@ -176,6 +177,11 @@ impl Workspace {
             Some("--destinations") => self.destination_check(window, cx),
             Some("--engineering") => self.engineering_check(window, cx),
             Some("--pages") => self.hub_check(window, cx),
+            #[cfg(target_os = "macos")]
+            Some(mode @ ("--saved-preview" | "--reopen-preview")) => {
+                self.preview_check(mode == "--reopen-preview", window, cx)
+            }
+            Some("--linked-data") => self.linked_check(window, cx),
             Some("--multi") => self.multi_check(window, cx),
             Some("--spaces") => self.spaces_check(window, cx),
             Some("--interrupt") => self.interrupt_check(window, cx),
@@ -505,7 +511,7 @@ impl Workspace {
             .mx_5()
             .mb_3()
             .p_3()
-            .bg(rgb(0x242e3c))
+            .bg(rgb(hig::SELECTED))
             .rounded_lg()
             .flex()
             .items_center()

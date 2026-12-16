@@ -132,12 +132,10 @@ impl Workspace {
         match state {
             Some(State::Loading) => panel.child("Loading…"),
             Some(State::Failed(e)) => panel.child(*e),
-            Some(State::Image(data)) => panel.child(
-                img(data.clone())
-                    .w_full()
-                    .h(px(if inspector { 190. } else { 320. }))
-                    .object_fit(ObjectFit::Contain),
-            ),
+            Some(State::Image(data)) => panel.child(crate::shell::style::preview(
+                data.clone(),
+                if inspector { 190. } else { 320. },
+            )),
             Some(State::Text(s)) => panel.child(div().text_color(rgb(TEXT)).child(s.clone())),
             None => panel,
         }

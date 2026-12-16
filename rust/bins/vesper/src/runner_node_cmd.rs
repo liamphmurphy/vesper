@@ -916,6 +916,11 @@ pub async fn resolve_login_shell_path() -> String {
 /// Builds the host node's executor settings from a resolved `path`: the `PATH` extra env
 /// and absolute `claude`/`codex`/`agy` binaries found on it. Entries already in
 /// `existing` (from `RUNNER_*_BIN`) win.
+///
+/// Cargo builds without incremental output unless the app's environment says
+/// otherwise, as in a microVM turn: PR gates build with `CARGO_INCREMENTAL=0`,
+/// so an incremental turn build left a second set of artifacts, often as big
+/// as the first, in the checkout's `target/`.
 #[must_use]
 pub fn host_node_exec_settings(
     path: &str,
@@ -926,6 +931,9 @@ pub fn host_node_exec_settings(
 ) {
     let mut env = std::collections::BTreeMap::new();
     env.insert("PATH".to_string(), path.to_string());
+    if std::env::var_os("CARGO_INCREMENTAL").is_none() {
+        env.insert("CARGO_INCREMENTAL".to_string(), "0".to_string());
+    }
     let mut overrides = existing.clone();
     for name in ["claude", "codex", "agy"] {
         if !overrides.contains_key(name)
@@ -1281,6 +1289,13 @@ mod tests {
         existing.insert("codex".to_string(), PathBuf::from("/custom/codex"));
         let (env, overrides) = host_node_exec_settings(&path, &existing);
         assert_eq!(env.get("PATH"), Some(&path));
+        // Matches PR gates' cargo builds, unless the app's own env sets it.
+        assert_eq!(
+            env.get("CARGO_INCREMENTAL").map(String::as_str),
+            std::env::var_os("CARGO_INCREMENTAL")
+                .is_none()
+                .then_some("0")
+        );
         assert_eq!(overrides.get("claude"), Some(&dir.path().join("claude")));
         assert_eq!(
             overrides.get("codex"),

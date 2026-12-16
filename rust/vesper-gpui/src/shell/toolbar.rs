@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 pub(super) mod palette;
 use gpui_component::{
     Icon,
@@ -69,6 +70,15 @@ fn routes() -> impl Iterator<Item = Route> {
 }
 pub fn install_menu(cx: &mut App) {
     use Command::*;
+    // On Linux secondary is already Ctrl. Repeating it shadows global
+    // search, Find, undo and the sidebar. Ctrl+Alt+K inserts a link.
+    let platform = |mac, other| {
+        if cfg!(target_os = "macos") {
+            mac
+        } else {
+            other
+        }
+    };
     for (key, action) in [
         ("secondary-,", Settings),
         ("secondary-0", Mission),
@@ -88,14 +98,7 @@ pub fn install_menu(cx: &mut App) {
         ("ctrl-shift-tab", Previous),
         ("secondary-shift-]", Next),
         ("secondary-shift-[", Previous),
-        (
-            if cfg!(target_os = "macos") {
-                "ctrl-cmd-s"
-            } else {
-                "ctrl-shift-s"
-            },
-            Sidebar,
-        ),
+        (platform("ctrl-cmd-s", "ctrl-shift-s"), Sidebar),
         ("secondary-\\", Inspector),
         ("secondary-p", Print),
         ("secondary-k", Search),
@@ -106,18 +109,30 @@ pub fn install_menu(cx: &mut App) {
         ("secondary-alt-f", SearchMessages),
         ("secondary-d", Split(false)),
         ("secondary-shift-d", Split(true)),
-        ("secondary-ctrl-h", Focus(false, false)),
-        ("secondary-ctrl-l", Focus(false, true)),
-        ("secondary-ctrl-k", Focus(true, false)),
-        ("secondary-ctrl-j", Focus(true, true)),
-        ("secondary-ctrl-shift-s", Swap),
-        ("secondary-ctrl-z", Zoom),
+        (
+            platform("secondary-ctrl-h", "ctrl-alt-shift-h"),
+            Focus(false, false),
+        ),
+        (
+            platform("secondary-ctrl-l", "ctrl-alt-shift-l"),
+            Focus(false, true),
+        ),
+        (
+            platform("secondary-ctrl-k", "ctrl-alt-shift-k"),
+            Focus(true, false),
+        ),
+        (
+            platform("secondary-ctrl-j", "ctrl-alt-shift-j"),
+            Focus(true, true),
+        ),
+        (platform("secondary-ctrl-shift-s", "ctrl-alt-shift-s"), Swap),
+        (platform("secondary-ctrl-z", "ctrl-alt-z"), Zoom),
         ("secondary-alt-w", Unsplit),
         ("secondary-r", Reload),
         ("secondary-n", NewWindow),
         ("secondary-shift-w", CloseWindow),
         ("secondary-m", Minimize),
-        ("secondary-ctrl-f", Fullscreen),
+        (platform("secondary-ctrl-f", "f11"), Fullscreen),
         ("secondary-q", Quit),
     ] {
         cx.bind_keys([KeyBinding::load(key, Box::new(action), None, false, None, cx).unwrap()]);
@@ -317,7 +332,7 @@ impl Workspace {
                 use vesper_client_shell::settings::palette_tokens::*;
                 let current = self.desktop.preferences["appearance"]["textSize"]
                     .as_str()
-                    .or(self.desktop.standalone_text_size.as_deref())
+                    .or(self.desktop.local_appearance["textSize"].as_str())
                     .unwrap_or("default")
                     .to_owned();
                 let size = match direction {
@@ -329,7 +344,7 @@ impl Workspace {
                     self.preferences_request(serde_json::json!({"patch":{"appearance":{"textSize":size}}}), cx);
                 } else {
                     w.set_rem_size(px(16. * sh_set_text_size_scale(size.clone()) as f32));
-                    self.desktop.standalone_text_size = Some(size);
+                    self.desktop.local_appearance["textSize"] = Value::String(size);
                     cx.notify();
                 }
                 return;
@@ -538,9 +553,9 @@ impl Workspace {
             .text_size(px(12.))
             .text_color(rgb(if active { TEXT } else { MUTED }))
             .when(active, |v| {
-                v.bg(rgb(0x39393b)).font_weight(FontWeight::MEDIUM)
+                v.bg(rgb(hig::HOVER)).font_weight(FontWeight::MEDIUM)
             })
-            .hover(|v| v.bg(rgb(0x383838)))
+            .hover(|v| v.bg(rgb(hig::HOVER)))
             .cursor_pointer()
             .child(
                 div()
@@ -673,12 +688,12 @@ impl Workspace {
         div()
             .flex()
             .items_center()
-            .h(px(49.))
+            .h(px(52.))
             .flex_shrink_0()
             .pr_2()
-            .bg(rgb(0x252526))
+            .bg(rgb(hig::CHROME))
             .border_b_1()
-            .border_color(rgb(0x151516))
+            .border_color(rgb(crate::shell::BORDER))
             .child(
                 div()
                     .flex()
@@ -791,18 +806,18 @@ impl Workspace {
             .items_center()
             .gap_2()
             .w_full()
-            .h(px(37.))
+            .h(px(34.))
             .px(px(9.))
             .gap(px(10.))
-            .text_size(px(13.5))
+            .text_size(px(13.))
             .rounded(px(7.))
-            .text_color(rgb(0xdddde1))
+            .text_color(rgb(MUTED))
             .when(active, |v| {
-                v.bg(rgb(0x1f3048))
-                    .text_color(rgb(0xe2efff))
-                    .font_weight(FontWeight::MEDIUM)
+                v.bg(rgb(hig::SELECTED))
+                    .text_color(rgb(hig::BLUE))
+                    .font_weight(FontWeight::SEMIBOLD)
             })
-            .when(!active, |v| v.hover(|v| v.bg(rgb(0x2a2a2c))))
+            .when(!active, |v| v.hover(|v| v.bg(rgb(hig::HOVER))))
             .child(style::icon(
                 if index == NOTE {
                     gpui_kit_assets::IconName::BookOpen

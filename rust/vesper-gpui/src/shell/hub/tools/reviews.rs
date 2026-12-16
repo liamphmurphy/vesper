@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use vesper_client_workbenches::engineering::{
     pr::{diff_reading, guide, merge, workbench},
     tools::run_files::{DiffRow, parse_patch},
@@ -494,9 +495,9 @@ impl Workspace {
             return cell;
         };
         let (bg, sign) = match line.kind.as_str() {
-            "addition" => (0x153525, "+"),
-            "deletion" => (0x402326, "−"),
-            "hunk" => (0x1c2f46, "@"),
+            "addition" => (hig::POSITIVE, "+"),
+            "deletion" => (hig::NEGATIVE, "−"),
+            "hunk" => (hig::SELECTED, "@"),
             _ => (BG, " "),
         };
         let (side, no) = if left || line.new_line.is_none() {
@@ -518,7 +519,7 @@ impl Workspace {
             c.child(muted("+").px_2())
                 .id((if left { "left" } else { "right" }, i))
                 .cursor_pointer()
-                .hover(|v| v.bg(rgb(0x28415c)))
+                .hover(|v| v.bg(rgb(hig::HOVER)))
                 .on_click(cx.listener(move |s, _, w, cx| s.inline(i, side, no, w, cx))),
         )
     }

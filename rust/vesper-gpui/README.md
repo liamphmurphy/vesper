@@ -1,10 +1,15 @@
 # Vesper GPUI desktop
 
+Use the [desktop design standard](DESIGN.md) for every surface, including the native capture and connected preview checks.
+
 The Mac release bundles this executable as Vesper with a private VesperHost
 helper. See [Mac builds and upgrade checks](../../docs/dev/native-mac-app.md)
 for packaging and isolated tests. In the desktop, ⌘-click a chat or internal
 destination to open it in a new tab. Use ⌘Return on a Knowledge link or
 the selected search result. Inline media keeps its source in the document.
+
+On Linux use Ctrl+K for global search, Ctrl+Shift+K for the current view and
+Ctrl+Alt+Shift+H/J/K/L to focus a pane. See Settings → Shortcuts for more.
 
 ## Standalone development build
 

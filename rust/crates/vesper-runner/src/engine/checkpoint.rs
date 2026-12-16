@@ -224,11 +224,56 @@ pub fn chat_checkpoint_commit_script() -> String {
 
 /// Lists what a chat left that no checkpoint can save: any file beyond
 /// Vesper's own, when the workspace isn't a checkout with a remote.
+/// `lost+found` is the ext4 root of a microVM's `/workspace` disk, not the
+/// chat's: counting it kept every such workspace forever.
 const CHAT_STRAY_FILES_SCRIPT: &str = r#"if [ -d .git ] && git remote get-url origin >/dev/null 2>&1 && git rev-parse -q --verify HEAD >/dev/null; then exit 0; fi
 for f in * .[!.]* ..?*; do
   [ -e "$f" ] || continue
-  case "$f" in AGENTS.md|CLAUDE.md|.vesper-run|.lazyagents|.claude|.codex|.agents) ;; *) printf '%s\n' "$f" ;; esac
+  case "$f" in AGENTS.md|CLAUDE.md|.vesper-run|.lazyagents|.claude|.codex|.agents|lost+found) ;; *) printf '%s\n' "$f" ;; esac
 done"#;
+
+/// Prefix of the error [`Runner::keep_workspace`] returns.
+pub(crate) const KEPT_WORKSPACE: &str = "kept the workspace:";
+
+/// Prints `unsaved` when the repository in `dir` holds work no checkpoint
+/// saved, for a backend whose workspaces are the only copy. `pushed` says this
+/// run's checkpoint was just pushed for it: that saved HEAD and the working
+/// tree, so only what a checkpoint never covers is checked (commits on other
+/// local branches, and the stash). Otherwise it also counts uncommitted and
+/// untracked files and commits on HEAD that no remote has. A directory that
+/// isn't a checkout counts as unsaved if it holds anything beyond Vesper's
+/// own files. Gitignored files (a `.env.local`) are not checked.
+fn unsaved_work_script(dir: &str, pushed: bool) -> String {
+    let (commits, tree) = if pushed {
+        ("git rev-list -1 --branches --not --remotes $h", "")
+    } else {
+        (
+            "git rev-list -1 $h --branches --not --remotes",
+            // Explicit flags: the person's gitconfig (status.showUntrackedFiles=no)
+            // must not hide files from this check.
+            "[ -n \"$(git status --porcelain --untracked-files=normal --ignore-submodules=none)\" ] && { echo unsaved; exit 0; }\n",
+        )
+    };
+    format!(
+        r#"set -e
+[ -e {dir} ] || exit 0
+cd {dir}
+if [ ! -e .git ]; then
+  for f in * .[!.]* ..?*; do
+    [ -e "$f" ] || continue
+    case "$f" in AGENTS.md|CLAUDE.md|.vesper-run|.lazyagents|.claude|.codex|.agents|lost+found) ;; *) echo unsaved; exit 0 ;; esac
+  done
+  exit 0
+fi
+h=
+git rev-parse -q --verify HEAD >/dev/null && h=HEAD
+{tree}c=$({commits})
+[ -n "$c" ] && {{ echo unsaved; exit 0; }}
+[ -n "$(git stash list)" ] && {{ echo unsaved; exit 0; }}
+exit 0"#,
+        dir = shell_quote(dir),
+    )
+}
 
 /// A Node Link chat turn's live code review (see
 /// [`Runner::watch_node_turn_code_review`]).
@@ -620,12 +665,26 @@ impl Runner {
             qr::lock_run_no_wait(&self.pool, run_id).await.map_err(db)
         })
         .await;
-        if let Ok(Some(run)) = run
-            && run.purpose == PURPOSE_CHAT
-        {
-            return self.checkpoint_chat(ctx, run).await;
+        match run {
+            Ok(Some(run)) => {
+                if run.purpose == PURPOSE_CHAT {
+                    return self.checkpoint_chat(ctx, run).await;
+                }
+                // Nothing checkpoints a non-chat run, and here the workspace
+                // is the only copy of whatever it holds.
+                if self.backend.holds_only_copy() {
+                    return Err(self.keep_workspace(ctx, &run, &["."], None).await?);
+                }
+                Ok(())
+            }
+            // Where the workspace is the only copy, a run that can't be read
+            // (cancelled, database down) is not proof its work is safe.
+            Err(e) if self.backend.holds_only_copy() => Err(e),
+            Ok(None) if self.backend.holds_only_copy() => {
+                Err(AppError::internal(format!("run {run_id} not found")))
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Saves a chat's work before its workspace is given up: a coding chat's
@@ -633,7 +692,10 @@ impl Runner {
     /// stops tracking them so the sweep doesn't keep retrying. An error means
     /// the workspace must not be removed. A deleted chat's goes with it.
     async fn checkpoint_chat(&self, ctx: &Ctx, run: Run) -> Result<(), AppError> {
-        if run.checkpoint_at.is_some() {
+        // A live per-turn checkpoint sets `checkpoint_at` even when a later
+        // turn's work was never pushed, so it proves nothing where the
+        // workspace is the only copy.
+        if run.checkpoint_at.is_some() && !self.backend.holds_only_copy() {
             return Ok(());
         }
         let chat = cancellable(ctx, async {
@@ -647,6 +709,7 @@ impl Runner {
         };
         let spec = runs::spec(&run).map_err(AppError::internal)?;
         let mut saved: Option<String> = None;
+        let mut pushed: Vec<String> = Vec::new();
         let repos = cancellable(ctx, async {
             qrepo::chat_repositories(&self.pool, chat.id)
                 .await
@@ -686,6 +749,7 @@ impl Runner {
                 let mut checkpoint = None;
                 if out.contains(CHECKPOINT_PUSHED) {
                     checkpoint = Some(branch.clone());
+                    pushed.push(repo.directory.clone());
                     saved = Some(branch.clone());
                     let p = RecordRunCheckpointParams {
                         workspace_id: run.workspace_id,
@@ -737,6 +801,42 @@ impl Runner {
             }
         }
 
+        // Where the workspace is the only copy, prove each repository's work
+        // is saved before it goes: a checkpoint saves it only when pushed.
+        if self.backend.holds_only_copy() {
+            let mut checks: Vec<(&str, String)> = repos
+                .iter()
+                .map(|r| {
+                    let pushed = pushed.contains(&r.directory);
+                    (
+                        r.directory.as_str(),
+                        unsaved_work_script(&r.directory, pushed),
+                    )
+                })
+                .collect();
+            // A checkout at the root that no repository names (an agent's own
+            // `git init`) is checked too: the stray-file step below passes
+            // any root checkout with a remote.
+            if !repos.iter().any(|r| r.directory == ".") {
+                let script = format!("[ -e .git ] || exit 0\n{}", unsaved_work_script(".", false));
+                checks.push((".", script));
+            }
+            let mut unsaved: Vec<&str> = Vec::new();
+            for (dir, script) in &checks {
+                match self
+                    .run_script(ctx, run.id, "vesper-chat-unsaved", script, &HashMap::new())
+                    .await
+                {
+                    Ok(out) if out.contains("unsaved") => unsaved.push(dir),
+                    Ok(_) => {}
+                    Err(e) => return Err(self.checkpoint_failed(ctx, &run, e).await),
+                }
+            }
+            if !unsaved.is_empty() {
+                return Err(self.keep_workspace(ctx, &run, &unsaved, None).await?);
+            }
+        }
+
         let out = match self
             .run_script(
                 ctx,
@@ -752,24 +852,7 @@ impl Runner {
         };
         let files: Vec<&str> = out.split_whitespace().collect();
         if !files.is_empty() {
-            let path = self.backend.workspace_dir(&run.id.to_string());
-            self.event(
-                ctx,
-                run.id,
-                "lifecycle",
-                json!({"state": "workspace_kept", "files": files, "path": path}),
-            )
-            .await;
-            cancellable(ctx, async {
-                qr::set_run_workspace(&self.pool, run.id, None)
-                    .await
-                    .map_err(db)
-            })
-            .await?;
-            return Err(AppError::internal(format!(
-                "kept the workspace: {} file(s) can't be checkpointed",
-                files.len()
-            )));
+            return Err(self.keep_workspace(ctx, &run, &files, None).await?);
         }
         cancellable(ctx, async {
             qr::set_run_checkpoint(&self.pool, saved.as_deref(), run.id)
@@ -777,6 +860,48 @@ impl Runner {
                 .map_err(db)
         })
         .await
+    }
+
+    /// Keeps a workspace holding `files` that can't be checkpointed: records
+    /// it and stops tracking the workspace so the sweep doesn't retry. The
+    /// returned error tells the caller not to remove it.
+    pub(crate) async fn keep_workspace(
+        &self,
+        ctx: &Ctx,
+        run: &Run,
+        files: &[&str],
+        reason: Option<&str>,
+    ) -> Result<AppError, AppError> {
+        let path = self.backend.workspace_dir(&run.id.to_string());
+        let mut payload = json!({"state": "workspace_kept", "files": files, "path": path});
+        if let Some(reason) = reason {
+            payload["reason"] = reason.into();
+        }
+        self.event(ctx, run.id, "lifecycle", payload).await;
+        cancellable(ctx, async {
+            qr::set_run_workspace(&self.pool, run.id, None)
+                .await
+                .map_err(db)
+        })
+        .await?;
+        Ok(AppError::internal(format!(
+            "{KEPT_WORKSPACE} {} file(s) can't be checkpointed",
+            files.len()
+        )))
+    }
+
+    /// Keeps a workspace whose checkpoint keeps failing past the retry cap,
+    /// recording the failure. For backends where it is the only copy.
+    pub(crate) async fn keep_unsaved_workspace(&self, ctx: &Ctx, run_id: Uuid, cause: &AppError) {
+        let run = cancellable(ctx, async {
+            qr::lock_run_no_wait(&self.pool, run_id).await.map_err(db)
+        })
+        .await;
+        if let Ok(Some(run)) = run {
+            let _ = self
+                .keep_workspace(ctx, &run, &["."], Some(&cause.to_string()))
+                .await;
+        }
     }
 
     /// Records why, with one timeline entry per distinct failure since the

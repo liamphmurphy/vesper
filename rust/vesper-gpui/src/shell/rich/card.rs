@@ -7,7 +7,16 @@ pub(super) struct Card {
     content: Result<Content, RbError>,
 }
 
+pub(super) fn linked(title: String, source: String, table: displays::Table) -> Card {
+    Card {
+        kind: title,
+        source,
+        content: Ok(Content::Table(table)),
+    }
+}
+
 enum Content {
+    Illustration(illustration::Drawing),
     Diagram(visual::Diagram),
     Timeline(comparisons::RbTimelineSpec),
     Scene(Box<tabletop::RbScene>),
@@ -58,6 +67,10 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
     let raw = || source.to_owned();
     let invalid = || RbError::invalid(format!("Invalid {kind} block"));
     let content = match kind.as_str() {
+        "mermaid" | "svg-image" | "svg-steps" | "math" if source.len() <= 256 * 1024 => {
+            let kind = vesper_client_scenes::embeds::em_block_classify(Some(kind.clone()))?;
+            Ok(Illustration(illustration::Drawing::new(kind, source)))
+        }
         "choices" => cards::parse_rb_choices(raw())
             .map(Choices)
             .ok_or_else(invalid),
@@ -190,15 +203,64 @@ impl RenderOnce for View {
         let reply = self.1.as_ref();
         let state = window.use_state(cx, |_, _| controls::State::default());
         let s = state.read(cx).clone();
-        let header = div()
+        let chart = if let Ok(Chart(v, _)) = &card.content {
+            Some(v)
+        } else {
+            None
+        };
+        let mut header = div()
             .flex()
             .items_center()
             .gap_2()
-            .child(muted(card.kind.to_uppercase()).flex_1())
+            .flex_wrap()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        chart
+                            .and_then(|c| c.title.clone())
+                            .unwrap_or_else(|| card.kind.replace('-', " ").to_uppercase()),
+                    ),
+            )
+            .when(chart.is_some() && !s.source, |h| {
+                h.child(controls::chip(
+                    "mode",
+                    if s.expanded == Some(true) {
+                        "Chart"
+                    } else {
+                        "Data"
+                    },
+                    false,
+                    &state,
+                    |s| s.expanded = Some(!s.expanded.unwrap_or(false)),
+                ))
+                .when(
+                    s.expanded != Some(true)
+                        && matches!(&card.content, Ok(Chart(_,Some(g))) if g.axis.is_some()),
+                    |h| {
+                        h.child(controls::chip(
+                            "expand-chart",
+                            if s.large { "Fit" } else { "Enlarge" },
+                            false,
+                            &state,
+                            |s| s.large = !s.large,
+                        ))
+                    },
+                )
+            })
             .child(controls::chip("source", "Source", s.source, &state, |s| {
                 s.source = !s.source
             }))
             .child(copy("copy-source", "Copy source", card.source.clone()));
+        if let Ok(Chart(_, Some(graph))) = &card.content
+            && !s.source
+            && s.expanded != Some(true)
+        {
+            header = header.child(inspection::copy_plot(graph, &state, &s));
+        }
         let base = panel().child(header);
         let content = if s.source {
             return base.child(nested(controls::fenced(&card.source, None)));
@@ -213,7 +275,8 @@ impl RenderOnce for View {
             }
         };
         match content {
-            Diagram(v) => v.render(base),
+            Illustration(v) => v.view(base, &state, &s, window, cx),
+            Diagram(v) => v.explore(base, &state, &s, window, cx),
             Timeline(v) => visual::timeline(base, v),
             Scene(v) => story::scene(base, v),
             Handout(v) => story::handout(base, v),

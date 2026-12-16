@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use vesper_client_shell::nav::api_date::{sh_nav_parse_rfc3339, sh_nav_waited};
 use vesper_client_shell::workspace::space_board as board;
 
@@ -260,10 +261,15 @@ impl Workspace {
         }
         let mut done = None;
         for (title, action, color, rows) in [
-            ("Waiting on you", "Answer", 0xfbbf24, b.waiting_on_you),
-            ("In progress", "Steer", 0x83baff, b.working),
-            ("Ready for review", "Review", 0xbd9cff, b.ready_for_review),
-            ("Done this week", "Open", 0x83d8a2, b.done_this_week),
+            ("Waiting on you", "Answer", hig::ORANGE, b.waiting_on_you),
+            ("In progress", "Steer", hig::BLUE, b.working),
+            (
+                "Ready for review",
+                "Review",
+                hig::VIOLET,
+                b.ready_for_review,
+            ),
+            ("Done this week", "Open", hig::GREEN, b.done_this_week),
         ] {
             let mut visible = std::mem::take(&mut waiting);
             for r in rows {
@@ -280,7 +286,7 @@ impl Workspace {
                     )
                     .child(
                         hint(r.status_label).text_color(rgb(if r.status_tone == "failed" {
-                            0xff938a
+                            hig::RED
                         } else {
                             color
                         })),

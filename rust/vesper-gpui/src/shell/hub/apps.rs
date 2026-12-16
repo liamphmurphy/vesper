@@ -1,6 +1,7 @@
 //! A Custom App owns the Home canvas. Only its inspector can take width
 //! away from the native view, and changing panels never remounts WebKit.
 use super::*;
+use crate::shell::style as hig;
 
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
 enum Panel {
@@ -123,7 +124,7 @@ impl Workspace {
             rail = rail.child(
                 div()
                     .rounded_md()
-                    .when(selected, |v| v.bg(rgb(0x1c2b3e)))
+                    .when(selected, |v| v.bg(rgb(hig::SELECTED)))
                     .child(
                         tool(
                             title,

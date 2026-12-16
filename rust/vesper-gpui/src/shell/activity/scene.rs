@@ -1,10 +1,11 @@
 //! Compile the shared catalog once. Only animated SVG attributes change between frames.
 use super::character::{escape, frame};
-use gpui::{Animation, AnimationExt, div, prelude::*, px, rgb};
+use crate::shell::style as hig;
+use gpui::{Animation, AnimationExt, div, prelude::*, px};
 use std::{
     cell::RefCell,
     fmt::Write as _,
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use vesper_client_scenes::{
@@ -14,21 +15,22 @@ use vesper_client_scenes::{
 };
 use vesper_client_shell::nav::theme_tokens::{ShNavRgba, sh_nav_parse_hex_rgba};
 
-static PALETTE: LazyLock<ScScenePalette> = LazyLock::new(|| {
-    let c = |s: &str| sh_nav_parse_hex_rgba(s.into()).unwrap();
+use crate::shell::{BG, BORDER, MUTED, SURFACE, TEXT, palette};
+fn scene_palette() -> ScScenePalette {
+    let c = |key| sh_nav_parse_hex_rgba(format!("#{:06x}", palette::raw(key))).unwrap();
     ScScenePalette {
-        accent: c("#9B8CFF"),
-        state_done: c("#4CB782"),
-        state_progress: c("#F0BF4C"),
-        text: c("#EEEDF3"),
-        text_tertiary: c("#8C899C"),
-        surface: c("#15141F"),
-        surface_raised: c("#1B1A27"),
-        surface_sunken: c("#110F19"),
-        border_subtle: c("#1E1C29"),
-        border_strong: c("#2E2B3B"),
+        accent: c(hig::BLUE),
+        state_done: c(hig::GREEN),
+        state_progress: c(hig::ORANGE),
+        text: c(TEXT),
+        text_tertiary: c(MUTED),
+        surface: c(SURFACE),
+        surface_raised: c(hig::RAISED),
+        surface_sunken: c(BG),
+        border_subtle: c(hig::LINE),
+        border_strong: c(BORDER),
     }
-});
+}
 fn hex(c: ShNavRgba) -> String {
     format!(
         "#{:02x}{:02x}{:02x}",
@@ -59,7 +61,7 @@ impl Stage {
             .flex_shrink_0()
             .rounded_md()
             .overflow_hidden()
-            .bg(rgb(0x181722))
+            .bg(crate::shell::rgb(hig::SUNKEN))
             .with_animation(
                 ("tool-scene", i),
                 Animation::new(Duration::from_secs(60))
@@ -68,7 +70,7 @@ impl Stage {
                 move |v, _| {
                     let state = state.clone();
                     v.child(frame(move |paused| {
-                        let mut out = String::from(STAGE);
+                        let mut out = STAGE.replace("#9b8cff", &hex(scene_palette().accent));
                         if paused || reduce {
                             paint(&mut out, kind, None, 1., 1.);
                         } else {
@@ -129,11 +131,11 @@ struct Attributes {
     length: f64,
 }
 impl Attributes {
-    fn write(&self, out: &mut String, p: ScMotionPose) {
+    fn write(&self, out: &mut String, p: ScMotionPose, colors: ScScenePalette) {
         let (x, y) = self.pivot;
         let fill = p
             .fill_override
-            .or_else(|| self.fill.map(|c| PALETTE.resolve(c)))
+            .or_else(|| self.fill.map(|c| colors.resolve(c)))
             .map(hex)
             .unwrap_or_else(|| "none".into());
         let _ = write!(
@@ -151,7 +153,8 @@ impl Attributes {
         );
     }
 }
-static PLANS: LazyLock<Vec<Plan>> = LazyLock::new(|| {
+thread_local! {static PLANS:RefCell<(u64,Arc<Vec<Plan>>)>=RefCell::new((palette::revision(),Arc::new(compile())));}
+fn compile() -> Vec<Plan> {
     activity_scene_definitions()
         .into_iter()
         .map(|d| {
@@ -167,7 +170,7 @@ static PLANS: LazyLock<Vec<Plan>> = LazyLock::new(|| {
             }
         })
         .collect()
-});
+}
 
 fn paint(out: &mut String, kind: &str, time: Option<f64>, alpha: f64, scale: f64) {
     let base = match kind {
@@ -176,15 +179,22 @@ fn paint(out: &mut String, kind: &str, time: Option<f64>, alpha: f64, scale: f64
         "design-view" => "design",
         k => k,
     };
-    let Some(plan) = PLANS
+    let plans = PLANS.with_borrow_mut(|p| {
+        if p.0 != palette::revision() {
+            *p = (palette::revision(), Arc::new(compile()));
+        }
+        p.1.clone()
+    });
+    let colors = scene_palette();
+    let Some(plan) = plans
         .iter()
         .find(|p| p.kind == base)
-        .or_else(|| PLANS.iter().find(|p| p.kind == "thinking"))
+        .or_else(|| plans.iter().find(|p| p.kind == "thinking"))
     else {
         return;
     };
     let poses = time
-        .map(|t| plan.evaluator.evaluate_frame(t, *PALETTE))
+        .map(|t| plan.evaluator.evaluate_frame(t, colors))
         .unwrap_or_default();
     let _ = write!(
         out,
@@ -192,7 +202,7 @@ fn paint(out: &mut String, kind: &str, time: Option<f64>, alpha: f64, scale: f64
     );
     for (i, (s, a)) in plan.template.runs.iter().enumerate() {
         out.push_str(s);
-        a.write(out, poses.get(i).copied().unwrap_or(a.base));
+        a.write(out, poses.get(i).copied().unwrap_or(a.base), colors);
     }
     out.push_str(&plan.template.tail);
     out.push_str("</g>");
@@ -445,7 +455,7 @@ impl Template {
             let _ = write!(
                 self.tail,
                 " stroke='{}' stroke-opacity='{}' stroke-width='{}' stroke-linecap='{}' stroke-linejoin='{}'",
-                hex(PALETTE.resolve(c)),
+                hex(scene_palette().resolve(c)),
                 style.stroke_opacity,
                 style.stroke_width,
                 format!("{:?}", style.line_cap).to_lowercase(),
@@ -488,7 +498,7 @@ impl Template {
             });
             self.runs.push((std::mem::take(&mut self.tail), a));
         } else {
-            a.write(&mut self.tail, base);
+            a.write(&mut self.tail, base, scene_palette());
         }
         self.tail.push('>');
         self.tail.push_str(&content);
@@ -501,7 +511,7 @@ impl Template {
 
 #[cfg(test)]
 mod tests {
-    use super::{PLANS, STAGE, paint};
+    use super::{STAGE, compile, paint};
     #[test]
     fn catalog_frames_parse_and_motion_changes_the_drawing() {
         let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
@@ -514,7 +524,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{kind} {e:?}"));
             out
         };
-        for plan in PLANS.iter() {
+        for plan in compile() {
             draw(&plan.kind, None);
             draw(&plan.kind, Some(0.5));
         }

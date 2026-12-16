@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast::Node,
 };
@@ -13,7 +14,12 @@ mod card;
 mod checks;
 mod controls;
 mod displays;
+pub(super) use displays::sparkline;
 mod embeds;
+mod illustration;
+mod inspection;
+pub(super) mod linked;
+mod marks;
 mod plans;
 mod references;
 mod replies;
@@ -159,6 +165,107 @@ fn copy(id: impl Into<ElementId>, label: &'static str, value: String) -> Button 
         })
 }
 
+pub(super) fn text_style() -> gpui_component::text::TextViewStyle {
+    gpui_component::text::TextViewStyle {
+        is_dark: crate::shell::palette::dark(),
+        highlight_theme: if crate::shell::palette::dark() {
+            gpui_component::highlighter::HighlightTheme::default_dark()
+        } else {
+            gpui_component::highlighter::HighlightTheme::default_light()
+        },
+        ..Default::default()
+    }
+    .table_head(
+        StyleRefinement::default()
+            .bg(rgb(hig::RAISED))
+            .text_color(rgb(TEXT))
+            .font_weight(FontWeight::SEMIBOLD),
+    )
+}
+
+// Attached data can only use read-only, authenticated Knowledge queries.
+// Imported notes never inherit Chat actions, arbitrary URLs or HTML execution.
+pub(super) fn note_extensions() -> MarkdownExtensions {
+    MarkdownExtensions::default()
+        .raw_html(false)
+        .block_parser(|node, ctx| {
+            let Node::Code(code) = node else { return None };
+            let language = code.lang.as_deref()?;
+            if matches!(language, "sheet-range" | "sheet-chart" | "base") {
+                return Some(
+                    MarkdownNode::new("note-data", (language.to_owned(), code.value.clone()))
+                        .text(code.value.clone())
+                        .markdown(ctx.node_source(node)?.to_owned()),
+                );
+            }
+            let kind = streaming::rb_streaming_canonical_kind(language.to_owned());
+            if !matches!(
+                kind.as_str(),
+                "math"
+                    | "mermaid"
+                    | "svg-image"
+                    | "svg-steps"
+                    | "chart"
+                    | "graph"
+                    | "plot"
+                    | "map"
+                    | "timeline"
+                    | "datatable"
+                    | "stats"
+                    | "gauge"
+                    | "palette"
+                    | "diff"
+                    | "kv"
+                    | "json-tree"
+                    | "http"
+                    | "run"
+                    | "logs"
+                    | "changeset"
+                    | "stacktrace"
+                    | "flame"
+                    | "code-tour"
+                    | "cron"
+                    | "decision"
+                    | "positions"
+                    | "estimate"
+                    | "recipe"
+                    | "itinerary"
+                    | "workout"
+                    | "briefing"
+                    | "week"
+                    | "quiz"
+                    | "statblock"
+                    | "initiative"
+                    | "handout"
+                    | "scene"
+                    | "tree"
+                    | "compare"
+                    | "code-group"
+                    | "tabs"
+                    | "details"
+            ) {
+                return None;
+            }
+            let card = card::parse(language, code.meta.as_deref(), &code.value)?;
+            Some(
+                MarkdownNode::new("note-visual", Arc::new(card))
+                    .text(code.value.clone())
+                    .markdown(ctx.node_source(node)?.to_owned()),
+            )
+        })
+        .block_renderer("note-visual", |node, _, _| {
+            let mut hash = DefaultHasher::new();
+            (node.source_range(), node.as_markdown()).hash(&mut hash);
+            div()
+                .id(("note-visual", hash.finish() as usize))
+                .min_w_0()
+                .children(
+                    node.data::<Arc<card::Card>>()
+                        .cloned()
+                        .map(|card| card::View(card, None)),
+                )
+        })
+}
 fn markdown_view(
     id: impl Into<ElementId>,
     text: String,
@@ -166,17 +273,7 @@ fn markdown_view(
 ) -> TextView {
     TextView::markdown(id, text)
         .style(
-            gpui_component::text::TextViewStyle {
-                is_dark: true,
-                highlight_theme: gpui_component::highlighter::HighlightTheme::default_dark(),
-                ..Default::default()
-            }
-            .table_head(
-                StyleRefinement::default()
-                    .bg(rgb(0x343436))
-                    .text_color(rgb(TEXT))
-                    .font_weight(FontWeight::SEMIBOLD),
-            ),
+            text_style(),
         )
         .selectable(true)
         .markdown_extensions(extensions)
@@ -221,7 +318,7 @@ fn panel() -> Div {
         .flex_col()
         .gap_2()
         .min_w_0()
-        .rounded_lg()
+        .rounded(px(13.))
         .border_1()
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE))
@@ -352,7 +449,7 @@ impl RenderOnce for Body {
                                     .rounded_md()
                                     .bg(rgb(BG))
                                     .px_2()
-                                    .when(chip.is_parsed, |v| v.text_color(rgb(0x84d6b6)))
+                                    .when(chip.is_parsed, |v| v.text_color(rgb(hig::GREEN)))
                             })),
                     )
             }))

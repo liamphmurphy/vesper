@@ -147,6 +147,31 @@ def server():
                         proc.wait()
 
 
+def seed_previews(demo):
+    sheet = demo.api("sheets", {"title": "Performance", "sheets": [{
+        "name": "Launch", "cells": {key: {"raw": value} for key, value in [
+            ("A1", "Day"), ("B1", "Seconds"), ("A2", "Mon"), ("B2", "1.9"),
+            ("A3", "Tue"), ("B3", "1.6"), ("A4", "Wed"), ("B4", "=B3-0.4")
+        ]}
+    }]})
+    book = sheet["workbook"]["id"]
+    chart = demo.api(f"sheets/{book}/charts", {
+        "title": "Cold launch", "sheet_name": "Launch", "chart_type": "line",
+        "range_a1": "A1:B4", "category_col": "A", "value_cols": ["B"]
+    })
+    ids = []
+    for name, body in [
+        ("sheet-range", f"workbook: {book}\nsheet: Launch\nrange: A1:B4"),
+        ("sheet-chart", f"workbook: {book}\nchart: {chart['id']}"),
+        ("base", "view: table\nlimit: 4"),
+    ]:
+        title = f"Review {name}"
+        page = demo.api("wiki/pages", {"title": title, "path": title,
+            "body_md": f"```{name}\n{body}\n```"})
+        ids.append(page["id"])
+    return ids
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -159,10 +184,15 @@ if __name__ == "__main__":
     mode.add_argument("--engineering", action="store_true", help="check engineering and settings against an isolated server")
     mode.add_argument("--pages", action="store_true", help="Home send, Mission sources and Library uploads")
     mode.add_argument("--spaces", action="store_true", help="check task linking, chat moves and cleanup")
+    mode.add_argument("--linked-data", action="store_true", help="read Sheet, chart and Base embeds in Knowledge")
     mode.add_argument("--knowledge", action="store_true", help="check Knowledge and an encrypted two-launch session")
+    if os.uname().sysname == "Darwin":
+        mode.add_argument("--saved-preview", action="store_true", help="verify a saved app in Chat and after relaunch")
     args = parser.parse_args()
-    extra = ["--" + key for key, enabled in vars(args).items() if enabled]
+    extra = ["--" + key.replace("_", "-") for key, enabled in vars(args).items() if enabled]
     with server() as demo:
+        if args.linked_data:
+            extra.extend(seed_previews(demo))
         if args.pages or args.knowledge:
             # A small valid PNG, generated locally without image dependencies.
             import struct
@@ -214,6 +244,9 @@ if __name__ == "__main__":
         sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), *extra],
                input=demo.cookie, text=True, cwd=HERE, check=True, timeout=100 if extra else None)
 
+        if getattr(args, "saved_preview", False):
+            sp.run([HERE / "target/debug/vesper-gpui", "--demo", str(demo.port), "--reopen-preview"],
+                   input=demo.cookie, text=True, cwd=HERE, check=True, timeout=40)
         if args.spaces:
             assert [s["name"] for s in demo.api("chat-spaces")["spaces"]] == ["Desktop Lab"]
             assert not demo.api("chats?space=all&persona_id=all")["chats"]

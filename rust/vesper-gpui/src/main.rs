@@ -8,7 +8,7 @@ mod navigation;
 mod shell;
 
 use gpui::{prelude::*, *};
-use gpui_component::{Root, Theme, ThemeMode};
+use gpui_component::Root;
 use shell::Workspace;
 
 fn main() {
@@ -28,6 +28,9 @@ fn main() {
                 | "--spaces"
                 | "--auth-check"
                 | "--web-check"
+                | "--linked-data"
+                | "--saved-preview"
+                | "--reopen-preview"
                 | "--scroll-bench"
                 | "--knowledge"
                 | "--relaunch"
@@ -76,21 +79,7 @@ fn main() {
         }
         gpui_component::init(cx);
         shell::install_menu(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
-        Theme::update(cx, |theme| {
-            theme.colors.primary = rgb(0x0a84ff).into();
-            theme.colors.link = rgb(0x68afff).into();
-            theme.colors.link_hover = rgb(0x91c4ff).into();
-            theme.colors.table = rgb(0x242426).into();
-            theme.colors.table_even = rgb(0x252527).into();
-            theme.colors.table_head = rgb(0x303033).into();
-            theme.colors.table_head_foreground = rgb(0xf2f2f4).into();
-            theme.colors.table_row_border = rgb(0x38383b).into();
-            theme.colors.button_primary = theme.colors.primary;
-            theme.colors.button_primary_hover = rgb(0x379aff).into();
-            theme.colors.button_primary_active = rgb(0x0066cc).into();
-            theme.colors.button_primary_foreground = rgb(0xffffff).into();
-        });
+        shell::init_theme(cx);
         let width = 1160.;
         #[cfg(feature = "snapshots")]
         let width = if std::env::var_os("VESPER_GPUI_NARROW").is_some() {
@@ -106,6 +95,7 @@ fn main() {
         #[cfg(feature = "snapshots")]
         let (width, height) = match reference.as_deref() {
             Some("1440") => (1440., 900.),
+            Some("study") => (1280., 825.),
             Some("1280") => (1280., 720.),
             Some("tall") => (1280., 1080.),
             Some("860") => (860., 720.),
@@ -118,7 +108,7 @@ fn main() {
                 (if width == 760. { width } else { 1280. }, 720.)
             }
             None => (width, height),
-            _ => panic!("Use tall, 1280, 860 or 760 for VESPER_GPUI_REFERENCE"),
+            _ => panic!("Use study, tall, 1440, 1280, 860 or 760 for VESPER_GPUI_REFERENCE"),
         };
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let frame = if persistent {
@@ -189,7 +179,9 @@ fn main() {
                     capture(
                         window,
                         path,
-                        if std::env::var_os("VESPER_GPUI_MOCK").is_some() {
+                        if std::env::var_os("VESPER_GPUI_MOCK").is_some()
+                            || std::env::var_os("VESPER_GPUI_CARD").is_some()
+                        {
                             40
                         } else {
                             8

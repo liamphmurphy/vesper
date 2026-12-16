@@ -558,7 +558,10 @@ impl Workspace {
                 ("avg_confidence_pct", "Forecast", BLUE),
                 ("actual_success_pct", "Outcome", GREEN),
             ] {
-                let pct = b[k].as_f64().unwrap_or_default().clamp(0., 100.);
+                let Some(pct) = b[k].as_f64().filter(|v| (0.0..=100.0).contains(v)) else {
+                    c = c.child(row().child(muted(title).w(px(84.))).child(muted("No data")));
+                    continue;
+                };
                 c = c.child(
                     row()
                         .child(muted(title).w(px(84.)))

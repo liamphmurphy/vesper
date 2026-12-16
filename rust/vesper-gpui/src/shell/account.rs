@@ -1,5 +1,6 @@
 use super::*;
 use crate::live::{self, Login};
+use crate::shell::style as hig;
 use serde_json::Value;
 use vesper_app_core::{ChatSummary, api::parse_chat_summary};
 use vesper_transport::{Method, Profile};
@@ -179,7 +180,7 @@ impl Workspace {
                     cx.notify();
                 })))))
             .when(waiting, |v|v.child(if a.loading {"Loading conversations…"} else {"Waiting for approval…"}))
-            .when_some(a.error,|v,error|v.child(div().text_color(rgb(0xff9977)).child(error)))
+            .when_some(a.error,|v,error|v.child(div().text_color(rgb(hig::RED)).child(error)))
     }
 
     pub(super) fn begin(

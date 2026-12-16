@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use vesper_client_scenes::character::ScCharacterState;
 
 struct Starter {
@@ -153,9 +154,9 @@ impl Workspace {
                             .justify_center()
                             .size(px(62.))
                             .rounded_full()
-                            .bg(rgb(0x282a36))
+                            .bg(rgb(hig::SELECTED))
                             .border_1()
-                            .border_color(rgb(0x404253))
+                            .border_color(rgb(crate::shell::BORDER))
                             .child(character::sized_portrait(
                                 index,
                                 &name,
@@ -211,8 +212,8 @@ impl Workspace {
                     .tooltip(prompt.clone())
                     .rounded(px(13.))
                     .border_1()
-                    .border_color(rgb(0x37373a))
-                    .bg(rgb(0x252527))
+                    .border_color(rgb(hig::LINE))
+                    .bg(rgb(crate::shell::SURFACE))
                     .when(narrow, |v| v.w_full().h(px(58.)))
                     .when(!narrow, |v| v.flex_1().h(px(108.)))
                     .child(if narrow {

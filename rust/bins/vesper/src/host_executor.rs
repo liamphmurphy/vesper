@@ -160,9 +160,9 @@ mod tests {
     }
 
     // The control service must see the checkout the node's turns edit, and
-    // must never delete it: the node owns the workspace's lifecycle.
+    // its removal deletes that run's checkout and cache only.
     #[tokio::test]
-    async fn host_backend_shares_the_node_workspaces_and_leaves_them_alone() {
+    async fn host_backend_shares_the_node_workspaces_and_removes_one_run() {
         use vesper_runner::engine::backend::Backend;
         use vesper_runner::engine::host_backend::HostWorkspaces;
 
@@ -179,9 +179,18 @@ mod tests {
         let cancel = CancellationToken::new();
         backend.ensure_workspace(&cancel, run_id).await.unwrap();
         assert!(want.is_dir());
-        std::fs::write(want.join("keep.txt"), "x").unwrap();
+        std::fs::write(want.join("f.txt"), "x").unwrap();
+        let other = "0b6f3c1e-2222-4222-8333-444455556666";
+        backend.ensure_workspace(&cancel, other).await.unwrap();
+        let other_dir = node.workspace_dir_for_run(other).unwrap();
+        let cache = tmp.path().join("cache").join("runs").join(run_id);
+        std::fs::create_dir_all(&cache).unwrap();
         backend.remove_workspace(&cancel, run_id).await.unwrap();
-        assert!(want.join("keep.txt").exists());
+        assert!(!want.exists() && !cache.exists());
+        assert!(other_dir.is_dir(), "a sibling run's workspace stays");
+        assert!(backend.remove_workspace(&cancel, "../x").await.is_err());
+        assert!(backend.remove_workspace(&cancel, "a/b").await.is_err());
+        assert!(other_dir.is_dir());
     }
 
     #[tokio::test]

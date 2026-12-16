@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::Icon;
 use gpui_kit_assets::IconName as Glyph;
 
@@ -63,7 +64,7 @@ impl Workspace {
             .gap_2()
             .px_4()
             .py_2()
-            .bg(rgb(0x362f23))
+            .bg(rgb(hig::CAUTION))
             .text_xs()
             .child(format!(
                 "The server has version {version}. Your draft is below. Autosave is paused."
@@ -190,7 +191,7 @@ impl Workspace {
                     .items_center()
                     .px_4()
                     .py_2()
-                    .bg(rgb(0x402928))
+                    .bg(rgb(hig::NEGATIVE))
                     .text_xs()
                     .child(div().flex_1().min_w_0().child(e.clone()))
                     .when(k.id.is_some() || k.restoring.is_some(), |v| {
@@ -234,7 +235,7 @@ impl Workspace {
                         .px_4()
                         .py_1()
                         .border_t_1()
-                        .border_color(rgb(0x303030))
+                        .border_color(rgb(hig::LINE))
                         .child(format!(
                             "{} words",
                             k.editor.read(cx).value().split_whitespace().count()

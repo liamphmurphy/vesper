@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 
 impl Workspace {
     pub(super) fn reset_graph_filters(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -32,7 +33,7 @@ fn toggle(text: &'static str, checked: bool, cx: &Cx, edit: fn(&mut Filter)) -> 
         .cursor_pointer()
         .rounded_md()
         .py(px(2.))
-        .hover(|s| s.bg(rgb(0x343434)))
+        .hover(|s| s.bg(rgb(hig::LINE)))
         .child(
             Icon::new(if checked {
                 Glyph::SquareCheck

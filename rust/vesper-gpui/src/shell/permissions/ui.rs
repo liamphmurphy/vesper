@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use Choice::*;
 
 fn field<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -203,7 +204,7 @@ impl Workspace {
                 .small()
                 .ghost()
                 .icon(IconName::Info)
-                .text_color(rgb(0xffbc61))
+                .text_color(rgb(hig::ORANGE))
                 .accessibility_label(title.clone())
                 .tooltip(title)
                 .disabled(p.remaining != 0 || p.deciding)
@@ -262,6 +263,9 @@ impl Workspace {
                 });
                 let key = format!("permission-{i}-{kind:?}-{}", field(data, "id"));
                 let mut buttons = div().flex().flex_wrap().gap_2();
+                let disclose = matches!(kind, Kind::Connector | Kind::Secret);
+                let open = !disclose || p.disclosed.contains(&key);
+                let disclosure_key = key.clone();
                 for choice in [
                     Deny,
                     Once,
@@ -282,6 +286,12 @@ impl Workspace {
                         button
                             .small()
                             .label(card.label(choice))
+                            .when(choice == Once, |b| {
+                                b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                            })
+                            .when(matches!(choice, AllInChat | Always | Unrestricted), |b| {
+                                b.text_color(rgb(hig::ORANGE))
+                            })
                             .disabled(p.deciding || p.dirty || d.archived)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.choose_permission(i, card.clone(), choice, w, cx)
@@ -293,39 +303,98 @@ impl Workspace {
                         .mx_2()
                         .mb_2()
                         .p_3()
-                        .rounded_lg()
+                        .rounded(px(13.))
                         .border_1()
                         .border_color(rgb(BORDER))
                         .bg(rgb(SURFACE))
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .mb_2()
+                                .child(hig::badge(
+                                    match kind {
+                                        Kind::Tool => "Tool access",
+                                        Kind::Connector => "Connector",
+                                        Kind::Secret => "Credential use",
+                                        Kind::Execution => "Environment",
+                                    },
+                                    hig::ORANGE,
+                                    gpui_kit_assets::IconName::Shield,
+                                ))
+                                .when(p.dirty || p.deciding || d.archived, |v| {
+                                    v.child(div().text_xs().text_color(rgb(MUTED)).child(
+                                        if d.archived {
+                                            "Archived · review only"
+                                        } else if p.deciding {
+                                            "Saving decision…"
+                                        } else {
+                                            "Checking for changes…"
+                                        },
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
                                 .id(format!("{key}-summary"))
                                 .overflow_x_scroll()
-                                .text_color(rgb(0xffc77a))
+                                .text_color(rgb(TEXT))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(card.summary(&d.speaker(self.account.demo))),
                         )
                         .child(
                             div()
                                 .text_color(rgb(MUTED))
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .child(format!(
                                     "{} · {}",
                                     field(data, "created_at"),
                                     field(data, "id")
                                 )),
                         )
-                        .child(
-                            div()
-                                .id(key)
-                                .my_2()
-                                .p_2()
-                                .bg(rgb(BG))
-                                .rounded_md()
-                                .overflow_x_scroll()
-                                .font_family("Menlo")
-                                .text_size(px(12.))
-                                .child(card.context()),
+                        .when(disclose, |v| {
+                            v.child(
+                                Button::new(format!("{key}-details"))
+                                    .small()
+                                    .ghost()
+                                    .label(if open { "Hide request" } else { "Show request" })
+                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                        let keys = &mut ws.pages[i].permissions.disclosed;
+                                        if !keys.remove(&disclosure_key) {
+                                            keys.insert(disclosure_key.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(open, |v| {
+                            v.child(
+                                div()
+                                    .id(key)
+                                    .my_2()
+                                    .p_2()
+                                    .bg(rgb(BG))
+                                    .rounded_md()
+                                    .overflow_x_scroll()
+                                    .font_family("Menlo")
+                                    .text_size(px(12.))
+                                    .child(card.context()),
+                            )
+                        })
+                        .when(
+                            [AllInChat, Always, Unrestricted]
+                                .iter()
+                                .any(|choice| card.post(&p.chat, *choice).is_some()),
+                            |v| {
+                                v.child(div().text_xs().text_color(rgb(hig::ORANGE)).mb_2().child(
+                                    if card.post(&p.chat, Always).is_some() {
+                                        "Always applies to future chats, too."
+                                    } else {
+                                        "Broader access can allow future actions without asking."
+                                    },
+                                ))
+                            },
                         )
                         .child(buttons),
                 );

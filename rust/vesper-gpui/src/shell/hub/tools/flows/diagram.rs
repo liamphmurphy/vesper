@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use std::cell::Cell;
 #[derive(Clone)]
 struct MoveNode {
@@ -72,7 +73,7 @@ impl Workspace {
                             .absolute()
                             .left(px((x + u + 176.) * 0.5 - 12.))
                             .top(px((y + v) * 0.5 + 13.))
-                            .bg(rgb(0x17191d)),
+                            .bg(rgb(hig::SUNKEN)),
                     )
                 }
             }
@@ -92,7 +93,7 @@ impl Workspace {
                     path.line_to(pt(u, v));
                     path.line_to(pt(u - 7., v + 5.));
                     if let Ok(p) = path.build() {
-                        w.paint_path(p, rgb(if highlight { BLUE } else { 0x8593a6 }));
+                        w.paint_path(p, rgb(if highlight { BLUE } else { hig::SOFT }));
                     }
                 }
             },
@@ -133,7 +134,7 @@ impl Workspace {
                 .rounded_lg()
                 .border_1()
                 .border_color(rgb(if active { BLUE } else { BORDER }))
-                .bg(rgb(if active { 0x20334b } else { SURFACE }))
+                .bg(rgb(if active { hig::SELECTED } else { SURFACE }))
                 .child(muted(eyebrow).text_color(rgb(tint)).truncate())
                 .child(label(node.title.clone()).truncate())
                 .child(muted(node.subtitle).truncate())
@@ -168,7 +169,7 @@ impl Workspace {
             .flex_shrink_0()
             .overflow_scroll()
             .rounded_lg()
-            .bg(rgb(0x17191d))
+            .bg(rgb(hig::SUNKEN))
             .child(diagram)
             .when(editable, |d| {
                 d.on_drop(cx.listener(move |s, drag: &MoveNode, w, cx| {

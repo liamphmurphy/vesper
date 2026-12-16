@@ -361,9 +361,12 @@ WHERE (
   AND r.id <> ALL($1::uuid[]) -- workspaces on another backend
   AND ($4::uuid[] IS NULL OR r.id = ANY($4::uuid[])) -- only what this host holds
   -- A checkpoint that kept the workspace (files it can't save) keeps it until
-  -- the next turn: retrying would only log `workspace_kept` again.
+  -- the next turn: retrying would only log `workspace_kept` again. One kept
+  -- only for `lost+found` (an ext4 disk's root, which the stray-file check
+  -- now ignores) is retried, so the disks it pinned are reclaimed.
   AND NOT EXISTS (SELECT 1 FROM run_events e
     WHERE e.run_id = r.id AND e.type = 'lifecycle' AND e.payload->>'state' = 'workspace_kept'
+      AND e.payload->'files' IS DISTINCT FROM '["lost+found"]'::jsonb
       AND e.at > coalesce((SELECT max(t.started_at) FROM run_turns t WHERE t.run_id = r.id), '-infinity'))
   -- Work too big to checkpoint fails the same way until it changes: wait for
   -- a turn after the last failure (engine::checkpoint::CHECKPOINT_TOO_LARGE),

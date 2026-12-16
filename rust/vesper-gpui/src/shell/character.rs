@@ -1,4 +1,5 @@
 //! Chat persona artwork and the built-in Nova proposal character.
+use crate::shell::{palette, style as hig};
 use gpui::{prelude::*, *};
 use std::{
     sync::{Arc, LazyLock},
@@ -137,7 +138,7 @@ pub(super) fn badge(author: &str, persona: &Value) -> AnyElement {
         .justify_center()
         .rounded_full()
         .bg(rgb(tint))
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(palette::foreground(tint)))
         .text_size(px(10.))
         .child(author.chars().next().unwrap_or('?').to_string())
         .into_any_element()
@@ -160,7 +161,7 @@ pub(super) fn avatar(
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(rgb(0x363636))
+            .bg(palette::rgb(hig::HOVER))
             .child(gpui_component::IconName::Info)
             .into_any_element();
     }
@@ -243,7 +244,6 @@ pub(super) fn sized_portrait(
         )
         .into_any_element();
     }
-    let light = ((tint >> 16) * 299 + ((tint >> 8) & 255) * 587 + (tint & 255) * 114) > 150000;
     let initials: String = name
         .split_whitespace()
         .take(2)
@@ -258,7 +258,7 @@ pub(super) fn sized_portrait(
         .items_center()
         .justify_center()
         .bg(rgb(tint))
-        .text_color(rgb(if light { 0x15141f } else { 0xffffff }))
+        .text_color(rgb(palette::foreground(tint)))
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
         .child(initials)

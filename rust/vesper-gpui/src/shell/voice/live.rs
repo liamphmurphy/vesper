@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use std::rc::Rc;
 
 pub(in crate::shell::voice) struct Live {
@@ -249,7 +250,7 @@ impl Workspace {
             .py_1()
             .bg(rgb(SURFACE))
             .text_size(px(13.))
-            .text_color(rgb(if active.is_some() { 0xff998f } else { MUTED }))
+            .text_color(rgb(if active.is_some() { hig::RED } else { MUTED }))
             .child(
                 Button::new("stop-live")
                     .small()

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use forms::Kind;
 mod tasks;
 
@@ -52,7 +53,7 @@ impl Spaces {
                     cx.notify()
                 })
                 .ghost()
-                .text_color(rgb(0xff938a))
+                .text_color(rgb(hig::RED))
                 .disabled(self.saving),
             )
         }

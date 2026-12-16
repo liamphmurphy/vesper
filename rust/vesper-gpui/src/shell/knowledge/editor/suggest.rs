@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use completion::{
     CandidateKind as Kind, CompletionCandidate as Candidate, CompletionTrigger as Trigger,
     TriggerKind,
@@ -324,11 +325,11 @@ impl Workspace {
                     .rounded_md()
                     .text_xs()
                     .when(menu.active == index, |v| v.bg(rgb(BORDER)))
-                    .hover(|v| v.bg(rgb(0x383838)))
+                    .hover(|v| v.bg(rgb(hig::HOVER)))
                     .child(
                         gpui_component::Icon::new(icon)
                             .size(px(14.))
-                            .text_color(rgb(0x589efa)),
+                            .text_color(rgb(hig::BLUE)),
                     )
                     .child(
                         div()

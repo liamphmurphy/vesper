@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 fn json_field(name: &'static str, v: &Value, key: &str) -> Field {
     area(
         name,
@@ -16,10 +17,7 @@ fn response(v: &Value) -> Div {
         && let Ok(v) = read_json(raw)
     {
         let formatted = serde_json::to_string_pretty(&v).unwrap_or_default();
-        div()
-            .min_w_0()
-            .text_sm()
-            .child(crate::shell::style::json_text(formatted))
+        div().min_w_0().text_sm().child(hig::json_text(formatted))
     } else {
         lines_view(raw.chars().take(65536).collect::<String>())
     };

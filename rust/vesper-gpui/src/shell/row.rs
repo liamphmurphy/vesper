@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 
 pub(super) fn message(
     id: usize,
@@ -14,11 +15,7 @@ pub(super) fn message(
         author,
         meta,
         streaming && !appearance.still,
-        match appearance.avatar {
-            1 => 24.,
-            2 => 48.,
-            _ => 36.,
-        },
+        appearance.diameter(),
     );
     let name = div()
         .font_weight(FontWeight::SEMIBOLD)
@@ -55,7 +52,7 @@ pub(super) fn message(
         .flex()
         .gap(px(10.))
         .w_full()
-        .max_w(px(if appearance.wide { 980. } else { 758. }))
+        .max_w(px(appearance.column()))
         .text_size(px(reading_scale
             * match appearance.font {
                 1 => 13.,
@@ -68,15 +65,15 @@ pub(super) fn message(
                 .min_w_0()
                 .max_w(px(490.))
                 .px_4()
-                .py(px(12.))
+                .py(px(9.))
                 .rounded(px(16.))
-                .bg(rgb(if appearance.contrast {
-                    0x214f80
-                } else {
-                    0x2c3747
-                }))
-                .border_1()
-                .border_color(rgb(0x3b506a))
+                .rounded_br(px(4.))
+                .bg(rgb(hig::SELECTED))
+                .when(appearance.contrast, |v| {
+                    v.border_1()
+                        .border_color(rgb(hig::BLUE))
+                        .font_weight(FontWeight::MEDIUM)
+                })
                 .child(text),
         )
     } else {

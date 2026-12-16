@@ -668,12 +668,10 @@ impl Workspace {
             None => preview.child("Loading…"),
             Some(Err(e)) => preview.child(*e),
             Some(Ok(Preview::Text(text))) => preview.child(text.clone()),
-            Some(Ok(Preview::Png(bytes))) => preview.child(
-                img(Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone())))
-                    .h(px(300.))
-                    .w_full()
-                    .object_fit(ObjectFit::Contain),
-            ),
+            Some(Ok(Preview::Png(bytes))) => preview.child(crate::shell::style::preview(
+                Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone())),
+                300.,
+            )),
         })
         .child(
             Button::new("kn-close-preview")

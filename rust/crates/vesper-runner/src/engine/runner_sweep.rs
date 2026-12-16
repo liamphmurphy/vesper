@@ -58,6 +58,12 @@ impl Runner {
 
     pub async fn sweep_workspaces(&self, ctx: &Ctx) {
         self.expire_idle_chats(ctx).await;
+        self.sweep_ended_workspaces(ctx).await;
+    }
+
+    /// Checkpoints and removes the workspaces of ended runs this runner's
+    /// backend holds.
+    pub async fn sweep_ended_workspaces(&self, ctx: &Ctx) {
         let skip = self
             .other_backend
             .lock()
@@ -99,20 +105,46 @@ impl Runner {
                 )
                 .await
             }
-            None => {
-                qr::ended_runs_with_workspace_policy(
-                    &self.pool,
-                    &skip,
-                    failed_before,
-                    checkpoint_abandon_before,
-                )
-                .await
-            }
+            None => match self.backend.list_workspaces(&ctx.cancel).await {
+                Ok(Some(names)) => {
+                    let on_disk: Vec<Uuid> = names
+                        .iter()
+                        .filter_map(|n| Uuid::parse_str(n).ok())
+                        .collect();
+                    if on_disk.is_empty() {
+                        return;
+                    }
+                    qr::ended_runs_with_workspace_on_disk(
+                        &self.pool,
+                        &skip,
+                        &on_disk,
+                        failed_before,
+                        checkpoint_abandon_before,
+                    )
+                    .await
+                }
+                Ok(None) => {
+                    qr::ended_runs_with_workspace_policy(
+                        &self.pool,
+                        &skip,
+                        failed_before,
+                        checkpoint_abandon_before,
+                    )
+                    .await
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "list workspaces for sweep");
+                    return;
+                }
+            },
         };
         let Ok(rows) = rows else {
             return;
         };
         for row in rows {
+            if ctx.is_cancelled() {
+                return;
+            }
             let id = row.id;
             // Only the backend holding a workspace can save and remove it.
             if let Ok(false) = self

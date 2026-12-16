@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 mod board;
 mod history;
 
@@ -202,7 +203,8 @@ impl Workspace {
                     && item["read"] != true
             }) {
                 if count == 0 {
-                    attention = attention.child(heading("Waiting on you").text_color(rgb(0xfbbf24)))
+                    attention =
+                        attention.child(heading("Waiting on you").text_color(rgb(hig::ORANGE)))
                 }
                 count += 1;
                 let dest = id.to_owned();
@@ -237,7 +239,7 @@ impl Workspace {
             let mut card = panel()
                 .id(SharedString::from(format!("space-card-{id}")))
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(0x313134)))
+                .hover(|d| d.bg(rgb(hig::HOVER)))
                 .on_click(
                     cx.listener(move |this, _, w, cx| this.show_spaces(Some(dest.clone()), w, cx)),
                 )
@@ -360,7 +362,7 @@ impl Workspace {
             let card = panel()
                 .id(SharedString::from(format!("space-chat-{}", chat.id)))
                 .cursor_pointer()
-                .hover(|d| d.bg(rgb(0x313134)))
+                .hover(|d| d.bg(rgb(hig::HOVER)))
                 .child(
                     line()
                         .child(heading(chat.title.clone()).flex_1())

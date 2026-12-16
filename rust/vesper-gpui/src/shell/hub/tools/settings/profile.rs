@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 
 pub(super) fn avatar_path(user: &Value) -> Option<String> {
     let id = field(user, "id");
@@ -140,7 +141,7 @@ impl Workspace {
             .size(px(56.))
             .rounded_full()
             .overflow_hidden()
-            .bg(rgb(0x315078))
+            .bg(rgb(hig::SELECTED))
             .flex_none()
             .flex()
             .items_center()

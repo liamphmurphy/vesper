@@ -1,6 +1,7 @@
 //! Use the same token ranges as the Mac editor. The underlying buffer stays
 //! Markdown so selection, IME and undo never have to round-trip through HTML.
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope,
 };
@@ -48,7 +49,7 @@ fn paint(text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
                     style.font_style = Some(FontStyle::Italic)
                 }
                 WikiLink { .. } | Embed { .. } | Tag { .. } => {
-                    style.color = Some(rgb(0x57adff).into())
+                    style.color = Some(rgb(hig::BLUE).into())
                 }
                 Strikethrough
                 | ListItem {
@@ -62,8 +63,8 @@ fn paint(text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
                     style.color = Some(rgb(MUTED).into());
                 }
                 InlineCode | FencedCodeBlock { .. } => {
-                    style.color = Some(rgb(0xeeb786).into());
-                    style.background_color = Some(rgb(0x303030).into());
+                    style.color = Some(rgb(hig::ORANGE).into());
+                    style.background_color = Some(rgb(hig::LINE).into());
                 }
                 Frontmatter | BlockId { .. } | Blockquote { .. } => {
                     style.color = Some(rgb(MUTED).into())
@@ -72,7 +73,7 @@ fn paint(text: &str) -> Vec<(Range<usize>, HighlightStyle)> {
             }
             runs.push((bytes(token.content_range), style));
             for marker in token.syntax_ranges {
-                runs.push((bytes(marker), rgb(0x909098).into()))
+                runs.push((bytes(marker), rgb(hig::SOFT).into()))
             }
         }
     }
