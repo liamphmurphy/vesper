@@ -221,6 +221,27 @@ impl Env {
             .insert(k.into(), v.into());
     }
 
+    /// Runs this test's processes through the host backend, as the host node's
+    /// control service does: workspaces are `<dir>/host-node/workspaces/<run>`
+    /// and `setenv` still reaches the processes. Call it before any run's
+    /// workspace is created.
+    pub fn use_host_backend(&mut self) {
+        let harness = Arc::clone(&self.harness);
+        let env: FakeEnv = Arc::new(move || {
+            harness
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect()
+        });
+        let backend = super::host_backend::HostWorkspaces::new(self.dir.path().join("host-node"))
+            .with_env(env);
+        Arc::get_mut(&mut self.runner)
+            .expect("sole runner handle")
+            .backend = Arc::new(backend);
+    }
+
     /// The workspace's assistant agent, created if need be.
     pub async fn assistant(&self) -> Agent {
         let mut conn = self.pool.acquire().await.expect("acquire");

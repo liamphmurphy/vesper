@@ -182,20 +182,29 @@ impl Fake {
         rel: &str,
         limit: u64,
     ) -> io::Result<(ProcessReader, u64)> {
-        let root = Root::open(Path::new(&Backend::workspace_dir(self, run_id)))?;
-        let md = root.lstat(Path::new(rel))?;
-        if !md.is_file() {
-            return Err(io::Error::other(format!("{rel} isn't a regular file")));
-        }
-        if md.size() > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                format!("{rel} is larger than {} MiB", limit >> 20),
-            ));
-        }
-        let f = root.open_file(rel.as_ref())?;
-        Ok((Box::new(tokio::fs::File::from_std(f)), md.size()))
+        open_local_workspace_file(Path::new(&Backend::workspace_dir(self, run_id)), rel, limit)
     }
+}
+
+/// [`Fake::open_workspace_file`] for a workspace directory on this machine.
+pub(crate) fn open_local_workspace_file(
+    workspace: &Path,
+    rel: &str,
+    limit: u64,
+) -> io::Result<(ProcessReader, u64)> {
+    let root = Root::open(workspace)?;
+    let md = root.lstat(Path::new(rel))?;
+    if !md.is_file() {
+        return Err(io::Error::other(format!("{rel} isn't a regular file")));
+    }
+    if md.size() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("{rel} is larger than {} MiB", limit >> 20),
+        ));
+    }
+    let f = root.open_file(rel.as_ref())?;
+    Ok((Box::new(tokio::fs::File::from_std(f)), md.size()))
 }
 
 /// Lists a job's files inside a start-only backend (the microVM), with the
