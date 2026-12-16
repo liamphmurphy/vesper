@@ -62,6 +62,25 @@ fn review_never_bypasses_gates_or_redecides_a_push() {
 }
 
 #[test]
+fn review_pushes_when_the_person_skipped_the_gates() {
+    let mut req = json!({"id":"push-1","state":"pending","head_sha":"a","gate_report":
+        {"status":"skipped","gates_skipped":true,"head_sha":"a","require_override":true}});
+    assert!(push_allowed(&req));
+    // A skip without the person's request still needs the override setting off.
+    req["gate_report"]["gates_skipped"] = json!(false);
+    assert!(!push_allowed(&req));
+    req["gate_report"]["gates_skipped"] = json!(true);
+    // The secrets scan still runs, and still blocks when it fails or is unfinished.
+    for status in ["failed", "running"] {
+        req["gate_report"]["status"] = json!(status);
+        assert!(!push_allowed(&req));
+    }
+    req["gate_report"]["status"] = json!("skipped");
+    req["head_sha"] = json!("b");
+    assert!(!push_allowed(&req));
+}
+
+#[test]
 fn prompt_requires_current_run_and_explicit_text() {
     let mut r = Review {
         chat: "c".into(),
