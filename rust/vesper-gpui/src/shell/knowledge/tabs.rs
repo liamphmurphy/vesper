@@ -69,7 +69,7 @@ impl Workspace {
 
     // Several requests may still be in flight when the user switches notes.
     // Deliver results to their owning editor, even when that tab is inactive.
-    pub(super) fn note_request(
+    pub(in crate::shell) fn note_request(
         &self,
         method: Method,
         path: String,

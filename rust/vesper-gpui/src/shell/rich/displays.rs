@@ -26,6 +26,17 @@ impl Table {
         }
     }
 
+    pub(super) fn linked(headers: Vec<String>, cells: Vec<Vec<(String, Option<f64>)>>) -> Self {
+        let (rows, numbers) = cells.into_iter().map(|r| r.into_iter().unzip()).unzip();
+        Self {
+            title: None,
+            subtitle: None,
+            headers,
+            rows,
+            numbers,
+        }
+    }
+
     fn order(&self, sort: Option<(usize, bool)>) -> Vec<usize> {
         let mut ids: Vec<_> = (0..self.rows.len()).collect();
         if let Some((col, desc)) = sort {
@@ -199,12 +210,21 @@ pub(super) fn table(base: Div, t: &Table, state: &Entity<State>, s: &State) -> D
                 .overflow_x_scroll()
                 .child(headers)
                 .children(order[start..end].iter().map(|&i| {
-                    div().flex().children(t.rows[i].iter().map(|v| {
-                        column()
-                            .border_t_1()
-                            .border_color(rgb(BORDER))
-                            .child(v.clone())
-                    }))
+                    div()
+                        .flex()
+                        .children(t.rows[i].iter().enumerate().map(|(j, v)| {
+                            column()
+                                .when(
+                                    t.numbers
+                                        .get(i)
+                                        .and_then(|r| r.get(j))
+                                        .is_some_and(Option::is_some),
+                                    |col| col.text_right(),
+                                )
+                                .border_t_1()
+                                .border_color(rgb(BORDER))
+                                .child(v.clone())
+                        }))
                 })),
         )
         .child(
@@ -392,7 +412,7 @@ pub(super) fn chart(
         return base.child(div().w_full().h(px(245.)).child(chart));
     }
     if let Some(graph) = diagram {
-        if let Some(domain) = graph.axis {
+        if let Some(domain) = &graph.axis {
             return inspection::render(base, v, graph, domain, state, s);
         }
         return graph.render(base);

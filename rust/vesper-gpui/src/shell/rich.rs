@@ -18,6 +18,7 @@ pub(super) use displays::sparkline;
 mod embeds;
 mod illustration;
 mod inspection;
+pub(super) mod linked;
 mod plans;
 mod references;
 mod replies;
@@ -181,14 +182,21 @@ pub(super) fn text_style() -> gpui_component::text::TextViewStyle {
     )
 }
 
-// Knowledge may be shared or imported. Only local visualizations may be
-// mounted in notes. Chat actions, network references and HTML stay literal.
+// Attached data can only use read-only, authenticated Knowledge queries.
+// Imported notes never inherit Chat actions, arbitrary URLs or HTML execution.
 pub(super) fn note_extensions() -> MarkdownExtensions {
     MarkdownExtensions::default()
         .raw_html(false)
         .block_parser(|node, ctx| {
             let Node::Code(code) = node else { return None };
             let language = code.lang.as_deref()?;
+            if matches!(language, "sheet-range" | "sheet-chart" | "base") {
+                return Some(
+                    MarkdownNode::new("note-data", (language.to_owned(), code.value.clone()))
+                        .text(code.value.clone())
+                        .markdown(ctx.node_source(node)?.to_owned()),
+                );
+            }
             let kind = streaming::rb_streaming_canonical_kind(language.to_owned());
             if !matches!(
                 kind.as_str(),
@@ -207,7 +215,28 @@ pub(super) fn note_extensions() -> MarkdownExtensions {
                     | "palette"
                     | "diff"
                     | "kv"
-                    | "json"
+                    | "json-tree"
+                    | "http"
+                    | "run"
+                    | "logs"
+                    | "changeset"
+                    | "stacktrace"
+                    | "flame"
+                    | "code-tour"
+                    | "cron"
+                    | "decision"
+                    | "positions"
+                    | "estimate"
+                    | "recipe"
+                    | "itinerary"
+                    | "workout"
+                    | "briefing"
+                    | "week"
+                    | "quiz"
+                    | "statblock"
+                    | "initiative"
+                    | "handout"
+                    | "scene"
                     | "tree"
                     | "compare"
                     | "code-group"

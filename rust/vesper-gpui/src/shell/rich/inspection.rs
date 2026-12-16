@@ -62,7 +62,7 @@ pub(super) fn render(
     base: Div,
     v: &charts::RbChartSpec,
     graph: &visual::Diagram,
-    (lo, hi): (f64, f64),
+    domain: &[f64],
     state: &Entity<State>,
     s: &State,
 ) -> Div {
@@ -81,13 +81,13 @@ pub(super) fn render(
         .h(px(h * 208. / 240. + 16.))
         .text_xs()
         .text_color(rgb(MUTED));
-    for i in 0..=4 {
+    for &tick in domain.iter().rev() {
         ticks = ticks.child(
             div()
                 .text_right()
                 .max_w(px(98.))
                 .truncate()
-                .child(v.formatted_value(hi - (hi - lo) * i as f64 / 4.)),
+                .child(v.formatted_value(tick)),
         );
     }
     let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));

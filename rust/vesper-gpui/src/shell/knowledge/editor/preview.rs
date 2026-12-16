@@ -14,6 +14,7 @@ static MARKDOWN: LazyLock<MarkdownExtensions> = LazyLock::new(crate::shell::rich
 
 pub(super) struct Preview {
     pub(super) rendered: SharedString,
+    linked: rich::linked::Results,
     source: SharedString,
     tables: HashMap<usize, usize>,
     media_offsets: Arc<HashMap<usize, usize>>,
@@ -90,6 +91,7 @@ impl Preview {
         rendered.push_str(&source[start..]);
         unchanged.push((before..rendered.len(), start));
         let mut result = Self {
+            linked: Default::default(),
             source,
             rendered: rendered.into(),
             unchanged,
@@ -245,6 +247,8 @@ impl Workspace {
         let generation = self.knowledge.generation;
         let links = cx.weak_entity();
         let tasks = links.clone();
+        let owner = links.clone();
+        let linked = preview.linked.clone();
         let tables = links.clone();
         let offsets = preview.tables.clone();
         let task_source = preview.source.clone();
@@ -266,6 +270,9 @@ impl Workspace {
                 return None;
             }
             Some(MarkdownNode::new("note-media", index).text("Attachment"))
+        })
+        .markdown_block_renderer("note-data", move |node, _, cx| {
+            linked.view(node, owner.clone(), cx)
         })
         .markdown_block_renderer("note-media", move |node, _, cx| {
             inline::preview_card(media.clone(), *node.data::<usize>().unwrap(), cx)
@@ -349,5 +356,15 @@ impl Workspace {
             .text_size(px(15. * self.hub.appearance.content_scale()))
             .line_height(px(23. * self.hub.appearance.content_scale()))
             .child(div().w_full().max_w(px(740.)).mx_auto().child(text))
+    }
+}
+
+impl Workspace {
+    pub(in crate::shell) fn has_preview(&self, results: &rich::linked::Results) -> bool {
+        self.knowledge
+            .edit
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.linked.same(results))
     }
 }

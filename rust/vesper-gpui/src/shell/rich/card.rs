@@ -7,6 +7,14 @@ pub(super) struct Card {
     content: Result<Content, RbError>,
 }
 
+pub(super) fn linked(title: String, source: String, table: displays::Table) -> Card {
+    Card {
+        kind: title,
+        source,
+        content: Ok(Content::Table(table)),
+    }
+}
+
 enum Content {
     Illustration(illustration::Drawing),
     Diagram(visual::Diagram),

@@ -18,7 +18,7 @@ struct Artwork {
 pub(super) struct Diagram {
     body: String,
     artwork: Mutex<Option<Artwork>>,
-    pub(super) axis: Option<(f64, f64)>,
+    pub(super) axis: Option<Vec<f64>>,
     labels: Vec<(f64, f64, String)>,
     legend: Vec<(u32, String)>,
     title: Option<String>,
@@ -705,13 +705,18 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
             } else {
                 bounds(layers.iter().flatten().flatten().flat_map(|p| [p.0, p.1]))
             };
-            axis = Some((lo, hi));
+            let mut ticks = charts::rb_nice_ticks(lo, hi, 5);
+            if ticks.len() < 2 || ticks.windows(2).any(|w| w[0] >= w[1]) {
+                ticks = vec![lo, hi];
+            }
+            let (lo, hi) = (ticks[0], ticks[ticks.len() - 1]);
             let y = |value: f64| 224. - 208. * (value - lo) / (hi - lo);
             body.clear();
-            for i in 0..=4 {
-                let y = 16 + i * 52;
+            for &tick in &ticks {
+                let y = y(tick);
                 let _ = write!(body, "<path d='M0 {y}h640' stroke='#{BORDER:06x}'/>");
             }
+            axis = Some(ticks);
             if lo < 0. && hi > 0. {
                 let _ = write!(body, "<path d='M0 {}h640' stroke='#{MUTED:06x}'/>", y(0.));
             }
