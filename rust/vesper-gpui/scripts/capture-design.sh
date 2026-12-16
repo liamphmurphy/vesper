@@ -23,6 +23,9 @@ for width in study 760; do
         theme=(VESPER_GPUI_MODE=light VESPER_GPUI_LIGHT=1)
     fi
     capture_view "$width-chat" VESPER_GPUI_CARD=release
+    for block in flame stacktrace changeset logs cron code-tour estimate decision positions palette gauge annotate ask quiz week workout recipe itinerary briefing statblock initiative handout scene map timeline graph plot sparkline table bash; do
+        capture_view "$width-card-$block" VESPER_GPUI_CARD="$block"
+    done
     for page in home mission library workflows prs war-room settings scheduled reports recorder learn evals http desktops slides designs calendar canvases artifacts custom-app; do
         capture_view "$width-$page" VESPER_GPUI_PAGE="$page" VESPER_GPUI_DAY=1 VESPER_GPUI_POPULATED=1
     done

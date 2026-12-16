@@ -50,7 +50,9 @@ echo "$HOME" && ls -al
         "graph" => {
             r#"{"title":"Client architecture","nodes":[{"id":"Chat"},{"id":"Core"},{"id":"API"}],"edges":[{"from":"Chat","to":"Core","directed":true},{"from":"Core","to":"API","directed":true}]}"#
         }
-        "plot" => r#"{"title":"Signal comparison","functions":["sin(x)","cos(2x)"]}"#,
+        "plot" => {
+            r#"{"title":"Signal comparison","functions":["a*sin(x)","cos(2x)"],"parameters":[{"name":"a","min":0,"max":2,"value":1,"step":0.1}]}"#
+        }
         "scatter" => r#"{"series":[{"name":"Samples","points":[[1,2],[2,5],[3,4],[5,6]]}]}"#,
         "histogram" => r#"{"values":[1,2,2,4,4,4,4,5,6,6,7,8]}"#,
         "heatmap" => r#"{"xLabels":["A","B","C"],"yLabels":["1","2"],"matrix":[[4,2,1],[1,5,3]]}"#,

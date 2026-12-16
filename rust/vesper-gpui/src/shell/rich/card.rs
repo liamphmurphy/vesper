@@ -276,7 +276,7 @@ impl RenderOnce for View {
         };
         match content {
             Illustration(v) => v.view(base, &state, &s, window, cx),
-            Diagram(v) => v.render(base),
+            Diagram(v) => v.explore(base, &state, &s, window, cx),
             Timeline(v) => visual::timeline(base, v),
             Scene(v) => story::scene(base, v),
             Handout(v) => story::handout(base, v),

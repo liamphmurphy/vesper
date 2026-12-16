@@ -8,6 +8,7 @@ use vesper_client_chat::chat::cards::{
 #[derive(Clone, Default)]
 pub(super) struct State {
     pub source: bool,
+    pub adjusted: Option<Arc<visual::Diagram>>,
     pub large: bool,
     pub cursor: Option<usize>,
     pub pinned: bool,

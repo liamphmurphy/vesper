@@ -1,6 +1,7 @@
 //! Small diagrams are constructed once when Markdown is parsed. Only numeric
 //! geometry and fixed colors enter the SVG. All labels stay in GPUI.
 use super::*;
+mod explore;
 use crate::shell::palette;
 use crate::shell::style as hig;
 use special::*;
@@ -21,6 +22,9 @@ pub(super) struct Diagram {
     pub(super) axis: Option<Vec<f64>>,
     pub(super) marks: Arc<marks::Marks>,
     labels: Vec<(f64, f64, String)>,
+    plot_spec: Option<Arc<RbPlotSpec>>,
+    connections: Vec<(usize, usize)>,
+    routes: Option<usize>,
     legend: Vec<(u32, String)>,
     title: Option<String>,
     subtitle: Option<String>,
@@ -31,6 +35,9 @@ impl Diagram {
             title,
             subtitle,
             labels: vec![],
+            plot_spec: None,
+            connections: vec![],
+            routes: None,
             legend: vec![],
             body,
             artwork: Mutex::new(None),
@@ -66,26 +73,7 @@ impl Diagram {
         )
     }
     pub(super) fn render(&self, base: Div) -> Div {
-        let mut plot = surface(&self.image(None));
-        for (x, y, label) in &self.labels {
-            plot = plot.child(
-                div()
-                    .absolute()
-                    .left(relative(*x as f32))
-                    .top(relative(*y as f32))
-                    .ml(px(-11.))
-                    .mt(px(-11.))
-                    .w(px(22.))
-                    .h(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(hig::RAISED))
-                    .rounded_full()
-                    .text_xs()
-                    .child(label.clone()),
-            );
-        }
+        let plot = surface(&self.image(None));
         self.legend(
             title(base, &self.title)
                 .children(self.subtitle.clone().map(muted))
@@ -169,6 +157,7 @@ pub(super) fn graph(v: RbGraphSpec) -> Diagram {
         legend.push((color(group), format!("{} · {}", i + 1, node.label)));
         labels.push((x / 640., y / 240., (i + 1).to_string()));
     }
+    let mut connections = vec![];
     for e in &v.edges {
         let (Some(&(x, y, a)), Some(&(u, w, b))) = (positions.get(&e.from), positions.get(&e.to))
         else {
@@ -188,6 +177,7 @@ pub(super) fn graph(v: RbGraphSpec) -> Diagram {
                 theta.to_degrees()
             );
         }
+        connections.push((a, b));
         legend.push((
             MUTED,
             format!(
@@ -210,6 +200,7 @@ pub(super) fn graph(v: RbGraphSpec) -> Diagram {
     }
     Diagram {
         labels,
+        connections,
         legend,
         ..Diagram::new(v.title, v.subtitle, body)
     }
@@ -228,12 +219,15 @@ pub(super) fn map(v: charts::RbMapSpec) -> Diagram {
                 .flat_map(|r| r.points.iter().map(|p| (p.lon, p.lat))),
         )
         .collect::<Vec<_>>();
-    let (west, east) = bounds(points.iter().map(|p| p.0));
+    let start = explore::start_longitude(&points);
+    let offset = |lon: f64| (lon - start).rem_euclid(360.);
+    let (west, east) = bounds(points.iter().map(|p| offset(p.0)));
     let (south, north) = bounds(points.iter().map(|p| p.1));
-    let scale = (580. / (east - west)).min(195. / (north - south));
+    let aspect = ((south + north) / 2.).to_radians().cos().max(0.001);
+    let scale = (552. / ((east - west) * aspect)).min(168. / (north - south));
     let project = |lon: f64, lat: f64| {
         (
-            320. + (lon - (west + east) / 2.) * scale,
+            320. + (offset(lon) - (west + east) / 2.) * scale * aspect,
             120. - (lat - (south + north) / 2.) * scale,
         )
     };
@@ -245,10 +239,15 @@ pub(super) fn map(v: charts::RbMapSpec) -> Diagram {
         }
         let _ = write!(
             body,
-            "<polyline points='{line}' fill='none' stroke='#{:06x}' stroke-width='3'/>",
+            "<g id='series-{i}'><polyline points='{line}' fill='none' stroke='#{:06x}' stroke-width='4' stroke-linejoin='round'/></g>",
             color(i)
         );
-        legend.push((color(i), r.label.clone()));
+        let km: f64 = r
+            .points
+            .windows(2)
+            .map(|p| explore::kilometres(&p[0], &p[1]))
+            .sum();
+        legend.push((color(i), format!("{} · {km:.2} km", r.label)));
     }
     for (i, p) in v.pins.iter().enumerate() {
         let (x, y) = project(p.lon, p.lat);
@@ -267,6 +266,7 @@ pub(super) fn map(v: charts::RbMapSpec) -> Diagram {
     }
     Diagram {
         labels,
+        routes: Some(v.routes.len()),
         legend,
         ..Diagram::new(v.title, v.subtitle, body)
     }
@@ -388,6 +388,16 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
     let (lo, hi) = bounds(curves.iter().flatten().copied());
     let (lo, hi) = (v.y_min.unwrap_or(lo), v.y_max.unwrap_or(hi));
     let scale = |y: f64| 228. - 216. * (y - lo) / (hi - lo);
+    let mut hits = marks::Marks::default();
+    for i in 0..=4 {
+        let frac = i as f64 / 4.;
+        hits.x.push((
+            20. + 600. * frac,
+            format!("{:.2}", v.x_min + (v.x_max - v.x_min) * frac),
+        ));
+        hits.y
+            .push((228. - 216. * frac, format!("{:.2}", lo + (hi - lo) * frac)));
+    }
     let y = scale(0.);
     let x = 20. - 600. * v.x_min / (v.x_max - v.x_min);
     let _ = write!(
@@ -403,7 +413,18 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
                 previous = None;
                 continue;
             }
-            let command = if previous.is_some_and(|last: f64| (last - y).abs() < 225.) {
+            if (0.0..=240.).contains(&y) {
+                let x = v.x_min + (v.x_max - v.x_min) * k as f64 / 400.;
+                hits.add(
+                    20. + 1.5 * k as f64,
+                    y,
+                    format!(
+                        "{}   x = {x:.3}   y = {value:.3}",
+                        v.functions[i].label.chars().take(64).collect::<String>()
+                    ),
+                );
+            }
+            let command = if previous.is_some_and(|last: f64| (last - y).abs() < 210.) {
                 'L'
             } else {
                 'M'
@@ -417,17 +438,10 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
             color(i)
         );
     }
-    legend.push((
-        MUTED,
-        format!("x  {} … {}    y  {:.3} … {:.3}", v.x_min, v.x_max, lo, hi),
-    ));
-    legend.extend(
-        v.parameters
-            .iter()
-            .map(|p| (MUTED, format!("{} = {}", p.name, p.value))),
-    );
     Diagram {
         legend,
+        marks: Arc::new(hits),
+        plot_spec: Some(Arc::new(v.clone())),
         ..Diagram::new(v.title, v.subtitle, body)
     }
 }
