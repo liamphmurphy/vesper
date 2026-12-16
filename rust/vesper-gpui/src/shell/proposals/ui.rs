@@ -233,6 +233,25 @@ pub(super) fn summary(t: &Ticket) -> String {
     parts.join(" · ")
 }
 
+fn review_status(t: &Ticket, warn: bool) -> (u32, &'static str) {
+    let v = t.data();
+    if warn || (t.kind == Push && !inspector::push_allowed(v)) {
+        return (style::RED, "Blocked");
+    }
+    match first(v, &["state", "status"]) {
+        "failed" => (style::RED, "Failed"),
+        "denied" => (style::RED, "Denied"),
+        "blocked" => (style::RED, "Blocked"),
+        "installed" => (style::GREEN, "Installed"),
+        "approved" => (style::GREEN, "Approved"),
+        "done" | "completed" => (style::GREEN, "Done"),
+        "queued" => (MUTED, "Queued"),
+        _ if pending(t.kind, v) => (style::ORANGE, "Needs you"),
+        "running" => (style::BLUE, "Running"),
+        _ => (MUTED, "Details"),
+    }
+}
+
 fn actions(t: &Ticket) -> Vec<Decision> {
     match t.kind {
         Mining | Video => vec![],
@@ -293,21 +312,21 @@ impl Workspace {
         let d = &self.pages[i];
         let p = &d.proposals;
         let frame = div().w_full().flex().justify_center().mb_3();
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .w_full()
-            .min_w_0()
-            .max_w(px(self.hub.appearance.column()))
-            .p_3()
-            .rounded(px(13.))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(SURFACE))
-            .text_sm()
-            .text_color(rgb(TEXT));
         let Some((kind, v)) = d.cards(anchor).nth(ix) else {
+            let mut panel = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .max_w(px(self.hub.appearance.column()))
+                .p_3()
+                .rounded(px(13.))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(SURFACE))
+                .text_sm()
+                .text_color(rgb(TEXT));
             if !d.canvases.is_empty() && ix == d.cards(None).count() {
                 let mut strip = div().flex().flex_wrap().gap_2();
                 for canvas in &d.canvases {
@@ -364,32 +383,32 @@ impl Workspace {
         let locked = p.busy || d.archived || p.failures.contains(&kind);
         let expanded = p.expanded.contains(&(kind, id.clone()));
         let warn = kind == Skill && t.post(&p.chat, Approve, "").is_none();
-        let color = if warn || matches!(field(v, "state"), "failed" | "denied") {
-            style::RED
-        } else if matches!(
-            field(v, "state"),
-            "done" | "completed" | "installed" | "approved"
-        ) {
-            style::GREEN
-        } else if matches!(kind, Mining | Audio | Video) {
-            style::VIOLET
-        } else {
-            style::ORANGE
+        let (color, status) = review_status(&t, warn);
+        let glyph = match kind {
+            Skill | Mining | Character | Persona => Glyph::Sparkles,
+            Push | Gate | Workflow => Glyph::GitBranch,
+            _ => Glyph::CircleAlert,
         };
-        let mut head = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap_2()
-            .child(style::badge(
-                kind.title(),
-                color,
-                match kind {
-                    Skill | Mining | Character | Persona => Glyph::Sparkles,
-                    Gate | Workflow => Glyph::GitBranch,
-                    _ => Glyph::CircleAlert,
-                },
-            ));
+        let mut head = style::review_header(div().flex().items_center().flex_wrap(), color)
+            .child(style::review_icon(glyph, color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(100.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(kind.title()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.))
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child(summary(&t)),
+                    ),
+            );
         if kind == Character {
             let mut persona = v["target_persona"].clone();
             if !persona.is_object() {
@@ -404,17 +423,19 @@ impl Workspace {
                 72.,
             ));
         }
-        panel = panel.border_color(rgb(color).opacity(0.40)).child(
-            head.child(
-                // Fill the row and shrink with it so a long summary (a repo
-                // URL, branch and PR title) wraps instead of overflowing.
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(summary(&t)),
-            ),
-        );
+        head = head.child(style::review_status(status, color));
+        let card = style::review_panel(color)
+            .max_w(px(self.hub.appearance.column()))
+            .child(head);
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .w_full()
+            .border_t_1()
+            .border_color(rgb(style::LINE))
+            .p(px(15.));
         if locked {
             panel = panel.child(div().text_xs().text_color(rgb(MUTED)).child(if d.archived {
                 "Archived chat · review only"
@@ -804,7 +825,7 @@ impl Workspace {
                     })),
             );
         }
-        frame.child(panel.child(bar)).into_any_element()
+        frame.child(card.child(panel.child(bar))).into_any_element()
     }
 }
 
@@ -817,4 +838,22 @@ fn calendar_review_distinguishes_same_title_and_preserves_all_day_date() {
     }
     event["payload"]["calendar_name"] = serde_json::json!("Home");
     assert_ne!(calendar_summary(&event), work);
+}
+
+#[core::prelude::v1::test]
+fn review_status_is_explicit_even_without_color() {
+    for (kind, state, expected) in [
+        (Push, "pending", (style::ORANGE, "Needs you")),
+        (Vm, "installed", (style::GREEN, "Installed")),
+        (Vm, "denied", (style::RED, "Denied")),
+        (Video, "running", (style::BLUE, "Running")),
+        (Mining, "queued", (MUTED, "Queued")),
+    ] {
+        let ticket = Ticket {
+            kind,
+            rows: vec![serde_json::json!({"state":state,"id":"request"})],
+        };
+        assert_eq!(review_status(&ticket, false), expected);
+        assert_eq!(review_status(&ticket, true), (style::RED, "Blocked"));
+    }
 }

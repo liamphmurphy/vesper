@@ -66,6 +66,62 @@ pub(super) fn badge(text: impl Into<SharedString>, color: u32, g: Glyph) -> Div 
         .child(icon(g, color, 13.))
         .child(text.into())
 }
+// Shared by the live PR pipeline and the requests it accompanies.
+pub(super) fn review_panel(color: u32) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .bg(rgb(SURFACE))
+        .text_color(rgb(TEXT))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(if matches!(color, RED | ORANGE) {
+            rgb(color).opacity(0.45)
+        } else {
+            rgb(BORDER)
+        })
+        .text_size(px(13.))
+        .overflow_hidden()
+}
+
+pub(super) fn review_header<T: Styled>(header: T, color: u32) -> T {
+    header
+        .px(px(15.))
+        .py(px(15.))
+        .rounded_t(px(13.))
+        .gap(px(10.))
+        .bg(linear_gradient(
+            100.,
+            linear_color_stop(rgb(color).opacity(0.08), 0.),
+            linear_color_stop(rgb(color).opacity(0.), 0.8),
+        ))
+}
+
+pub(super) fn review_icon(glyph: Glyph, color: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .justify_center()
+        .size(px(38.))
+        .rounded(px(11.))
+        .bg(rgb(color).opacity(0.12))
+        .child(icon(glyph, color, 24.))
+}
+
+pub(super) fn review_status(text: impl Into<SharedString>, color: u32) -> Div {
+    div()
+        .flex_none()
+        .text_color(rgb(color))
+        .bg(rgb(color).opacity(0.12))
+        .rounded_full()
+        .font_weight(FontWeight::SEMIBOLD)
+        .px(px(9.))
+        .py(px(4.))
+        .text_size(px(12.))
+        .child(text.into())
+}
+
 pub(super) fn enter(
     id: impl Into<ElementId>,
     view: Div,
