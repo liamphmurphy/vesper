@@ -121,10 +121,13 @@ checks:
     timeout: 15m
     ci_job: rust
 
+  # Swift only: the `mac` sandbox has no Rust toolchain. GPUI (`make -C macos
+  # gpui-check`) runs in CI's `macos` job until the agent image carries its
+  # Linux system libraries.
   - id: mac-build
     name: macOS Swift build
     gate: build
-    run: mac make -C macos build
+    run: mac make -C macos swift-build
     needs: [mac, "artifact:rust-ffi"]
     pool: mac
     skip_if_only: [docs-only, rust-server-only]
