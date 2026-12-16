@@ -208,7 +208,7 @@ fn card() -> Div {
     stack()
         .gap_2()
         .p_4()
-        .rounded_xl()
+        .rounded(px(13.))
         .bg(rgb(SURFACE))
         .border_1()
         .border_color(rgb(BORDER))
@@ -220,6 +220,10 @@ fn side_item(id: impl Into<ElementId>, title: impl Into<SharedString>, selected:
         .small()
         .w_full()
         .h(px(33.))
+        .rounded(px(7.))
+        .gap_2()
+        .text_color(rgb(MUTED))
+        .text_size(px(13.))
         .justify_start()
         .when(selected, |b| {
             b.bg(rgb(hig::SELECTED))
@@ -612,19 +616,21 @@ impl Workspace {
         } else {
             Route::Home
         };
-        let title = if self.in_app() {
-            self.app_name()
-        } else if r == Route::Home {
-            format!(
-                "Home · {}",
-                vesper_client_shell::workspace::home::sh_ws_home_lens_label(
-                    self.hub.home.lens.into()
+        let base = stack()
+            .gap_1()
+            .flex_1()
+            .when(r != Route::Home || self.in_app(), |v| {
+                v.child(
+                    label(if self.in_app() {
+                        self.app_name()
+                    } else {
+                        r.name().to_owned()
+                    })
+                    .text_size(px(16.))
+                    .mt_2()
+                    .mb_1(),
                 )
-            )
-        } else {
-            r.name().to_owned()
-        };
-        let base = stack().gap_1().flex_1().child(label(title).mt_2().mb_1());
+            });
         let inner = match r {
             Route::Home => self.home_side(cx),
             Route::Mission => self.mission_side(cx),
@@ -716,7 +722,16 @@ impl Workspace {
                     .px_4()
                     .py_1()
                     .bg(rgb(SURFACE))
-                    .child(muted(text).flex_1().truncate())
+                    .child(hig::icon(
+                        if self.hub.busy {
+                            Glyph::Clock
+                        } else {
+                            Glyph::CircleAlert
+                        },
+                        if self.hub.busy { BLUE } else { hig::ORANGE },
+                        15.,
+                    ))
+                    .child(muted(text).flex_1())
                     .child(
                         button("hub-reload", "Refresh").on_click(cx.listener(|s, _, w, cx| {
                             s.hub.notice = None;

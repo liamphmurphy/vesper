@@ -150,7 +150,7 @@ impl Workspace {
                     .px_1()
                     .accessibility_label(*name)
                     .when(m.lane == i && m.inbox.is_none() && !m.rules, |b| {
-                        b.bg(rgb(hig::SUNKEN))
+                        b.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))
                     })
                     .child(
                         row()
@@ -365,12 +365,68 @@ impl Workspace {
                 )
             })
     }
-    fn mission_row(&self, i: usize, width: f32, cx: &mut Cx) -> Div {
+    fn mission_row(&self, i: usize, cx: &mut Cx) -> Div {
         let m = &self.hub.mission;
         let Some(item) = m.items().get(i) else {
             return div();
         };
-        let mut actions = row().gap_1().flex_shrink_0();
+        let (glyph, tone) = match item.lane.as_str() {
+            "unblock" => (Glyph::CircleAlert, hig::ORANGE),
+            "mail" => (Glyph::Mail, GREEN),
+            "review" => (Glyph::GitPullRequest, BLUE),
+            _ => (Glyph::Inbox, hig::VIOLET),
+        };
+        let details = stack()
+            .flex_1()
+            .gap_1()
+            .child(
+                muted(format!(
+                    "{}  ·  {}   {}",
+                    item.lane.to_uppercase(),
+                    item.kind_label,
+                    item.scope
+                ))
+                .truncate(),
+            )
+            .child(label(item.title.clone()).truncate())
+            .child(muted(item.subtitle.clone()).truncate());
+        let block = row()
+            .child(hig::tile(glyph, tone, 32.))
+            .child(details)
+            .child(hig::icon(
+                Glyph::ChevronRight,
+                if i == m.selected { BLUE } else { MUTED },
+                15.,
+            ));
+        div().px_4().py_1().h(px(90.)).child(
+            block
+                .id(("queue-item", i))
+                .role(Role::Button)
+                .tab_index(0)
+                .aria_label(format!("Review {}", item.title))
+                .border_1()
+                .border_color(rgb(if i == m.selected { BLUE } else { BORDER }))
+                .focus(|v| v.border_color(rgb(BLUE)))
+                .size_full()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(rgb(if m.selected == i {
+                    hig::SELECTED
+                } else {
+                    SURFACE
+                }))
+                .cursor_pointer()
+                .hover(|v| v.bg(rgb(hig::HOVER)))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.hub.mission.selected = i;
+                    w.focus(&s.focus, cx);
+                    cx.notify()
+                })),
+        )
+    }
+    fn mission_detail(&self, item: &Item, i: usize, width: f32, cx: &mut Cx) -> Div {
+        let mut actions = row().flex_wrap().gap_1();
         for (key, caption, visible) in [
             ("a", "Approve", self.hub.decision(item, true).is_some()),
             ("d", "Deny", self.hub.decision(item, false).is_some()),
@@ -398,49 +454,39 @@ impl Workspace {
                 );
             }
         }
-        let details = stack()
-            .flex_1()
-            .gap_1()
+        let payload = self.hub.payload(item);
+        let actor = ["persona_name", "requester", "author", "sender"]
+            .iter()
+            .map(|k| field(payload, k))
+            .find(|s| !s.is_empty());
+        let target = ["repo", "branch", "target", "host_name"]
+            .iter()
+            .map(|k| field(payload, k))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut detail = stack()
+            .gap_2()
+            .p_3()
+            .flex_none()
+            .bg(rgb(SURFACE))
+            .border_t_1()
+            .border_color(rgb(BORDER))
             .child(
-                muted(format!(
-                    "{}  ·  {}   {}",
-                    item.lane.to_uppercase(),
-                    item.kind_label,
-                    item.scope
-                ))
-                .truncate(),
+                row()
+                    .flex_wrap()
+                    .child(hig::badge(item.kind_label.clone(), BLUE, Glyph::Inbox))
+                    .when_some(actor, |v, name| v.child(label(name.to_owned())))
+                    .child(muted(item.scope.clone())),
             )
-            .child(label(item.title.clone()).truncate())
-            .child(muted(item.subtitle.clone()).truncate());
-        let block = if width < 660. {
-            stack().gap_1().child(details).child(actions)
-        } else {
-            row().child(details).child(actions)
-        };
-        div()
-            .px_4()
-            .py_1()
-            .h(px(if width < 660. { 126. } else { 94. }))
-            .child(
-                block
-                    .id(("queue-item", i))
-                    .size_full()
-                    .px_3()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(rgb(if m.selected == i {
-                        hig::SELECTED
-                    } else {
-                        SURFACE
-                    }))
-                    .cursor_pointer()
-                    .hover(|v| v.bg(rgb(hig::HOVER)))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.hub.mission.selected = i;
-                        w.focus(&s.focus, cx);
-                        cx.notify()
-                    })),
-            )
+            .child(label(item.title.clone()).text_size(px(15.)));
+        if !target.is_empty() {
+            detail = detail.child(muted(target));
+        }
+        if !item.subtitle.is_empty() {
+            detail = detail.child(muted(item.subtitle.clone()));
+        }
+        detail.child(actions)
     }
     pub(super) fn mission_screen(&self, width: f32, cx: &mut Cx) -> Div {
         let m = &self.hub.mission;
@@ -488,19 +534,27 @@ impl Workspace {
                     .truncate(),
                 )
                 .when(clearable, |v| {
-                    v.child(button("clear-all", "Clear all").on_click(cx.listener(
-                        |s, _, _, cx| {
-                            if let Some((text, body)) = s.hub.plan(s.hub.mission.items()) {
-                                s.ask(text, Method::POST, "mission/clear".into(), Some(body), cx)
-                            } else {
-                                s.hub.notice = Some(
+                    v.child(
+                        button("clear-all", "Clear visible…")
+                            .tooltip("Review clearable items in this filter")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if let Some((text, body)) = s.hub.plan(s.hub.mission.items()) {
+                                    s.ask(
+                                        text,
+                                        Method::POST,
+                                        "mission/clear".into(),
+                                        Some(body),
+                                        cx,
+                                    )
+                                } else {
+                                    s.hub.notice = Some(
                                     "No clearable items or too many selected. Narrow the filter."
                                         .into(),
                                 );
-                                cx.notify()
-                            }
-                        },
-                    )))
+                                    cx.notify()
+                                }
+                            })),
+                    )
                 })
                 .child(
                     div().w(px(if width < 700. { 128. } else { 210. })).child(
@@ -605,7 +659,12 @@ impl Workspace {
                     .justify_center()
                     .flex_1()
                     .gap_2()
-                    .child(label("✓").text_color(rgb(GREEN)).text_size(px(26.)))
+                    .child(match empty {
+                        "All clear" => hig::tile(Glyph::CircleCheck, GREEN, 42.),
+                        "Loading…" => hig::tile(Glyph::Clock, MUTED, 42.),
+                        "No matches" => hig::tile(Glyph::Search, MUTED, 42.),
+                        _ => hig::tile(Glyph::CircleAlert, hig::ORANGE, 42.),
+                    })
                     .child(label(empty))
                     .child(muted("No matching approvals, reviews, mail or follow-ups.")),
             );
@@ -613,14 +672,21 @@ impl Workspace {
             let owner = cx.entity();
             root = root.child(
                 uniform_list("mission-queue", m.items().len(), move |range, _, cx| {
-                    owner.update(cx, |s, cx| {
-                        range.map(|i| s.mission_row(i, width, cx)).collect()
-                    })
+                    owner.update(cx, |s, cx| range.map(|i| s.mission_row(i, cx)).collect())
                 })
                 .track_scroll(&m.scroll)
                 .flex_1()
                 .min_h_0(),
             )
+        }
+        if let Some(item) = m.items().get(m.selected) {
+            root = root.child(
+                div()
+                    .id("mission-detail")
+                    .max_h(px(208.))
+                    .overflow_y_scroll()
+                    .child(self.mission_detail(item, m.selected, width, cx)),
+            );
         }
         root.child(muted("J K  move     A  approve     D  deny     E  done     U  undo     ↵  open     /  filter     1–5  lists").truncate().border_t_1().border_color(rgb(BORDER)).px_4().py_2())
     }

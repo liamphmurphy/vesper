@@ -227,14 +227,23 @@ impl Workspace {
         };
         let destination = self.hub.tools.prefs.destination.clone();
         Some(
-            card().child(row().flex_wrap().child(setting(title, hint)).child(link(
-                "settings-editor",
-                format!("{title}…"),
-                cx,
-                move |s, _, cx| {
-                    s.preferences_request(json!({"editor":page,"destination":destination}), cx);
-                },
-            ))),
+            card().child(
+                row()
+                    .flex_wrap()
+                    .child(hig::tile(Glyph::ExternalLink, BLUE, 30.))
+                    .child(setting(title, hint))
+                    .child(link(
+                        "settings-editor",
+                        format!("{title}…"),
+                        cx,
+                        move |s, _, cx| {
+                            s.preferences_request(
+                                json!({"editor":page,"destination":destination}),
+                                cx,
+                            );
+                        },
+                    )),
+            ),
         )
     }
 
@@ -244,6 +253,8 @@ impl Workspace {
         let native = &self.desktop.preferences;
         let on = value(native, &path) == true;
         let active = enabled(native, &path);
+        let prefix = path.clone();
+        let path_prefix = prefix.split('.').next().unwrap_or_default();
         let payload = patch(&path, json!(!on));
         let button = link(
             SharedString::from(path.clone()),
@@ -257,8 +268,16 @@ impl Workspace {
         .when(on, |b| b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE)));
         row()
             .py_1()
-            .when(!active, |v| v.opacity(0.55))
-            .child(div().flex_1().min_w_0().child(name))
+            .child(stack().flex_1().child(name).when(!active, |v| {
+                v.child(muted(match path_prefix {
+                    "tray" => "Show Vesper in the menu bar first.",
+                    "login" => "Enable Open at Login first.",
+                    "notifications" => "Enable notifications and the relevant schedule first.",
+                    "touchId" => "Enable Touch ID first.",
+                    "backups" => "Enable automatic exports first.",
+                    _ => "Enable the parent setting first.",
+                }))
+            }))
             .child(button)
     }
 

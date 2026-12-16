@@ -39,15 +39,17 @@ impl Workspace {
             nav
         };
         let mut nav = nav
-            .child(
-                side_item(
-                    "go-home",
-                    "Home",
-                    self.hub.home.app.is_none() && !self.hub.home.calendar,
+            .when(self.in_app() || self.hub.home.calendar, |v| {
+                v.child(
+                    side_item(
+                        "go-home",
+                        "Home",
+                        self.hub.home.app.is_none() && !self.hub.home.calendar,
+                    )
+                    .icon(Icon::new(Glyph::House))
+                    .on_click(cx.listener(|ws, _, w, cx| ws.show_route(Route::Home, w, cx))),
                 )
-                .icon(Icon::new(Glyph::House))
-                .on_click(cx.listener(|ws, _, w, cx| ws.show_route(Route::Home, w, cx))),
-            )
+            })
             .child(
                 side_item("go-mission", "Mission Control", false)
                     .icon(Icon::new(Glyph::Inbox))
@@ -58,6 +60,18 @@ impl Workspace {
                     .icon(Icon::new(Glyph::Calendar))
                     .on_click(cx.listener(|s, _, w, cx| s.hub_open("/calendar", w, cx))),
             )
+            .when(!self.spaces.is_empty(), |v| {
+                v.child(muted("SPACES").mt_4().mb_1())
+            })
+            .children(self.spaces.iter().enumerate().map(|(i, space)| {
+                let id = space.id.clone();
+                side_item(("home-space", i), space.name.clone(), false)
+                    .icon(Glyph::Layers)
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.show_spaces(Some(id.clone()), w, cx)),
+                    )
+            }))
+            .child(muted("TOOLS").mt_4().mb_1())
             .child(
                 side_item("mail", "Mail Butler", false)
                     .icon(Icon::new(Glyph::Mail))
@@ -117,11 +131,10 @@ impl Workspace {
                         cx.notify()
                     })),
             )
-            .child(self.destination_links(None, cx))
-            .child(muted("Apps").mt_5().mb_1());
+            .child(self.destination_links(None, cx));
         let apps = self.hub.rows("Apps", "apps");
-        if apps.is_empty() {
-            nav = nav.child(muted("No custom apps yet.").px_2())
+        if !apps.is_empty() {
+            nav = nav.child(muted("APPS").mt_4().mb_1())
         }
         nav = nav.children(apps.iter().enumerate().map(|(i, app)| {
             let slug = string(app, "slug");
@@ -134,13 +147,7 @@ impl Workspace {
             .tooltip(string(app, "description"))
             .on_click(cx.listener(move |ws, _, w, cx| ws.home_app(&slug, w, cx)))
         }));
-        nav.child(muted("Spaces").mt_5().mb_1())
-            .children(self.spaces.iter().enumerate().map(|(i, space)| {
-                let id = space.id.clone();
-                side_item(("home-space", i), space.name.clone(), false).on_click(
-                    cx.listener(move |ws, _, w, cx| ws.show_spaces(Some(id.clone()), w, cx)),
-                )
-            }))
+        nav
     }
     pub(super) fn home_app(&mut self, slug: &str, w: &mut Window, cx: &mut Cx) {
         if !valid(slug) {

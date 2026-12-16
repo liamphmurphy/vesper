@@ -53,7 +53,10 @@ fn search(hint: &'static str, w: &mut Window, cx: &mut Cx) -> Entity<InputState>
     editor
 }
 fn heading(name: impl Into<SharedString>) -> Div {
-    label(name).text_size(px(21.)).flex_1()
+    label(name)
+        .text_size(px(23.))
+        .font_weight(FontWeight::BOLD)
+        .flex_1()
 }
 fn chip(title: impl Into<SharedString>, color: u32) -> Div {
     muted(title)
@@ -446,12 +449,14 @@ impl Workspace {
             .iter()
             .any(|(k, _)| self.hub.pending.contains_key(k) && !self.hub.data.contains_key(k));
         let title = row()
-            .px_4()
-            .py_2()
+            .px_5()
+            .h(px(46.))
+            .flex_none()
+            .text_size(px(13.))
             .border_b_1()
             .border_color(rgb(BORDER))
             .child(Icon::new(r.icon()).size(px(16.)).text_color(rgb(BLUE)))
-            .child(label(r.name()))
+            .child(label(r.name()).text_color(rgb(BLUE)))
             .child(div().flex_1())
             .when(loading, |v| v.child(muted("Loading…")))
             .child(

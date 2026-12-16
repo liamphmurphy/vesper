@@ -283,6 +283,12 @@ impl Workspace {
                         button
                             .small()
                             .label(card.label(choice))
+                            .when(choice == Once, |b| {
+                                b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                            })
+                            .when(matches!(choice, AllInChat | Always | Unrestricted), |b| {
+                                b.text_color(rgb(hig::ORANGE))
+                            })
                             .disabled(p.deciding || p.dirty || d.archived)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.choose_permission(i, card.clone(), choice, w, cx)
@@ -294,22 +300,50 @@ impl Workspace {
                         .mx_2()
                         .mb_2()
                         .p_3()
-                        .rounded_lg()
+                        .rounded(px(13.))
                         .border_1()
                         .border_color(rgb(BORDER))
                         .bg(rgb(SURFACE))
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .mb_2()
+                                .child(hig::badge(
+                                    match kind {
+                                        Kind::Tool => "Tool access",
+                                        Kind::Connector => "Connector",
+                                        Kind::Secret => "Credential use",
+                                        Kind::Execution => "Environment",
+                                    },
+                                    hig::ORANGE,
+                                    gpui_kit_assets::IconName::Shield,
+                                ))
+                                .when(p.dirty || p.deciding || d.archived, |v| {
+                                    v.child(div().text_xs().text_color(rgb(MUTED)).child(
+                                        if d.archived {
+                                            "Archived · review only"
+                                        } else if p.deciding {
+                                            "Saving decision…"
+                                        } else {
+                                            "Checking for changes…"
+                                        },
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
                                 .id(format!("{key}-summary"))
                                 .overflow_x_scroll()
-                                .text_color(rgb(hig::ORANGE))
+                                .text_color(rgb(TEXT))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(card.summary(&d.speaker(self.account.demo))),
                         )
                         .child(
                             div()
                                 .text_color(rgb(MUTED))
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .child(format!(
                                     "{} · {}",
                                     field(data, "created_at"),
@@ -327,6 +361,20 @@ impl Workspace {
                                 .font_family("Menlo")
                                 .text_size(px(12.))
                                 .child(card.context()),
+                        )
+                        .when(
+                            [AllInChat, Always, Unrestricted]
+                                .iter()
+                                .any(|choice| card.post(&p.chat, *choice).is_some()),
+                            |v| {
+                                v.child(div().text_xs().text_color(rgb(hig::ORANGE)).mb_2().child(
+                                    if card.post(&p.chat, Always).is_some() {
+                                        "Always applies to future chats, too."
+                                    } else {
+                                        "Broader access can allow future actions without asking."
+                                    },
+                                ))
+                            },
                         )
                         .child(buttons),
                 );

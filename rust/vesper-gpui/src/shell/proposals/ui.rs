@@ -264,9 +264,9 @@ impl Workspace {
             .gap_2()
             .w_full()
             .min_w_0()
-            .max_w(px(758.))
+            .max_w(px(self.hub.appearance.column()))
             .p_3()
-            .rounded_lg()
+            .rounded(px(13.))
             .border_1()
             .border_color(rgb(BORDER))
             .bg(rgb(SURFACE))
@@ -380,6 +380,15 @@ impl Workspace {
                     .child(summary(&t)),
             ),
         );
+        if locked {
+            panel = panel.child(div().text_xs().text_color(rgb(MUTED)).child(if d.archived {
+                "Archived chat · review only"
+            } else if p.busy {
+                "Saving decision…"
+            } else {
+                "Refresh to verify the latest request before deciding."
+            }));
+        }
         for k in [
             "description",
             "rationale",

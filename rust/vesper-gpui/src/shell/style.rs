@@ -25,6 +25,20 @@ pub(super) const CAUTION: u32 = 0x372d28;
 pub(super) fn icon(g: Glyph, color: u32, size: f32) -> Icon {
     Icon::new(g).size(px(size)).text_color(rgb(color))
 }
+pub(super) fn meter(fraction: f32, color: u32) -> Div {
+    div()
+        .w_full()
+        .h(px(6.))
+        .rounded_full()
+        .bg(rgb(BORDER))
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(rgb(color))
+                .w(relative(fraction.clamp(0., 1.))),
+        )
+}
 pub(super) fn tile(g: Glyph, color: u32, size: f32) -> Div {
     div()
         .flex_none()

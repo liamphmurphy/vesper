@@ -467,7 +467,7 @@ impl Workspace {
                     .overflow_hidden()
                     .items_center()
                     .justify_center()
-                    .bg(rgb(BG));
+                    .bg(rgb(hig::SUNKEN));
                 if let Some(Ok(image)) = photo.as_ref() {
                     preview = preview.child(
                         img(image.clone())
@@ -485,15 +485,26 @@ impl Workspace {
                         .overflow_hidden(),
                     )
                 } else {
-                    preview = preview.child(
-                        label(if art {
-                            "Image".into()
-                        } else {
-                            logic::type_badge(field(v, "filename"))
-                        })
-                        .text_color(rgb(MUTED))
-                        .text_size(px(19.)),
-                    )
+                    preview = preview
+                        .gap_2()
+                        .child(hig::tile(
+                            if art { Glyph::Images } else { Glyph::FileText },
+                            if art { hig::VIOLET } else { BLUE },
+                            38.,
+                        ))
+                        .child(
+                            label(if art {
+                                if photo.is_some() {
+                                    "Preview unavailable".into()
+                                } else {
+                                    "Image".into()
+                                }
+                            } else {
+                                logic::type_badge(field(v, "filename"))
+                            })
+                            .text_color(rgb(MUTED))
+                            .text_size(px(12.)),
+                        )
                 }
                 tile = tile.child(preview);
             }
@@ -507,11 +518,14 @@ impl Workspace {
                     .truncate(),
                 )
                 .child(muted(meta).truncate());
+            let tile_label = title(v);
             if art && photo.is_none() {
                 self.library_preview(&id, poster, w, cx)
             }
             line = line.child(
                 tile.id(("library-tile", ix))
+                    .aria_label(tile_label)
+                    .focus(|v| v.border_color(rgb(BLUE)))
                     .cursor_pointer()
                     .hover(|v| v.bg(rgb(hig::HOVER)))
                     .role(Role::Button)

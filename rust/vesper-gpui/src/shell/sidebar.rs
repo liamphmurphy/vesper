@@ -155,20 +155,35 @@ impl Workspace {
     }
 
     pub(super) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let expanded = !self.searching
+            && self.area == Area::Home
+            && self.route() == Some(Route::Home)
+            && !self.in_app();
         let buttons = SECTIONS
             .into_iter()
             .map(|(area, label, icon)| {
                 let selected = !self.searching && self.area == area;
+                let selected =
+                    selected && !(area == Area::Home && self.route() != Some(Route::Home));
                 Button::new(label)
                     .ghost()
                     .small()
-                    .w(px(33.))
-                    .h(px(30.))
+                    .when(!expanded, |v| v.w(px(32.)).h(px(30.)))
+                    .when(expanded, |v| {
+                        v.w_full()
+                            .justify_start()
+                            .h(px(33.))
+                            .gap_2()
+                            .text_color(rgb(MUTED))
+                    })
                     .icon(style::icon(
                         icon,
                         if selected { style::BLUE } else { MUTED },
                         17.,
                     ))
+                    .when(expanded, |v| {
+                        v.child(div().flex_1().min_w_0().text_size(px(13.)).child(label))
+                    })
                     .accessibility_label(label)
                     .tooltip(label)
                     .when(selected, |v| {
@@ -281,23 +296,51 @@ impl Workspace {
             .child(
                 div()
                     .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .mb_1()
+                    .child(hig::tile(Glyph::Sparkles, hig::BLUE, 26.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Vesper"),
+                    )
+                    .child(
+                        tool("Appearance", hig::icon(Glyph::SunMoon, MUTED, 15.)).on_click(
+                            cx.listener(|s, _, w, cx| s.hub_open("/settings/appearance", w, cx)),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
                     .justify_between()
                     .items_center()
+                    .when(expanded, |v| v.flex_col().gap(px(2.)))
                     .children(buttons),
             );
         if !self.searching && matches!(self.area, Area::Home | Area::Library) {
-            return sidebar.child(self.hub_sidebar(cx));
+            return sidebar
+                .child(self.hub_sidebar(cx))
+                .child(self.account_footer(cx));
         }
         if self.area == Area::Knowledge && self.client.is_some() && !self.searching {
-            return sidebar.child(self.knowledge_explorer(cx));
+            return sidebar
+                .child(self.knowledge_explorer(cx))
+                .child(self.account_footer(cx));
         }
         sidebar
             .child(
                 div()
                     .debug_selector(|| "sidebar-heading".into())
-                    .text_size(px(23.))
-                    .mt_3()
-                    .mb_2()
+                    .text_size(px(16.))
+                    .mt_2()
+                    .mb_1()
                     .font_weight(FontWeight::BOLD)
                     .flex()
                     .items_center()
@@ -428,7 +471,8 @@ impl Workspace {
                                         .items_center()
                                         .justify_center()
                                         .rounded_full()
-                                        .bg(rgb(hig::BLUE))
+                                        .bg(rgb(hig::SELECTED))
+                                        .text_color(rgb(hig::BLUE))
                                         .child(space.name.chars().take(1).collect::<String>()),
                                 )
                                 .child(div().flex_1().truncate().child(space.name.clone()))
@@ -515,76 +559,76 @@ impl Workspace {
                     )
                 },
             )
-            .when(
-                self.desktop.login.is_some()
-                    || self.client.is_some()
-                    || !self.account.name.is_empty(),
-                |v| {
-                    let name = if self.account.name.trim().is_empty() {
-                        "Account"
-                    } else {
-                        self.account.name.trim()
-                    };
-                    let initial = name.chars().take(1).collect::<String>().to_uppercase();
-                    v.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .pt_2()
-                            .border_t_1()
-                            .border_color(rgb(style::LINE))
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Button::new("server-account")
-                                        .ghost()
-                                        .w_full()
-                                        .justify_start()
-                                        .px_1()
-                                        .gap_2()
-                                        .accessibility_label(if host::managed() {
-                                            "Settings"
-                                        } else {
-                                            "Sign out…"
-                                        })
-                                        .tooltip(self.account.server.clone())
-                                        .child(
-                                            div()
-                                                .size(px(26.))
-                                                .flex_none()
-                                                .rounded_full()
-                                                .bg(rgb(hig::SELECTED))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_size(px(12.))
-                                                .child(initial),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .text_size(px(13.))
-                                                .truncate()
-                                                .child(name.to_owned()),
-                                        )
-                                        .on_click(cx.listener(|ws, _, w, cx| {
-                                            if host::managed() {
-                                                ws.show_route(Route::Settings, w, cx);
-                                            } else {
-                                                ws.desktop.sign_out = true;
-                                            }
-                                            cx.notify()
-                                        })),
-                                ),
-                            )
-                            .child(
-                                tool("Settings", style::icon(Glyph::Settings, MUTED, 16.))
+            .child(self.account_footer(cx))
+    }
+    fn account_footer(&self, cx: &mut Context<Self>) -> Div {
+        div().flex_none().when(
+            self.desktop.login.is_some() || self.client.is_some() || !self.account.name.is_empty(),
+            |v| {
+                let name = if self.account.name.trim().is_empty() {
+                    "Account"
+                } else {
+                    self.account.name.trim()
+                };
+                let initial = name.chars().take(1).collect::<String>().to_uppercase();
+                v.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(rgb(style::LINE))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Button::new("server-account")
+                                    .ghost()
+                                    .w_full()
+                                    .justify_start()
+                                    .px_1()
+                                    .gap_2()
+                                    .accessibility_label(if host::managed() {
+                                        "Settings"
+                                    } else {
+                                        "Sign out…"
+                                    })
+                                    .tooltip(self.account.server.clone())
+                                    .child(
+                                        div()
+                                            .size(px(26.))
+                                            .flex_none()
+                                            .rounded_full()
+                                            .bg(rgb(hig::SELECTED))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(12.))
+                                            .child(initial),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_size(px(13.))
+                                            .truncate()
+                                            .child(name.to_owned()),
+                                    )
                                     .on_click(cx.listener(|ws, _, w, cx| {
-                                        ws.show_route(Route::Settings, w, cx)
+                                        if host::managed() {
+                                            ws.show_route(Route::Settings, w, cx);
+                                        } else {
+                                            ws.desktop.sign_out = true;
+                                        }
+                                        cx.notify()
                                     })),
                             ),
-                    )
-                },
-            )
+                        )
+                        .child(
+                            tool("Settings", style::icon(Glyph::Settings, MUTED, 16.)).on_click(
+                                cx.listener(|ws, _, w, cx| ws.show_route(Route::Settings, w, cx)),
+                            ),
+                        ),
+                )
+            },
+        )
     }
 }
 #[cfg(test)]

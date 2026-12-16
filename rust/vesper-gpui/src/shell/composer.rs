@@ -475,7 +475,11 @@ impl Workspace {
                                 .on_paste(self.paste_handler(i, cx))
                                 .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
                                 .appearance(false)
-                                .h(px(54.)),
+                                .h(px(if doc.editor.read(cx).value().contains('\n') {
+                                    64.
+                                } else {
+                                    38.
+                                })),
                         ),
                 )
                 .child(self.composer_bar(i, small, cx));

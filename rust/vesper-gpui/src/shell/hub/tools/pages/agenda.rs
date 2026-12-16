@@ -132,8 +132,20 @@ impl Workspace {
             stats = stats.child(
                 card()
                     .flex_1()
-                    .child(muted(k))
-                    .child(label(val).text_size(px(20.)))
+                    .child(
+                        row()
+                            .child(hig::icon(
+                                if k == "Tokens" {
+                                    Glyph::Cpu
+                                } else {
+                                    Glyph::Activity
+                                },
+                                BLUE,
+                                16.,
+                            ))
+                            .child(muted(k)),
+                    )
+                    .child(label(val).text_size(px(26.)))
                     .child(muted(subtitle)),
             );
         }
@@ -370,7 +382,24 @@ impl Workspace {
                 continue;
             }
             let path = format!("calendar/{list}/{id}");
-            let mut c = card().child(label(title(v)));
+            let tone = if section == 2 || v["overdue"] == true {
+                hig::ORANGE
+            } else {
+                crate::shell::palette::SERIES[i % 4]
+            };
+            let mut c = card().child(
+                row()
+                    .child(hig::tile(
+                        if reminder {
+                            Glyph::CircleCheck
+                        } else {
+                            Glyph::Calendar
+                        },
+                        tone,
+                        32.,
+                    ))
+                    .child(label(title(v)).flex_1()),
+            );
             if section == 2 {
                 let mut actions = row();
                 for act in ["approve", "reject"] {

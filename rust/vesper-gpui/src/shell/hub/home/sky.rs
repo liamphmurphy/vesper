@@ -106,7 +106,7 @@ fn landscape(phase: i8) -> Arc<RenderImage> {
         usvg::Tree::from_str(&body, &usvg::Options::default()).expect("internal landscape SVG");
     let mut bitmap = resvg::tiny_skia::Pixmap::new(1800, 408).unwrap();
     resvg::render(&tree, usvg::Transform::identity(), &mut bitmap.as_mut());
-    for pixel in bitmap.data_mut().chunks_exact_mut(4) {
+    for pixel in bitmap.data_mut().as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let image = image::RgbaImage::from_raw(1800, 408, bitmap.take()).unwrap();

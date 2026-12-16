@@ -96,6 +96,37 @@ impl Prefs {
         paths.iter().map(|&(k, path)| (k, path.into())).collect()
     }
 }
+fn pane_icon(page: &str) -> Glyph {
+    match page {
+        "you" => Glyph::User,
+        "appearance" => Glyph::Palette,
+        "memory" => Glyph::Brain,
+        "prompt-templates" => Glyph::FileText,
+        "personas" => Glyph::Users,
+        "secrets" => Glyph::KeyRound,
+        "connectors" => Glyph::Plug,
+        "mail" => Glyph::Mail,
+        "calendar" => Glyph::Calendar,
+        "messaging-bridge" => Glyph::MessageSquare,
+        "repositories" => Glyph::GitBranch,
+        "workspace" => Glyph::Folder,
+        "local-models" => Glyph::Cpu,
+        "runners" => Glyph::Network,
+        "spaces" => Glyph::Layers,
+        "sign-in" => Glyph::CircleUser,
+        "notifications" => Glyph::Bell,
+        "shortcuts" => Glyph::Keyboard,
+        "files" => Glyph::FileCode,
+        "workspaces" => Glyph::SquareTerminal,
+        "power" => Glyph::Battery,
+        "backups" => Glyph::Database,
+        "security" => Glyph::Shield,
+        "companion" => Glyph::Smartphone,
+        "updates" => Glyph::RefreshCw,
+        _ => Glyph::Settings,
+    }
+}
+
 fn setting(title: &str, hint: impl Into<SharedString>) -> Div {
     stack()
         .flex_1()
@@ -224,6 +255,11 @@ impl Workspace {
                     },
                     p.page == key,
                 )
+                .icon(hig::icon(
+                    pane_icon(key),
+                    if p.page == key { BLUE } else { MUTED },
+                    15.,
+                ))
                 .tooltip(name)
                 .on_click(cx.listener(move |s, _, w, cx| s.settings_page(key, w, cx))),
             )
@@ -240,11 +276,11 @@ impl Workspace {
         let p = &self.hub.tools.prefs;
         let page = p.page;
         let name = PANES.iter().find(|(k, _, _)| *k == page).unwrap().1;
-        let mut d = stack()
-            .w_full()
-            .max_w(px(790.))
-            .gap_4()
-            .child(heading(name));
+        let mut d = stack().w_full().max_w(px(790.)).gap_4().child(
+            row()
+                .child(hig::tile(pane_icon(page), BLUE, 34.))
+                .child(heading(name)),
+        );
         if let Some(editor) = self.settings_editor(page, cx) {
             d = d.child(editor);
         }
