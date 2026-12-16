@@ -21,6 +21,8 @@ pub(super) struct DocumentView {
     images: Artwork,
     image: Option<Arc<RenderImage>>,
     presenting: bool,
+    jump: String,
+    shortcuts: bool,
     pub(super) canvas: manipulation::CanvasState,
 }
 fn export_pptx(mut deck: sl::SlDeck, images: &Artwork) -> Vec<u8> {
@@ -266,7 +268,33 @@ impl Workspace {
         match e.keystroke.key.as_str() {
             "left" | "up" | "pageup" => doc.show(p, doc.index.saturating_sub(1)),
             "space" | "right" | "down" | "pagedown" => doc.show(p, doc.index + 1),
-            "home" => doc.show(p, 0),
+            "home" => {
+                if let Some(first) = visible_slide(&doc.json, 0, false) {
+                    doc.show(p, first)
+                }
+            }
+            "?" | "/" => doc.shortcuts = !doc.shortcuts,
+            "escape" if doc.shortcuts => doc.shortcuts = false,
+            key if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() => {
+                if doc.jump.len() < 4 {
+                    doc.jump.push_str(key)
+                }
+            }
+            "enter" | "return" if !doc.jump.is_empty() => {
+                let target = std::mem::take(&mut doc.jump)
+                    .parse::<usize>()
+                    .unwrap_or(1)
+                    .saturating_sub(1);
+                let next = array(&doc.json, "slides")
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v["hidden"] != true)
+                    .nth(target)
+                    .map(|(i, _)| i);
+                if let Some(i) = next {
+                    doc.show(p, i)
+                }
+            }
             "end" => doc.show(p, usize::MAX),
             "escape" => doc.presenting = false,
             _ => return,
@@ -334,6 +362,8 @@ impl Workspace {
             images: Artwork::new(),
             image: None,
             canvas: manipulation::CanvasState::default(),
+            jump: String::new(),
+            shortcuts: false,
             presenting: old.map_or(self.hub.tools.pages.present, |d| d.presenting),
         };
         let key = (p, d.id.clone());
@@ -980,6 +1010,8 @@ impl Workspace {
                 if let Some(d) = &mut s.hub.tools.pages.document {
                     w.focus(&s.focus, cx);
                     d.presenting ^= true;
+                    d.jump.clear();
+                    d.shortcuts = false;
                     if p == Slides {
                         d.show(p, d.index)
                     }
@@ -1004,7 +1036,29 @@ impl Workspace {
         }
         if let Some(image) = &doc.image {
             if doc.presenting {
-                d = d.child(hig::preview(image.clone(), h).bg(rgb(hig::SUNKEN)))
+                if p == Slides {
+                    if doc.shortcuts {
+                        d=d.child(muted("Click or → to advance · ← to go back · Home / End · Number then Return to jump · Esc to exit"))
+                    }
+                    if !doc.jump.is_empty() {
+                        d = d.child(label(format!("Go to slide {}", doc.jump)))
+                    }
+                    d = d.child(
+                        div()
+                            .id("advance-slide")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus, cx);
+                                if let Some(d) = &mut s.hub.tools.pages.document {
+                                    d.show(Slides, d.index + 1);
+                                    cx.notify()
+                                }
+                            }))
+                            .child(hig::preview(image.clone(), h).bg(rgb(hig::SUNKEN))),
+                    )
+                } else {
+                    d = d.child(hig::preview(image.clone(), h).bg(rgb(hig::SUNKEN)))
+                }
             } else {
                 d = d.child(self.manipulate_canvas(doc, width, h, cx))
             }
@@ -1203,6 +1257,8 @@ impl Workspace {
             source: data.to_string(),
             json: data,
             index: 0,
+            jump: String::new(),
+            shortcuts: false,
             presenting: false,
             canvas: Default::default(),
             images: Artwork::new(),

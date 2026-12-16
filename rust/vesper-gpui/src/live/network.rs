@@ -99,7 +99,7 @@ pub(super) enum Work {
     Speech(String, String, Sender<Result<Vec<u8>>>),
     DocumentUpload(String, PathBuf, Sender<Result<Value>>),
     Mockup(String, String, Option<String>, Sender<Result<Value>>),
-    LibraryUpload(PathBuf, Sender<Result<Value>>),
+    LibraryUpload(PathBuf, Option<&'static str>, Sender<Result<Value>>),
     LibraryBytes(String, Sender<Result<Vec<u8>>>),
     #[cfg(target_os = "macos")]
     ChatMedia {
@@ -273,11 +273,62 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                             .unwrap_or(Err("Mockup request timed out."));
                             let _ = tx.send(result).await;
                         }
-                        Work::LibraryUpload(path, tx) => {
-                            let result = timeout(
-                                Duration::from_secs(90),
-                                multipart(&app, path, 25 * 1024 * 1024, "library"),
-                            )
+                        Work::LibraryUpload(path, project, tx) => {
+                            let result = timeout(Duration::from_secs(90), async {
+                                if let Some(kind) = project {
+                                    let (name, bytes) = file_bytes(path, 25 * 1024 * 1024).await?;
+                                    let mime = match name
+                                        .rsplit('.')
+                                        .next()
+                                        .unwrap_or("")
+                                        .to_ascii_lowercase()
+                                        .as_str()
+                                    {
+                                        "md" | "markdown" => "text/markdown",
+                                        "png" => "image/png",
+                                        "jpg" | "jpeg" => "image/jpeg",
+                                        "pdf" => "application/pdf",
+                                        "webp" => "image/webp",
+                                        "gif" => "image/gif",
+                                        _ => return Err("Choose Markdown, PDF or an image."),
+                                    };
+                                    let kind = match kind {
+                                        "prd" | "spec" | "adr" | "report" | "design" => kind,
+                                        _ => vesper_client_knowledge::panels::library::guess_type(
+                                            &name, mime,
+                                        ),
+                                    };
+                                    let part = reqwest::multipart::Part::bytes(bytes)
+                                        .file_name(name)
+                                        .mime_str(mime)
+                                        .map_err(|_| "Invalid file type")?;
+                                    let http = app.http();
+                                    let header = api_auth_header(
+                                        http.auth().ok_or("Sign in first")?.clone(),
+                                    );
+                                    http.raw_client()
+                                        .post(format!(
+                                            "{}/api/v1/artifacts",
+                                            http.base_url().trim_end_matches('/')
+                                        ))
+                                        .header(header.name, header.value)
+                                        .multipart(
+                                            reqwest::multipart::Form::new()
+                                                .text("type", kind)
+                                                .part("file", part),
+                                        )
+                                        .send()
+                                        .await
+                                        .map_err(|_| "Upload failed")?
+                                        .error_for_status()
+                                        .map_err(|_| "Document rejected")?
+                                        .json()
+                                        .await
+                                        .map_err(|_| "Invalid document response")
+                                } else {
+                                    multipart(&app, path, 25 * 1024 * 1024, "library").await
+                                }
+                            })
                             .await
                             .unwrap_or(Err("Upload timed out"));
                             let _ = tx.send(result).await;

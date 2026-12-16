@@ -9,6 +9,39 @@ use std::{
 use vesper_client_shell::bridge::deep_links::*;
 use vesper_transport::{AuthConfig, Profile};
 
+#[derive(Default)]
+pub(super) struct OpenWorkspaces(Vec<WeakEntity<Workspace>>);
+impl Global for OpenWorkspaces {}
+impl Workspace {
+    pub(super) fn register_workspace(cx: &mut Context<Self>) {
+        let workspace = cx.weak_entity();
+        let registry = cx.default_global::<OpenWorkspaces>();
+        registry.0.retain(|w| w.upgrade().is_some());
+        registry.0.push(workspace);
+    }
+    pub(super) fn safe_to_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.recording_safe_to_close(cx) || !self.flush_desktop(cx) {
+            return false;
+        }
+        let current = cx.entity_id();
+        let windows = cx.global::<OpenWorkspaces>().0.clone();
+        for other in windows.into_iter().filter_map(|w| w.upgrade()) {
+            if other.entity_id() != current
+                && !other.update(cx, |s, cx| {
+                    s.recording_safe_to_close(cx) && s.flush_desktop(cx)
+                })
+            {
+                self.desktop.warning = Some(
+                    "Another window has unsaved work. Check Recorder and save your changes before quitting.",
+                );
+                cx.activate(true);
+                cx.notify();
+                return false;
+            }
+        }
+        true
+    }
+}
 struct Host {
     control: Option<ChildStdin>,
     windows: Vec<Sender<Value>>,
@@ -257,8 +290,8 @@ impl Workspace {
                                 }
                             }
                             "menu-only"=>{cx.hide();cx.set_activation_policy(ActivationPolicy::Accessory);}
-                            "quit" => cx.quit(),
-                            "restart-app" if ws.flush_desktop(cx) => cx.restart(),
+                            "quit" if ws.safe_to_quit(cx) => cx.quit(),
+                            "restart-app" if ws.safe_to_quit(cx) => cx.restart(),
                             "refresh-settings" if ws.route() == Some(Route::Settings) => ws.refresh_hub(w,cx),
                             "hide" => cx.hide(),
                             "toggle" if w.is_window_active() => cx.hide(),
