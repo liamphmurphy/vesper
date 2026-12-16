@@ -751,6 +751,10 @@ async fn host_chat_checkout(
         .expect("ensure ws");
     let ws = PathBuf::from(backend.workspace_dir(&run_id.to_string()));
     git(&ws, &["init", "-q"]);
+    // Like a prepared checkout (`prepare.rs` writes the author into it): the
+    // sweep's checkpoint commit must not depend on the machine's git identity.
+    git(&ws, &["config", "user.name", "T"]);
+    git(&ws, &["config", "user.email", "t@x"]);
     git(&ws, &["remote", "add", "origin", origin.to_str().unwrap()]);
     std::fs::write(ws.join("base.txt"), "base\n").unwrap();
     git(&ws, &["add", "base.txt"]);

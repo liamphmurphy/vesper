@@ -772,7 +772,10 @@ impl ProcessTurnExecutor {
             // Canonical, like the grant that covers it (macOS `/var` is a
             // symlink to `/private/var`).
             let tmp = fs::canonicalize(&tmp).await?;
-            launch_env.insert("TMPDIR".to_string(), tmp.to_string_lossy().into_owned());
+            let tmp = tmp.to_string_lossy().into_owned();
+            for var in vesper_harness::core::TEMP_DIR_ENV_VARS {
+                launch_env.insert((*var).to_string(), tmp.clone());
+            }
             net = s.net.clone();
             session = Some(s);
         }

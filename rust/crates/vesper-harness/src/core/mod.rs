@@ -42,6 +42,11 @@ use crate::session::{PersistentSessionHarness, SessionHarness};
 /// How many delegated children a lead may run at once unless told otherwise.
 pub const DEFAULT_MAX_PARALLEL_DELEGATIONS: i64 = 4;
 
+/// Variables that name a harness's temp directory. A sandbox that gives a
+/// turn its own temp dir sets every one: `TMPDIR` alone isn't enough, since
+/// Claude Code on macOS ignores it and uses `/tmp/claude-<uid>`.
+pub const TEMP_DIR_ENV_VARS: &[&str] = &["TMPDIR", "CLAUDE_CODE_TMPDIR"];
+
 /// Where a turn runs, as seen from inside its environment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Workspace {
