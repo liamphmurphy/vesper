@@ -225,6 +225,8 @@ impl Workspace {
                 }
                 view.account.epoch += 1;
                 view.client = Some(client);
+                view.usage = Default::default();
+                view.refresh_usage(w, cx);
                 view.watch_connection(w, cx);
                 view.account.name = data.name;
                 view.spaces = data.spaces;

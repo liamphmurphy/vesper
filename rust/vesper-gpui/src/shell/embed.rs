@@ -312,7 +312,10 @@ struct InlinePreview {
 
 impl Workspace {
     pub(super) fn hide_preview(&self) -> bool {
-        self.palette.is_some() || self.overlay_sidebar || self.model_picker.is_some()
+        self.palette.is_some()
+            || self.overlay_sidebar
+            || self.model_picker.is_some()
+            || self.usage.open
     }
 }
 

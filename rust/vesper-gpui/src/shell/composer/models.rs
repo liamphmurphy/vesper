@@ -141,6 +141,37 @@ fn column(title: &'static str, width: f32, rows: Div, reset: Option<Button>) -> 
         .child(rows.id(title).p_1().max_h(px(328.)).overflow_y_scroll())
 }
 impl Workspace {
+    fn model_choice(&self, i: usize) -> (Option<&str>, Option<&str>) {
+        let d = &self.pages[i];
+        let harness = d
+            .options
+            .harness
+            .as_deref()
+            .or(d.extra["harness"].as_str())
+            .or(d.current_harness.as_deref())
+            .or_else(|| {
+                let name = d.persona.as_ref().or(d.fallback_persona.as_ref())?;
+                self.personas
+                    .iter()
+                    .find(|p| &p.name == name)?
+                    .default_harness
+                    .as_deref()
+            });
+        (
+            harness,
+            d.options.model.as_deref().or(d.current_model.as_deref()),
+        )
+    }
+
+    pub(in crate::shell) fn active_harness(&self) -> Option<&str> {
+        let (preferred, id) = self.model_choice(self.composer_page());
+        let Some(id) = id else { return preferred };
+        let rows = catalog(&self.models);
+        resolve(&rows, preferred, Some(id))
+            .map(|index| rows[index].harness)
+            .or(preferred)
+    }
+
     fn close_model(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.model_picker = None;
         self.pages[i].editor.update(cx, |s, cx| s.focus(w, cx));
@@ -150,12 +181,7 @@ impl Workspace {
         let d = &self.pages[i];
         let opts = &d.options;
         let rows = catalog(&self.models);
-        let id = opts.model.as_deref().or(d.current_model.as_deref());
-        let prefer = opts
-            .harness
-            .as_deref()
-            .or(d.extra["harness"].as_str())
-            .or(d.current_harness.as_deref());
+        let (prefer, id) = self.model_choice(i);
         let selected = resolve(&rows, prefer, id);
         let current = selected.map(|index| &rows[index]);
         let effort = opts

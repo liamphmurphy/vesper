@@ -47,7 +47,7 @@ pub enum CcChatUsageTone {
     Limited,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, uniffi::Record)]
 pub struct CcChatUsageWindowInput {
     pub id: String,
     pub label: String,
@@ -55,7 +55,7 @@ pub struct CcChatUsageWindowInput {
     pub resets_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, uniffi::Record)]
 pub struct CcChatHarnessActivityInput {
     pub harness: String,
     pub label: String,
@@ -962,6 +962,25 @@ fn place_flow_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dock_window_without_optional_metadata_still_reports_a_limit() {
+        let activity = serde_json::from_value::<CcChatHarnessActivityInput>(serde_json::json!({
+            "harness":"codex", "label":"Codex", "connected":true, "running":0,
+            "usage_available":true, "usage_checking":false,
+            "limited_until":"2026-12-16T01:00:00Z",
+            "windows":[{"id":"week", "kind":"weekly", "label":"Weekly", "used_percent":95.5}]
+        }))
+        .unwrap();
+        assert_eq!(
+            cc_chat_harness_usage_compact_badge(activity.clone()),
+            "Limited"
+        );
+        let rows = cc_chat_harness_usage_rail_rows(activity, 0.);
+        assert_eq!(rows[0].tone, CcChatUsageTone::Limited);
+        assert_eq!(rows[0].value, "96%");
+        assert_eq!(rows[0].meta, None);
+    }
 
     #[test]
     fn send_mode_cycling_and_dictation_compose() {
