@@ -70,6 +70,15 @@ fn routes() -> impl Iterator<Item = Route> {
 }
 pub fn install_menu(cx: &mut App) {
     use Command::*;
+    // On Linux secondary is already Ctrl. Repeating it shadows global
+    // search, Find, undo and the sidebar. Ctrl+Alt+K inserts a link.
+    let platform = |mac, other| {
+        if cfg!(target_os = "macos") {
+            mac
+        } else {
+            other
+        }
+    };
     for (key, action) in [
         ("secondary-,", Settings),
         ("secondary-0", Mission),
@@ -89,14 +98,7 @@ pub fn install_menu(cx: &mut App) {
         ("ctrl-shift-tab", Previous),
         ("secondary-shift-]", Next),
         ("secondary-shift-[", Previous),
-        (
-            if cfg!(target_os = "macos") {
-                "ctrl-cmd-s"
-            } else {
-                "ctrl-shift-s"
-            },
-            Sidebar,
-        ),
+        (platform("ctrl-cmd-s", "ctrl-shift-s"), Sidebar),
         ("secondary-\\", Inspector),
         ("secondary-p", Print),
         ("secondary-k", Search),
@@ -107,18 +109,30 @@ pub fn install_menu(cx: &mut App) {
         ("secondary-alt-f", SearchMessages),
         ("secondary-d", Split(false)),
         ("secondary-shift-d", Split(true)),
-        ("secondary-ctrl-h", Focus(false, false)),
-        ("secondary-ctrl-l", Focus(false, true)),
-        ("secondary-ctrl-k", Focus(true, false)),
-        ("secondary-ctrl-j", Focus(true, true)),
-        ("secondary-ctrl-shift-s", Swap),
-        ("secondary-ctrl-z", Zoom),
+        (
+            platform("secondary-ctrl-h", "ctrl-alt-shift-h"),
+            Focus(false, false),
+        ),
+        (
+            platform("secondary-ctrl-l", "ctrl-alt-shift-l"),
+            Focus(false, true),
+        ),
+        (
+            platform("secondary-ctrl-k", "ctrl-alt-shift-k"),
+            Focus(true, false),
+        ),
+        (
+            platform("secondary-ctrl-j", "ctrl-alt-shift-j"),
+            Focus(true, true),
+        ),
+        (platform("secondary-ctrl-shift-s", "ctrl-alt-shift-s"), Swap),
+        (platform("secondary-ctrl-z", "ctrl-alt-z"), Zoom),
         ("secondary-alt-w", Unsplit),
         ("secondary-r", Reload),
         ("secondary-n", NewWindow),
         ("secondary-shift-w", CloseWindow),
         ("secondary-m", Minimize),
-        ("secondary-ctrl-f", Fullscreen),
+        (platform("secondary-ctrl-f", "f11"), Fullscreen),
         ("secondary-q", Quit),
     ] {
         cx.bind_keys([KeyBinding::load(key, Box::new(action), None, false, None, cx).unwrap()]);

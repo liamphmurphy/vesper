@@ -8,6 +8,9 @@ for packaging and isolated tests. In the desktop, ⌘-click a chat or internal
 destination to open it in a new tab. Use ⌘Return on a Knowledge link or
 the selected search result. Inline media keeps its source in the document.
 
+On Linux use Ctrl+K for global search, Ctrl+Shift+K for the current view and
+Ctrl+Alt+Shift+H/J/K/L to focus a pane. See Settings → Shortcuts for more.
+
 ## Standalone development build
 
 The development app has its own identity, storage and login. Launch it

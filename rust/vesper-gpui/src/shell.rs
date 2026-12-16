@@ -919,13 +919,27 @@ mod tests {
                 "abc"
             )
         });
-        cx.simulate_keystrokes(handle.into(), "secondary-d secondary-ctrl-l");
+        cx.simulate_keystrokes(
+            handle.into(),
+            if cfg!(target_os = "macos") {
+                "secondary-d secondary-ctrl-l"
+            } else {
+                "secondary-d ctrl-alt-shift-l"
+            },
+        );
         cx.read(|cx| {
             let ws = view.read(cx);
             assert_eq!(ws.nav.current(), NOTE);
             assert!(ws.split.unwrap().reversed);
         });
-        cx.simulate_keystrokes(handle.into(), "secondary-ctrl-h secondary-ctrl-z");
+        cx.simulate_keystrokes(
+            handle.into(),
+            if cfg!(target_os = "macos") {
+                "secondary-ctrl-h secondary-ctrl-z"
+            } else {
+                "ctrl-alt-shift-h ctrl-alt-z"
+            },
+        );
         cx.read(|cx| {
             let ws = view.read(cx);
             assert!(ws.split.unwrap().zoom);

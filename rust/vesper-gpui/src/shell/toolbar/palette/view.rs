@@ -298,7 +298,11 @@ impl Workspace {
             footer = footer.child("Searching…")
         } else if width > 600. && p.mode == Mode::All {
             footer = footer
-                .child(div().ml_3().child(key("⇧⌘K")))
+                .child(div().ml_3().child(key(if cfg!(target_os = "macos") {
+                    "⇧⌘K"
+                } else {
+                    "Ctrl+Shift+K"
+                })))
                 .child("Current view")
         }
         footer = footer.child(div().flex_1());

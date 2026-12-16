@@ -455,24 +455,29 @@ impl Workspace {
                     .child(link("mission", "Open Mission Control", cx, |s, w, cx| s.show_route(Route::Mission, w, cx)))
             }
             "shortcuts" => {
-                for (k, v) in [
-                    ("Settings", "⌘,"),
-                    ("Mission Control", "⌘0"),
-                    ("Interface text size", "⌘+ / ⌘−"),
-                    ("Reset interface text size", "⌥⌘0"),
-                    ("Find a page", "⌘K"),
-                    ("New tab", "⌘T"),
-                    ("New window", "⌘N"),
-                    ("Split right", "⌘D"),
-                    ("Split down", "⇧⌘D"),
-                    ("Close split pane", "⌥⌘W"),
-                    ("Duplicate tab", "⇧⌘T"),
-                    ("Reopen tab", "⌥⌘T"),
-                    ("Toggle sidebar", "⌃⌘S"),
-                    ("Toggle inspector", "⌘\\"),
-                    ("Save note", "⌘S"),
-                    ("Close tab", "⌘W"),
+                for (k, mac, other) in [
+                    ("Settings", "⌘,", "Ctrl+,"),
+                    ("Mission Control", "⌘0", "Ctrl+0"),
+                    ("Interface text size", "⌘+ / ⌘−", "Ctrl++ / Ctrl+−"),
+                    ("Reset interface text size", "⌥⌘0", "Ctrl+Alt+0"),
+                    ("Find a page", "⌘K", "Ctrl+K"),
+                    ("New tab", "⌘T", "Ctrl+T"),
+                    ("New window", "⌘N", "Ctrl+N"),
+                    ("Split right", "⌘D", "Ctrl+D"),
+                    ("Split down", "⇧⌘D", "Ctrl+Shift+D"),
+                    ("Close split pane", "⌥⌘W", "Ctrl+Alt+W"),
+                    ("Duplicate tab", "⇧⌘T", "Ctrl+Shift+T"),
+                    ("Reopen tab", "⌥⌘T", "Ctrl+Alt+T"),
+                    ("Toggle sidebar", "⌃⌘S", "Ctrl+Shift+S"),
+                    ("Toggle inspector", "⌘\\", "Ctrl+\\"),
+                    ("Save note", "⌘S", "Ctrl+S"),
+                    ("Close tab", "⌘W", "Ctrl+W"),
+                    ("Focus pane", "⌃⌘H/J/K/L", "Ctrl+Alt+Shift+H/J/K/L"),
+                    ("Swap panes", "⌃⇧⌘S", "Ctrl+Alt+Shift+S"),
+                    ("Zoom pane", "⌃⌘Z", "Ctrl+Alt+Z"),
+                    ("Full screen", "⌃⌘F", "F11"),
                 ] {
+                    let v = if cfg!(target_os = "macos") { mac } else { other };
                     d = d.child(row().child(label(k).flex_1()).child(chip(v, MUTED)))
                 }
             }
