@@ -275,8 +275,11 @@ impl Workspace {
                         continue;
                     }
                     let card = card.clone();
+                    let button = Button::new(format!("{key}-{choice:?}"));
+                    #[cfg(all(test, feature = "snapshots"))]
+                    let button = button.debug_selector(move || format!("{kind:?}-{choice:?}"));
                     buttons = buttons.child(
-                        Button::new(format!("{key}-{choice:?}"))
+                        button
                             .small()
                             .label(card.label(choice))
                             .disabled(p.deciding || p.dirty || d.archived)
