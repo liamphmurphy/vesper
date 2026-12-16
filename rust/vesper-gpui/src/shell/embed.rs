@@ -244,9 +244,15 @@ fn isolated(source: &str) -> String {
 pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -> Div {
     let state = w.use_state(cx, |w, cx| {
         let html = isolated(source);
+        #[cfg(feature="snapshots")]
+        let html = if matches!(std::env::args().nth(3).as_deref(),Some("--saved-preview"|"--reopen-preview")) {
+            cx.set_global(PreviewProbe(cx.weak_entity()));
+            html.replace("<iframe",r#"<script>onmessage=e=>{if(e.data==='fixture-ready')document.title=e.data}</script><iframe"#)
+        } else { html };
         InlinePreview {
             app: Embed::build(w, cx, html.clone(), true),
             large: false,
+            source: false,
             html,
         }
     });
@@ -255,9 +261,33 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
         .flex()
         .items_center()
         .gap_2()
-        .child(div().flex_1().child("Interactive preview · Offline"));
+        .flex_wrap()
+        .child(style::icon(
+            gpui_kit_assets::IconName::Layers,
+            style::BLUE,
+            16.,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .text_color(rgb(TEXT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Interactive preview"),
+        )
+        .child(div().text_xs().child("Offline"));
+    let mode = state.clone();
+    header = header.child(
+        Button::new("source")
+            .small()
+            .ghost()
+            .label(if preview.source { "Preview" } else { "Source" })
+            .on_click(move |_, w, cx| {
+                mode.update(cx, |s, _| s.source = !s.source);
+                w.refresh()
+            }),
+    );
     let zoom = state.clone();
-    if preview.app.is_some() {
+    if preview.app.is_some() && !preview.source {
         header = header.child(
             Button::new("expand")
                 .small()
@@ -292,7 +322,23 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
         .gap_2()
         .text_sm()
         .text_color(rgb(MUTED))
-        .child(header);
+        .border_1()
+        .border_color(rgb(BORDER))
+        .rounded(px(13.))
+        .overflow_hidden()
+        .bg(rgb(SURFACE))
+        .child(header.px_3().pt_2());
+    if preview.source {
+        return panel.child(
+            div()
+                .id("preview-source")
+                .max_h(px(420.))
+                .overflow_y_scroll()
+                .p_3()
+                .text_color(rgb(TEXT))
+                .child(rich::source_code("interactive-source", source, "html")),
+        );
+    }
     if let Some(app) = &preview.app {
         panel = panel.child(
             div()
@@ -308,6 +354,7 @@ struct InlinePreview {
     html: String,
     app: Option<Embed>,
     large: bool,
+    source: bool,
 }
 
 impl Workspace {
@@ -329,7 +376,8 @@ pub(super) struct Attachment {
 }
 impl RenderOnce for Attachment {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let result = w.use_state(cx, |w, cx| {
+        let attempt = w.use_keyed_state("html-attempt", cx, |_, _| 0usize);
+        let result = w.use_keyed_state(("html-load", *attempt.read(cx)), cx, |w, cx| {
             let rx = self.client.html_preview(self.path);
             cx.spawn_in(w, async move |this, cx| {
                 let result = match rx.recv().await {
@@ -346,9 +394,100 @@ impl RenderOnce for Attachment {
             None
         });
         match result.read(cx).clone() {
-            None => div().child("Loading interactive preview…"),
-            Some(Err(e)) => div().child(e),
+            None => div()
+                .p_4()
+                .text_color(rgb(MUTED))
+                .rounded_xl()
+                .bg(rgb(SURFACE))
+                .child("Loading interactive preview…"),
+            Some(Err(e)) => div().flex().items_center().gap_2().p_3().child(e).child(
+                Button::new("retry-html")
+                    .small()
+                    .label("Retry")
+                    .on_click(move |_, w, cx| {
+                        attempt.update(cx, |n, _| *n += 1);
+                        w.refresh()
+                    }),
+            ),
             Some(Ok(html)) => inline(&html, self.hidden, w, cx),
         }
+    }
+}
+
+#[cfg(feature = "snapshots")]
+struct PreviewProbe(WeakEntity<InlinePreview>);
+#[cfg(feature = "snapshots")]
+impl Global for PreviewProbe {}
+
+#[cfg(feature = "snapshots")]
+impl Workspace {
+    pub(super) fn preview_check(&self, reopen: bool, w: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |this, cx| {
+            let mut sent = reopen;
+            for _ in 0..300 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let done = this
+                    .update_in(cx, |view, w, cx| {
+                        let i = if reopen { 3 } else { 0 };
+                        if view.pages.len() <= i {
+                            return false;
+                        }
+                        if view.nav.current() != i {
+                            view.navigate(i, w, cx);
+                            return false;
+                        }
+                        let d = &view.pages[i];
+                        let Some(session) = d.session.as_ref() else {
+                            return false;
+                        };
+                        assert_eq!(session.error, None);
+                        if !session.ready() {
+                            return false;
+                        }
+                        if !sent {
+                            d.editor.update(cx, |s, cx| {
+                                s.set_value("GPUI saved preview fixture", w, cx)
+                            });
+                            view.send(w, cx);
+                            sent = true;
+                            return false;
+                        }
+                        let Some(reply) = d.page.messages.get(1) else {
+                            return false;
+                        };
+                        assert!(
+                            reply.body.starts_with("```app\nlibrary:"),
+                            "Expected saved app reference"
+                        );
+                        let Some(state) =
+                            cx.try_global::<PreviewProbe>().and_then(|p| p.0.upgrade())
+                        else {
+                            return false;
+                        };
+                        let Some(app) = &state.read(cx).app else {
+                            return false;
+                        };
+                        // SAFETY: WebKit is retained by the attached view on the main thread.
+                        if !unsafe { app.web.title() }
+                            .is_some_and(|s| s.to_string() == "fixture-ready")
+                            || app.web.isHiddenOrHasHiddenAncestor()
+                            || app.web.visibleRect().size.height < 40.
+                        {
+                            return false;
+                        }
+                        println!("Saved app loaded in Chat and ran its script (reopened={reopen})");
+                        cx.quit();
+                        true
+                    })
+                    .unwrap();
+                if done {
+                    return;
+                }
+            }
+            panic!("No visible saved app (reopened={reopen})");
+        })
+        .detach();
     }
 }

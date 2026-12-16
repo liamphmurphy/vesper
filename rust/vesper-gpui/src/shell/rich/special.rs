@@ -1,13 +1,14 @@
 //! Native card primitives. Only explicit controls change state. Text supplied by
 //! a message never executes a command or starts a network request.
 use super::*;
+use crate::shell::style as hig;
 use controls::{State, chip};
 use engineering as eng;
-pub(super) const GREEN: u32 = 0x69d9a6;
-pub(super) const RED: u32 = 0xff8589;
-pub(super) const GOLD: u32 = 0xf3c26c;
-pub(super) const BLUE: u32 = 0x80baff;
-pub(super) const VIOLET: u32 = 0xc6a2ff;
+pub(super) const GREEN: u32 = hig::GREEN;
+pub(super) const RED: u32 = hig::RED;
+pub(super) const GOLD: u32 = hig::ORANGE;
+pub(super) const BLUE: u32 = hig::BLUE;
+pub(super) const VIOLET: u32 = hig::VIOLET;
 pub(super) fn row() -> Div {
     div().flex().items_center().min_w_0().gap_2().flex_wrap()
 }
@@ -17,9 +18,9 @@ pub(super) fn stack() -> Div {
 pub(super) fn section() -> Div {
     stack()
         .rounded_lg()
-        .bg(rgb(0x1e1e20))
+        .bg(rgb(crate::shell::SURFACE))
         .border_1()
-        .border_color(rgb(0x38383c))
+        .border_color(rgb(crate::shell::BORDER))
         .p_3()
 }
 pub(super) fn strong(t: impl Into<SharedString>) -> Div {
@@ -39,7 +40,7 @@ pub(super) fn pill(t: impl Into<SharedString>, color: u32) -> Div {
         .rounded_full()
         .px_2()
         .py(px(2.))
-        .bg(rgba((color << 8) | 0x23))
+        .bg(rgb(color).opacity(0.14))
 }
 pub(super) fn title(base: Div, t: &Option<String>) -> Div {
     base.children(t.clone().map(|v| strong(v).text_size(px(16.))))
@@ -233,7 +234,9 @@ pub(super) fn stacktrace(
                         .gap_1()
                         .px_2()
                         .py_1()
-                        .when(active == Some(index), |v| v.bg(rgb(0x353042)).rounded_md())
+                        .when(active == Some(index), |v| {
+                            v.bg(rgb(hig::SELECTED)).rounded_md()
+                        })
                         .children(f.cause.clone().map(|t| strong(t).text_color(rgb(RED))))
                         .child(
                             row()
@@ -304,7 +307,7 @@ pub(super) fn logs(base: Div, v: &eng::RbLogs, state: &Entity<State>, s: &State)
                     .items_start()
                     .py_1()
                     .border_b_1()
-                    .border_color(rgb(0x363638))
+                    .border_color(rgb(hig::LINE))
                     .children(l.time.clone().map(mono))
                     .children(l.level.map(|t| pill(t.label(), color)))
                     .children(l.source.clone().map(muted))
@@ -341,7 +344,7 @@ pub(super) fn tour(base: Div, v: &eng::RbCodeTour, state: &Entity<State>, s: &St
     base.child(
         stack()
             .gap_0()
-            .bg(rgb(0x171719))
+            .bg(rgb(hig::SUNKEN))
             .rounded_md()
             .py_1()
             .id(("snippet", s.index))
@@ -358,7 +361,7 @@ pub(super) fn tour(base: Div, v: &eng::RbCodeTour, state: &Entity<State>, s: &St
                                 .px_2()
                                 .py(px(2.))
                                 .when((step.first_line..=step.last_line).contains(&n), |v| {
-                                    v.bg(rgb(0x243750))
+                                    v.bg(rgb(hig::SELECTED))
                                 })
                                 .child(mono(n.to_string()).text_color(rgb(MUTED)).w(px(40.)))
                                 .child(mono(line).flex_1())
@@ -393,10 +396,14 @@ pub(super) fn flame(base: Div, v: &eng::RbFlame, state: &Entity<State>, s: &Stat
     let parts = v.placements(id, 0.012);
     let depth = parts.iter().map(|p| p.depth).max().unwrap_or(0);
     let mut layers = div().relative().h(px((depth + 1) as f32 * 25.)).w_full();
+    let colors = [RED, GOLD, hig::PINK, VIOLET, BLUE].map(|role| {
+        let bg = palette::raw(role);
+        (gpui::rgb(bg), gpui::rgb(palette::foreground(bg)))
+    });
     for p in parts {
         let node = &v.nodes[p.id as usize];
-        let colors = [0x853951, 0x944a2c, 0x956124, 0x7c466c, 0x865637];
-        let bg = colors[eng::rb_flame_color_index(node.name.clone(), colors.len() as i64) as usize];
+        let (bg, ink) =
+            colors[eng::rb_flame_color_index(node.name.clone(), colors.len() as i64) as usize];
         let index = p.id as usize;
         let state = state.clone();
         layers = layers.child(
@@ -407,14 +414,15 @@ pub(super) fn flame(base: Div, v: &eng::RbFlame, state: &Entity<State>, s: &Stat
                 .w(relative(p.width as f32))
                 .top(px((depth - p.depth) as f32 * 25.))
                 .h(px(24.))
-                .bg(rgb(bg))
+                .bg(bg)
+                .text_color(ink)
                 .border_r_1()
                 .border_color(rgb(BG))
                 .text_xs()
                 .px_1()
                 .truncate()
                 .cursor_pointer()
-                .hover(|v| v.bg(rgb(0xb25732)))
+                .hover(move |v| v.bg(ink).text_color(bg))
                 .child(format!("{}  {}", node.name, v.percent_text(node.value)))
                 .on_click(move |_, _, cx| {
                     state.update(cx, |s, cx| {

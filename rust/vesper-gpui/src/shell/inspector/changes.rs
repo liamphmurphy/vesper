@@ -233,7 +233,7 @@ impl Review {
             .border_1()
             .border_color(rgb(style::LINE))
             .p_1()
-            .bg(rgb(0x242426))
+            .bg(rgb(crate::shell::SURFACE))
             .child(self.toggle(
                 key.clone(),
                 if self.panel == Branch {
@@ -277,7 +277,7 @@ impl Review {
             .gap_0()
             .font_family("Menlo")
             .text_size(px(11.))
-            .bg(rgb(0x222224))
+            .bg(rgb(crate::shell::SURFACE))
             .p_2()
             .line_height(px(19.))
             .border_t_1()

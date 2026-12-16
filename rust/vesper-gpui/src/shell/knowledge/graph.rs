@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::Icon;
 use gpui_kit_assets::IconName as Glyph;
 use std::{cell::Cell, rc::Rc, sync::Arc};
@@ -24,10 +25,10 @@ mod paint;
 mod tests;
 
 type Cx<'a> = Context<'a, Workspace>;
-const ACCENT: u32 = 0x59aaff;
-const DIM: u32 = 0x99999f;
-const SUNKEN: u32 = 0x191919;
-const RED: u32 = 0xff827b;
+const ACCENT: u32 = hig::BLUE;
+const DIM: u32 = hig::SOFT;
+const SUNKEN: u32 = hig::SUNKEN;
+const RED: u32 = hig::RED;
 
 pub(in crate::shell) struct Graph {
     network: Option<Result<Arc<KnowledgeNetwork>, &'static str>>,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::{Icon, Selectable};
 
 #[derive(Clone, Copy)]
@@ -267,11 +268,11 @@ impl Workspace {
         let (status, color) = if k.saving {
             ("Saving…", MUTED)
         } else if k.conflict.is_some() {
-            ("Conflict", 0xffbe75)
+            ("Conflict", hig::ORANGE)
         } else if k.dirty {
-            ("Unsaved", 0xffbe75)
+            ("Unsaved", hig::ORANGE)
         } else {
-            ("Saved", 0x33c759)
+            ("Saved", hig::GREEN)
         };
         bar.child(row)
             .child(

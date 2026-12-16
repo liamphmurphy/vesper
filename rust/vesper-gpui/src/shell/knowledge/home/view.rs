@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 
 impl Workspace {
@@ -15,7 +16,7 @@ impl Workspace {
                     .child(
                         muted(home.failed.join("  ·  "))
                             .flex_1()
-                            .text_color(rgb(0xff928b)),
+                            .text_color(rgb(hig::RED)),
                     )
                     .child(action("home-retry", "Retry", cx, Self::home_load)),
             );
@@ -54,7 +55,7 @@ impl Workspace {
                     row()
                         .px_3()
                         .py_2()
-                        .bg(rgb(0x402928))
+                        .bg(rgb(hig::NEGATIVE))
                         .child(div().flex_1().child(e))
                         .child(
                             action("home-dismiss", "Dismiss", cx, |ws, _, _| {
@@ -69,7 +70,7 @@ impl Workspace {
                     row()
                         .px_3()
                         .py_1()
-                        .bg(rgb(0x213529))
+                        .bg(rgb(hig::POSITIVE))
                         .child(div().flex_1().child(s))
                         .child(
                             action("home-success", "Dismiss", cx, |ws, _, _| {
@@ -103,7 +104,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(rgb(LINE))
-                    .bg(rgb(0x222222))
+                    .bg(rgb(crate::shell::SURFACE))
                     .text_size(px(11.))
                     .text_color(rgb(DIM))
                     .px(px(14.))
@@ -224,7 +225,7 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(190.))
                     .cursor_pointer()
-                    .when(hot, |v| v.border_color(rgb(0x345b83)))
+                    .when(hot, |v| v.border_color(rgb(hig::BLUE)))
                     .hover(|v| v.bg(rgb(HOVER)))
                     .p(px(14.))
                     .child(
@@ -460,7 +461,7 @@ impl Workspace {
                             )
                             .ghost()
                             .rounded_full()
-                            .bg(rgb(0x1e334a))
+                            .bg(rgb(hig::SELECTED))
                             .text_color(rgb(ACCENT))
                         }),
                     )),
@@ -663,7 +664,7 @@ impl Workspace {
                 r.p_2()
                     .rounded(px(6.))
                     .border_b_1()
-                    .border_color(rgb(0x2b2b2b))
+                    .border_color(rgb(hig::RAISED))
             })
             .hover(|v| v.bg(rgb(HOVER)))
             .child(

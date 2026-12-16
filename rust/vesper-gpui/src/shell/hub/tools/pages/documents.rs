@@ -1,5 +1,6 @@
 use super::*;
 use crate::live::Artwork;
+use crate::shell::style as hig;
 use std::sync::Arc;
 use vesper_client_scenes::{designs as ds, slides as sl};
 mod artwork;
@@ -597,13 +598,7 @@ impl Workspace {
         d = d.child(actions).child(bar);
         let h = ((width - 48.) * 0.5625).clamp(200., if doc.presenting { 690. } else { 440. });
         if let Some(image) = &doc.image {
-            d = d.child(
-                div().w_full().h(px(h)).bg(rgb(0x171819)).child(
-                    img(image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
-            )
+            d = d.child(hig::preview(image.clone(), h).bg(rgb(hig::SUNKEN)))
         } else {
             d = d.child(card().child(muted(
                 "Empty page or unsupported preview. Use the layer controls or Source.",

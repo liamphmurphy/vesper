@@ -51,8 +51,8 @@ pub(super) fn diff(lines: &[KlDiffLine]) -> Div {
         });
     for line in lines {
         let (prefix, fg, bg) = match line.kind {
-            Removed => ("−", RED, 0xef64611f),
-            Added => ("+", GREEN, 0x4cb7821f),
+            Removed => ("−", RED, crate::shell::style::NEGATIVE),
+            Added => ("+", GREEN, crate::shell::style::POSITIVE),
             Unchanged => (" ", MUTED, 0),
         };
         let mut offset = 0;
@@ -77,7 +77,7 @@ pub(super) fn diff(lines: &[KlDiffLine]) -> Div {
                 .rounded_sm()
                 .px_1()
                 .py(px(2.))
-                .bg(rgba(bg))
+                .when(bg != 0, |v| v.bg(rgb(bg)))
                 .text_color(rgb(fg))
                 .child(prefix)
                 .child(

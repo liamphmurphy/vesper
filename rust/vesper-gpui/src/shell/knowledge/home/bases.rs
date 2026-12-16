@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use vesper_client_knowledge::core::{
     bases::{
         self as logic, KnowledgeBaseColumnWire as Column, KnowledgeBaseQueryResultWire as Table,
@@ -547,7 +548,7 @@ impl Workspace {
         let mut grid = stack().gap_0().w(px(total_width)).child(header);
         for record in rows.iter().take(h.visible) {
             let id = record.id.clone();
-            let mut line = line().hover(|v| v.bg(rgb(0x252525))).child(
+            let mut line = line().hover(|v| v.bg(rgb(hig::HOVER))).child(
                 action(format!("base-open-{id}"), "", cx, move |ws, w, cx| {
                     ws.open_note(id.clone(), w, cx)
                 })
@@ -569,7 +570,7 @@ impl Workspace {
                     .w(px(width(col)))
                     .px_2()
                     .border_l_1()
-                    .border_color(rgb(0x303030))
+                    .border_color(rgb(hig::LINE))
                     .child(div().flex_1().truncate().child(if value.is_empty() {
                         "—".into()
                     } else {

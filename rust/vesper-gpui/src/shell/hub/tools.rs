@@ -1,6 +1,7 @@
 //! Native engineering destinations. Keep server payloads in the account-scoped Hub.
 //! Inputs live only in memory and are never serialized into Chat's draft store.
 use super::*;
+use crate::shell::style as hig;
 use std::rc::Rc;
 #[cfg(feature = "snapshots")]
 mod checks;
@@ -52,19 +53,23 @@ fn search(hint: &'static str, w: &mut Window, cx: &mut Cx) -> Entity<InputState>
     editor
 }
 fn heading(name: impl Into<SharedString>) -> Div {
-    label(name).text_size(px(21.)).flex_1()
+    label(name)
+        .text_size(px(23.))
+        .font_weight(FontWeight::BOLD)
+        .flex_1()
 }
 fn chip(title: impl Into<SharedString>, color: u32) -> Div {
     muted(title)
         .text_color(rgb(color))
         .bg(rgb(color).opacity(0.12))
-        .rounded_full()
-        .px_2()
-        .py_1()
+        .rounded(px(5.))
+        .font_weight(FontWeight::MEDIUM)
+        .px(px(6.))
+        .py(px(2.))
         .flex_shrink_0()
 }
-const GOLD: u32 = 0xffc065;
-const RED: u32 = 0xff8585;
+const GOLD: u32 = hig::ORANGE;
+const RED: u32 = hig::RED;
 fn status(v: &str) -> Div {
     chip(
         v.replace('_', " "),
@@ -98,7 +103,9 @@ fn link(
     }))
 }
 fn tab(id: impl Into<ElementId>, title: impl Into<SharedString>, active: bool) -> Button {
-    button(id, title).when(active, |b| b.bg(rgb(0x213751)).text_color(rgb(0x81baff)))
+    button(id, title).when(active, |b| {
+        b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+    })
 }
 fn lines(v: &Value, k: &str) -> Vec<String> {
     array(v, k)
@@ -442,12 +449,14 @@ impl Workspace {
             .iter()
             .any(|(k, _)| self.hub.pending.contains_key(k) && !self.hub.data.contains_key(k));
         let title = row()
-            .px_4()
-            .py_2()
+            .px_5()
+            .h(px(46.))
+            .flex_none()
+            .text_size(px(13.))
             .border_b_1()
             .border_color(rgb(BORDER))
             .child(Icon::new(r.icon()).size(px(16.)).text_color(rgb(BLUE)))
-            .child(label(r.name()))
+            .child(label(r.name()).text_color(rgb(BLUE)))
             .child(div().flex_1())
             .when(loading, |v| v.child(muted("Loading…")))
             .child(

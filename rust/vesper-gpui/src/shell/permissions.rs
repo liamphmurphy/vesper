@@ -12,6 +12,7 @@ pub(super) struct Permissions {
     chat: String,
     epoch: Rc<()>,
     rows: [Vec<Value>; KINDS.len()],
+    disclosed: std::collections::HashSet<String>,
     remaining: usize,
     dirty: bool,
     deciding: bool,

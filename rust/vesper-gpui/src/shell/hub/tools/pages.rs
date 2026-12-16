@@ -406,13 +406,19 @@ impl Workspace {
             .filter(|v| self.visible_entry(p, v))
             .peekable();
         if rows.peek().is_none() && !self.hub.data(p.index().0).is_null() {
-            d = d.child(card().child(label(match p {
-                Scheduled => "No tasks in this view",
-                Learn => "No modules yet",
-                Http => "No workspaces yet",
-                Evals => "No suites yet",
-                _ => "No items to show",
-            })))
+            d = d.child(
+                card()
+                    .items_center()
+                    .py_5()
+                    .child(hig::tile(p.icon(), BLUE, 40.))
+                    .child(label(match p {
+                        Scheduled => "No tasks in this view",
+                        Learn => "No modules yet",
+                        Http => "No workspaces yet",
+                        Evals => "No suites yet",
+                        _ => "No items to show",
+                    })),
+            )
         }
         for (i, v) in rows.enumerate() {
             let id = string(v, "id");
@@ -435,7 +441,22 @@ impl Workspace {
                 .unwrap_or("");
             let mut c = card().child(
                 row()
-                    .child(label(title(v)).flex_1())
+                    .child(hig::tile(
+                        p.icon(),
+                        if matches!(p, Learn | Canvases | Slides | Designs) {
+                            hig::VIOLET
+                        } else {
+                            BLUE
+                        },
+                        32.,
+                    ))
+                    .child(
+                        label(title(v))
+                            .text_size(px(15.))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
                     .when(!state.is_empty(), |r| r.child(status(state)))
                     .when(p == Scheduled, |r| {
                         r.child(status(if v["enabled"] == true {
@@ -449,6 +470,10 @@ impl Workspace {
                 c = c.child(muted(summary.to_owned()).truncate())
             }
             if p == Learn {
+                let total = n(v, "lessons");
+                if total > 0 {
+                    c = c.child(hig::meter(n(v, "complete") as f32 / total as f32, GREEN));
+                }
                 c = c.child(muted(format!(
                     "{} of {} lessons complete",
                     n(v, "complete"),
@@ -469,6 +494,10 @@ impl Workspace {
             }
             d = d.child(
                 c.id(("open", i))
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(title(v))
+                    .focus(|v| v.border_color(rgb(BLUE)))
                     .cursor_pointer()
                     .hover(|d| d.border_color(rgb(BLUE)))
                     .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, &id, w, cx))),

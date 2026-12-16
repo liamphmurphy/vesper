@@ -264,9 +264,9 @@ impl Workspace {
             .gap_2()
             .w_full()
             .min_w_0()
-            .max_w(px(758.))
+            .max_w(px(self.hub.appearance.column()))
             .p_3()
-            .rounded_lg()
+            .rounded(px(13.))
             .border_1()
             .border_color(rgb(BORDER))
             .bg(rgb(SURFACE))
@@ -369,7 +369,7 @@ impl Workspace {
                 72.,
             ));
         }
-        panel = panel.border_color(rgba((color << 8) | 0x66)).child(
+        panel = panel.border_color(rgb(color).opacity(0.40)).child(
             head.child(
                 // Fill the row and shrink with it so a long summary (a repo
                 // URL, branch and PR title) wraps instead of overflowing.
@@ -380,6 +380,15 @@ impl Workspace {
                     .child(summary(&t)),
             ),
         );
+        if locked {
+            panel = panel.child(div().text_xs().text_color(rgb(MUTED)).child(if d.archived {
+                "Archived chat · review only"
+            } else if p.busy {
+                "Saving decision…"
+            } else {
+                "Refresh to verify the latest request before deciding."
+            }));
+        }
         for k in [
             "description",
             "rationale",
@@ -497,12 +506,36 @@ impl Workspace {
                 panel = panel.child("Required check failed. Approval is locked.")
             }
         }
-        if kind == Calendar {
-            panel = panel.child(rich::source_code(
-                format!("{key}-event"),
-                &serde_json::to_string_pretty(payload(v)).unwrap_or_default(),
-                "json",
-            ))
+        if kind == Calendar
+            && let Some(event) = payload(v).as_object()
+        {
+            for (name, value) in event {
+                if matches!(name.as_str(), "summary" | "title")
+                    && value.as_str() == Some(first(payload(v), &["summary", "title"]))
+                {
+                    continue;
+                }
+                if value.is_null() {
+                    continue;
+                }
+                let text = value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string());
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(117.))
+                                .flex_none()
+                                .text_color(rgb(MUTED))
+                                .child(name.replace('_', " ")),
+                        )
+                        .child(div().flex_1().min_w_0().child(text)),
+                );
+            }
         }
         if expanded {
             let (body, lang) = if kind == Skill {

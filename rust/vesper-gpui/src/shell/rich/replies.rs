@@ -438,9 +438,9 @@ impl Workspace {
             .flex_wrap()
             .gap_2()
             .w_full()
-            .max_w(px(768.))
-            .pl(px(46.))
-            .pt(px(36.))
+            .max_w(px(self.hub.appearance.column()))
+            .pl(px(self.hub.appearance.diameter() + 10.))
+            .pt(px(12.))
             .pb_2()
             .children(prompts.into_iter().enumerate().map(|(k, item)| {
                 let subtitle = cc_chat_suggested_prompts_subtitle_preview(item.clone());
@@ -451,12 +451,14 @@ impl Workspace {
                     .child(
                         reply.suggestion(
                             Button::new(("reply-suggestion", k))
-                                .rounded(px(16.))
+                                .rounded(px(7.))
+                                .ghost()
+                                .text_color(rgb(MUTED))
                                 .small()
                                 .h(px(31.))
                                 .px_3()
                                 .border_1()
-                                .border_color(rgb(0x464646))
+                                .border_color(rgb(crate::shell::BORDER))
                                 .label(item.label),
                             item.prompt,
                             self.desktop.preferences["chat"]["action"] == "send",
@@ -471,7 +473,7 @@ impl Workspace {
                     .size(px(31.))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(0x464646))
+                    .border_color(rgb(crate::shell::BORDER))
                     .icon(IconName::Close)
                     .accessibility_label("Dismiss suggestions")
                     .tooltip("Dismiss suggestions")

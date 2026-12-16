@@ -1,16 +1,30 @@
 //! Small diagrams are constructed once when Markdown is parsed. Only numeric
 //! geometry and fixed colors enter the SVG. All labels stay in GPUI.
 use super::*;
+mod explore;
+use crate::shell::palette;
+use crate::shell::style as hig;
 use special::*;
+use std::sync::Mutex;
 use std::{collections::HashMap, fmt::Write as _};
 use vesper_client_rich_blocks::graphs::*;
-pub(super) const COLORS: [u32; 8] = [BLUE, GREEN, GOLD, VIOLET, RED, 0x71dbea, 0xff93cc, 0xb7d76d];
 pub(super) fn color(i: usize) -> u32 {
-    COLORS[i % COLORS.len()]
+    palette::SERIES[i % palette::SERIES.len()]
+}
+struct Artwork {
+    revision: u64,
+    isolate: Option<usize>,
+    image: Arc<Image>,
 }
 pub(super) struct Diagram {
-    image: Arc<Image>,
+    body: String,
+    artwork: Mutex<Option<Artwork>>,
+    pub(super) axis: Option<Vec<f64>>,
+    pub(super) marks: Arc<marks::Marks>,
     labels: Vec<(f64, f64, String)>,
+    plot_spec: Option<Arc<RbPlotSpec>>,
+    connections: Vec<(usize, usize)>,
+    routes: Option<usize>,
     legend: Vec<(u32, String)>,
     title: Option<String>,
     subtitle: Option<String>,
@@ -21,44 +35,78 @@ impl Diagram {
             title,
             subtitle,
             labels: vec![],
+            plot_spec: None,
+            connections: vec![],
+            routes: None,
             legend: vec![],
-            image: svg(&body),
+            body,
+            artwork: Mutex::new(None),
+            axis: None,
+            marks: Default::default(),
         }
+    }
+    // Parsed cards can outlive a theme. Cache geometry independently from paint.
+    pub(super) fn image(&self, isolate: Option<usize>) -> Arc<Image> {
+        let mut cache = self.artwork.lock().unwrap_or_else(|e| e.into_inner());
+        let revision = palette::revision();
+        if let Some(a) = cache.as_ref()
+            && a.revision == revision
+            && a.isolate == isolate
+        {
+            return a.image.clone();
+        }
+        let image = svg(&self.body, isolate);
+        *cache = Some(Artwork {
+            revision,
+            isolate,
+            image: image.clone(),
+        });
+        image
+    }
+    pub(super) fn legend(&self, base: Div) -> Div {
+        base.child(
+            row().children(
+                self.legend
+                    .iter()
+                    .map(|(color, label)| pill(label.clone(), *color)),
+            ),
+        )
     }
     pub(super) fn render(&self, base: Div) -> Div {
-        let mut plot = surface(&self.image);
-        for (x, y, label) in &self.labels {
-            plot = plot.child(
-                div()
-                    .absolute()
-                    .left(relative(*x as f32))
-                    .top(relative(*y as f32))
-                    .ml(px(-11.))
-                    .mt(px(-11.))
-                    .w(px(22.))
-                    .h(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(0x354258))
-                    .rounded_full()
-                    .text_xs()
-                    .child(label.clone()),
-            );
-        }
-        title(base, &self.title)
-            .children(self.subtitle.clone().map(muted))
-            .child(plot)
-            .child(
-                row().children(
-                    self.legend
-                        .iter()
-                        .map(|(color, label)| pill(label.clone(), *color)),
-                ),
-            )
+        let plot = surface(&self.image(None));
+        self.legend(
+            title(base, &self.title)
+                .children(self.subtitle.clone().map(muted))
+                .child(plot),
+        )
     }
 }
-pub(super) fn svg(body: &str) -> Arc<Image> {
+fn svg(body: &str, isolate: Option<usize>) -> Arc<Image> {
+    // Role markers are inserted by our geometry builders only. No message
+    // text, title, or category label is interpolated into SVG.
+    // Resolve each original marker exactly once. A custom color may itself
+    // equal a different role's key.
+    let mut sections = body.split('#');
+    let mut body = String::from(sections.next().unwrap_or_default());
+    for section in sections {
+        let length = section.bytes().take_while(u8::is_ascii_hexdigit).count();
+        let (marker, rest) = section.split_at(length);
+        if let Ok(key) = u32::from_str_radix(marker, 16) {
+            let _ = write!(body, "#{:06x}{rest}", palette::raw(key));
+        } else {
+            body.push('#');
+            body.push_str(section);
+        }
+    }
+    if let Some(index) = isolate {
+        body = body
+            .replace("<g id='series-", "<g opacity='.14' id='series-")
+            .replace(
+                &format!("<g opacity='.14' id='series-{index}'"),
+                "<g opacity='1'",
+            );
+    }
+
     let svg = format!(
         "<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='480' viewBox='0 0 640 240'>{body}</svg>"
     );
@@ -68,11 +116,11 @@ pub(super) fn surface(image: &Arc<Image>) -> Div {
     div()
         .relative()
         .rounded_lg()
-        .bg(rgb(0x19191c))
+        .bg(rgb(hig::SUNKEN))
         .w_full()
         .aspect_ratio(640. / 240.)
         .overflow_hidden()
-        .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
+        .child(inspection::Artwork(image.clone()))
 }
 fn grid() -> String {
     let mut path = String::new();
@@ -82,7 +130,7 @@ fn grid() -> String {
     for i in 1..6 {
         let _ = write!(path, "M0 {}h640 ", 40 * i);
     }
-    format!("<path d='{path}' stroke='#34353a'/>")
+    format!("<path d='{path}' stroke='#{BORDER:06x}'/>")
 }
 pub(super) fn graph(v: RbGraphSpec) -> Diagram {
     let mut body = String::new();
@@ -109,6 +157,7 @@ pub(super) fn graph(v: RbGraphSpec) -> Diagram {
         legend.push((color(group), format!("{} · {}", i + 1, node.label)));
         labels.push((x / 640., y / 240., (i + 1).to_string()));
     }
+    let mut connections = vec![];
     for e in &v.edges {
         let (Some(&(x, y, a)), Some(&(u, w, b))) = (positions.get(&e.from), positions.get(&e.to))
         else {
@@ -116,18 +165,19 @@ pub(super) fn graph(v: RbGraphSpec) -> Diagram {
         };
         let _ = write!(
             body,
-            "<path d='M{x} {y}L{u} {w}' stroke='#8298b9' stroke-width='2'/>"
+            "<path d='M{x} {y}L{u} {w}' stroke='#{MUTED:06x}' stroke-width='2'/>"
         );
         if e.directed {
             let theta = (w - y).atan2(u - x);
             let _ = write!(
                 body,
-                "<path d='M0 0L-10 -5V5Z' fill='#a6c8ff' transform='translate({} {}) rotate({})'/>",
+                "<path d='M0 0L-10 -5V5Z' fill='#{BLUE:06x}' transform='translate({} {}) rotate({})'/>",
                 u - 22. * theta.cos(),
                 w - 22. * theta.sin(),
                 theta.to_degrees()
             );
         }
+        connections.push((a, b));
         legend.push((
             MUTED,
             format!(
@@ -150,6 +200,7 @@ pub(super) fn graph(v: RbGraphSpec) -> Diagram {
     }
     Diagram {
         labels,
+        connections,
         legend,
         ..Diagram::new(v.title, v.subtitle, body)
     }
@@ -168,12 +219,15 @@ pub(super) fn map(v: charts::RbMapSpec) -> Diagram {
                 .flat_map(|r| r.points.iter().map(|p| (p.lon, p.lat))),
         )
         .collect::<Vec<_>>();
-    let (west, east) = bounds(points.iter().map(|p| p.0));
+    let start = explore::start_longitude(&points);
+    let offset = |lon: f64| (lon - start).rem_euclid(360.);
+    let (west, east) = bounds(points.iter().map(|p| offset(p.0)));
     let (south, north) = bounds(points.iter().map(|p| p.1));
-    let scale = (580. / (east - west)).min(195. / (north - south));
+    let aspect = ((south + north) / 2.).to_radians().cos().max(0.001);
+    let scale = (552. / ((east - west) * aspect)).min(168. / (north - south));
     let project = |lon: f64, lat: f64| {
         (
-            320. + (lon - (west + east) / 2.) * scale,
+            320. + (offset(lon) - (west + east) / 2.) * scale * aspect,
             120. - (lat - (south + north) / 2.) * scale,
         )
     };
@@ -185,10 +239,15 @@ pub(super) fn map(v: charts::RbMapSpec) -> Diagram {
         }
         let _ = write!(
             body,
-            "<polyline points='{line}' fill='none' stroke='#{:06x}' stroke-width='3'/>",
+            "<g id='series-{i}'><polyline points='{line}' fill='none' stroke='#{:06x}' stroke-width='4' stroke-linejoin='round'/></g>",
             color(i)
         );
-        legend.push((color(i), r.label.clone()));
+        let km: f64 = r
+            .points
+            .windows(2)
+            .map(|p| explore::kilometres(&p[0], &p[1]))
+            .sum();
+        legend.push((color(i), format!("{} · {km:.2} km", r.label)));
     }
     for (i, p) in v.pins.iter().enumerate() {
         let (x, y) = project(p.lon, p.lat);
@@ -207,6 +266,7 @@ pub(super) fn map(v: charts::RbMapSpec) -> Diagram {
     }
     Diagram {
         labels,
+        routes: Some(v.routes.len()),
         legend,
         ..Diagram::new(v.title, v.subtitle, body)
     }
@@ -328,9 +388,22 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
     let (lo, hi) = bounds(curves.iter().flatten().copied());
     let (lo, hi) = (v.y_min.unwrap_or(lo), v.y_max.unwrap_or(hi));
     let scale = |y: f64| 228. - 216. * (y - lo) / (hi - lo);
+    let mut hits = marks::Marks::default();
+    for i in 0..=4 {
+        let frac = i as f64 / 4.;
+        hits.x.push((
+            20. + 600. * frac,
+            format!("{:.2}", v.x_min + (v.x_max - v.x_min) * frac),
+        ));
+        hits.y
+            .push((228. - 216. * frac, format!("{:.2}", lo + (hi - lo) * frac)));
+    }
     let y = scale(0.);
     let x = 20. - 600. * v.x_min / (v.x_max - v.x_min);
-    let _ = write!(body, "<path d='M0 {y}h640 M{x} 0v240' stroke='#888990'/>");
+    let _ = write!(
+        body,
+        "<path d='M0 {y}h640 M{x} 0v240' stroke='#{MUTED:06x}'/>"
+    );
     for (i, curve) in curves.iter().enumerate() {
         let mut path = String::new();
         let mut previous = None;
@@ -340,7 +413,18 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
                 previous = None;
                 continue;
             }
-            let command = if previous.is_some_and(|last: f64| (last - y).abs() < 225.) {
+            if (0.0..=240.).contains(&y) {
+                let x = v.x_min + (v.x_max - v.x_min) * k as f64 / 400.;
+                hits.add(
+                    20. + 1.5 * k as f64,
+                    y,
+                    format!(
+                        "{}   x = {x:.3}   y = {value:.3}",
+                        v.functions[i].label.chars().take(64).collect::<String>()
+                    ),
+                );
+            }
+            let command = if previous.is_some_and(|last: f64| (last - y).abs() < 210.) {
                 'L'
             } else {
                 'M'
@@ -354,17 +438,10 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
             color(i)
         );
     }
-    legend.push((
-        MUTED,
-        format!("x  {} … {}    y  {:.3} … {:.3}", v.x_min, v.x_max, lo, hi),
-    ));
-    legend.extend(
-        v.parameters
-            .iter()
-            .map(|p| (MUTED, format!("{} = {}", p.name, p.value))),
-    );
     Diagram {
         legend,
+        marks: Arc::new(hits),
+        plot_spec: Some(Arc::new(v.clone())),
         ..Diagram::new(v.title, v.subtitle, body)
     }
 }
@@ -411,17 +488,48 @@ pub(super) fn timeline(base: Div, v: &comparisons::RbTimelineSpec) -> Div {
 pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
     use charts::RbChartType::*;
     let mut body = grid();
+    let mut axis = None;
+    let mut marks = marks::Marks::default();
     let mut legend = vec![];
     match v.chart_type {
         Scatter => {
             let points = || v.series.iter().flat_map(|s| &s.points);
             let (left, right) = bounds(points().map(|p| p.x));
             let (lo, hi) = bounds(points().map(|p| p.y));
+            body.clear();
+            for i in 0..=4 {
+                let f = i as f64 / 4.;
+                let _ = write!(
+                    body,
+                    "<path d='M{} 18v204 M18 {}h604' stroke='#{BORDER:06x}'/>",
+                    18. + 604. * f,
+                    222. - 204. * f
+                );
+                marks.x.push((
+                    18. + 604. * f,
+                    charts::rb_chart_format_value(left + (right - left) * f, v.x.unit.clone()),
+                ));
+                marks
+                    .y
+                    .push((222. - 204. * f, v.formatted_value(lo + (hi - lo) * f)));
+            }
             for (i, s) in v.series.iter().enumerate() {
                 legend.push((color(i), s.name.clone()));
                 for p in &s.points {
                     let x = 18. + 604. * (p.x - left) / (right - left);
                     let y = 222. - 204. * (p.y - lo) / (hi - lo);
+                    marks.add(
+                        x,
+                        y,
+                        format!(
+                            "{}  ·  {} {}  ·  {} {}",
+                            s.name,
+                            v.x.label.as_deref().unwrap_or("x"),
+                            charts::rb_chart_format_value(p.x, v.x.unit.clone()),
+                            v.y.label.as_deref().unwrap_or("y"),
+                            v.formatted_value(p.y)
+                        ),
+                    );
                     let _ = write!(
                         body,
                         "<circle cx='{x:.2}' cy='{y:.2}' r='4' fill='#{:06x}' opacity='.84'/>",
@@ -429,16 +537,34 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                     );
                 }
             }
-            legend.push((MUTED, format!("x  {left} … {right}    y  {lo} … {hi}")));
         }
         Histogram => {
             let max = v.histogram_bins.iter().map(|b| b.count).max()?.max(1);
             let step = 620. / v.histogram_bins.len() as f64;
-            for (i, b) in v.histogram_bins.iter().enumerate() {
-                let h = 212. * f64::from(b.count) / f64::from(max);
+            body.clear();
+            for i in 0..=max.min(4) {
+                let count = (i as f64 * max as f64 / max.min(4) as f64).round();
                 let _ = write!(
                     body,
-                    "<rect x='{}' y='{}' width='{}' height='{h}' rx='2' fill='#79b5ff'/>",
+                    "<path d='M10 {}h620' stroke='#{BORDER:06x}'/>",
+                    228. - 212. * count / max as f64
+                );
+                marks
+                    .y
+                    .push((228. - 212. * count / max as f64, count.to_string()));
+            }
+            for (i, b) in v.histogram_bins.iter().enumerate() {
+                let h = 212. * f64::from(b.count) / f64::from(max);
+                let mid = 10. + step * (i as f64 + 0.47);
+                marks.x.push((mid, b.label.clone()));
+                marks.add(
+                    mid,
+                    228. - h,
+                    format!("{}  ·  {} observations", b.label, b.count),
+                );
+                let _ = write!(
+                    body,
+                    "<rect x='{}' y='{}' width='{}' height='{h}' rx='2' fill='#{BLUE:06x}'/>",
                     10. + i as f64 * step,
                     228. - h,
                     step * 0.94
@@ -460,7 +586,7 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                 let h = 236. / rows as f64;
                 let _ = write!(
                     body,
-                    "<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='#66d8b2' opacity='{}'/>",
+                    "<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='#{GREEN:06x}' opacity='{}'/>",
                     2. + i as f64 * w,
                     2. + j as f64 * h,
                     w * 0.93,
@@ -469,8 +595,36 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                 );
             };
             let range = if let Some(m) = &v.heatmap {
+                let cols = m.x_labels.len().max(1);
+                let rows = m.y_labels.len().max(1);
+                marks.stride = cols;
+                let x = |i: usize| 2. + 636. * (i as f64 + 0.465) / cols as f64;
+                let y = |j: usize| 2. + 236. * (j as f64 + 0.465) / rows as f64;
+                marks.x = m
+                    .x_labels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (x(i), t.clone()))
+                    .collect();
+                marks.y = m
+                    .y_labels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (y(i), t.clone()))
+                    .collect();
                 for (j, r) in m.matrix.iter().enumerate() {
                     for (i, n) in r.iter().enumerate() {
+                        marks.add(
+                            x(i),
+                            y(j),
+                            format!(
+                                "{} · {}    {}",
+                                m.y_labels.get(j)?,
+                                m.x_labels.get(i)?,
+                                n.map(|v0| v.formatted_value(v0))
+                                    .unwrap_or_else(|| "No data".into())
+                            ),
+                        );
                         if let Some(n) = n {
                             cell(
                                 i,
@@ -482,16 +636,6 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                         }
                     }
                 }
-                legend.push((
-                    MUTED,
-                    format!(
-                        "{} → {}    ·    {} ↓ {}",
-                        m.x_labels.first()?,
-                        m.x_labels.last()?,
-                        m.y_labels.first()?,
-                        m.y_labels.last()?
-                    ),
-                ));
                 (m.min_value, m.max_value)
             } else {
                 let mut dates = v
@@ -507,7 +651,29 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                         + start.weekday().to_monday_zero_offset() as usize
                 };
                 let (lo, hi) = bounds(dates.iter().map(|d| d.1));
+                marks.y = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, t)| (2. + 236. * (i as f64 + 0.465) / 7., t.into()))
+                    .collect();
+                let cols = 1 + pos(end) / 7;
+                let mut month = None;
                 for (date, n) in dates {
+                    let x = 2. + 636. * ((pos(date) / 7) as f64 + 0.465) / cols as f64;
+                    let y = 2. + 236. * ((pos(date) % 7) as f64 + 0.465) / 7.;
+                    if month != Some((date.year(), date.month())) {
+                        marks.x.push((x, date.strftime("%b %Y").to_string()));
+                        month = Some((date.year(), date.month()));
+                    }
+                    marks.add(
+                        x,
+                        y,
+                        format!(
+                            "{} · {}",
+                            date.strftime("%a, %b %d, %Y"),
+                            v.formatted_value(n)
+                        ),
+                    );
                     cell(
                         pos(date) / 7,
                         pos(date) % 7,
@@ -537,6 +703,16 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
             );
             let step = 620. / v.waterfall_items.len() as f64;
             let y = |n: f64| 228. - 216. * (n - lo) / (hi - lo);
+            body.clear();
+            for i in 0..=4 {
+                let value = lo + (hi - lo) * i as f64 / 4.;
+                marks.y.push((y(value), v.formatted_value(value)));
+                let _ = write!(
+                    body,
+                    "<path d='M10 {}h620' stroke='#{BORDER:06x}'/>",
+                    y(value)
+                );
+            }
             for (i, e) in v.waterfall_items.iter().enumerate() {
                 let color = if e.kind != charts::RbChartWaterfallKind::Delta {
                     BLUE
@@ -547,6 +723,23 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                 };
                 let x = 10. + i as f64 * step;
                 let (from, to) = (y(e.start_y), y(e.end_y));
+                let mid = x + step * 0.4;
+                marks.x.push((mid, e.label.clone()));
+                let label = match e.kind {
+                    charts::RbChartWaterfallKind::Delta => format!(
+                        "{} · Change {} · Running total {}",
+                        e.label,
+                        v.formatted_value(e.value),
+                        v.formatted_value(e.end_y)
+                    ),
+                    charts::RbChartWaterfallKind::Start => {
+                        format!("{} · Start {}", e.label, v.formatted_value(e.end_y))
+                    }
+                    charts::RbChartWaterfallKind::Total => {
+                        format!("{} · Total {}", e.label, v.formatted_value(e.end_y))
+                    }
+                };
+                marks.add(mid, to, label);
                 let _ = write!(
                     body,
                     "<rect x='{x}' y='{}' width='{}' height='{}' fill='#{color:06x}' rx='2'/>",
@@ -557,7 +750,7 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                 if i + 1 < v.waterfall_items.len() {
                     let _ = write!(
                         body,
-                        "<path d='M{} {to}h{}' stroke='#aaa'/>",
+                        "<path d='M{} {to}h{}' stroke='#{MUTED:06x}'/>",
                         x + 0.8 * step,
                         0.2 * step
                     );
@@ -585,7 +778,7 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                     .collect::<String>();
                 let _ = write!(
                     body,
-                    "<polygon points='{poly}' stroke='#53545b' fill='none'/>"
+                    "<polygon points='{poly}' stroke='#{BORDER:06x}' fill='none'/>"
                 );
             }
             let max = v
@@ -597,6 +790,33 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                         .fold(0., f64::max)
                 })
                 .max(f64::EPSILON);
+            for (i, label) in v.categories.iter().enumerate() {
+                let angle = std::f64::consts::TAU * i as f64 / n as f64;
+                let detail = v
+                    .series
+                    .iter()
+                    .map(|series| {
+                        format!(
+                            "{} {}",
+                            series.name,
+                            series
+                                .values
+                                .get(i)
+                                .copied()
+                                .flatten()
+                                .map(|n| v.formatted_value(n))
+                                .unwrap_or_else(|| "—".into())
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                marks.add(
+                    320. + 111. * angle.sin(),
+                    120. - 111. * angle.cos(),
+                    format!("{label}  ·  {detail}"),
+                );
+            }
+            legend.push((MUTED, format!("Outer ring · {}", v.formatted_value(max))));
             for (j, s) in v.series.iter().enumerate() {
                 let poly = s
                     .values
@@ -642,13 +862,36 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
-            let (lo, hi) = bounds(layers.iter().flatten().flatten().flat_map(|p| [p.0, p.1]));
+            let (lo, hi) = if v.chart_type == Line {
+                bounds(layers.iter().flatten().flatten().map(|p| p.1))
+            } else {
+                bounds(layers.iter().flatten().flatten().flat_map(|p| [p.0, p.1]))
+            };
+            let mut ticks = charts::rb_nice_ticks(lo, hi, 5);
+            if ticks.len() < 2 || ticks.windows(2).any(|w| w[0] >= w[1]) {
+                ticks = vec![lo, hi];
+            }
+            let (lo, hi) = (ticks[0], ticks[ticks.len() - 1]);
             let y = |value: f64| 224. - 208. * (value - lo) / (hi - lo);
-            let _ = write!(body, "<path d='M10 {}h620' stroke='#888'/>", y(0.));
+            body.clear();
+            for &tick in &ticks {
+                let y = y(tick);
+                let _ = write!(body, "<path d='M0 {y}h640' stroke='#{BORDER:06x}'/>");
+            }
+            axis = Some(ticks);
+            if lo < 0. && hi > 0. {
+                let _ = write!(body, "<path d='M0 {}h640' stroke='#{MUTED:06x}'/>", y(0.));
+            }
             let step = 620. / n as f64;
             for (j, layer) in layers.iter().enumerate() {
                 let c = color(j);
                 legend.push((c, v.series[j].name.clone()));
+                let _ = write!(body, "<g id='series-{j}'>");
+                let dash = if j % 2 == 1 {
+                    "stroke-dasharray='6 4'"
+                } else {
+                    ""
+                };
                 if matches!(v.chart_type, StackedBar | Bar) {
                     let width = step * 0.78 / if stack { 1. } else { layers.len() as f64 };
                     for (i, part) in layer.iter().enumerate() {
@@ -682,28 +925,21 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                             }
                             let _ = write!(
                                 body,
-                                "<path d='M{u} {w}L{x} {top}' stroke='#{c:06x}' stroke-width='2.6'/>"
+                                "<path d='M{u} {w}L{x} {top}' stroke='#{c:06x}' stroke-width='2.6' {dash}/>"
                             );
                         }
                         let _ = write!(body, "<circle cx='{x}' cy='{top}' r='3' fill='#{c:06x}'/>");
                         previous = Some((x, top, bottom));
                     }
                 }
+                body.push_str("</g>");
             }
-            legend.push((
-                MUTED,
-                format!(
-                    "{} → {}    ·    {} … {}",
-                    v.categories.first()?,
-                    v.categories.last()?,
-                    v.formatted_value(lo),
-                    v.formatted_value(hi)
-                ),
-            ));
         }
         _ => return None,
     }
     Some(Diagram {
+        marks: Arc::new(marks),
+        axis,
         legend,
         ..Diagram::new(None, None, body)
     })

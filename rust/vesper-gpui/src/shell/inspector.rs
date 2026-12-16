@@ -1,6 +1,7 @@
 //! ChatTurnInspectorView and the ChatScreen+HeaderAndChrome inspector rail.
 //! All remote content, including logs, patches and playground URLs, is literal text.
 use super::*;
+use crate::shell::style as hig;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -442,7 +443,7 @@ impl Workspace {
             .h_full()
             .w(px(width))
             .flex_none()
-            .bg(rgb(0x1b1b1c))
+            .bg(rgb(crate::shell::SIDE))
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .border_l_1()
@@ -475,7 +476,7 @@ impl Workspace {
             rail = rail.child(
                 div()
                     .rounded_md()
-                    .when(active, |d| d.bg(rgb(0x1c2b3e)))
+                    .when(active, |d| d.bg(rgb(hig::SELECTED)))
                     .child(
                         tool(
                             name,
@@ -502,7 +503,9 @@ impl Workspace {
                     b.ghost()
                         .h(px(29.))
                         .when(p == mode, |b| {
-                            b.bg(rgb(0x272729)).border_1().border_color(rgb(0x3b3b3d))
+                            b.bg(rgb(crate::shell::SURFACE))
+                                .border_1()
+                                .border_color(rgb(crate::shell::BORDER))
                         })
                         .when(p != mode, |b| b.text_color(rgb(MUTED))),
                 );

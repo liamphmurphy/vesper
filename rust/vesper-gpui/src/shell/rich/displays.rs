@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use controls::{State, chip};
 
 pub(super) struct Table {
@@ -22,6 +23,17 @@ impl Table {
             headers: headers.iter().map(|h| h.to_string()).collect(),
             rows,
             numbers: vec![],
+        }
+    }
+
+    pub(super) fn linked(headers: Vec<String>, cells: Vec<Vec<(String, Option<f64>)>>) -> Self {
+        let (rows, numbers) = cells.into_iter().map(|r| r.into_iter().unzip()).unzip();
+        Self {
+            title: None,
+            subtitle: None,
+            headers,
+            rows,
+            numbers,
         }
     }
 
@@ -68,6 +80,51 @@ impl Table {
             .collect::<Vec<_>>()
             .join("\r\n")
     }
+}
+
+// Leave CSV and sorting values intact. Only shorten machine precision noise
+// when the rounded value is within two floating point steps of the original.
+fn display_cell(raw: &str, numeric: bool) -> String {
+    if numeric
+        && raw.len() >= 16
+        && raw.contains('.')
+        && let Ok(n) = raw.parse::<f64>()
+        && n.is_finite()
+    {
+        let rounded = format!("{n:.12}");
+        if let Ok(r) = rounded.parse::<f64>()
+            && n.to_bits().abs_diff(r.to_bits()) <= 2
+        {
+            return rounded
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string();
+        }
+    }
+    if raw.len() >= 20
+        && raw.as_bytes().get(10) == Some(&b'T')
+        && let Ok(at) = raw.parse::<jiff::Timestamp>()
+    {
+        return at
+            .to_zoned(jiff::tz::TimeZone::system())
+            .strftime("%b %d, %Y · %H:%M")
+            .to_string();
+    }
+    raw.to_owned()
+}
+
+#[cfg(test)]
+#[test]
+fn machine_precision_is_not_display_precision() {
+    assert_eq!(display_cell("1.2000000000000002", true), "1.2");
+    assert_eq!(
+        display_cell("0.0000000000000002", true),
+        "0.0000000000000002"
+    );
+    assert_eq!(
+        display_cell("1.2000000000000002", false),
+        "1.2000000000000002"
+    );
 }
 
 fn cell(
@@ -198,12 +255,20 @@ pub(super) fn table(base: Div, t: &Table, state: &Entity<State>, s: &State) -> D
                 .overflow_x_scroll()
                 .child(headers)
                 .children(order[start..end].iter().map(|&i| {
-                    div().flex().children(t.rows[i].iter().map(|v| {
-                        column()
-                            .border_t_1()
-                            .border_color(rgb(BORDER))
-                            .child(v.clone())
-                    }))
+                    div()
+                        .flex()
+                        .children(t.rows[i].iter().enumerate().map(|(j, v)| {
+                            let numeric = t
+                                .numbers
+                                .get(i)
+                                .and_then(|r| r.get(j))
+                                .is_some_and(Option::is_some);
+                            column()
+                                .when(numeric, |col| col.text_right())
+                                .border_t_1()
+                                .border_color(rgb(BORDER))
+                                .child(display_cell(v, numeric))
+                        }))
                 })),
         )
         .child(
@@ -320,18 +385,21 @@ fn trend(index: usize, name: String, points: Vec<(String, f64)>, compact: bool) 
         .x(|p: &(String, f64)| p.0.clone())
         .y(|p| p.1)
         .linear()
-        .stroke(rgb([0x7aafff, 0x66caad, 0xc395ee][index % 3]))
+        .interactive(true)
+        .appear(false)
+        .dot()
+        .stroke(rgb([hig::BLUE, hig::GREEN, hig::VIOLET][index % 3]))
         .x_axis(!compact)
         .y_axis(!compact)
         .x_tick_count(4)
         .grid(!compact);
     div()
         .w_full()
-        .h(px(if compact { 48. } else { 170. }))
+        .h(px(if compact { 76. } else { 170. }))
         .child(line)
 }
 
-fn sparkline(index: usize, name: String, values: &[f64]) -> Div {
+pub(in crate::shell) fn sparkline(index: usize, name: String, values: &[f64]) -> Div {
     let points = values
         .iter()
         .enumerate()
@@ -349,22 +417,7 @@ pub(super) fn chart(
 ) -> Div {
     let spark = v.chart_type == charts::RbChartType::Sparkline && v.sparkline_values.len() > 1;
     let show = spark || diagram.is_some() || v.sankey.is_some();
-    let base = base
-        .children(v.title.clone())
-        .children(v.subtitle.clone().map(muted))
-        .when(show, |b| {
-            b.child(chip(
-                "mode",
-                if s.expanded == Some(true) {
-                    "Show chart"
-                } else {
-                    "Show data"
-                },
-                false,
-                state,
-                |s| s.expanded = Some(!s.expanded.unwrap_or_default()),
-            ))
-        });
+    let base = base.children(v.subtitle.clone().map(muted));
     if !show || s.expanded == Some(true) {
         let data = v.table_rows();
         return table(
@@ -396,13 +449,87 @@ pub(super) fn chart(
             .links
             .iter()
             .filter_map(|l| Some(SankeyLink::new(index(&l.from)?, index(&l.to)?, l.value)));
-        let chart = SankeyChart::new(data.nodes.iter().map(|n| n.label.clone()), links)
+        let nodes = data
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (i, n.label.clone()));
+        let unit = v.y.unit.clone();
+        let selected = s.isolate;
+        let connected: Vec<_> = data
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                selected.is_none_or(|active| {
+                    i == active
+                        || data.links.iter().any(|l| {
+                            (l.from == n.id && index(&l.to) == Some(active))
+                                || (l.to == n.id && index(&l.from) == Some(active))
+                        })
+                })
+            })
+            .collect();
+        let chart = SankeyChart::new(nodes, links)
             .id("flow")
-            .node_label(|s| s.clone().into())
+            .accessibility_label(v.title.clone().unwrap_or_else(|| "Flow diagram".into()))
+            .node_label(|(_, name)| name.clone().into())
+            .node_color(move |(i, _)| {
+                rgb(if connected[*i] {
+                    visual::color(*i)
+                } else {
+                    BORDER
+                })
+            })
+            .value_label(move |_, value| charts::rb_chart_format_value(value, unit.clone()).into())
+            .node_width(13.)
+            .interactive(true)
             .appear(false);
-        return base.child(div().w_full().h(px(245.)).child(chart));
+        let mut base = base.child(div().w_full().h(px(230.)).child(chart));
+        let mut keys = special::row();
+        for (i, node) in data.nodes.iter().enumerate() {
+            let active = selected == Some(i);
+            if active {
+                let incoming: f64 = data
+                    .links
+                    .iter()
+                    .filter(|l| l.to == node.id)
+                    .map(|l| l.value)
+                    .sum();
+                let outgoing: f64 = data
+                    .links
+                    .iter()
+                    .filter(|l| l.from == node.id)
+                    .map(|l| l.value)
+                    .sum();
+                base = base.child(special::strong(format!(
+                    "{}  ·  In {}  ·  Out {}",
+                    node.label,
+                    v.formatted_value(incoming),
+                    v.formatted_value(outgoing)
+                )));
+            }
+            keys = keys.child(
+                chip(
+                    ("flow-node", i),
+                    node.label.clone(),
+                    active,
+                    state,
+                    move |s| s.isolate = (s.isolate != Some(i)).then_some(i),
+                )
+                .max_w(px(180.))
+                .tooltip(node.label.clone()),
+            );
+        }
+        return base.child(keys);
     }
     if let Some(graph) = diagram {
+        if let Some(domain) = &graph.axis {
+            return inspection::render(base, v, graph, domain, state, s);
+        }
+        if !graph.marks.empty() {
+            return graph.legend(marks::inspect(base, graph, state, s));
+        }
         return graph.render(base);
     }
     base
@@ -433,8 +560,8 @@ pub(super) fn stats(base: Div, v: &charts::RbStatsSpec) -> Div {
                         .children(i.delta.clone().map(|d| {
                             div()
                                 .text_color(rgb(match i.tone.as_deref() {
-                                    Some("positive") => 0x84d6b6,
-                                    Some("negative") => 0xe48a88,
+                                    Some("positive") => hig::GREEN,
+                                    Some("negative") => hig::RED,
                                     _ => MUTED,
                                 }))
                                 .child(d)
@@ -450,7 +577,10 @@ pub(super) fn gauge(base: Div, v: &planning::RbGauge) -> Div {
             div()
                 .child(i.label.clone())
                 .child(muted(i.progress_text()))
-                .child(bar(i.fraction(), if i.met() { 0x84d6b6 } else { 0x7aafff }))
+                .child(bar(
+                    i.fraction(),
+                    if i.met() { hig::GREEN } else { hig::BLUE },
+                ))
                 .children(i.note.clone().map(muted))
         }))
 }
@@ -485,9 +615,9 @@ pub(super) fn diff(base: Div, v: &comparisons::RbDiffSpec) -> Div {
                 .text_size(px(12.))
                 .children(v.lines.iter().map(|l| {
                     let (symbol, bg, fg) = match l.kind {
-                        Added => ("+", 0x19382d, 0xa1edc4),
-                        Removed => ("-", 0x43262b, 0xffacaa),
-                        HunkHeader => (" ", 0x253347, 0x99c8ff),
+                        Added => ("+", hig::POSITIVE, hig::GREEN),
+                        Removed => ("-", hig::NEGATIVE, hig::RED),
+                        HunkHeader => (" ", hig::SELECTED, hig::BLUE),
                         Context => (" ", BG, TEXT),
                     };
                     let num = |n: Option<i64>| n.map(|v| v.to_string()).unwrap_or_default();

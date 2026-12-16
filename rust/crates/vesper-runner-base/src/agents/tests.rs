@@ -129,7 +129,9 @@ fn agents_assistant_instructions_interactive_apps() {
         assert!(
             ins.contains("## Interactive apps")
                 && ins.contains("fenced code block tagged app")
-                && ins.contains("aren't just for coding"),
+                && ins.contains("aren't just for coding")
+                && ins.contains("chat_block verbatim")
+                && ins.contains("offline sandbox"),
             "instructions lack the interactive apps section:\n{ins}"
         );
     }

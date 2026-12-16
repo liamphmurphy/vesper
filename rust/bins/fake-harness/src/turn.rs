@@ -191,7 +191,13 @@ impl Caller {
                 (text, true)
             }
             Ok(r) => {
-                let body = marshal(&r.structured.unwrap_or(J::Null));
+                // save_file returns JSON text on transports without structuredContent.
+                let body =
+                    if name == "save_file" && r.structured.as_ref().is_none_or(|v| v == &J::Null) {
+                        index(&r.content, 0).str_at("text")
+                    } else {
+                        marshal(&r.structured.unwrap_or(J::Null))
+                    };
                 // Unmarshal into the map: an object fills it, null makes it a
                 // nil map (marshaled as null), anything else leaves it empty.
                 match parse(body.as_bytes(), false) {
@@ -1315,6 +1321,20 @@ fn scripted(
                 "Follow-up (seen={seen}, again={}):\n{prompt}",
                 fmt_v(&again.at("error"))
             );
+        } else if prompt.starts_with("GPUI saved preview fixture") {
+            // Return the tool's exact reference, never inline the HTML here.
+            let out = call(
+                "save_file",
+                obj([
+                    ("filename", "preview.html".into()),
+                    ("text", r#"<button onclick="this.textContent='Done'">Review</button><script>parent.postMessage('fixture-ready','*')</script>"#.into()),
+                ]),
+            );
+            reply = out
+                .at("chat_block")
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("error {}", fmt_v(&out)));
         } else if let Some(want) = prompt.strip_prefix("image: ") {
             let want = cut(want, "\n\n(Vesper:").0; // notes the runner appended
             let mut args = obj([("prompt", want.into())]);

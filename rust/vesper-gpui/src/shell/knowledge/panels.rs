@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::input::InputEvent;
 use gpui_kit_assets::IconName as Glyph;
 use vesper_client_knowledge::{core::shell as kn, panels::panels_logic as logic};
@@ -12,11 +13,11 @@ mod reviews;
 mod tests;
 
 type Cx<'a> = Context<'a, Workspace>;
-const ACCENT: u32 = 0x59aaff;
-const DIM: u32 = 0x9b9b9f;
-const GREEN: u32 = 0x6fcf97;
+const ACCENT: u32 = hig::BLUE;
+const DIM: u32 = hig::SOFT;
+const GREEN: u32 = hig::GREEN;
 const RED: u32 = 0xf48a87;
-const LINE: u32 = 0x3a3a3a;
+const LINE: u32 = hig::LINE;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
@@ -407,7 +408,7 @@ impl Workspace {
             .text_size(px(12.))
             .line_height(px(17.))
             .text_color(rgb(TEXT))
-            .bg(rgb(0x222222))
+            .bg(rgb(crate::shell::SURFACE))
             .border_l_1()
             .border_color(rgb(LINE))
             .child(bar)

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 
 fn action(label: &'static str, glyph: Glyph) -> Button {
     tool(label, Icon::new(glyph).size(px(14.)))
@@ -22,7 +23,7 @@ impl Workspace {
         }
         panel = panel
             .border_t_1()
-            .border_color(rgb(0x343434))
+            .border_color(rgb(hig::LINE))
             .bg(rgb(SIDE))
             .px_3()
             .py_1();
@@ -62,7 +63,7 @@ impl Workspace {
         if let Some(error) = &a.error {
             panel = panel.child(
                 row()
-                    .child(label().text_color(rgb(0xffb09f)).child(error.clone()))
+                    .child(label().text_color(rgb(hig::RED)).child(error.clone()))
                     .child(
                         action("Dismiss attachment error", Glyph::X).on_click(cx.listener(
                             |ws, _, _, cx| {
@@ -201,12 +202,7 @@ impl Workspace {
                                 .rounded_md()
                                 .overflow_hidden()
                                 .bg(rgb(SURFACE))
-                                .child(
-                                    img(data.clone())
-                                        .w_full()
-                                        .h(px(112.))
-                                        .object_fit(ObjectFit::Contain),
-                                ),
+                                .child(crate::shell::style::preview(data.clone(), 112.)),
                         );
                     }
                 }

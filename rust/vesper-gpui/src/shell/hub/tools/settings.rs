@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 mod desktop;
 mod profile;
 mod resources;
@@ -95,6 +96,37 @@ impl Prefs {
         paths.iter().map(|&(k, path)| (k, path.into())).collect()
     }
 }
+fn pane_icon(page: &str) -> Glyph {
+    match page {
+        "you" => Glyph::User,
+        "appearance" => Glyph::Palette,
+        "memory" => Glyph::Brain,
+        "prompt-templates" => Glyph::FileText,
+        "personas" => Glyph::Users,
+        "secrets" => Glyph::KeyRound,
+        "connectors" => Glyph::Plug,
+        "mail" => Glyph::Mail,
+        "calendar" => Glyph::Calendar,
+        "messaging-bridge" => Glyph::MessageSquare,
+        "repositories" => Glyph::GitBranch,
+        "workspace" => Glyph::Folder,
+        "local-models" => Glyph::Cpu,
+        "runners" => Glyph::Network,
+        "spaces" => Glyph::Layers,
+        "sign-in" => Glyph::CircleUser,
+        "notifications" => Glyph::Bell,
+        "shortcuts" => Glyph::Keyboard,
+        "files" => Glyph::FileCode,
+        "workspaces" => Glyph::SquareTerminal,
+        "power" => Glyph::Battery,
+        "backups" => Glyph::Database,
+        "security" => Glyph::Shield,
+        "companion" => Glyph::Smartphone,
+        "updates" => Glyph::RefreshCw,
+        _ => Glyph::Settings,
+    }
+}
+
 fn setting(title: &str, hint: impl Into<SharedString>) -> Div {
     stack()
         .flex_1()
@@ -117,7 +149,7 @@ fn toggle(
             move |s, _, _| change(s),
         )
         .accessibility_label(format!("{name} · {}", if on { "On" } else { "Off" }))
-        .when(on, |b| b.bg(rgb(0x214a74)).text_color(rgb(0xbadaff))),
+        .when(on, |b| b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))),
     )
 }
 fn remove_button(i: usize, path: String, name: String, cx: &Cx) -> Button {
@@ -223,6 +255,11 @@ impl Workspace {
                     },
                     p.page == key,
                 )
+                .icon(hig::icon(
+                    pane_icon(key),
+                    if p.page == key { BLUE } else { MUTED },
+                    15.,
+                ))
                 .tooltip(name)
                 .on_click(cx.listener(move |s, _, w, cx| s.settings_page(key, w, cx))),
             )
@@ -239,11 +276,11 @@ impl Workspace {
         let p = &self.hub.tools.prefs;
         let page = p.page;
         let name = PANES.iter().find(|(k, _, _)| *k == page).unwrap().1;
-        let mut d = stack()
-            .w_full()
-            .max_w(px(790.))
-            .gap_4()
-            .child(heading(name));
+        let mut d = stack().w_full().max_w(px(790.)).gap_4().child(
+            row()
+                .child(hig::tile(pane_icon(page), BLUE, 34.))
+                .child(heading(name)),
+        );
         if let Some(editor) = self.settings_editor(page, cx) {
             d = d.child(editor);
         }
@@ -334,17 +371,9 @@ impl Workspace {
                     .child(sizes(
                         "chat-font",
                         "Chat text",
-                        "Message text in this GPUI profile.",
+                        "Adjust the size of messages in this window.",
                         a.font,
                     ))
-                    .when(self.desktop.preferences.is_null(), |v| {
-                        v.child(sizes(
-                            "chat-avatar",
-                            "Chat avatar size",
-                            "Persona portraits in the transcript.",
-                            a.avatar,
-                        ))
-                    })
                     .child(toggle(
                         "Wide transcript",
                         "Use more of the window for long answers.",
@@ -426,24 +455,29 @@ impl Workspace {
                     .child(link("mission", "Open Mission Control", cx, |s, w, cx| s.show_route(Route::Mission, w, cx)))
             }
             "shortcuts" => {
-                for (k, v) in [
-                    ("Settings", "⌘,"),
-                    ("Mission Control", "⌘0"),
-                    ("Interface text size", "⌘+ / ⌘−"),
-                    ("Reset interface text size", "⌥⌘0"),
-                    ("Find a page", "⌘K"),
-                    ("New tab", "⌘T"),
-                    ("New window", "⌘N"),
-                    ("Split right", "⌘D"),
-                    ("Split down", "⇧⌘D"),
-                    ("Close split pane", "⌥⌘W"),
-                    ("Duplicate tab", "⇧⌘T"),
-                    ("Reopen tab", "⌥⌘T"),
-                    ("Toggle sidebar", "⌃⌘S"),
-                    ("Toggle inspector", "⌘\\"),
-                    ("Save note", "⌘S"),
-                    ("Close tab", "⌘W"),
+                for (k, mac, other) in [
+                    ("Settings", "⌘,", "Ctrl+,"),
+                    ("Mission Control", "⌘0", "Ctrl+0"),
+                    ("Interface text size", "⌘+ / ⌘−", "Ctrl++ / Ctrl+−"),
+                    ("Reset interface text size", "⌥⌘0", "Ctrl+Alt+0"),
+                    ("Find a page", "⌘K", "Ctrl+K"),
+                    ("New tab", "⌘T", "Ctrl+T"),
+                    ("New window", "⌘N", "Ctrl+N"),
+                    ("Split right", "⌘D", "Ctrl+D"),
+                    ("Split down", "⇧⌘D", "Ctrl+Shift+D"),
+                    ("Close split pane", "⌥⌘W", "Ctrl+Alt+W"),
+                    ("Duplicate tab", "⇧⌘T", "Ctrl+Shift+T"),
+                    ("Reopen tab", "⌥⌘T", "Ctrl+Alt+T"),
+                    ("Toggle sidebar", "⌃⌘S", "Ctrl+Shift+S"),
+                    ("Toggle inspector", "⌘\\", "Ctrl+\\"),
+                    ("Save note", "⌘S", "Ctrl+S"),
+                    ("Close tab", "⌘W", "Ctrl+W"),
+                    ("Focus pane", "⌃⌘H/J/K/L", "Ctrl+Alt+Shift+H/J/K/L"),
+                    ("Swap panes", "⌃⇧⌘S", "Ctrl+Alt+Shift+S"),
+                    ("Zoom pane", "⌃⌘Z", "Ctrl+Alt+Z"),
+                    ("Full screen", "⌃⌘F", "F11"),
                 ] {
+                    let v = if cfg!(target_os = "macos") { mac } else { other };
                     d = d.child(row().child(label(k).flex_1()).child(chip(v, MUTED)))
                 }
             }

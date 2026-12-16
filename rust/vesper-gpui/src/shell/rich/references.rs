@@ -71,7 +71,7 @@ fn item_present(ws: &Workspace, id: &str) -> bool {
 
 // Window-local element state is keyed by the message and target. A stale read
 // cannot redirect a later message, and no arbitrary URL receives credentials.
-fn metadata(path: String, reply: &Reply, w: &mut Window, cx: &mut App) -> Value {
+pub(super) fn metadata(path: String, reply: &Reply, w: &mut Window, cx: &mut App) -> Value {
     let Some(client) = reply
         .owner
         .upgrade()

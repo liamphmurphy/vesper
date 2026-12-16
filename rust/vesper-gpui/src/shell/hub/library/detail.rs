@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 
 fn file_preview(v: &Value) -> String {
@@ -133,7 +134,11 @@ impl Workspace {
             let key = string(a, "id");
             body = body.child(
                 row()
-                    .child(muted(string(a, "quote")).text_color(rgb(0xf1d894)).flex_1())
+                    .child(
+                        muted(string(a, "quote"))
+                            .text_color(rgb(hig::ORANGE))
+                            .flex_1(),
+                    )
                     .child(
                         button(("erase-highlight", i), "Remove…")
                             .disabled(!valid(&key))
@@ -349,14 +354,7 @@ impl Workspace {
         }
         if let Some(photo) = l.thumbnail(&id) {
             match photo {
-                Ok(photo) => {
-                    body = body.child(
-                        img(photo.clone())
-                            .w_full()
-                            .h(px(385.))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                }
+                Ok(photo) => body = body.child(crate::shell::style::preview(photo.clone(), 385.)),
                 Err(e) => body = body.child(muted(*e)),
             }
         }

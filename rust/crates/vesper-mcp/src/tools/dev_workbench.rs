@@ -3336,14 +3336,29 @@ async fn save_file_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError
         }
     };
 
-    Ok(json!({
+    let mut result = json!({
         "library_item_id": item.id,
         "title": item.title,
         "filename": item.filename,
         "size_bytes": item.size_bytes,
         "detail": item.detail,
         "tell_the_person": "Saved to the person's Library under Files. Say what you saved and why; don't paste its contents again.",
-    }))
+    });
+    // Files remain inert in Library. An explicit app reference lets the chat
+    // renderer verify provenance and open a sandbox without echoing the bytes.
+    if let Some(block) = app_reference(&item.filename, item.size_bytes, item.id) {
+        result["chat_block"] = json!(block);
+        result["tell_the_person"] = json!(
+            "For an interactive result, include chat_block verbatim in your reply so it opens in this chat. Keep the whole experience in one block. Do not direct the person to Library or repeat the HTML. For a source file requested as code, omit the preview."
+        );
+    }
+    Ok(result)
+}
+
+fn app_reference(filename: &str, size: i64, id: Uuid) -> Option<String> {
+    let name = filename.to_ascii_lowercase();
+    ((1..=1024 * 1024).contains(&size) && (name.ends_with(".html") || name.ends_with(".htm")))
+        .then(|| format!("```app\nlibrary:{id}\n```"))
 }
 
 // ---------------------------------------------------------------------------
@@ -3356,6 +3371,17 @@ mod tests {
     use crate::tools::{
         ASIDE_TOOLS, chat, codemode, comms, customapps, dev_tools, knowledge, parity, runs_coord,
     };
+
+    #[test]
+    fn interactive_results_get_a_bounded_chat_reference() {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            app_reference("preview.HTML", 1024 * 1024, id),
+            Some(format!("```app\nlibrary:{id}\n```"))
+        );
+        assert!(app_reference("file.txt", 12, id).is_none());
+        assert!(app_reference("large.html", 1024 * 1024 + 1, id).is_none());
+    }
 
     const EXPECTED_TOOLS: &[&str] = &[
         // GitHub PR Workbench

@@ -1,0 +1,30 @@
+# Vesper desktop design standard
+
+The approved Home and Chat pair in **Vesper Human Interface Guidelines** sets the direction for desktop. Search Knowledge for **Designs/Vesper Human Interface Guidelines** and **Roadmap/Vesper v1.0 GPUI design language and release tracker**. A confirmed departure from the guidelines blocks release. Apply this to every view and state. Use [the route inventory](PARITY.md) and the historical SwiftUI sources to catch lost information or interaction.
+
+## Building a surface
+
+- Start with the shared shell and compact chrome. Keep global search global. Keep split, keyboard, page search, inspector and back navigation available. Keep destinations reachable when labels collapse. Preserve each tab's draft and scroll position.
+- Resolve roles through `src/shell/palette.rs` and use the controls in `style.rs` and `hub.rs`. Dusk is the reference. Respect light mode, high contrast, text scale, reduced motion and saved choices. Keep artwork colors, user documents and palette samples literal. Repaint cached illustrations on palette changes.
+- At default scale, use 12–13 pt metadata, 14–15 pt reading copy and 16 pt section headings. Use the larger Home greeting once. Separate sections with space and quiet rules. Give attention and selection a text or shape cue. Keep focus visible.
+- Lead Home with the composer. Place decisions and the agenda next to sourced trends and recent work when space permits. Stack them at narrow widths. Expressive artwork belongs on Home or in persona activity. Keep reading and work areas quiet.
+- In Chat, keep the answer readable above the anchored composer. Review cards identify who, action, target and scope. Distinguish one-time and lasting grants. Never use the display state to authorize an action.
+- Use the native result renderers in `src/shell/rich`. Charts show the domain, units and missing values. Keep data accessible and distinguish copying a plot from copying the data. A Knowledge preview must never silently edit a source or run arbitrary HTML.
+- Deliver interactive HTML inside Chat. A trip to Library to read HTML is a release blocker. On macOS, render a self-contained assistant app fence or the literal `chat_block` returned by `save_file` for a generated HTML file up to 1 MiB. Validate its provenance before loading. Keep the isolated frame offline. Keep source, retry and enlargement available. Ordinary HTML snippets and user uploads stay inert. Linux still needs an equivalent isolated renderer.
+
+## Evidence for a change
+
+Run these from `rust/vesper-gpui` in a graphical development session.
+
+```sh
+cargo fmt --check
+cargo test --locked --features snapshots
+cargo clippy --locked --all-targets --features snapshots -- -D warnings
+scripts/capture-design.sh
+```
+
+The script prints the new capture directory. Check `study-home` and `study-chat` at 1280 × 825 against the approved pair. Inspect 760 pt light windows, populated routes, empty Home, split panes, pickers, approval and work states, diagrams and Settings. The route check verifies inventory only. Inspect clipping, focus order, hit areas, long names, error recovery, keyboard operation, zoom and reduced motion separately.
+
+Use the [disposable server](README.md) for connected scenarios. Run `python3 demo.py --linked-data` to exercise authenticated Sheet and Base previews. On macOS also run `python3 demo.py --saved-preview` and `target/debug/vesper-gpui --web-check`. The former saves through MCP, renders the returned reference, relaunches and verifies script execution again. The latter exercises the WebKit isolation boundary, scroll, focus and tab changes.
+
+Record the platform, build, route, state, expected result, observed result and evidence in Knowledge. Keep missing or failed checks open. Automated checks alone do not establish design approval.

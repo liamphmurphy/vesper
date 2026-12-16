@@ -1,5 +1,6 @@
 //! The Spaces directory, individual space hubs and their shared context.
 use super::*;
+use crate::shell::style as hig;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use vesper_app_core::{ChatSummary, SpaceSummary};
@@ -597,7 +598,7 @@ impl Workspace {
                 screen = screen.child(hint("Loading…"))
             }
             if let Some(e) = v.error {
-                screen = screen.child(hint(e).text_color(rgb(0xff938a)))
+                screen = screen.child(hint(e).text_color(rgb(hig::RED)))
             }
             for (&key, &msg) in &v.failures {
                 screen = screen.child(

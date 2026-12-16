@@ -30,6 +30,10 @@ vesper-client-api = { path = "../crates/client/vesper-client-api" }
 vesper-client-rich-blocks = { path = "../crates/client/vesper-client-rich-blocks" }
 reqwest = { version = "0.13", default-features = false, features = ["multipart", "json"] }
 url = "2"
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-svg = { version = "=0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = "=0.1.16"
 resvg = { version = "=0.49.0", default-features = false, features = ["text","raster-images"] }
 usvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts"] }
 jiff = "0.2"

@@ -82,9 +82,9 @@ pub(super) fn render(checks: &Checks, source: String) -> Div {
         .w_full()
         .min_w_0()
         .rounded(px(11.))
-        .bg(rgb(0x242426))
+        .bg(rgb(crate::shell::SURFACE))
         .border_1()
-        .border_color(rgb(0x3e3e40))
+        .border_color(rgb(crate::shell::BORDER))
         .group("checks")
         .child(
             row()

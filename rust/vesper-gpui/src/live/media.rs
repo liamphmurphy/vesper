@@ -41,7 +41,6 @@ pub fn attachment_path(file: &Value) -> Option<String> {
 
 pub const MAX_HTML: usize = 1024 * 1024;
 
-#[cfg(target_os = "macos")]
 pub fn assistant_html(file: &Value, role: &str) -> Option<String> {
     let mime = file["content_type"].as_str()?.split(';').next()?.trim();
     let name = file["filename"].as_str()?.to_ascii_lowercase();
@@ -142,9 +141,9 @@ fn decode(content: &str, data: Vec<u8>) -> Result<Preview> {
         .map_err(|_| "Could not create preview")?;
     Ok(Preview::Png(out.into_inner()))
 }
-// Only rasterize versioned artwork. Disable usvg's default filesystem lookup
+// Rasterize versioned artwork and local diagram frames. Disable usvg's default filesystem lookup
 // and nested SVG resolution, including in data URLs.
-fn mockup(bytes: &[u8]) -> Result<Preview> {
+pub(crate) fn mockup(bytes: &[u8]) -> Result<Preview> {
     use std::sync::{Arc, OnceLock};
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     let fonts = FONTS.get_or_init(|| {

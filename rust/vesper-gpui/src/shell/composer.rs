@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 mod context;
 mod models;
 mod paste;
@@ -67,7 +68,9 @@ impl Workspace {
                     "Message {}… (/ for commands, @ for context)",
                     d.speaker(self.account.demo)
                 );
-                d.editor.update(cx, |s, cx| s.set_placeholder(label, w, cx));
+                if d.route != Some(Route::Home) {
+                    d.editor.update(cx, |s, cx| s.set_placeholder(label, w, cx));
+                }
             }
             Choice::Repo(repo) if d.existing.is_none() => d.options.repo = repo.clone(),
             Choice::Research => d.options.research = !d.options.research,
@@ -149,7 +152,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn composer_bar(
+    pub(super) fn composer_bar(
         &self,
         i: usize,
         small: bool,
@@ -157,14 +160,25 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let doc = &self.pages[i];
         let opts = &doc.options;
+        let home = doc.route == Some(Route::Home);
         let chat = doc.session.as_ref();
         let busy = chat.is_some_and(|s| s.busy);
         let draft = doc.editor.read(cx).value();
         let locked =
             chat.is_some_and(|s| !s.ready() || s.proposal.is_some()) || doc.archived || doc.deleted;
-        let speaker = doc.speaker(self.account.demo);
+        let speaker = if home {
+            self.personas
+                .iter()
+                .find(|p| Some(&p.id) == opts.persona.as_ref())
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| self.default_name().to_owned())
+        } else {
+            doc.speaker(self.account.demo)
+        };
         let mut add = vec![];
-        if chat.is_some() && !busy {
+        if home {
+            add.push(("Attach files…".into(), Choice::Attach));
+        } else if chat.is_some() && !busy {
             if !doc.editing {
                 add.push(("Attach files…".into(), Choice::Attach));
                 add.push((
@@ -190,7 +204,7 @@ impl Workspace {
             }
         }
         let mut people = vec![];
-        if doc.existing.is_none() && chat.is_some() {
+        if doc.existing.is_none() && (home || chat.is_some()) {
             people.push((
                 format!(
                     "Default · {}",
@@ -208,7 +222,7 @@ impl Workspace {
             }));
         }
         let mut repos = vec![];
-        if doc.existing.is_none() && chat.is_some() {
+        if doc.existing.is_none() && (home || chat.is_some()) {
             repos.push(("Default repository".into(), Choice::Repo(None)));
             repos.extend(
                 self.repos
@@ -253,8 +267,8 @@ impl Workspace {
         let text = |label: String| {
             div()
                 .text_color(rgb(MUTED))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(12.5))
                 .child(label)
         };
         let chevron = || {
@@ -296,8 +310,10 @@ impl Workspace {
             .child(div().flex_1())
             .when(!busy, |v| {
                 v.child(self.model_button(i, small, cx))
-                    .child(self.picker(i, repo, repos, cx))
-                    .when(!self.is_inline_draft(i), |v| {
+                    .when(!home || !repos.is_empty() && !self.repos.is_empty(), |v| {
+                        v.child(self.picker(i, repo, repos, cx))
+                    })
+                    .when(!home && !self.is_inline_draft(i), |v| {
                         v.child(self.voice_button(i, cx))
                     })
             })
@@ -337,18 +353,29 @@ impl Workspace {
                 v.child(
                     Button::new("send")
                         .primary()
-                        .with_size(px(36.))
+                        .with_size(px(31.))
                         .rounded(px(18.))
                         .icon(IconName::ArrowUp)
                         .accessibility_label(if doc.editing {
                             "Replace last message"
-                        } else if chat.is_some() {
+                        } else if chat.is_some() || home {
                             "Send message"
                         } else {
                             "Add local message"
                         })
-                        .disabled(locked || doc.pasting > 0 || draft.trim().is_empty())
-                        .on_click(cx.listener(|this, _, w, cx| this.send(w, cx))),
+                        .disabled(
+                            locked
+                                || (home && (self.client.is_none() || self.desktop.offline))
+                                || doc.pasting > 0
+                                || draft.trim().is_empty(),
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if home {
+                                this.send_home(w, cx)
+                            } else {
+                                this.send(w, cx)
+                            }
+                        })),
                 )
             })
     }
@@ -367,20 +394,20 @@ impl Workspace {
             div()
                 .debug_selector(|| "composer".into())
                 .w_full()
-                .max_w(px(768.))
-                .mb(px(22.))
+                .max_w(px(self.hub.appearance.column()))
+                .mb(px(16.))
                 .px_3()
-                .py(px(11.))
-                .rounded(px(18.))
-                .shadow_md()
-                .bg(rgb(0x2b2b2c))
+                .py(px(8.))
+                .rounded(px(16.))
+                .shadow_sm()
+                .bg(rgb(crate::shell::SURFACE))
                 .border_1()
                 .border_color(rgb(BORDER))
                 .id(("composer-panel", i))
                 .when(self.model_picker == Some(i), |v| {
-                    v.border_color(rgb(0x377dc9))
+                    v.border_color(rgb(hig::BLUE))
                 })
-                .in_focus(|v| v.border_color(rgb(0x377dc9)).shadow_lg())
+                .in_focus(|v| v.border_color(rgb(hig::BLUE)).shadow_lg())
                 .on_drop(cx.listener(move |this, paths: &ExternalPaths, w, cx| {
                     let doc = &mut this.pages[i];
                     if doc.session.is_some() {
@@ -448,7 +475,11 @@ impl Workspace {
                                 .on_paste(self.paste_handler(i, cx))
                                 .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
                                 .appearance(false)
-                                .h(px(54.)),
+                                .h(px(if doc.editor.read(cx).value().contains('\n') {
+                                    64.
+                                } else {
+                                    38.
+                                })),
                         ),
                 )
                 .child(self.composer_bar(i, small, cx));

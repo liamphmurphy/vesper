@@ -409,3 +409,60 @@ impl Workspace {
         .detach()
     }
 }
+
+impl Workspace {
+    pub(in crate::shell) fn linked_check(&self, w: &Window, cx: &mut Context<Self>) {
+        let ids: Vec<_> = std::env::args().skip(4).collect();
+        assert_eq!(ids.len(), 3);
+        cx.spawn_in(w, async move |this, cx| {
+            for (id, kind) in ids.into_iter().zip(["range", "chart", "base"]) {
+                this.update_in(cx, |ws, w, cx| ws.open_note(id.clone(), w, cx))
+                    .unwrap();
+                let mut preview = false;
+                let mut drawn = false;
+                for _ in 0..140 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                    let done = this
+                        .update_in(cx, |ws, w, cx| {
+                            assert_eq!(ws.knowledge.error, None);
+                            if ws.knowledge.loading || ws.knowledge.id.as_ref() != Some(&id) {
+                                return false;
+                            }
+                            if !preview {
+                                ws.note_tool(
+                                    editor::toolbar::Tool::View(editor::Mode::Preview),
+                                    w,
+                                    cx,
+                                );
+                                preview = true;
+                                return false;
+                            }
+                            if !ws.linked_loaded() {
+                                return false;
+                            }
+                            if !drawn {
+                                drawn = true;
+                                return false;
+                            }
+                            assert!(!ws.knowledge.dirty && !ws.knowledge.saving);
+                            w.render_to_image()
+                                .unwrap()
+                                .save(format!("target/kn-linked-{kind}.png"))
+                                .unwrap();
+                            println!("Read-only {kind} preview rendered");
+                            true
+                        })
+                        .unwrap();
+                    if done {
+                        break;
+                    }
+                }
+                assert!(drawn, "Missing {kind} preview");
+            }
+            cx.update(|_, cx| cx.quit()).unwrap();
+        })
+        .detach();
+    }
+}

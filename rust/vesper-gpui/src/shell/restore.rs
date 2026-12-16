@@ -1,6 +1,7 @@
 //! Session snapshots contain only user work and stable server identifiers.
 //! Transcripts, approvals, recording consent and pending requests are never replayed.
 use super::*;
+use crate::shell::style as hig;
 use crate::{
     desktop::{self, Frame, Login, Store},
     navigation::SavedTabs,
@@ -16,7 +17,7 @@ pub(super) struct Desktop {
     pub(super) host_error: bool,
     pub(super) embedded: bool,
     pub(super) preferences: Value,
-    pub(super) standalone_text_size: Option<String>,
+    pub(super) local_appearance: Value,
     #[cfg(target_os = "macos")]
     pub(super) sandbox_prep: Value,
     pub(super) legacy: Option<Value>,
@@ -53,6 +54,8 @@ struct Snapshot {
     compact: bool,
     #[serde(default)]
     appearance: hub::Appearance,
+    #[serde(default)]
+    local_appearance: Value,
     inspector: bool,
     space: Option<String>,
     knowledge: knowledge::Recovery,
@@ -97,6 +100,16 @@ impl Workspace {
                 return;
             }
         };
+        if !host::managed() {
+            self.apply_palette(w, cx);
+            cx.observe_window_appearance(w, |ws, w, cx| {
+                if ws.appearance_preference().mode == "system" {
+                    ws.apply_palette(w, cx);
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         self.desktop.store = Some(store);
         self.desktop.frame = Some(Frame::from(w.window_bounds()));
         self.desktop.pending = true;
@@ -208,6 +221,7 @@ impl Workspace {
             sidebar: self.sidebar_open,
             compact: self.compact,
             appearance: self.hub.appearance,
+            local_appearance: self.desktop.local_appearance.clone(),
             inspector: self.inspector,
             space: self.space_view.id.clone(),
             knowledge: self.note_recovery(cx),
@@ -394,6 +408,10 @@ impl Workspace {
         self.sidebar_open = saved.sidebar;
         self.compact = saved.compact;
         self.hub.appearance = saved.appearance;
+        if !host::managed() {
+            self.desktop.local_appearance = saved.local_appearance;
+            self.apply_palette(w, cx);
+        }
         self.inspector = saved.inspector;
         self.note_slot = saved.note_slot;
         self.restored_notes = saved.parked_notes;
@@ -487,7 +505,7 @@ impl Workspace {
                         })),
                 );
         } else if let Some(e) = state.warning {
-            row = row.child(e).text_color(rgb(0xffbe75)).child(
+            row = row.child(e).text_color(rgb(hig::ORANGE)).child(
                 Button::new("dismiss-warning")
                     .small()
                     .ghost()

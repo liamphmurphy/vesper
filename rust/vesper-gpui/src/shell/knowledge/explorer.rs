@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::{
     Icon,
     input::{self, InputEvent},
@@ -20,11 +21,11 @@ use actions::{Action, Target};
 use switcher::Picker;
 
 const API: &str = "/api/v1/knowledge";
-const BLUE: u32 = 0x4197ff;
-const SOFT: u32 = 0x192d46;
-const HOVER: u32 = 0x353535;
-const DIM: u32 = 0x98989d;
-const RED: u32 = 0xff6961;
+const BLUE: u32 = hig::BLUE;
+const SOFT: u32 = hig::SELECTED;
+const HOVER: u32 = hig::HOVER;
+const DIM: u32 = hig::SOFT;
+const RED: u32 = hig::RED;
 
 pub(in crate::shell) struct Explorer {
     pub(super) data: Catalog,

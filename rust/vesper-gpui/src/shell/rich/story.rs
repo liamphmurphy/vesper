@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use controls::{State, chip};
 use special::*;
 use tabletop::*;
@@ -111,7 +112,9 @@ pub(super) fn initiative(base: Div, v: &RbInitiative, state: &Entity<State>, s: 
         .children(v.combatants.iter().enumerate().map(|(i, c)| {
             let mut item = section()
                 .p_2()
-                .when(turn == i, |b| b.border_color(rgb(BLUE)).bg(rgb(0x233349)))
+                .when(turn == i, |b| {
+                    b.border_color(rgb(BLUE)).bg(rgb(hig::SELECTED))
+                })
                 .child(
                     row()
                         .child(pill(
@@ -145,9 +148,9 @@ pub(super) fn initiative(base: Div, v: &RbInitiative, state: &Entity<State>, s: 
 pub(super) fn handout(base: Div, v: &RbHandout) -> Div {
     title(base, &v.title).child(
         section()
-            .bg(rgb(0x302a22))
+            .bg(rgb(hig::CAUTION))
             .p_4()
-            .border_color(rgb(0x736044))
+            .border_color(rgb(hig::ORANGE))
             .child(muted(v.style.wire_name().to_uppercase()).text_color(rgb(GOLD)))
             .children(v.heading.clone().map(|t| strong(t).text_size(px(21.))))
             .children(v.subheading.clone().map(muted))
@@ -181,7 +184,7 @@ pub(super) fn scene(base: Div, v: &RbScene) -> Div {
                     .child(b.text.clone()),
                 Action => div()
                     .italic()
-                    .text_color(rgb(0xe4cc98))
+                    .text_color(rgb(hig::ORANGE))
                     .child(b.text.clone()),
                 Aside => muted(b.text.clone())
                     .pl_3()

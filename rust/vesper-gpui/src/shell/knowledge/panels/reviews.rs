@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use logic::{KlPendingChangeRef, KlReviewChangeInput, KlReviewInput};
 use std::{cell::RefCell, collections::HashMap};
 
@@ -187,7 +188,7 @@ impl Workspace {
         let n = index.saturating_add(1);
         if item.is_stale {
             return card()
-                .child(label(format!("Change {n} is stale")).text_color(rgb(0xffb457)))
+                .child(label(format!("Change {n} is stale")).text_color(rgb(hig::ORANGE)))
                 .child(caption(
                     "This passage changed after the suggestion. Your text was kept.",
                 ));
@@ -308,8 +309,8 @@ impl Workspace {
             let stale = items.iter().filter(|(i, _)| i.is_stale).count();
             let count = items.len() - stale;
             let mut summary = card()
-                .bg(rgba(0xff9f0a15))
-                .border_color(rgba(0xff9f0a50))
+                .bg(rgb(hig::ORANGE).opacity(0.08))
+                .border_color(rgb(hig::ORANGE).opacity(0.31))
                 .child(label(format!(
                     "{count} {} change{}",
                     if direct { "applied" } else { "suggested" },

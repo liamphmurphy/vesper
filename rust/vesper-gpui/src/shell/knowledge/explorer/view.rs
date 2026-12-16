@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::style as hig;
 use gpui_component::{
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
@@ -219,7 +220,7 @@ impl Workspace {
             .rounded(px(6.))
             .border_1()
             .border_color(rgb(BORDER))
-            .bg(rgb(0x212121))
+            .bg(rgb(crate::shell::SIDE))
             .capture_action(cx.listener(|ws, _: &input::MoveDown, _, cx| {
                 ws.knowledge.tree.step(true);
                 cx.notify();
@@ -410,7 +411,7 @@ impl Workspace {
                         ));
                     }
                     if n.pending > 0 {
-                        tail = tail.child(div().size(px(6.)).rounded_full().bg(rgb(0xff9f0a)));
+                        tail = tail.child(div().size(px(6.)).rounded_full().bg(rgb(hig::ORANGE)));
                     }
                     let icon = match n.kind.as_str() {
                         "sheet" => Some(Glyph::Table),
