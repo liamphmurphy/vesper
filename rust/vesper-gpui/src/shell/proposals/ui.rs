@@ -376,20 +376,16 @@ impl Workspace {
         } else {
             style::ORANGE
         };
-        let mut head = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap_2()
-            .child(style::badge(
-                kind.title(),
-                color,
-                match kind {
-                    Skill | Mining | Character | Persona => Glyph::Sparkles,
-                    Gate | Workflow => Glyph::GitBranch,
-                    _ => Glyph::CircleAlert,
-                },
-            ));
+        let mut head = style::card_header(
+            match kind {
+                Skill | Mining | Character | Persona => Glyph::Sparkles,
+                Gate | Workflow => Glyph::GitBranch,
+                _ => Glyph::CircleAlert,
+            },
+            color,
+            kind.title(),
+            first(v, &["state", "status"]).to_owned(),
+        );
         if kind == Character {
             let mut persona = v["target_persona"].clone();
             if !persona.is_object() {
@@ -404,8 +400,10 @@ impl Workspace {
                 72.,
             ));
         }
-        panel = panel.border_color(rgb(color).opacity(0.40)).child(
-            head.child(
+        panel = panel
+            .border_color(rgb(color).opacity(0.40))
+            .child(head)
+            .child(
                 // Fill the row and shrink with it so a long summary (a repo
                 // URL, branch and PR title) wraps instead of overflowing.
                 div()
@@ -413,8 +411,7 @@ impl Workspace {
                     .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(summary(&t)),
-            ),
-        );
+            );
         if locked {
             panel = panel.child(div().text_xs().text_color(rgb(MUTED)).child(if d.archived {
                 "Archived chat · review only"

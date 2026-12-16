@@ -52,11 +52,7 @@ impl Card {
             .filter(|s| !s.is_empty())
             .unwrap_or(speaker);
         let action = match self.kind {
-            Kind::Tool => format!(
-                "Tool · {} · {}",
-                field(v, "scope"),
-                field(v, "action_summary")
-            ),
+            Kind::Tool => format!("{} · {}", field(v, "scope"), field(v, "action_summary")),
             Kind::Execution => format!(
                 "Switch to {} · {}",
                 field(v, "backend"),
@@ -98,6 +94,22 @@ impl Card {
         format!("{scope}\n\n{}", self.summary(speaker))
     }
 
+    fn command(&self) -> Option<&str> {
+        if self.kind != Kind::Tool {
+            return None;
+        }
+        let data = &self.data;
+        let detail = &data["action_detail"];
+        [
+            &detail["tool_input"]["command"],
+            &detail["tool_input"]["cmd"],
+            &detail["command"],
+            &detail["cmd"],
+            &data["command"],
+        ]
+        .into_iter()
+        .find_map(|v| v.as_str().filter(|v| !v.is_empty()))
+    }
     fn context(&self) -> String {
         let v = &self.data;
         match self.kind {
@@ -171,7 +183,10 @@ impl Card {
                 {
                     lines.push(format!("Preview\n{s}"));
                 }
-                lines.push(detail);
+                if self.command().is_none() {
+                    lines.push(detail);
+                }
+
                 lines.join("\n")
             }
         }
@@ -221,9 +236,13 @@ impl Workspace {
         let p = &d.permissions;
         let mut stack = div()
             .id(("permissions", i))
+            .flex()
+            .flex_col()
+            .items_center()
             .w_full()
             .max_h(px(300.))
             .overflow_y_scroll()
+            .px_3()
             .text_size(px(13.))
             .text_color(rgb(TEXT));
         if d.deleted || self.client.is_none() || d.existing.as_ref() != Some(&p.chat) {
@@ -262,8 +281,14 @@ impl Workspace {
                     },
                 });
                 let key = format!("permission-{i}-{kind:?}-{}", field(data, "id"));
-                let mut buttons = div().flex().flex_wrap().gap_2();
-                let disclose = matches!(kind, Kind::Connector | Kind::Secret);
+                let mut buttons = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap_2();
+                let command = card.command().map(str::to_owned);
+                let disclose = matches!(kind, Kind::Connector | Kind::Secret) || command.is_some();
                 let open = !disclose || p.disclosed.contains(&key);
                 let disclosure_key = key.clone();
                 for choice in [
@@ -298,43 +323,42 @@ impl Workspace {
                             })),
                     );
                 }
-                stack = stack.child(
-                    div()
-                        .mx_2()
-                        .mb_2()
-                        .p_3()
-                        .rounded(px(13.))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .bg(rgb(SURFACE))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .mb_2()
-                                .child(hig::badge(
-                                    match kind {
-                                        Kind::Tool => "Tool access",
-                                        Kind::Connector => "Connector",
-                                        Kind::Secret => "Credential use",
-                                        Kind::Execution => "Environment",
-                                    },
-                                    hig::ORANGE,
-                                    gpui_kit_assets::IconName::Shield,
-                                ))
-                                .when(p.dirty || p.deciding || d.archived, |v| {
-                                    v.child(div().text_xs().text_color(rgb(MUTED)).child(
-                                        if d.archived {
-                                            "Archived · review only"
-                                        } else if p.deciding {
-                                            "Saving decision…"
-                                        } else {
-                                            "Checking for changes…"
-                                        },
-                                    ))
-                                }),
+                let (title, glyph) = match kind {
+                    Kind::Tool
+                        if command.is_some()
+                            || data["command_kind"].as_str().is_some_and(|k| !k.is_empty()) =>
+                    {
+                        (
+                            "Command permission",
+                            gpui_kit_assets::IconName::SquareTerminal,
                         )
+                    }
+                    Kind::Tool => ("Tool permission", gpui_kit_assets::IconName::Shield),
+                    Kind::Connector => ("Connector access", gpui_kit_assets::IconName::Shield),
+                    Kind::Secret => ("Credential access", gpui_kit_assets::IconName::Shield),
+                    Kind::Execution => (
+                        "Change environment",
+                        gpui_kit_assets::IconName::SquareTerminal,
+                    ),
+                };
+                let status = if d.archived {
+                    "Read only"
+                } else if p.deciding {
+                    "Saving…"
+                } else if p.dirty {
+                    "Checking…"
+                } else {
+                    "Needs you"
+                };
+                let color = if data["command_kind"] == "sudo" {
+                    hig::RED
+                } else {
+                    hig::ORANGE
+                };
+                stack = stack.child(
+                   hig::chat_panel().flex_shrink_0().max_w(px(self.hub.appearance.column())).mb_2().border_color(rgb(color).opacity(0.42))
+                   .child(hig::card_header(glyph,color,title,status))
+                   .child(div().px_3().pb_3()
                         .child(
                             div()
                                 .id(format!("{key}-summary"))
@@ -343,16 +367,12 @@ impl Workspace {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(card.summary(&d.speaker(self.account.demo))),
                         )
-                        .child(
-                            div()
-                                .text_color(rgb(MUTED))
-                                .text_size(px(12.))
-                                .child(format!(
-                                    "{} · {}",
-                                    field(data, "created_at"),
-                                    field(data, "id")
-                                )),
-                        )
+                        .when_some(data["created_at"].as_str().and_then(|t|t.parse::<jiff::Timestamp>().ok()),|v,time|v.child(
+                            div().text_color(rgb(MUTED)).text_size(px(12.)).child(
+                              time.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d · %-I:%M %p").to_string())))
+                        .when_some(command.as_ref(),|v,cmd|v.child(
+                         div().id(format!("{key}-command")).overflow_x_scroll().rounded_md().my_2().px_3().py_2().bg(rgb(BG)).text_color(rgb(TEXT)).font_family("Menlo").whitespace_nowrap().child(cmd.clone())
+                        ).child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(card.context())))
                         .when(disclose, |v| {
                             v.child(
                                 Button::new(format!("{key}-details"))
@@ -379,7 +399,7 @@ impl Workspace {
                                     .overflow_x_scroll()
                                     .font_family("Menlo")
                                     .text_size(px(12.))
-                                    .child(card.context()),
+                                    .child(if command.is_some(){format!("{:#}",data["action_detail"])}else{card.context()}),
                             )
                         })
                         .when(
@@ -396,10 +416,30 @@ impl Workspace {
                                 ))
                             },
                         )
-                        .child(buttons),
+                        .child(buttons.pt_2().border_t_1().border_color(rgb(BORDER)))),
                 );
             }
         }
         stack
     }
+}
+
+#[cfg(test)]
+#[test]
+fn permission_keeps_multiline_command_separate_from_risk_and_scope() {
+    let command = "cargo fmt --check\ncargo test";
+    let mut card = Card {
+        kind: Kind::Tool,
+        data: serde_json::json!({
+            "action_detail":{"tool_input":{"command":command}},
+            "risk_summary":"Runs local code", "scope":"Workspace"
+        }),
+        execution: Value::Null,
+    };
+    assert_eq!(card.command(), Some(command));
+    assert!(card.context().contains("Runs local code"));
+    assert!(card.summary("Judy").contains("Workspace"));
+    assert!(!card.context().contains("tool_input"));
+    card.kind = Kind::Secret;
+    assert_eq!(card.command(), None);
 }

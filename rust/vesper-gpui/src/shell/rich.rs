@@ -440,12 +440,14 @@ impl RenderOnce for Body {
             })
             .children(references)
             .children(pending.map(|p| {
-                let label = streaming::rb_streaming_badge_label(p.kind);
+                let label = streaming::rb_streaming_placeholder_label(p.kind);
                 panel()
-                    .child(muted(format!(
-                        "{label} · {} lines · {} bytes",
-                        p.line_count, p.byte_count
-                    )))
+                    .child(hig::card_header(
+                        gpui_kit_assets::IconName::Sparkles,
+                        hig::VIOLET,
+                        label,
+                        format!("{} lines", p.line_count),
+                    ))
                     .children(p.title)
                     .child(
                         div()

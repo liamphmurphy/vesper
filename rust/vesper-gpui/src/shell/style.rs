@@ -22,6 +22,74 @@ pub(super) const PINK: u32 = 0xf49aba;
 pub(super) const POSITIVE: u32 = 0x1c3333;
 pub(super) const NEGATIVE: u32 = 0x36252f;
 pub(super) const CAUTION: u32 = 0x372d28;
+/// The same hierarchy as the PR pipeline, including at narrow transcript widths.
+pub(super) fn card_header(
+    g: Glyph,
+    color: u32,
+    title: impl Into<SharedString>,
+    status: impl Into<SharedString>,
+) -> Div {
+    let status = status.into();
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_2()
+        .p_3()
+        .bg(gpui::linear_gradient(
+            100.,
+            gpui::linear_color_stop(rgb(color).opacity(0.09), 0.),
+            gpui::linear_color_stop(rgb(color).opacity(0.), 0.85),
+        ))
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(34.))
+                .rounded(px(10.))
+                .bg(rgb(color).opacity(0.12))
+                .child(icon(g, color, 20.)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(15.))
+                .text_color(rgb(TEXT))
+                .child(title.into()),
+        )
+        .when(!status.is_empty(), |d| {
+            d.child(
+                div()
+                    .rounded_full()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(color))
+                    .bg(rgb(color).opacity(0.12))
+                    .child(status),
+            )
+        })
+}
+pub(super) fn chat_panel() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .w_full()
+        .rounded(px(14.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(SURFACE))
+        .text_color(rgb(TEXT))
+        .text_size(px(13.))
+}
 pub(super) fn icon(g: Glyph, color: u32, size: f32) -> Icon {
     Icon::new(g).size(px(size)).text_color(rgb(color))
 }
