@@ -28,14 +28,14 @@ impl Route {
         )
     }
 }
-pub(super) struct Tools {
+pub(in crate::shell) struct Tools {
     pub(super) serial: u64,
     poll: u64,
     sheet: Option<Sheet>,
     form: Option<Form>,
     submitting: Option<Rc<Submit>>,
     drafts: HashMap<String, Form>,
-    pages: pages::State,
+    pub(in crate::shell) pages: pages::State,
     flow: flows::Flow,
     pr: reviews::Review,
     room: war::Room,
@@ -573,8 +573,19 @@ impl Workspace {
     }
     pub(super) fn tool_loaded(&mut self, key: &'static str, w: &mut Window, cx: &mut Cx) {
         self.settings_loaded(key, w, cx);
+        if key == "Workbook" {
+            self.ensure_spreadsheet_editor(w, cx);
+            if self.doc_inspector_open {
+                let brief = self.hub.tools.pages.pending_brief.take();
+                self.sync_document_dock_chat(brief, w, cx);
+            }
+        }
         if matches!(key, "Design" | "Canvas" | "Document version") {
-            self.document_loaded(key, w, cx)
+            self.document_loaded(key, w, cx);
+            if self.doc_inspector_open {
+                let brief = self.hub.tools.pages.pending_brief.take();
+                self.sync_document_dock_chat(brief, w, cx);
+            }
         }
         if key == "PR detail" {
             self.prepare_diff()

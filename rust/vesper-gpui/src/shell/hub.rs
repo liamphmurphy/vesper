@@ -18,7 +18,7 @@ mod library;
 pub(super) use library::reader_mode;
 mod mission;
 mod pdf;
-mod tools;
+pub(in crate::shell) mod tools;
 pub(super) use tools::Sheet;
 use tools::Tools;
 pub(in crate::shell) use tools::model_picker;
@@ -99,7 +99,7 @@ pub(super) struct Hub {
     pub(super) appearance: Appearance,
     pub(super) link_receipts: HashMap<String, String>,
     pub(super) quiz_receipts: HashMap<(String, u64), String>,
-    tools: Tools,
+    pub(in crate::shell) tools: Tools,
     home: home::Home,
     #[cfg(target_os = "macos")]
     custom: Option<custom::Runtime>,
@@ -196,7 +196,7 @@ impl Hub {
     pub(super) fn home_ready(&self) -> bool {
         self.data("Home")["lens"].is_string()
     }
-    fn data(&self, key: &str) -> &Value {
+    pub(in crate::shell) fn data(&self, key: &str) -> &Value {
         self.data.get(key).unwrap_or(&Value::Null)
     }
     fn rows(&self, key: &str, list: &str) -> &[Value] {
@@ -313,6 +313,7 @@ impl Workspace {
     }
     pub(super) fn show_route(&mut self, r: Route, w: &mut Window, cx: &mut Cx) {
         self.searching = false;
+        self.standalone_pdf_open = false;
         if r == Route::Home {
             self.reset_app();
             self.hub.home.calendar = false;
@@ -547,18 +548,58 @@ impl Workspace {
         cx.notify();
     }
     pub(super) fn hub_open(&mut self, href: &str, w: &mut Window, cx: &mut Cx) {
-        let path = href.split(['?', '#']).next().unwrap_or("");
+        let (path_and_query, _) = href.split_once('#').unwrap_or((href, ""));
+        let (path, raw_query) = path_and_query
+            .split_once('?')
+            .unwrap_or((path_and_query, ""));
+        let query_map: HashMap<String, String> = url::form_urlencoded::parse(raw_query.as_bytes())
+            .into_owned()
+            .collect();
+        let brief_or_outline = query_map
+            .get("brief")
+            .or_else(|| query_map.get("outline"))
+            .filter(|s| !s.trim().is_empty())
+            .cloned();
         let mut parts = path.trim_start_matches('/').split('/');
         let area = parts.next().unwrap_or("");
         let id = parts.next().filter(|s| valid(s));
         match (area, id) {
-            _ if Destination::parse(area).is_some() => self.tool_link(path, w, cx),
-            ("" | "home", _) | ("apps", None | Some("slides" | "designs"))
+            _ if Destination::parse(area).is_some() => {
+                if let Some(brief) = brief_or_outline {
+                    self.hub.tools.pages.pending_brief = Some(brief);
+                    self.doc_inspector_open = true;
+                }
+                self.tool_link(path, w, cx);
+            }
+            ("apps", Some(kind @ ("slides" | "designs" | "sheets")))
                 if parts.clone().next().is_none() =>
             {
+                self.open_knowledge_kind(kind, w, cx)
+            }
+            ("" | "home", _) | ("apps", None) if parts.clone().next().is_none() => {
                 self.show_route(Route::Home, w, cx)
             }
-            ("apps" | "present", Some("slides" | "designs")) => self.tool_link(path, w, cx),
+            ("apps" | "present", Some("slides" | "designs")) => {
+                if let Some(brief) = brief_or_outline {
+                    self.hub.tools.pages.pending_brief = Some(brief);
+                    self.doc_inspector_open = true;
+                }
+                self.tool_link(path, w, cx);
+            }
+            ("apps", Some("docs")) => {
+                if let Some(cid) = parts.next().filter(|s| valid(s)) {
+                    self.tool_link(&format!("/canvases/{cid}"), w, cx);
+                } else {
+                    self.open_knowledge_kind("canvas", w, cx);
+                }
+            }
+            ("apps", Some("sheets")) => {
+                if let Some(wid) = parts.next().filter(|s| valid(s)) {
+                    self.tool_link(&format!("/sheets/{wid}"), w, cx);
+                } else {
+                    self.open_knowledge_kind("sheet", w, cx);
+                }
+            }
             ("chat" | "chats", None) => self.open_chat(w, cx),
             ("setup", _) => {
                 self.account.showing = true;
@@ -591,8 +632,20 @@ impl Workspace {
             ("library", Some(id)) => self.open_library_source(id, None, w, cx),
             ("library", _) => self.show_route(Route::Library, w, cx),
             ("spaces", id) => self.show_spaces(id.map(str::to_owned), w, cx),
-            ("knowledge" | "wiki", Some(id)) => self.open_note(id.into(), w, cx),
-            ("knowledge" | "wiki", _) => self.navigate(NOTE, w, cx),
+            ("knowledge" | "wiki", Some(id)) => {
+                self.open_note_with_query(id.into(), query_map, w, cx)
+            }
+            ("knowledge" | "wiki", _) => {
+                if let Some(kind) = query_map
+                    .get("kind")
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.open_knowledge_kind(kind, w, cx);
+                } else {
+                    self.navigate(NOTE, w, cx);
+                }
+            }
             ("chat" | "chats", Some(id)) => {
                 if let Some(i) = self
                     .pages
@@ -789,6 +842,7 @@ impl Workspace {
         root.child(match r {
             Route::Home => self.home_screen(width, cx),
             Route::Mission => self.mission_screen(width, cx),
+            Route::Library if self.standalone_pdf_open => self.standalone_pdf_screen(cx),
             Route::Library => self.library_screen(width, cx),
             _ => self.tool_screen(r, width, cx),
         })

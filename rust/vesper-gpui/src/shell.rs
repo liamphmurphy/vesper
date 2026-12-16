@@ -5,6 +5,7 @@ mod actions;
 mod activity;
 mod character;
 mod composer;
+mod dock_chat;
 mod harness;
 mod history;
 pub mod host;
@@ -213,6 +214,10 @@ pub struct Workspace {
     side_slide: style::Slide,
     inspector_slide: style::Slide,
     note_slide: style::Slide,
+    doc_inspector_slide: style::Slide,
+    doc_inspector_open: bool,
+    doc_chat: dock_chat::DockChatState,
+    standalone_pdf_open: bool,
     pane_width: f32,
     note_progress: f32,
     compact: bool,
@@ -316,6 +321,10 @@ impl Workspace {
             side_slide: Default::default(),
             inspector_slide: Default::default(),
             note_slide: Default::default(),
+            doc_inspector_slide: Default::default(),
+            doc_inspector_open: false,
+            doc_chat: dock_chat::DockChatState::new(window, cx),
+            standalone_pdf_open: false,
             pane_width: 0.,
             note_progress: 0.,
             searching: false,
@@ -504,6 +513,13 @@ impl Render for Workspace {
         let right = self
             .inspector_slide
             .frame(chat && self.inspector, still || !chat, window);
+        let doc_chat_allowed = self.has_doc_inspector();
+        let doc_right = self.doc_inspector_slide.frame(
+            doc_chat_allowed && self.doc_inspector_open,
+            still || !doc_chat_allowed,
+            window,
+        );
+        let doc_right_width = 340.0_f32;
         let note_visible =
             knowledge || (self.client.is_some() && split.is_some_and(|s| s.other == NOTE));
         self.note_progress = self.note_slide.frame(
@@ -513,7 +529,11 @@ impl Render for Workspace {
         );
         self.pane_width = (width
             - (if overlay { 0. } else { side_width * side })
-            - (if floating { 0. } else { right_width * right }))
+            - (if floating {
+                0.
+            } else {
+                right_width * right + doc_right_width * doc_right
+            }))
             / if side_by_side { 2. } else { 1. };
         let narrow = self.pane_width < 580. || side_by_side;
         let main = div()
@@ -655,7 +675,9 @@ impl Render for Workspace {
                 matches!(
                     route,
                     Some(Route::Page(
-                        hub::Destination::Slides | hub::Destination::Designs
+                        hub::Destination::Slides
+                            | hub::Destination::Designs
+                            | hub::Destination::Canvases
                     ))
                 ),
                 |v| v.on_key_down(cx.listener(Self::presentation_key)),
@@ -693,6 +715,56 @@ impl Render for Workspace {
                         )
                     })
                     .child(workspace)
+                    .when(doc_right > 0., |v| {
+                        v.child(
+                            style::sliding_pane(doc_right_width, doc_right)
+                                .when(floating, |v| {
+                                    v.absolute().right_0().top_0().occlude().shadow_xl()
+                                })
+                                .child(
+                                    div()
+                                        .w(px(doc_right_width))
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .flex_col()
+                                        .bg(rgb(SURFACE))
+                                        .border_l_1()
+                                        .border_color(rgb(style::LINE))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .px_3()
+                                                .h(px(42.))
+                                                .flex_shrink_0()
+                                                .border_b_1()
+                                                .border_color(rgb(style::LINE))
+                                                .child(
+                                                    div()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_xs()
+                                                        .child("Companion Chat"),
+                                                )
+                                                .child(
+                                                    tool("Close Companion Chat", IconName::Close)
+                                                        .w(px(26.))
+                                                        .h(px(26.))
+                                                        .on_click(cx.listener(|ws, _, w, cx| {
+                                                            ws.toggle_doc_inspector(w, cx)
+                                                        })),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_h_0()
+                                                .child(self.render_dock_chat(false, cx)),
+                                        ),
+                                ),
+                        )
+                    })
                     .when(right > 0., |v| {
                         v.child(
                             style::sliding_pane(right_width, right)

@@ -15,9 +15,16 @@ mod graph;
 mod highlight;
 mod home;
 mod panels;
+mod pdf_viewer;
 pub(super) use panels::when_written;
 mod view;
 use gpui_component::input::EditorState;
+use std::collections::HashMap;
+use vesper_client_knowledge::core::{
+    folder_sync_three_way::{KnMarkdownMergeOutcome, kn_folder_sync_merge_markdown_three_way},
+    shell::{EditorTargetInput, KnowledgePageContentTargetWire, editor_target},
+    types::KnowledgeEmbedWire,
+};
 #[cfg(feature = "snapshots")]
 mod check;
 
@@ -32,18 +39,18 @@ pub(super) struct Recovery {
 }
 
 pub(super) struct Knowledge {
-    pub(super) id: Option<String>,
+    pub(in crate::shell) id: Option<String>,
     restoring: Option<String>,
-    page: Value,
+    pub(in crate::shell) page: Value,
     pub(super) editor: Entity<EditorState>,
     pub(super) saving: bool,
-    dirty: bool,
+    pub(in crate::shell) dirty: bool,
     error: Option<String>,
     generation: u64,
     tree: explorer::Explorer,
     panels: panels::Panels,
     edit: editor::Edit,
-    home: home::Home,
+    pub(in crate::shell) home: home::Home,
     graph: graph::Graph,
     assets: assets::Assets,
     pub(super) graph_open: bool,
@@ -52,6 +59,16 @@ pub(super) struct Knowledge {
     reading: u64,
     changes: u64,
     conflict: Option<Value>,
+    pub(super) base_body: String,
+    pub(super) last_snapshot: String,
+    pub(super) undo_stack: Vec<String>,
+    pub(super) redo_stack: Vec<String>,
+    pub(super) applying_history: bool,
+    pub(super) notice: Option<String>,
+    pub(super) pdf_target: Option<(String, String)>,
+    pub(super) route_query: HashMap<String, String>,
+    pub(super) pdf: pdf_viewer::InlinePdfViewer,
+    pub(super) dock_chat: crate::shell::dock_chat::DockChatState,
     pub(super) panel: bool,
     loaded: bool,
 }
@@ -89,16 +106,122 @@ impl Knowledge {
             reading: 0,
             changes: 0,
             conflict: None,
+            base_body: String::new(),
+            last_snapshot: String::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            applying_history: false,
+            notice: None,
+            pdf_target: None,
+            route_query: HashMap::new(),
+            pdf: pdf_viewer::InlinePdfViewer::new(w, cx),
+            dock_chat: crate::shell::dock_chat::DockChatState::new(w, cx),
             panel: false,
             loaded: false,
         }
     }
-    fn editable(&self) -> bool {
-        self.id.is_some()
-            && self.page["kind"].as_str().is_none_or(|k| k == "document")
-            && self.page["canvas_id"].is_null()
-            && self.page["sheet_workbook_id"].is_null()
+    pub(in crate::shell) fn editable(&self) -> bool {
+        self.id.is_some() && self.pdf_target.is_none()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ResolvedKnowledgeTarget {
+    Markdown,
+    Redirect(String),
+    Pdf { source_path: String, title: String },
+}
+
+pub(super) fn resolve_knowledge_target(
+    page: &Value,
+    query: &HashMap<String, String>,
+) -> ResolvedKnowledgeTarget {
+    let id = page["id"].as_str().unwrap_or("").to_owned();
+    let kind = page["kind"].as_str().unwrap_or("document").to_owned();
+    let title = page["title"].as_str().unwrap_or("").to_owned();
+    let canvas_id = page["canvas_id"]
+        .as_str()
+        .filter(|s| valid(s))
+        .map(str::to_owned);
+    let sheet_workbook_id = page["sheet_workbook_id"]
+        .as_str()
+        .filter(|s| valid(s))
+        .map(str::to_owned);
+    let body_md = page["body_md"].as_str().map(str::to_owned);
+    let embeds: Vec<KnowledgeEmbedWire> = page
+        .get("embeds")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+
+    let input = EditorTargetInput {
+        id: id.clone(),
+        kind: kind.clone(),
+        title: title.clone(),
+        canvas_id: canvas_id.clone(),
+        sheet_workbook_id: sheet_workbook_id.clone(),
+        body_md,
+        embeds,
+        query: query.clone(),
+    };
+    match editor_target(&input) {
+        KnowledgePageContentTargetWire::Deck { hosted_path, .. }
+        | KnowledgePageContentTargetWire::Design { hosted_path, .. }
+        | KnowledgePageContentTargetWire::Sheet { hosted_path, .. } => {
+            return ResolvedKnowledgeTarget::Redirect(hosted_path);
+        }
+        KnowledgePageContentTargetWire::Pdf { source_path, title } => {
+            return ResolvedKnowledgeTarget::Pdf { source_path, title };
+        }
+        KnowledgePageContentTargetWire::HostedPage { hosted_path } => {
+            if let Some(cid) = hosted_path.strip_prefix("/apps/docs/") {
+                let cid_clean = cid.split('?').next().unwrap_or(cid);
+                if valid(cid_clean) {
+                    return ResolvedKnowledgeTarget::Redirect(format!("/canvases/{cid_clean}"));
+                }
+            }
+        }
+    }
+
+    if kind == "canvas"
+        && let Some(cid) = canvas_id
+    {
+        return ResolvedKnowledgeTarget::Redirect(format!("/canvases/{cid}"));
+    }
+    if kind == "deck" {
+        return ResolvedKnowledgeTarget::Redirect(match canvas_id {
+            Some(cid) => format!("/apps/slides/{cid}"),
+            None => "/knowledge?kind=deck".into(),
+        });
+    }
+    if kind == "design" {
+        return ResolvedKnowledgeTarget::Redirect(match canvas_id {
+            Some(cid) => format!("/apps/designs/{cid}"),
+            None => "/knowledge?kind=design".into(),
+        });
+    }
+    if kind == "sheet" || sheet_workbook_id.is_some() {
+        return ResolvedKnowledgeTarget::Redirect(match sheet_workbook_id {
+            Some(wid) => format!("/sheets/{wid}"),
+            None => "/sheets".into(),
+        });
+    }
+    if kind == "pdf" && valid(&id) {
+        let src = page["embeds"]
+            .as_array()
+            .and_then(|arr| arr.iter().find_map(|e| e["url"].as_str()))
+            .filter(|u| crate::live::media::document_resource(u).is_some())
+            .map_or_else(|| format!("/api/v1/knowledge/assets/{id}"), str::to_owned);
+        return ResolvedKnowledgeTarget::Pdf {
+            source_path: src,
+            title: if title.is_empty() {
+                "PDF".into()
+            } else {
+                title
+            },
+        };
+    }
+    ResolvedKnowledgeTarget::Markdown
 }
 fn valid(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -193,9 +316,19 @@ impl Workspace {
         }
     }
     pub(super) fn open_note(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_note_with_query(id, HashMap::new(), w, cx);
+    }
+    pub(super) fn open_note_with_query(
+        &mut self,
+        id: String,
+        query: HashMap<String, String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !valid(&id) {
             return;
         }
+        self.knowledge.route_query = query;
         self.open_linked_note(id, None, self.wants_tab(w, cx), w, cx);
     }
     pub(super) fn new_note(
@@ -247,6 +380,12 @@ impl Workspace {
                 let k = &mut self.knowledge;
                 k.id = None;
                 k.page = Value::Null;
+                k.pdf_target = None;
+                k.base_body.clear();
+                k.last_snapshot.clear();
+                k.undo_stack.clear();
+                k.redo_stack.clear();
+                k.notice = None;
                 k.generation += 1;
                 k.reading += 1;
                 k.loading = false;
@@ -359,24 +498,97 @@ impl Workspace {
                     }
                 };
                 k.restoring = None;
-                if k.id.as_ref() == Some(&id) {
+                let query = std::mem::take(&mut k.route_query);
+                match resolve_knowledge_target(&page, &query) {
+                    ResolvedKnowledgeTarget::Redirect(hosted_path) => {
+                        k.id = None;
+                        k.page = Value::Null;
+                        k.pdf_target = None;
+                        k.dirty = false;
+                        k.conflict = None;
+                        ws.hub_open(&hosted_path, w, cx);
+                        return;
+                    }
+                    ResolvedKnowledgeTarget::Pdf { source_path, title } => {
+                        k.generation += 1;
+                        k.id = page["id"].as_str().map(str::to_owned);
+                        k.page = page;
+                        k.pdf_target = Some((source_path.clone(), title.clone()));
+                        k.dirty = false;
+                        k.conflict = None;
+                        k.error = None;
+                        ws.update_note_chrome(w, cx);
+                        ws.ensure_knowledge_pdf(source_path, title, None, w, cx);
+                        return;
+                    }
+                    ResolvedKnowledgeTarget::Markdown => {}
+                }
+                if k.id.as_ref() == Some(&id) && k.pdf_target.is_none() {
                     if k.saving {
                         return;
                     }
-                    let text = k.editor.read(cx).value();
-                    if text.as_ref() != body(&k.page) && text.as_ref() != body(&page) {
+                    let text = k.editor.read(cx).value().to_string();
+                    if text != body(&k.page) && text != body(&page) {
                         k.dirty = true;
                         if page["version_id"] != k.page["version_id"] {
-                            k.conflict = Some(page);
-                            k.pending = None;
-                            k.error = None;
+                            let base = if k.base_body.is_empty() {
+                                body(&k.page).to_owned()
+                            } else {
+                                k.base_body.clone()
+                            };
+                            match kn_folder_sync_merge_markdown_three_way(
+                                Some(base),
+                                text.clone(),
+                                body(&page).to_owned(),
+                            ) {
+                                KnMarkdownMergeOutcome::Clean { mut merged_content } => {
+                                    if !text.ends_with('\n')
+                                        && !body(&page).ends_with('\n')
+                                        && merged_content.ends_with('\n')
+                                    {
+                                        merged_content.pop();
+                                    }
+                                    if k.undo_stack.last() != Some(&text) {
+                                        k.undo_stack.push(text);
+                                        if k.undo_stack.len() > 200 {
+                                            k.undo_stack.remove(0);
+                                        }
+                                    }
+                                    k.redo_stack.clear();
+                                    k.page = page;
+                                    k.base_body = body(&k.page).to_owned();
+                                    k.last_snapshot = merged_content.clone();
+                                    k.conflict = None;
+                                    k.pending = None;
+                                    k.error = None;
+                                    k.notice = Some("Merged non-overlapping server update.".into());
+                                    k.applying_history = true;
+                                    k.editor.update(cx, |s, cx| {
+                                        s.set_value(merged_content.clone(), w, cx)
+                                    });
+                                    k.applying_history = false;
+                                    let is_dirty = merged_content != body(&k.page);
+                                    k.dirty = is_dirty;
+                                    ws.update_note_chrome(w, cx);
+                                    if is_dirty {
+                                        ws.schedule_note_save(w, cx);
+                                    }
+                                }
+                                KnMarkdownMergeOutcome::Conflict { .. } => {
+                                    k.conflict = Some(page);
+                                    k.pending = None;
+                                    k.error = None;
+                                }
+                            }
                         } else if k.conflict.is_none() && k.error.is_none() {
                             ws.schedule_note_save(w, cx);
                         }
                         return;
                     }
-                    if text.as_ref() == body(&page) {
+                    if text == body(&page) {
                         k.page = page;
+                        k.base_body = body(&k.page).to_owned();
+                        k.last_snapshot = text;
                         k.dirty = false;
                         k.conflict = None;
                         k.error = None;
@@ -421,12 +633,19 @@ impl Workspace {
         k.changes += 1;
         k.id = page["id"].as_str().map(str::to_owned);
         k.page = page;
+        k.pdf_target = None;
         k.conflict = None;
         k.error = None;
+        k.notice = None;
         k.saving = false;
         k.loading = false;
         k.pending = None;
-        let text = draft.unwrap_or_else(|| body(&k.page).to_string());
+        k.base_body = body(&k.page).to_owned();
+        let text = draft.unwrap_or_else(|| k.base_body.clone());
+        k.last_snapshot = text.clone();
+        k.undo_stack.clear();
+        k.redo_stack.clear();
+        k.applying_history = false;
         k.dirty = text != body(&k.page);
         // New editor identity resets undo, IME and outstanding input completions.
         k.editor = cx.new(|cx| highlight::state(text, w, cx));
@@ -454,10 +673,52 @@ impl Workspace {
     }
     fn note_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let k = &mut self.knowledge;
-        k.dirty = k.editor.read(cx).value().as_ref() != body(&k.page);
+        let current = k.editor.read(cx).value().to_string();
+        if !k.applying_history && current != k.last_snapshot {
+            let prev = std::mem::replace(&mut k.last_snapshot, current.clone());
+            if k.undo_stack.last() != Some(&prev) {
+                k.undo_stack.push(prev);
+                if k.undo_stack.len() > 200 {
+                    k.undo_stack.remove(0);
+                }
+            }
+            k.redo_stack.clear();
+        }
+        k.dirty = current != body(&k.page);
         k.error = None;
         self.note_text_changed(w, cx);
         self.schedule_note_save(w, cx);
+    }
+    pub(super) fn step_note_history(
+        &mut self,
+        redo: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let k = &mut self.knowledge;
+        let target = if redo {
+            k.redo_stack.pop()
+        } else {
+            k.undo_stack.pop()
+        };
+        let Some(next_text) = target else {
+            return false;
+        };
+        let current = k.editor.read(cx).value().to_string();
+        if redo {
+            k.undo_stack.push(current);
+        } else {
+            k.redo_stack.push(current);
+        }
+        k.last_snapshot = next_text.clone();
+        k.applying_history = true;
+        k.editor
+            .update(cx, |s, cx| s.set_value(next_text.clone(), w, cx));
+        k.applying_history = false;
+        k.dirty = next_text != body(&k.page);
+        self.note_text_changed(w, cx);
+        self.schedule_note_save(w, cx);
+        true
     }
     fn schedule_note_save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let k = &mut self.knowledge;
@@ -543,6 +804,7 @@ impl Workspace {
                 match res.and_then(|p| check_page(p, Some(&id))) {
                     Ok(page) => {
                         k.page = page;
+                        k.base_body = body(&k.page).to_owned();
                         k.dirty = k.editor.read(cx).value().as_ref() != text;
                         let dirty = k.dirty;
                         let pending = k.pending.take();
@@ -660,6 +922,9 @@ impl Workspace {
     }
 }
 
+#[cfg(all(test, feature = "snapshots"))]
+mod parity_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,5 +938,60 @@ mod tests {
         assert!(write_body(&json!({"id":"one"}), "draft").is_none());
         assert!(check_page(page, Some("other")).is_err());
         assert!(!valid("../other"));
+    }
+
+    #[test]
+    fn knowledge_targets_route_decks_designs_canvases_sheets_and_pdfs_without_readonly_stub() {
+        let mut q = HashMap::new();
+        q.insert("brief".into(), "Launch plan".into());
+        assert_eq!(
+            resolve_knowledge_target(&json!({"id":"p1","kind":"deck","canvas_id":"deck-9"}), &q),
+            ResolvedKnowledgeTarget::Redirect("/apps/slides/deck-9?brief=Launch%20plan".into())
+        );
+        assert_eq!(
+            resolve_knowledge_target(
+                &json!({"id":"p2","kind":"design","canvas_id":"des-3"}),
+                &HashMap::new()
+            ),
+            ResolvedKnowledgeTarget::Redirect("/apps/designs/des-3".into())
+        );
+        assert_eq!(
+            resolve_knowledge_target(
+                &json!({"id":"p3","kind":"sheet","sheet_workbook_id":"wb-7"}),
+                &HashMap::new()
+            ),
+            ResolvedKnowledgeTarget::Redirect("/sheets/wb-7".into())
+        );
+        assert_eq!(
+            resolve_knowledge_target(
+                &json!({"id":"p4","kind":"document","canvas_id":"cv-2","body_md":""}),
+                &HashMap::new()
+            ),
+            ResolvedKnowledgeTarget::Redirect("/canvases/cv-2".into())
+        );
+        // Promoted wiki document with canvas_id provenance AND body_md stays editable Markdown.
+        assert_eq!(
+            resolve_knowledge_target(
+                &json!({"id":"p5","kind":"document","canvas_id":"cv-2","body_md":"# Promoted"}),
+                &HashMap::new()
+            ),
+            ResolvedKnowledgeTarget::Markdown
+        );
+        assert_eq!(
+            resolve_knowledge_target(
+                &json!({
+                    "id":"p6",
+                    "kind":"document",
+                    "title":"Spec",
+                    "body_md":"![[attachment:a1/Spec.pdf]]",
+                    "embeds":[{"ref":"attachment:a1/Spec.pdf","available":true,"content_type":"application/pdf","url":"/api/v1/knowledge/assets/a1","title":"Spec.pdf"}]
+                }),
+                &HashMap::new()
+            ),
+            ResolvedKnowledgeTarget::Pdf {
+                source_path: "/api/v1/knowledge/assets/a1".into(),
+                title: "Spec.pdf".into()
+            }
+        );
     }
 }

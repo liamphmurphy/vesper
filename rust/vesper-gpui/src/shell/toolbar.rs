@@ -354,6 +354,7 @@ impl Workspace {
                 return self.quick_switch(w, cx);
             }
             Inspector if self.in_app() => return self.toggle_app_inspector(cx),
+            Inspector if self.has_doc_inspector() => return self.toggle_doc_inspector(w, cx),
             Inspector if self.nav.current() == NOTE && self.client.is_some() => {
                 return self.toggle_note_panel(w, cx);
             }
@@ -792,7 +793,9 @@ impl Workspace {
             )
             .child(divider())
             .when(
-                self.pages[self.nav.current()].route.is_none() || self.in_app(),
+                self.pages[self.nav.current()].route.is_none()
+                    || self.in_app()
+                    || self.has_doc_inspector(),
                 |v| v.child(button("Toggle Inspector", IconName::PanelRight, Inspector)),
             )
     }

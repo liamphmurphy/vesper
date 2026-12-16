@@ -42,11 +42,15 @@ impl Workspace {
         self.knowledge.edit.grid = None;
         match tool {
             Tool::Undo | Tool::Redo => {
-                let focus = editor.focus_handle(cx);
-                focus.focus(w, cx);
-                match tool {
-                    Tool::Undo => focus.dispatch_action(&gpui_component::input::Undo, w, cx),
-                    _ => focus.dispatch_action(&gpui_component::input::Redo, w, cx),
+                let redo = matches!(tool, Tool::Redo);
+                if !self.step_note_history(redo, w, cx) {
+                    let focus = editor.focus_handle(cx);
+                    focus.focus(w, cx);
+                    if redo {
+                        focus.dispatch_action(&gpui_component::input::Redo, w, cx);
+                    } else {
+                        focus.dispatch_action(&gpui_component::input::Undo, w, cx);
+                    }
                 }
             }
             Tool::View(mode) => {

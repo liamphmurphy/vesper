@@ -3,6 +3,7 @@ use super::*;
 impl DocumentView {
     pub(super) fn stage_structure(&mut self, json: Value) {
         let old = std::mem::replace(&mut self.json, json);
+        self.canvas.redo.clear();
         self.canvas
             .undo
             .push(manipulation::LayerEdit::Structure(old));

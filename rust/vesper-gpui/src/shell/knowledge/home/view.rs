@@ -163,8 +163,50 @@ impl Workspace {
                                 "home-docs",
                                 "Documents",
                                 Glyph::FileText,
-                                summary.kind_counts["document"] as usize,
+                                *summary.kind_counts.get("document").unwrap_or(&0) as usize,
                                 Pane::Documents,
+                                cx,
+                            ))
+                            .child(shortcut(
+                                "home-decks",
+                                "Decks",
+                                Glyph::Presentation,
+                                *summary.kind_counts.get("deck").unwrap_or(&0) as usize,
+                                Pane::Decks,
+                                cx,
+                            ))
+                            .child(shortcut(
+                                "home-designs",
+                                "Designs",
+                                Glyph::PenTool,
+                                *summary.kind_counts.get("design").unwrap_or(&0) as usize,
+                                Pane::Designs,
+                                cx,
+                            ))
+                            .child(shortcut(
+                                "home-canvases",
+                                "Canvases",
+                                Glyph::LayoutGrid,
+                                h.vault
+                                    .pages
+                                    .iter()
+                                    .filter(|p| {
+                                        p.kind == "canvas"
+                                            || (p.kind == "document"
+                                                && p.canvas_id
+                                                    .as_deref()
+                                                    .is_some_and(|s| !s.is_empty()))
+                                    })
+                                    .count(),
+                                Pane::Canvases,
+                                cx,
+                            ))
+                            .child(shortcut(
+                                "home-sheets",
+                                "Sheets",
+                                Glyph::Table,
+                                *summary.kind_counts.get("sheet").unwrap_or(&0) as usize,
+                                Pane::Sheets,
                                 cx,
                             ))
                             .child(shortcut(
@@ -491,10 +533,285 @@ impl Workspace {
             }))
     }
 
+    fn home_kind_switcher(&self, cx: &mut Cx) -> Div {
+        let current = &self.knowledge.home.pane;
+        let mut bar = row()
+            .flex_wrap()
+            .p_1()
+            .rounded(px(8.))
+            .bg(rgb(SURFACE))
+            .border_1()
+            .border_color(rgb(LINE));
+        for (id, label, pane) in [
+            ("kind-sw-doc", "Documents", Pane::Documents),
+            ("kind-sw-deck", "Decks", Pane::Decks),
+            ("kind-sw-design", "Designs", Pane::Designs),
+            ("kind-sw-canvas", "Canvases", Pane::Canvases),
+            ("kind-sw-sheet", "Sheets", Pane::Sheets),
+        ] {
+            let active = *current == pane;
+            let btn = action(id, label, cx, move |ws, w, cx| {
+                ws.select_home_pane(pane.clone(), w, cx);
+            })
+            .debug_selector(move || format!("kn-kind-{label}"));
+            bar = bar.child(if active { btn.primary() } else { btn.ghost() });
+        }
+        bar
+    }
+
+    fn home_deck_starter(&self, cx: &mut Cx) -> Div {
+        let h = &self.knowledge.home;
+        let raw_title = h.deck_title.read(cx).value();
+        let brief = h.deck_from == "blank" && kn::is_deck_brief(&raw_title);
+        let mut themes = row().flex_wrap();
+        for (idx, (theme_id, label)) in [
+            ("light", "Light"),
+            ("dark", "Dark"),
+            ("editorial", "Editorial"),
+            ("midnight", "Midnight"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = h.deck_theme == theme_id;
+            let btn = action(("deck-theme", idx), label, cx, move |ws, _, _| {
+                ws.knowledge.home.deck_theme = theme_id;
+            })
+            .disabled(h.writing);
+            themes = themes.child(if selected { btn.primary() } else { btn.ghost() });
+        }
+
+        let mut starters = row().flex_wrap();
+        let blank_sel = h.deck_from == "blank";
+        let blank_btn = action("deck-from-blank", "Blank", cx, |ws, _, _| {
+            ws.knowledge.home.deck_from = "blank".into();
+            ws.knowledge.home.outline_error = None;
+        })
+        .disabled(h.writing);
+        starters = starters.child(if blank_sel {
+            blank_btn.primary()
+        } else {
+            blank_btn
+        });
+
+        for (i, (key, name, count)) in h.slide_starters.iter().enumerate() {
+            let key_cl = key.clone();
+            let sel = h.deck_from == *key;
+            let label = if *count > 0 {
+                format!("{name} ({count})")
+            } else {
+                name.clone()
+            };
+            let btn = action(("deck-starter", i), label, cx, move |ws, _, _| {
+                ws.knowledge.home.deck_from = key_cl.clone();
+                ws.knowledge.home.outline_error = None;
+            })
+            .disabled(h.writing);
+            starters = starters.child(if sel { btn.primary() } else { btn });
+        }
+
+        let outline_sel = h.deck_from == "outline";
+        let outline_btn = action("deck-from-outline", "Draft from outline", cx, |ws, _, _| {
+            ws.knowledge.home.deck_from = "outline".into();
+        })
+        .disabled(h.writing);
+        starters = starters.child(if outline_sel {
+            outline_btn.primary()
+        } else {
+            outline_btn
+        });
+
+        let mut block = stack()
+            .gap(px(10.))
+            .child(muted(
+                "Slides you build and present with a persona. Each deck is a page in Knowledge.",
+            ))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(input(&h.deck_title, h.writing).min_w(px(220.)))
+                    .child(themes)
+                    .child(
+                        action(
+                            "home-new-deck",
+                            if brief { "✦ Draft it" } else { "New deck" },
+                            cx,
+                            Self::home_submit_deck,
+                        )
+                        .primary()
+                        .disabled(h.writing)
+                        .debug_selector(|| "kn-start-new-deck".into()),
+                    ),
+            )
+            .child(starters);
+
+        if outline_sel {
+            let outline_empty = h.deck_outline.read(cx).value().trim().is_empty();
+            block = block.child(
+                card().p(px(12.)).child(
+                    stack()
+                        .child(section("OUTLINE (ONE SLIDE PER TOP-LEVEL LINE)"))
+                        .child(Textarea::new(&h.deck_outline).h(px(120.)).disabled(h.writing))
+                        .when_some(h.outline_error.clone(), |v, err| {
+                            v.child(muted(err).text_color(rgb(hig::RED)))
+                        })
+                        .child(
+                            row()
+                                .justify_between()
+                                .child(muted(
+                                    "Opens with a title slide and prepares the outline for Companion Chat.",
+                                ))
+                                .child(
+                                    action(
+                                        "deck-create-outline",
+                                        "✦ Create & draft",
+                                        cx,
+                                        Self::home_submit_deck,
+                                    )
+                                    .primary()
+                                    .disabled(h.writing || outline_empty),
+                                ),
+                        ),
+                ),
+            );
+        }
+        block
+    }
+
+    fn home_design_starter(&self, cx: &mut Cx) -> Div {
+        let h = &self.knowledge.home;
+        let prompt = h.design_prompt.read(cx).value();
+        let brief = !prompt.trim().is_empty() && kn::is_design_brief(&prompt);
+        let mut chips = row().flex_wrap();
+        for (idx, (id, label)) in [
+            ("blank", "Blank"),
+            ("mobile-flow", "Mobile flow"),
+            ("web-flow", "Web flow"),
+            ("diagram", "Diagram"),
+            ("wireframe", "Wireframe"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            chips = chips.child(
+                action(("design-starter", idx), label, cx, move |ws, w, cx| {
+                    ws.home_create_design(id, String::new(), None, w, cx);
+                })
+                .disabled(h.writing),
+            );
+        }
+        stack()
+            .gap(px(10.))
+            .child(muted(
+                "App flows, UI wireframes, and vector diagrams you iterate on with a persona.",
+            ))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(input(&h.design_prompt, h.writing).min_w(px(220.)))
+                    .child(
+                        action(
+                            "home-new-design",
+                            if brief { "✦ Draft it" } else { "New design" },
+                            cx,
+                            Self::home_submit_design,
+                        )
+                        .primary()
+                        .disabled(h.writing)
+                        .debug_selector(|| "kn-start-new-design".into()),
+                    ),
+            )
+            .child(chips)
+    }
+
+    fn home_canvas_starter(&self, cx: &mut Cx) -> Div {
+        let h = &self.knowledge.home;
+        stack()
+            .gap(px(10.))
+            .child(muted(
+                "Collaborative writing canvases and live docs with inline diff review, comment threads, and Promote to Wiki.",
+            ))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(input(&h.canvas_prompt, h.writing).min_w(px(220.)))
+                    .child(
+                        action(
+                            "home-new-canvas",
+                            "✦ Draft canvas",
+                            cx,
+                            Self::home_submit_canvas,
+                        )
+                        .primary()
+                        .disabled(h.writing)
+                        .debug_selector(|| "kn-start-new-canvas".into()),
+                    )
+                    .child(action("home-all-canvases", "Open Canvases Studio", cx, |ws, w, cx| {
+                        ws.hub_open("/canvases", w, cx);
+                    })),
+            )
+    }
+
+    fn home_sheet_starter(&self, cx: &mut Cx) -> Div {
+        let h = &self.knowledge.home;
+        stack()
+            .gap(px(10.))
+            .child(muted(
+                "Spreadsheets with live formulas, agent edit proposals, CSV import/export, and inline Knowledge sheet embeds.",
+            ))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(input(&h.sheet_title, h.writing).min_w(px(180.)))
+                    .child(input(&h.sheet_desc, h.writing).min_w(px(180.)))
+                    .child(
+                        action(
+                            "home-new-sheet",
+                            "New sheet",
+                            cx,
+                            Self::home_submit_sheet_blank,
+                        )
+                        .primary()
+                        .disabled(h.writing)
+                        .debug_selector(|| "kn-start-new-sheet".into()),
+                    ),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(
+                        action("sheet-starter-blank", "Blank workbook", cx, |ws, w, cx| {
+                            ws.home_create_sheet("blank", w, cx)
+                        })
+                        .disabled(h.writing),
+                    )
+                    .child(
+                        action("sheet-starter-budget", "Budget tracker", cx, |ws, w, cx| {
+                            ws.home_create_sheet("budget", w, cx)
+                        })
+                        .disabled(h.writing),
+                    )
+                    .child(
+                        action("sheet-starter-project", "Project tracker", cx, |ws, w, cx| {
+                            ws.home_create_sheet("tracker", w, cx)
+                        })
+                        .disabled(h.writing),
+                    ),
+            )
+    }
+
     fn home_browser(&self, cx: &mut Cx) -> Div {
         let h = &self.knowledge.home;
+        let is_kind_start = matches!(
+            h.pane,
+            Pane::Documents | Pane::Decks | Pane::Designs | Pane::Canvases | Pane::Sheets
+        );
         let title = match &h.pane {
             Pane::Documents => "Documents".to_owned(),
+            Pane::Decks => "Decks".into(),
+            Pane::Designs => "Designs".into(),
+            Pane::Canvases => "Canvases".into(),
+            Pane::Sheets => "Sheets".into(),
             Pane::Review => "Suggestions to review".into(),
             Pane::Proposals => "Agent pattern proposals".into(),
             Pane::Inbox => "Inbox".into(),
@@ -502,15 +819,33 @@ impl Workspace {
             Pane::Orphans => "Orphan pages".into(),
             _ => "Pages with unresolved links".into(),
         };
-        let mut page = stack().gap(px(20.)).child(
-            row()
-                .justify_between()
-                .child(heading(title).truncate())
-                .child(go("home-return", "Home", Pane::Home, cx).icon(Glyph::ArrowLeft)),
-        );
-        if h.pane == Pane::Documents {
-            page=page.child(stack().child(muted("Notes, specs and writing. Each is a page, filed in whatever folder you put it in."))
-                .child(self.home_starter(cx)).child(self.home_templates(cx)));
+        let mut page = stack()
+            .debug_selector(|| "knowledge-kind-start".into())
+            .gap(px(20.))
+            .child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .child(heading(title).truncate())
+                    .when(is_kind_start, |r| r.child(self.home_kind_switcher(cx)))
+                    .child(go("home-return", "Home", Pane::Home, cx).icon(Glyph::ArrowLeft)),
+            );
+        match h.pane {
+            Pane::Documents => {
+                page = page.child(
+                    stack()
+                        .child(muted(
+                            "Notes, specs and writing. Each is a page, filed in whatever folder you put it in.",
+                        ))
+                        .child(self.home_starter(cx))
+                        .child(self.home_templates(cx)),
+                );
+            }
+            Pane::Decks => page = page.child(self.home_deck_starter(cx)),
+            Pane::Designs => page = page.child(self.home_design_starter(cx)),
+            Pane::Canvases => page = page.child(self.home_canvas_starter(cx)),
+            Pane::Sheets => page = page.child(self.home_sheet_starter(cx)),
+            _ => {}
         }
         let now = Zoned::now();
         let results = h.vault.browse(&h.pane, &h.filter.read(cx).value());
@@ -581,6 +916,114 @@ impl Workspace {
             v.child(self.home_capture_form(cx))
         })
         .child(list)
+        .when(
+            h.pane == Pane::Canvases && !h.canvases_list.is_empty(),
+            |v| {
+                let q = h.filter.read(cx).value().trim().to_ascii_lowercase();
+                let items: Vec<&Value> = h
+                    .canvases_list
+                    .iter()
+                    .filter(|c| {
+                        q.is_empty()
+                            || c["title"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .contains(&q)
+                    })
+                    .collect();
+                let mut extra = stack()
+                    .gap_1()
+                    .child(section(format!("CHAT CANVASES ({})", items.len())));
+                for (i, cv) in items.into_iter().take(30).enumerate() {
+                    let cid = cv["id"].as_str().unwrap_or("").to_owned();
+                    let ctitle = cv["title"].as_str().unwrap_or("Untitled canvas").to_owned();
+                    extra = extra.child(
+                        card()
+                            .id(("home-cv-row", i))
+                            .debug_selector(move || format!("kn-canvas-row-{i}"))
+                            .p_2()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(HOVER)))
+                            .child(
+                                row()
+                                    .child(
+                                        Icon::new(Glyph::LayoutGrid)
+                                            .size(px(14.))
+                                            .text_color(rgb(DIM)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(ctitle),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                if valid(&cid) {
+                                    ws.hub_open(&format!("/canvases/{cid}"), w, cx);
+                                }
+                            })),
+                    );
+                }
+                v.child(extra)
+            },
+        )
+        .when(
+            h.pane == Pane::Sheets && !h.workbooks_list.is_empty(),
+            |v| {
+                let q = h.filter.read(cx).value().trim().to_ascii_lowercase();
+                let items: Vec<&Value> = h
+                    .workbooks_list
+                    .iter()
+                    .filter(|wb| {
+                        q.is_empty()
+                            || wb["title"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .contains(&q)
+                    })
+                    .collect();
+                let mut extra = stack()
+                    .gap_1()
+                    .child(section(format!("WORKBOOKS ({})", items.len())));
+                for (i, wb) in items.into_iter().take(30).enumerate() {
+                    let wid = wb["id"].as_str().unwrap_or("").to_owned();
+                    let wtitle = wb["title"]
+                        .as_str()
+                        .unwrap_or("Untitled workbook")
+                        .to_owned();
+                    extra = extra.child(
+                        card()
+                            .id(("home-wb-row", i))
+                            .p_2()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(HOVER)))
+                            .child(
+                                row()
+                                    .child(
+                                        Icon::new(Glyph::Table).size(px(14.)).text_color(rgb(DIM)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(wtitle),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                if valid(&wid) {
+                                    ws.hub_open(&format!("/sheets/{wid}"), w, cx);
+                                }
+                            })),
+                    );
+                }
+                v.child(extra)
+            },
+        )
         .when(results.len() > h.visible, |v| {
             v.child(action("home-more", "Show more", cx, |ws, _, _| {
                 ws.knowledge.home.visible += 50
@@ -758,5 +1201,7 @@ fn shortcut(
                 .child(label),
         )
         .child(muted(n.to_string()))
-        .on_click(cx.listener(move |ws, _, w, cx| ws.knowledge.home.navigate(pane.clone(), w, cx)))
+        .on_click(cx.listener(move |ws, _, w, cx| {
+            ws.select_home_pane(pane.clone(), w, cx);
+        }))
 }

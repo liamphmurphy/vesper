@@ -15,14 +15,44 @@ impl Workspace {
                 Some("This PDF source isn’t supported. Open a Library or Knowledge PDF.".into());
             return;
         };
-        let page = href
+        let page_num = href
             .split_once('?')
             .and_then(|(_, query)| {
                 url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "page")
             })
-            .and_then(|(_, value)| value.parse::<u32>().ok())
-            .and_then(|i| i.checked_sub(1));
-        self.open_pdf_at(id, from_library, name, page, w, cx);
+            .and_then(|(_, value)| value.parse::<usize>().ok())
+            .filter(|i| *i >= 1);
+        let source_path = if from_library {
+            format!("/api/v1/library/{id}/content")
+        } else {
+            format!("/api/v1/knowledge/assets/{id}")
+        };
+        self.standalone_pdf_open = true;
+        self.ensure_knowledge_pdf(source_path, name, page_num, w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn standalone_pdf_screen(&self, cx: &mut Cx) -> Div {
+        stack()
+            .flex_1()
+            .min_h_0()
+            .child(
+                row()
+                    .px_4()
+                    .py_2()
+                    .bg(rgb(SURFACE))
+                    .border_b_1()
+                    .border_color(rgb(hig::LINE))
+                    .child(
+                        button("pdf-back-library", "‹ Library").on_click(cx.listener(
+                            |ws, _, _, cx| {
+                                ws.standalone_pdf_open = false;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .child(self.render_knowledge_pdf(true, cx))
     }
 
     pub(in crate::shell) fn open_pdf_reader(

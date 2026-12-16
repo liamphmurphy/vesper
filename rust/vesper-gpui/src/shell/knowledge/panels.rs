@@ -23,10 +23,12 @@ const LINE: u32 = hig::LINE;
 enum Tab {
     #[default]
     Links,
+    Outline,
     Properties,
     Query,
     History,
     Reviews,
+    Chat,
 }
 
 pub(in crate::shell) struct Panels {
@@ -202,8 +204,8 @@ impl Workspace {
         let epoch = p.epoch.wrapping_add(1);
         if p.page_id != id {
             *p = Panels::new(w, cx);
-            p.page_id = id;
-            p.tab = tab;
+            p.page_id = id.clone();
+            p.tab = if id.is_empty() { Tab::Chat } else { tab };
         }
         p.epoch = epoch;
         p.generation = self.knowledge.generation;
@@ -213,13 +215,22 @@ impl Workspace {
         p.history = Default::default();
         p.query.invalidate();
         p.reviews.invalidate();
-        if !p.page_id.is_empty() {
+        let is_chat = p.tab == Tab::Chat;
+        let has_page = !p.page_id.is_empty();
+        if is_chat {
+            self.sync_knowledge_dock_chat(w, cx);
+        }
+        if has_page {
             self.load_inspector_tab(w, cx);
         }
         cx.notify();
     }
 
     fn load_inspector_tab(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.knowledge.panels.tab == Tab::Chat {
+            self.sync_knowledge_dock_chat(w, cx);
+            return;
+        }
         let Some(id) = self.inspected_id().map(str::to_owned) else {
             return;
         };
@@ -335,10 +346,12 @@ impl Workspace {
             .border_color(rgb(LINE));
         for (tab, title, icon) in [
             (Tab::Links, "Links", Glyph::Link),
+            (Tab::Outline, "Outline", Glyph::List),
             (Tab::Properties, "Properties", Glyph::SlidersHorizontal),
             (Tab::Query, "Query", Glyph::Table),
             (Tab::History, "History", Glyph::Clock),
             (Tab::Reviews, "Reviews", Glyph::Lightbulb),
+            (Tab::Chat, "Chat", Glyph::MessagesSquare),
         ] {
             let selected = k.panel && tab == p.tab;
             bar = bar.child(
@@ -347,7 +360,9 @@ impl Workspace {
                     .rounded_md()
                     .when(selected, |d| d.bg(rgb(BORDER)))
                     .child(
-                        tool(title, icon)
+                        tool(title, gpui_component::Icon::new(icon).size(px(14.)))
+                            .w(px(28.))
+                            .h(px(28.))
                             .debug_selector(move || format!("knowledge-panel-{title}"))
                             .on_click(cx.listener(move |ws, _, w, cx| {
                                 ws.toggle_note_panel_tab(tab, w, cx);
@@ -375,12 +390,33 @@ impl Workspace {
                     }
                 })),
         );
+        if p.tab == Tab::Chat {
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_h_0()
+                .overflow_hidden()
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(rgb(TEXT))
+                .bg(rgb(crate::shell::SURFACE))
+                .border_l_1()
+                .border_color(rgb(LINE))
+                .child(bar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.render_dock_chat(true, cx)),
+                );
+        }
         let mut content = stack().gap(px(14.)).p(px(14.));
         if self.inspected_id().is_none() {
             content = content.child(caption(if k.id.is_some() {
                 "Loading page…"
             } else {
-                "Open a page to inspect it."
+                "Open a page to inspect it, or switch to Chat to talk with a persona."
             }));
         } else {
             if let Some(err) = &p.error {
@@ -393,10 +429,12 @@ impl Workspace {
             }
             content = content.child(match p.tab {
                 Tab::Links => self.panel_links(cx),
+                Tab::Outline => self.panel_outline(cx),
                 Tab::Properties => self.panel_properties(cx),
                 Tab::Query => self.panel_query(cx),
                 Tab::History => self.panel_history(cx),
                 Tab::Reviews => self.panel_reviews(cx),
+                Tab::Chat => div(),
             });
         }
         div()
@@ -420,5 +458,37 @@ impl Workspace {
                     .overflow_y_scroll()
                     .child(content),
             )
+    }
+
+    fn panel_outline(&self, cx: &mut Context<Self>) -> Div {
+        use vesper_client_knowledge::panels::doc_editor::outline_of;
+        let md = self.knowledge.editor.read(cx).value().to_string();
+        let headings = outline_of(&md);
+        let mut out = stack().child(section("Outline", headings.len()));
+        if headings.is_empty() {
+            return out.child(caption(
+                "Add Markdown headings (#, ##, ###) to build an outline.",
+            ));
+        }
+        for (i, h) in headings.into_iter().enumerate() {
+            let indent = (h.level.saturating_sub(1) as f32 * 10.).min(40.);
+            let slug = h.text.clone();
+            out = out.child(
+                div()
+                    .id(("kn-outline-h", i))
+                    .pl(px(6. + indent))
+                    .pr_2()
+                    .py_1()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(hig::HOVER)))
+                    .truncate()
+                    .child(h.text)
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        ws.jump_note_anchor(slug.clone(), w, cx);
+                    })),
+            );
+        }
+        out
     }
 }

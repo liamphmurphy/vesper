@@ -15,7 +15,7 @@ use vesper_client_knowledge::editor::{
 mod grid;
 mod inline;
 mod links;
-mod pdf;
+pub(super) mod pdf;
 mod preview;
 mod suggest;
 #[cfg(test)]
@@ -226,7 +226,8 @@ impl Workspace {
                 ("x", true, false) => Tool::Wrap("~~"),
                 ("e", false, false) => Tool::Wrap("`"),
                 ("k", false, true) => Tool::Link,
-                ("z", true, false) => Tool::Redo,
+                ("z", false, false) => Tool::Undo,
+                ("z", true, false) | ("y", false, false) => Tool::Redo,
                 ("s", false, false) => Tool::Save,
                 _ => return,
             };
