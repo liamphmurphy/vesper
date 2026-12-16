@@ -22,6 +22,7 @@ mod companion_tls;
 #[cfg(test)]
 mod golden_spine_tests;
 mod harness_creds;
+mod host_executor;
 mod host_job_workers;
 mod logging;
 mod migrate_cutover_cmd;

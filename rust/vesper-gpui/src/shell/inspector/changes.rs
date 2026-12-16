@@ -58,11 +58,15 @@ pub(super) fn numbered(patch: &str) -> impl Iterator<Item = (Option<usize>, &str
 
 pub(in crate::shell) fn push_allowed(req: &Value) -> bool {
     let gate = &req["gate_report"];
+    // Gates the person asked to skip never auto-ship, so the server waits for
+    // approval here whatever `require_override` says. A failed secrets scan
+    // still reports `failed` and stays blocked.
+    let skipped_on_request = gate["gates_skipped"] == true && field(gate, "status") == "skipped";
     field(req, "state") == "pending"
         && valid(field(req, "id"))
         && (gate.is_null()
             || (matches!(field(gate, "status"), "passed" | "skipped")
-                && gate["require_override"] == false
+                && (gate["require_override"] == false || skipped_on_request)
                 && (field(gate, "head_sha").is_empty()
                     || field(gate, "head_sha") == field(req, "head_sha"))))
 }

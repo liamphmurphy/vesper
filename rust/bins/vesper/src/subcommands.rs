@@ -39,6 +39,7 @@ use vesper_realtime::hub::Hub;
 use vesper_runner::codegraph::NativeCodeGraphEngine;
 use vesper_runner::doctor;
 use vesper_runner::engine::backend::Backend;
+use vesper_runner::engine::host_backend::HostWorkspaces;
 use vesper_runner::engine::microvm_backend::{
     DEFAULT_CACHE_DROP_DELAY, DEFAULT_PAUSE_SETTLE_DELAY, MicroVm, MicroVmConfig,
 };
@@ -56,7 +57,7 @@ use crate::harness_creds::{
     WorkspaceSecrets, configure_auth_savers, configure_runner, configure_runs,
 };
 use crate::runner_node_cmd::{
-    LOOPBACK_APP_NODE_ID, LoopbackNodeLinkHandle, provision_local_host_node,
+    LOOPBACK_APP_NODE_ID, LOOPBACK_HOST_NODE_ID, LoopbackNodeLinkHandle, provision_local_host_node,
     provision_local_loopback_node, spawn_local_host_node, spawn_local_loopback_node,
 };
 use crate::serve;
@@ -1687,6 +1688,52 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
     }
 }
 
+/// Wraps the host node's [`vesper_node::ProcessTurnExecutor`] so its push
+/// staging and PR gate jobs run through the embedded control service, over a
+/// `Runner` on the node's own workspaces (see [`HostControlExecutor`]).
+///
+/// That `Runner` only serves control jobs: nothing calls `Runner::run` or the
+/// host sweeps on it, and its backend never removes a workspace, so the node
+/// stays the only owner of `<host_dir>/workspaces`. The microVM-only
+/// collaborators (`host_git`, `caps`, Nix, playground and media wiring) are
+/// left out.
+#[allow(clippy::too_many_arguments)]
+fn host_control_executor(
+    inner: Arc<vesper_node::ProcessTurnExecutor>,
+    host_dir: &Path,
+    extra_env: std::collections::BTreeMap<String, String>,
+    rcfg: RunnerConfig,
+    pool: sqlx::PgPool,
+    events: Arc<Hub>,
+    blobs: Arc<blob::Store>,
+    secret_box: Option<Arc<SecretBox>>,
+    harness_secrets: &Arc<WorkspaceSecrets>,
+) -> Arc<dyn vesper_node::TurnExecutor> {
+    let env: vesper_runner::engine::backend::FakeEnv =
+        Arc::new(move || extra_env.iter().map(|(k, v)| format!("{k}={v}")).collect());
+    let backend = HostWorkspaces::new(host_dir).with_env(env);
+    let mut runner = Runner::new(rcfg, pool, Arc::new(backend));
+    let blob_adapter = Arc::new(BlobAdapter(blobs));
+    runner.blobs = Some(Arc::clone(&blob_adapter) as _);
+    runner.attachments = Some(blob_adapter as _);
+    runner.events = Some(events);
+    runner.secret_box = secret_box;
+    crate::wiring::wire_runner_collaborators(
+        &mut runner,
+        &crate::wiring::github_api_url_from_env(),
+    );
+    configure_runner(&mut runner, harness_secrets);
+    runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
+    let control = vesper_runner::engine::node_control::ControlClient::connect(
+        Arc::new(runner),
+        LOOPBACK_HOST_NODE_ID,
+        vesper_node::link::request_embedded_service,
+    );
+    Arc::new(crate::host_executor::HostControlExecutor::new(
+        inner, control,
+    ))
+}
+
 fn is_allowed_loopback_host(host: &str, port: u16) -> bool {
     let lower = host.trim().to_ascii_lowercase();
     lower == format!("127.0.0.1:{port}")
@@ -2053,11 +2100,25 @@ async fn run_app_with_db(
             {
                 match provision_local_host_node(&pool, 2, &cfg.version).await {
                     Ok(mut host_token) => {
+                        let host_dir = data_dir.join("host-node");
                         let spawned = spawn_local_host_node(
                             &base_url,
                             &host_token,
-                            data_dir.join("host-node"),
+                            host_dir.clone(),
                             2,
+                            |inner, extra_env| {
+                                host_control_executor(
+                                    inner,
+                                    &host_dir,
+                                    extra_env,
+                                    rcfg.clone(),
+                                    pool.clone(),
+                                    Arc::new(hub.clone()),
+                                    Arc::clone(&blobs),
+                                    secret_box.clone(),
+                                    &harness_secrets,
+                                )
+                            },
                         )
                         .await;
                         vesper_node::zeroize_string(&mut host_token);

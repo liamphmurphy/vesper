@@ -30,6 +30,27 @@ impl Document {
             })
             .collect();
     }
+
+    /// The status light shown on the chat's tab and sidebar row: "running",
+    /// "needsAttention" or "unread".
+    pub(super) fn activity(&self, active: bool) -> Option<String> {
+        let session = self.session.as_ref();
+        vesper_client_shell::nav::tab_list::sh_nav_chat_tab_activity(
+            (self.running || session.is_some_and(|s| s.busy)).then(|| "running".into()),
+            i64::from(self.unread),
+            session.is_some_and(|s| s.proposal.is_some() || s.error.is_some()),
+            active,
+        )
+    }
+}
+
+pub(super) fn activity_color(activity: &str) -> Option<u32> {
+    match activity {
+        "running" => Some(0x4197ff),
+        "needsAttention" => Some(0xff9f0a),
+        "unread" => Some(0xbf5af2),
+        _ => None,
+    }
 }
 
 pub(super) struct Session {
@@ -69,15 +90,6 @@ impl Session {
         } else {
             "Connected · scripted replies"
         }
-    }
-
-    pub(super) fn activity(&self, unread: bool, active: bool) -> Option<String> {
-        vesper_client_shell::nav::tab_list::sh_nav_chat_tab_activity(
-            self.busy.then(|| "running".into()),
-            i64::from(unread),
-            self.proposal.is_some() || self.error.is_some(),
-            active,
-        )
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -302,6 +314,8 @@ impl Workspace {
                     author: "You".into(),
                     body: text,
                 });
+                // Move the chat to the top now, not when the reply settles.
+                tab.last_activity = Some(jiff::Timestamp::now());
                 follow = true;
             }
             Update::Partial(text) => session.partial = Some(text),
@@ -320,6 +334,7 @@ impl Workspace {
                                 != messages.items.last().map(|m| &m.id)));
                 session.syncing = false;
                 session.busy = false;
+                tab.running = false;
                 session.proposal = proposal;
                 session.partial = None;
                 // Preserve earlier pages only when the fresh window overlaps them.
@@ -563,6 +578,29 @@ mod interaction_tests {
                 v.receive(0, Update::Settled(fresh, None), w, cx);
                 assert!(v.pages[0].extra.get("revision").is_none());
                 assert_eq!(v.pages[0].extra["effort"], "high");
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+    }
+
+    #[gpui::test]
+    fn a_sent_message_moves_the_chat_up_and_a_settled_turn_ends_its_light(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.open_window(size(px(960.), px(700.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            view.update(cx, |v, cx| {
+                let earlier = "2026-01-01T00:00:00Z".parse().unwrap();
+                let d = &mut v.pages[0];
+                d.session = Some(Session::fixture());
+                d.last_activity = Some(earlier);
+                d.running = true;
+                v.receive(0, Update::Accepted("Hello".into(), false), w, cx);
+                assert!(v.pages[0].last_activity > Some(earlier));
+                assert_eq!(v.pages[0].activity(true).as_deref(), Some("running"));
+                let fresh =
+                    crate::live::Transcript::parse(&serde_json::json!({"messages":[]})).unwrap();
+                v.receive(0, Update::Settled(fresh, None), w, cx);
+                assert_eq!(v.pages[0].activity(true), None);
             });
             gpui_component::Root::new(view, w, cx)
         });

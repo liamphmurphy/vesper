@@ -1250,5 +1250,6 @@ async fn golden_spine_standing_goal_wakes_on_events_and_parks() {
     assert_eq!(state.goal.unwrap().status, "waiting_wake");
     spine.stop().await;
 }
+mod control_plane;
 mod image_inputs;
 mod workflow_images;

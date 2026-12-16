@@ -369,9 +369,17 @@ impl Workspace {
                 72.,
             ));
         }
-        panel = panel
-            .border_color(rgba((color << 8) | 0x66))
-            .child(head.child(div().font_weight(FontWeight::SEMIBOLD).child(summary(&t))));
+        panel = panel.border_color(rgba((color << 8) | 0x66)).child(
+            head.child(
+                // Fill the row and shrink with it so a long summary (a repo
+                // URL, branch and PR title) wraps instead of overflowing.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(summary(&t)),
+            ),
+        );
         for k in [
             "description",
             "rationale",

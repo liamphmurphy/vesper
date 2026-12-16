@@ -33,6 +33,14 @@ impl Account {
     }
 }
 
+/// Keeps the sidebar's newest chats in step with the server.
+#[derive(Default)]
+pub(super) struct Recent {
+    // The account epoch of the refresh in flight. A reconnect drops its reply.
+    loading: Option<u64>,
+    stale: bool,
+}
+
 impl Workspace {
     pub(super) fn request(
         &self,
@@ -322,12 +330,56 @@ impl Workspace {
             .iter()
             .find_map(|k| row[*k].as_str()?.parse::<jiff::Timestamp>().ok());
         let temporary = row["temporary"] == true;
+        let running = row["state"] == "running";
+        let unread = row["unread"].as_i64().is_some_and(|n| n > 0);
         if let Some(chat) = parse_chat_summary(row) {
             let i = self.register_chat(chat, w, cx);
-            self.pages[i].options.temporary |= temporary;
-            self.pages[i].last_activity = time;
-            self.pages[i].archived = archived;
+            let current = self.nav.current() == i;
+            let d = &mut self.pages[i];
+            d.options.temporary |= temporary;
+            // A send here stamps the chat before the server's row catches up.
+            d.last_activity = d.last_activity.max(time);
+            d.archived = archived;
+            d.running = running;
+            d.unread = unread && !current;
         }
+    }
+
+    /// Re-reads the newest chats so a reply, a finished run or a chat started
+    /// elsewhere moves up the sidebar and lights its status, even when it was
+    /// never opened in this window.
+    pub(super) fn refresh_recent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let epoch = self.account.epoch;
+        if self.client.is_none() {
+            return;
+        }
+        if self.recent.loading == Some(epoch) {
+            self.recent.stale = true;
+            return;
+        }
+        self.recent = Recent {
+            loading: Some(epoch),
+            stale: false,
+        };
+        self.request(
+            Method::GET,
+            "/api/v1/chats?space=all&persona_id=all&archived=false".into(),
+            None,
+            w,
+            cx,
+            |view, data, w, cx| {
+                view.recent.loading = None;
+                if let Ok(data) = data {
+                    let rows = data["chats"].as_array().map_or(&[][..], Vec::as_slice);
+                    for row in rows.iter().rev() {
+                        view.register_row(row.clone(), false, w, cx);
+                    }
+                }
+                if std::mem::take(&mut view.recent.stale) {
+                    view.refresh_recent(w, cx);
+                }
+            },
+        );
     }
     pub(super) fn register_chat(
         &mut self,
