@@ -91,6 +91,12 @@ pub trait Backend: Send + Sync {
     /// Whether turns run inside an isolated sandbox rather than unisolated
     /// host fake mode.
     fn isolates(&self) -> bool;
+    /// Whether a workspace is a plain checkout on the person's own machine,
+    /// so deleting it deletes the only copy of anything unsaved. A sweep over
+    /// such a backend must prove the work is saved before removing anything.
+    fn holds_only_copy(&self) -> bool {
+        false
+    }
     /// The checkout's path as processes see it.
     fn workspace_dir(&self, run_id: &str) -> String;
     /// Creates the run's workspace if it doesn't exist.
@@ -110,6 +116,14 @@ pub trait Backend: Send + Sync {
         ctx: &'a CancellationToken,
         run_id: &'a str,
     ) -> BoxFuture<'a, io::Result<()>>;
+    /// The run ids whose workspace this backend holds, when it can list them
+    /// cheaply; `None` if it can't.
+    fn list_workspaces<'a>(
+        &'a self,
+        _ctx: &'a CancellationToken,
+    ) -> BoxFuture<'a, io::Result<Option<Vec<String>>>> {
+        Box::pin(async { Ok(None) })
+    }
     /// Starts a process; cancelling `ctx` kills it.
     fn start<'a>(
         &'a self,

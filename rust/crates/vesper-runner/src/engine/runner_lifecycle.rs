@@ -546,6 +546,21 @@ impl Runner {
         }
     }
 
+    /// For a control `Runner` over another node's workspaces (the host node's
+    /// `HostWorkspaces`): checkpoints and removes the workspaces of ended runs
+    /// every minute until `cancel` fires. Idle-chat expiry, orphan reaping and
+    /// the disk budget stay with the microVM runner's host sweeps.
+    pub async fn run_workspace_sweeps(self: &Arc<Self>, cancel: CancellationToken) {
+        let ctx = Ctx::new(cancel);
+        let mut fast = ticker(FAST_SWEEP_INTERVAL);
+        loop {
+            tokio::select! {
+                () = ctx.cancel.cancelled() => return,
+                _ = fast.tick() => self.sweep_ended_workspaces(&ctx).await,
+            }
+        }
+    }
+
     /// Requeues work a dead runner left half-done.
     pub async fn recover(&self, ctx: &Ctx) -> Result<(), AppError> {
         if let Err(err) = self.backend.cleanup(&ctx.cancel).await {
@@ -1025,6 +1040,18 @@ impl Runner {
                 tracing::warn!(run = %run_id, %err, "checkpoint before discarding workspace");
                 return;
             }
+            if self.backend.holds_only_copy() {
+                // The workspace is the only copy: never give up on saving it.
+                // Keep it (unless the checkpoint already did) until a next turn.
+                tracing::warn!(run = %run_id, %err, "checkpoint retry cap reached; keeping the only copy");
+                if !err
+                    .to_string()
+                    .starts_with(super::checkpoint::KEPT_WORKSPACE)
+                {
+                    self.keep_unsaved_workspace(ctx, run_id, &err).await;
+                }
+                return;
+            }
             tracing::warn!(
                 run = %run_id,
                 %err,
@@ -1042,6 +1069,11 @@ impl Runner {
             .await;
         }
         self.stop_run_playgrounds(ctx, run_id).await;
+        // A sweep cut short (shutdown) removes nothing it hasn't finished
+        // checking: the next one picks the run up again.
+        if ctx.is_cancelled() {
+            return;
+        }
         if let Err(err) = self
             .backend
             .remove_workspace(&ctx.cancel, &run_id.to_string())

@@ -1692,9 +1692,12 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
 /// staging and PR gate jobs run through the embedded control service, over a
 /// `Runner` on the node's own workspaces (see [`HostControlExecutor`]).
 ///
-/// That `Runner` only serves control jobs: nothing calls `Runner::run` or the
-/// host sweeps on it, and its backend never removes a workspace, so the node
-/// stays the only owner of `<host_dir>/workspaces`. The microVM-only
+/// That `Runner` serves control jobs, and runs `Runner::run_workspace_sweeps`
+/// until `cancel` fires (its handle goes in `sweeps`): nothing else deletes
+/// `<host_dir>/workspaces/<run_id>`, so ended runs' checkouts (each can hold
+/// tens of GB of build output) are checkpointed and removed there. It does not
+/// call `Runner::run` or the host sweeps (idle-chat expiry, orphan reaping and
+/// the disk budget stay with the microVM runner's). The microVM-only
 /// collaborators (`host_git`, `caps`, Nix, playground and media wiring) are
 /// left out.
 #[allow(clippy::too_many_arguments)]
@@ -1708,6 +1711,8 @@ fn host_control_executor(
     blobs: Arc<blob::Store>,
     secret_box: Option<Arc<SecretBox>>,
     harness_secrets: &Arc<WorkspaceSecrets>,
+    cancel: CancellationToken,
+    sweeps: &std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 ) -> Arc<dyn vesper_node::TurnExecutor> {
     let env: vesper_runner::engine::backend::FakeEnv =
         Arc::new(move || extra_env.iter().map(|(k, v)| format!("{k}={v}")).collect());
@@ -1724,8 +1729,13 @@ fn host_control_executor(
     );
     configure_runner(&mut runner, harness_secrets);
     runner.code_graph = Some(Arc::new(NativeCodeGraphEngine::new()));
+    let runner = Arc::new(runner);
+    let sweeping = Arc::clone(&runner);
+    *sweeps.lock().unwrap_or_else(|e| e.into_inner()) = Some(tokio::spawn(async move {
+        sweeping.run_workspace_sweeps(cancel).await
+    }));
     let control = vesper_runner::engine::node_control::ControlClient::connect(
-        Arc::new(runner),
+        runner,
         LOOPBACK_HOST_NODE_ID,
         vesper_node::link::request_embedded_service,
     );
@@ -1988,6 +1998,8 @@ async fn run_app_with_db(
     let mut runner_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut loopback_node_handle: Option<LoopbackNodeLinkHandle> = None;
     let mut host_node_handle: Option<LoopbackNodeLinkHandle> = None;
+    let host_workspace_sweeps: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>> =
+        std::sync::Mutex::new(None);
 
     if !disable_runner {
         let host_mcp_url = format!("{base_url}/mcp");
@@ -2117,6 +2129,8 @@ async fn run_app_with_db(
                                     Arc::clone(&blobs),
                                     secret_box.clone(),
                                     &harness_secrets,
+                                    runner_cancel.clone(),
+                                    &host_workspace_sweeps,
                                 )
                             },
                         )
@@ -2388,6 +2402,13 @@ async fn run_app_with_db(
     }
     if let Some(h) = host_node_handle {
         let _ = tokio::time::timeout(Duration::from_secs(5), h.shutdown()).await;
+    }
+    let sweeps = host_workspace_sweeps
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(h) = sweeps {
+        let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
     }
     workers.stop().await;
     if let Some(srv) = companion_server {

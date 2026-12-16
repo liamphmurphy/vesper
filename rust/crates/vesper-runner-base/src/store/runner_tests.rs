@@ -445,6 +445,23 @@ async fn holds_and_run_bookkeeping() {
         .await
         .unwrap();
     assert_eq!(ended_runs_with_workspace(db, &[]).await.unwrap(), [run]);
+
+    // A workspace kept for files no checkpoint can save waits for a turn, but
+    // one kept only for an ext4 disk's `lost+found` is swept again.
+    let kept = |files: serde_json::Value| async move {
+        crate::store::runs::add_run_event(
+            db,
+            run,
+            "lifecycle",
+            &json!({"state": "workspace_kept", "files": files, "path": "/workspace"}),
+        )
+        .await
+        .unwrap();
+    };
+    kept(json!(["lost+found"])).await;
+    assert_eq!(ended_runs_with_workspace(db, &[]).await.unwrap(), [run]);
+    kept(json!(["lost+found", "notes.txt"])).await;
+    assert!(ended_runs_with_workspace(db, &[]).await.unwrap().is_empty());
 }
 
 #[tokio::test]

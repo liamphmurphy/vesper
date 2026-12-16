@@ -12,6 +12,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
+use crate::engine::backend::Backend;
 use crate::engine::storage::{
     MacSandboxRunDirEntry, RunDirEntry, RunnerStorageBackend, RunnerStorageReport,
     StoragePruneResult,
@@ -612,5 +613,523 @@ async fn workspace_sweep_cleans_what_is_on_disk_and_skips_kept_workspaces() {
         "runs without a directory here are never even considered"
     );
 
+    env.finish().await;
+}
+
+// A control `Runner` over a host node's workspaces (no storage to list) finds
+// ended runs by the directories on disk, checkpoints each and removes it, and
+// leaves live runs and directories Postgres doesn't know alone.
+#[tokio::test]
+async fn host_workspace_sweep_removes_only_ended_runs_on_disk() {
+    use crate::engine::host_backend::HostWorkspaces;
+
+    let Some(mut env) = setup().await else { return };
+    let host = tempfile::tempdir().expect("host dir");
+    let backend = Arc::new(HostWorkspaces::new(host.path()));
+    {
+        let r = Arc::get_mut(&mut env.runner).expect("sole runner handle");
+        r.backend = Arc::clone(&backend) as _;
+        assert!(r.caps.storage.is_none());
+    }
+
+    let ended = Some(Utc::now() - chrono::Duration::hours(1));
+    let done = insert_run(&env, "chat", "completed", None, ended).await;
+    let waiting = insert_run(&env, "chat", "waiting", None, None).await;
+    let running = insert_run(&env, "chat", "completed", None, ended).await;
+    sqlx::query("INSERT INTO run_turns (id, run_id, seq, trigger, input_message, status) VALUES ($1, $2, 1, 'start', '', 'running')")
+        .bind(Uuid::new_v4())
+        .bind(running)
+        .execute(&env.pool)
+        .await
+        .expect("insert running turn");
+    // `git_done` is a real host chat: its workspace root is a checkout of a
+    // local origin, all of it pushed.
+    let (git_done, _, _) = host_chat_checkout(&env, &backend, true).await;
+    let git_ws = PathBuf::from(backend.workspace_dir(&git_done.to_string()));
+    git(&git_ws, &["fetch", "-q"]);
+    let orphan = Uuid::new_v4();
+
+    let ids = [done, waiting, running, orphan];
+    for id in ids {
+        backend
+            .ensure_workspace(&env.ctx.cancel, &id.to_string())
+            .await
+            .expect("ensure ws");
+    }
+    // The node's per-run agent cache goes with the workspace.
+    let cache = host.path().join("cache/runs").join(done.to_string());
+    std::fs::create_dir_all(&cache).unwrap();
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    let has = |id: Uuid| backend.workspace_dir(&id.to_string());
+    assert!(
+        !PathBuf::from(has(done)).exists(),
+        "an ended run is removed"
+    );
+    assert!(!cache.exists(), "and its agent cache");
+    assert!(
+        !PathBuf::from(has(git_done)).exists(),
+        "an ended run with a pushed checkout is checkpointed and removed"
+    );
+    assert!(PathBuf::from(has(waiting)).exists(), "a waiting chat stays");
+    assert!(
+        PathBuf::from(has(running)).exists(),
+        "a run with a running turn stays"
+    );
+    assert!(
+        PathBuf::from(has(orphan)).exists(),
+        "a directory with no run row isn't this sweep's to remove"
+    );
+
+    env.finish().await;
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@x"])
+        .args(["-c", "init.defaultBranch=main"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A host chat that ended an hour ago, as the app records it: one
+/// `chat_repositories` row with `directory = '.'` whose origin is a new local
+/// bare repository, and a workspace root that is a checkout of it with `main`
+/// pushed. `repo_write` sets whether its frozen spec allows `repo:write`.
+/// Returns the run, the chat and the origin.
+async fn host_chat_checkout(
+    env: &crate::engine::test_support::Env,
+    backend: &crate::engine::host_backend::HostWorkspaces,
+    repo_write: bool,
+) -> (Uuid, Uuid, PathBuf) {
+    use crate::runs::chat::{ChatInput, ChatMessageInput};
+
+    let input = ChatInput {
+        title: "Host".into(),
+        message: Some(ChatMessageInput::with_body("hello".into())),
+        ..Default::default()
+    };
+    let chat = env.runs.start_chat(env.ws, env.me, input).await.unwrap();
+    let run_id = chat.current_run_id.unwrap();
+    let mut spec =
+        sqlx::query_scalar::<_, serde_json::Value>("SELECT resolved_spec FROM runs WHERE id = $1")
+            .bind(run_id)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    // A new chat's spec may already grant repo:write: set it either way.
+    let scopes = spec["scopes"].as_array_mut().expect("the spec's scopes");
+    let mut grant = scopes[0].clone();
+    scopes.retain(|g| g["scope"] != "repo:write");
+    if repo_write {
+        grant["scope"] = "repo:write".into();
+        grant["mode"] = "allowed".into();
+        scopes.push(grant);
+    }
+    sqlx::query(
+        "UPDATE runs SET resolved_spec = $2, state = 'completed', ended_at = now() - interval '1 hour', updated_at = now() - interval '1 hour' WHERE id = $1",
+    )
+    .bind(run_id)
+    .bind(&spec)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+
+    let origin = env.dir.path().join(format!("origin-{run_id}.git"));
+    git(
+        env.dir.path(),
+        &["init", "-q", "--bare", origin.to_str().unwrap()],
+    );
+    backend
+        .ensure_workspace(&env.ctx.cancel, &run_id.to_string())
+        .await
+        .expect("ensure ws");
+    let ws = PathBuf::from(backend.workspace_dir(&run_id.to_string()));
+    git(&ws, &["init", "-q"]);
+    git(&ws, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    std::fs::write(ws.join("base.txt"), "base\n").unwrap();
+    git(&ws, &["add", "base.txt"]);
+    git(&ws, &["commit", "-q", "-m", "base"]);
+    git(&ws, &["push", "-q", "origin", "HEAD:main"]);
+    git(&ws, &["fetch", "-q"]);
+    crate::store::repositories::attach_chat_repository(
+        &env.pool,
+        chat.id,
+        origin.to_str().unwrap(),
+        ".",
+    )
+    .await
+    .expect("attach repository");
+    (run_id, chat.id, origin)
+}
+
+/// Adds a committed-but-unpushed commit and an uncommitted file to a host
+/// chat's checkout.
+fn leave_unsaved_work(ws: &std::path::Path) {
+    std::fs::write(ws.join("unpushed.txt"), "unpushed\n").unwrap();
+    git(ws, &["add", "unpushed.txt"]);
+    git(ws, &["commit", "-q", "-m", "unpushed"]);
+    std::fs::write(ws.join("dirty.txt"), "dirty\n").unwrap();
+}
+
+async fn host_env() -> Option<(
+    crate::engine::test_support::Env,
+    Arc<crate::engine::host_backend::HostWorkspaces>,
+)> {
+    let mut env = setup().await?;
+    let backend = Arc::new(crate::engine::host_backend::HostWorkspaces::new(
+        env.dir.path().join("host-node"),
+    ));
+    Arc::get_mut(&mut env.runner)
+        .expect("sole runner handle")
+        .backend = Arc::clone(&backend) as _;
+    Some((env, backend))
+}
+
+// A host chat's unpushed commits and uncommitted files are saved to a
+// checkpoint ref on its origin before the workspace is deleted.
+#[tokio::test]
+async fn host_sweep_checkpoints_unsaved_root_checkout_before_removing() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (run, _, origin) = host_chat_checkout(&env, &backend, true).await;
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    leave_unsaved_work(&ws);
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    assert!(!ws.exists(), "a saved workspace is removed");
+    let branch: Option<String> =
+        sqlx::query_scalar("SELECT checkpoint_branch FROM runs WHERE id = $1")
+            .bind(run)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    let branch = branch.expect("the run records its checkpoint");
+    assert!(branch.starts_with("refs/vesper/checkpoints/"), "{branch}");
+    let files = git(&origin, &["ls-tree", "-r", "--name-only", &branch]);
+    let files: Vec<&str> = files.lines().collect();
+    for f in ["base.txt", "unpushed.txt", "dirty.txt"] {
+        assert!(
+            files.contains(&f),
+            "{f} missing from the checkpoint: {files:?}"
+        );
+    }
+    env.finish().await;
+}
+
+// If the checkpoint can't be pushed, the work is only on disk: keep it.
+#[tokio::test]
+async fn host_sweep_keeps_workspace_when_origin_is_unreachable() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (run, _, origin) = host_chat_checkout(&env, &backend, true).await;
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    leave_unsaved_work(&ws);
+    std::fs::remove_dir_all(&origin).unwrap();
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    assert!(ws.join("unpushed.txt").exists() && ws.join("dirty.txt").exists());
+    let branch: Option<String> =
+        sqlx::query_scalar("SELECT checkpoint_branch FROM runs WHERE id = $1")
+            .bind(run)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    assert!(branch.is_none());
+    env.finish().await;
+}
+
+// With no repo:write there is nowhere to push: the checkout stays and the
+// timeline says which directory holds it.
+#[tokio::test]
+async fn host_sweep_keeps_root_checkout_without_repo_write() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (run, _, origin) = host_chat_checkout(&env, &backend, false).await;
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    leave_unsaved_work(&ws);
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    assert!(ws.join("unpushed.txt").exists() && ws.join("dirty.txt").exists());
+    let kept = crate::store::runs::list_run_events(&env.pool, run, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|ev| ev.payload["state"] == "workspace_kept")
+        .collect::<Vec<_>>();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].payload["files"], json!(["."]));
+    let refs = git(&origin, &["for-each-ref", "refs/vesper"]);
+    assert!(refs.trim().is_empty(), "nothing is pushed: {refs}");
+    env.finish().await;
+}
+
+async fn kept_events(env: &crate::engine::test_support::Env, run: Uuid) -> Vec<serde_json::Value> {
+    crate::store::runs::list_run_events(&env.pool, run, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|ev| ev.payload["state"] == "workspace_kept")
+        .map(|ev| ev.payload)
+        .collect()
+}
+
+/// Files in the origin's checkpoint ref for `run`.
+async fn checkpoint_files(
+    env: &crate::engine::test_support::Env,
+    origin: &std::path::Path,
+    run: Uuid,
+) -> Vec<String> {
+    let branch: Option<String> =
+        sqlx::query_scalar("SELECT checkpoint_branch FROM runs WHERE id = $1")
+            .bind(run)
+            .fetch_one(&env.pool)
+            .await
+            .unwrap();
+    let branch = branch.expect("the run records its checkpoint");
+    git(origin, &["ls-tree", "-r", "--name-only", &branch])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn mark_checkpointed(env: &crate::engine::test_support::Env, run: Uuid) {
+    sqlx::query(
+        "UPDATE runs SET checkpoint_at = now(), checkpoint_branch = 'refs/vesper/checkpoints/earlier' WHERE id = $1",
+    )
+    .bind(run)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+}
+
+// An earlier per-turn checkpoint doesn't prove the latest work is saved.
+#[tokio::test]
+async fn host_sweep_checkpoints_again_despite_an_earlier_checkpoint() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (run, _, origin) = host_chat_checkout(&env, &backend, true).await;
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    leave_unsaved_work(&ws);
+    mark_checkpointed(&env, run).await;
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    assert!(!ws.exists(), "a saved workspace is removed");
+    let files = checkpoint_files(&env, &origin, run).await;
+    for f in ["unpushed.txt", "dirty.txt"] {
+        assert!(files.iter().any(|x| x == f), "{f} missing: {files:?}");
+    }
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn host_sweep_keeps_work_despite_an_earlier_checkpoint_without_repo_write() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (run, _, _) = host_chat_checkout(&env, &backend, false).await;
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    leave_unsaved_work(&ws);
+    mark_checkpointed(&env, run).await;
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    assert!(ws.join("dirty.txt").exists());
+    assert_eq!(kept_events(&env, run).await.len(), 1);
+    env.finish().await;
+}
+
+// Even once the retry cap says to abandon a failing checkpoint, the only copy
+// of the work stays, and stays untouched by later sweeps.
+#[tokio::test]
+async fn host_sweep_never_abandons_a_failing_checkpoint() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (run, _, origin) = host_chat_checkout(&env, &backend, true).await;
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    leave_unsaved_work(&ws);
+    std::fs::remove_dir_all(&origin).unwrap();
+    let long_ago = Utc::now() - chrono::Duration::days(30);
+    sqlx::query("UPDATE runs SET checkpoint_error = 'push failed' WHERE id = $1")
+        .bind(run)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE run_turns SET started_at = $2 - interval '1 day' WHERE run_id = $1")
+        .bind(run)
+        .bind(long_ago)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO run_events (run_id, type, payload, at) VALUES ($1, 'lifecycle', $2, $3)",
+    )
+    .bind(run)
+    .bind(json!({"state": "checkpoint_failed", "reason": "push failed"}))
+    .bind(long_ago)
+    .execute(&env.pool)
+    .await
+    .unwrap();
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+    assert!(ws.join("unpushed.txt").exists() && ws.join("dirty.txt").exists());
+    let kept = kept_events(&env, run).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0]["reason"].is_string(), "{kept:?}");
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+    assert!(ws.join("dirty.txt").exists());
+    assert_eq!(kept_events(&env, run).await.len(), 1);
+    env.finish().await;
+}
+
+// Without repo:write, a checkout with nothing unsaved is removed; one with a
+// commit on another local branch that no remote has is kept.
+#[tokio::test]
+async fn host_sweep_without_repo_write_removes_only_saved_checkouts() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (clean, _, _) = host_chat_checkout(&env, &backend, false).await;
+    let clean_ws = PathBuf::from(backend.workspace_dir(&clean.to_string()));
+    let (side, _, _) = host_chat_checkout(&env, &backend, false).await;
+    let side_ws = PathBuf::from(backend.workspace_dir(&side.to_string()));
+    git(&side_ws, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(side_ws.join("side.txt"), "side\n").unwrap();
+    git(&side_ws, &["add", "side.txt"]);
+    git(&side_ws, &["commit", "-q", "-m", "side"]);
+    git(&side_ws, &["checkout", "-q", "main"]);
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    assert!(!clean_ws.exists(), "a clean read-only checkout is removed");
+    assert!(side_ws.exists(), "an unpushed side branch is kept");
+    assert_eq!(kept_events(&env, side).await.len(), 1);
+    env.finish().await;
+}
+
+// A stash is never pushed by a checkpoint: keep the checkout after the push.
+#[tokio::test]
+async fn host_sweep_keeps_a_stash_after_the_checkpoint_push() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (run, _, origin) = host_chat_checkout(&env, &backend, true).await;
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    std::fs::write(ws.join("base.txt"), "changed\n").unwrap();
+    git(&ws, &["stash", "-q"]);
+    std::fs::write(ws.join("dirty.txt"), "dirty\n").unwrap();
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    assert!(ws.exists(), "the stash only lives here");
+    // The push happened (the run only records it once nothing is kept).
+    let refs = git(
+        &origin,
+        &["for-each-ref", "--format=%(refname)", "refs/vesper"],
+    );
+    let r = refs.lines().next().expect("a checkpoint ref was pushed");
+    let files = git(&origin, &["ls-tree", "-r", "--name-only", r]);
+    assert!(files.lines().any(|f| f == "dirty.txt"), "{files}");
+    assert_eq!(kept_events(&env, run).await.len(), 1);
+    env.finish().await;
+}
+
+// The host node only runs chats; any other run's workspace is not swept away.
+#[tokio::test]
+async fn host_sweep_keeps_a_non_chat_runs_workspace() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let run = insert_run(&env, "workflow", "completed", None, Some(Utc::now())).await;
+    backend
+        .ensure_workspace(&env.ctx.cancel, &run.to_string())
+        .await
+        .unwrap();
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    std::fs::write(ws.join("work.txt"), "work\n").unwrap();
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    assert!(ws.join("work.txt").exists());
+    assert_eq!(kept_events(&env, run).await.len(), 1);
+    env.finish().await;
+}
+
+// A sweep cut short (the app quitting) or a database it can't read is not
+// proof the work is safe: nothing on the person's machine is removed.
+#[tokio::test]
+async fn host_sweep_removes_nothing_once_cancelled() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (run, _, _) = host_chat_checkout(&env, &backend, true).await;
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    leave_unsaved_work(&ws);
+    let cancelled = Ctx::new(tokio_util::sync::CancellationToken::new());
+    cancelled.cancel.cancel();
+
+    env.runner.sweep_ended_workspaces(&cancelled).await;
+    env.runner.cleanup_with_policy(&cancelled, run, false).await;
+    env.runner.cleanup_with_policy(&cancelled, run, true).await;
+    assert!(ws.join("unpushed.txt").exists() && ws.join("dirty.txt").exists());
+    assert!(env.runner.checkpoint(&cancelled, run).await.is_err());
+    env.finish().await;
+}
+
+// A checkout at the workspace root that no repository row names (an agent's
+// own `git init` with a remote) is checked for unsaved work too.
+#[tokio::test]
+async fn host_sweep_keeps_an_unlisted_root_checkout_with_unsaved_work() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (run, chat, _) = host_chat_checkout(&env, &backend, true).await;
+    sqlx::query("DELETE FROM chat_repositories WHERE chat_id = $1")
+        .bind(chat)
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    leave_unsaved_work(&ws);
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    assert!(ws.join("unpushed.txt").exists());
+    let kept = kept_events(&env, run).await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["files"], json!(["."]));
+    env.finish().await;
+}
+
+// The person's gitconfig can't hide an untracked file from the check.
+#[tokio::test]
+async fn host_sweep_sees_untracked_files_the_gitconfig_hides() {
+    let Some((env, backend)) = host_env().await else {
+        return;
+    };
+    let (run, _, _) = host_chat_checkout(&env, &backend, false).await;
+    let ws = PathBuf::from(backend.workspace_dir(&run.to_string()));
+    git(&ws, &["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(ws.join("new.txt"), "new\n").unwrap();
+
+    env.runner.sweep_ended_workspaces(&env.ctx).await;
+
+    assert!(ws.join("new.txt").exists());
+    assert_eq!(kept_events(&env, run).await.len(), 1);
     env.finish().await;
 }
