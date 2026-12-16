@@ -300,6 +300,7 @@ impl Workspace {
                         | "Cron expression"
                         | "Authentication"
                         | "Task kind"
+                        | "App slug"
                 ) && let Editor::Line(ref i) = editor
                 {
                     cx.observe(i, |_, _, cx| cx.notify()).detach();
@@ -321,13 +322,16 @@ impl Workspace {
         cx.notify()
     }
     fn submit_form(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.submit_as(false, w, cx)
+    }
+    fn submit_as(&mut self, send: bool, w: &mut Window, cx: &mut Cx) {
         if self.hub.busy {
             return;
         }
         let Some(mut f) = self.hub.tools.form.take() else {
             return;
         };
-        let vals = f
+        let mut vals: Values = f
             .fields
             .iter()
             .map(|(k, e)| {
@@ -343,6 +347,9 @@ impl Workspace {
                 )
             })
             .collect();
+        if send {
+            vals.insert("Send draft", String::new());
+        }
         self.hub.tools.submitting = Some(f.submit.clone());
         let result = (f.submit)(self, &vals, w, cx);
         self.hub.tools.submitting = None;
@@ -359,7 +366,42 @@ impl Workspace {
     }
     fn form_view(&self, f: &Form, cx: &Cx) -> Div {
         let actions = row()
+            .flex_wrap()
             .child(heading(f.title.clone()))
+            .when(
+                f.title == "Saved request" || f.title == "New request",
+                |v| {
+                    v.child(
+                        link("format-body", "Format JSON", cx, |s, w, cx| {
+                            if let Some(f) = &mut s.hub.tools.form
+                                && let Some((_, Editor::Area(i))) =
+                                    f.fields.iter().find(|(name, _)| *name == "Body")
+                            {
+                                match serde_json::from_str::<Value>(&i.read(cx).value()) {
+                                    Ok(value) => {
+                                        i.update(cx, |e, cx| {
+                                            e.set_value(format!("{value:#}"), w, cx)
+                                        });
+                                        f.error = None
+                                    }
+                                    Err(_) => {
+                                        f.error = Some("Body must be valid JSON to format.".into())
+                                    }
+                                }
+                            }
+                        })
+                        .disabled(self.hub.busy),
+                    )
+                },
+            )
+            .when(f.title == "Saved request", |v| {
+                v.child(
+                    link("send-draft", "Send without saving", cx, |s, w, cx| {
+                        s.submit_as(true, w, cx)
+                    })
+                    .disabled(self.hub.busy),
+                )
+            })
             .child(
                 link("close-form", "Cancel", cx, |s, _, _| {
                     s.hub.tools.form = None
@@ -388,6 +430,12 @@ impl Workspace {
                         .max_w(px(760.))
                         .gap_3()
                         .children(f.fields.iter().enumerate().map(|(idx, (name, e))| {
+                            if *name == "Tool arguments" && f.line("Task kind", cx) != "custom_app"
+                                || *name == "Instructions"
+                                    && f.line("Task kind", cx) == "custom_app"
+                            {
+                                return div();
+                            }
                             if *name == "Known lesson keys" && !f.advanced {
                                 return div();
                             }

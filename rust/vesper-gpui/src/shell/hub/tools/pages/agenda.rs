@@ -63,14 +63,20 @@ fn task_payload(source: &Value) -> Value {
     }
     data
 }
+fn edited_time(v: &Value, key: &str, text: &str) -> Result<String, String> {
+    if !text.is_empty() && local(v, key) == text {
+        return Ok(string(v, key));
+    }
+    date_input(text)
+}
 fn date_input(text: &str) -> Result<String, String> {
     if let Ok(t) = text.parse::<jiff::Timestamp>() {
         return Ok(t.to_string());
     }
     text.parse::<jiff::civil::DateTime>()
-        .and_then(|t| t.to_zoned(jiff::tz::TimeZone::system()))
+        .and_then(|t| jiff::tz::TimeZone::system().to_ambiguous_zoned(t).unambiguous())
         .map(|t| t.timestamp().to_string())
-        .map_err(|_| "Enter local date and time as YYYY-MM-DD HH:MM.".into())
+        .map_err(|_| "Enter YYYY-MM-DD HH:MM. For repeated or skipped times specify an offset, e.g. 2026-11-01T01:30:00-08:00.".into())
 }
 fn local(v: &Value, k: &str) -> String {
     field(v, k)
@@ -469,6 +475,38 @@ impl Workspace {
         for key in ["fresh_chat_per_run", "fresh_context_per_run"] {
             data.as_object_mut().unwrap().remove(key);
         }
+        fields.push(item("App slug", field(&v, "custom_app_slug")));
+        fields.push(item("App tool", field(&v, "custom_app_tool")));
+        fields.push(area(
+            "Tool arguments",
+            v["custom_app_args"]
+                .as_object()
+                .map(|a| json!(a).to_string())
+                .unwrap_or_else(|| "{}".into()),
+        ));
+        fields.push(item(
+            "Time limit · minutes",
+            v["max_minutes"]
+                .as_i64()
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+        ));
+        fields.push(item(
+            "Budget · USD",
+            v["max_cost_micros"]
+                .as_i64()
+                .map(|n| format!("{}.{:06}", n / 1000000, n % 1000000))
+                .unwrap_or_default(),
+        ));
+        for k in [
+            "custom_app_slug",
+            "custom_app_tool",
+            "custom_app_args",
+            "max_minutes",
+            "max_cost_micros",
+        ] {
+            data.as_object_mut().unwrap().remove(k);
+        }
         fields.push(area("Options · JSON", data.to_string()));
         self.form(
             if id.is_empty() {
@@ -513,13 +551,40 @@ impl Workspace {
                 for (k, key) in [
                     ("Name", "name"),
                     ("Frequency", "frequency"),
-                    ("Time · HH:MM", "at_time"),
                     ("Time zone", "timezone"),
                 ] {
                     data[key] = json!(required(&f[k])?)
                 }
                 data["instructions"] = json!(f["Instructions"]);
-                data["cron"] = json!(f["Cron expression"]);
+                if f["Frequency"] == "cron" {
+                    data["cron"] = json!(required(&f["Cron expression"])?);
+                    data["at_time"] = json!("");
+                } else {
+                    data["at_time"] = json!(required(&f["Time · HH:MM"])?);
+                    data["cron"] = json!("");
+                }
+                if !f["Time limit · minutes"].trim().is_empty() {
+                    data["max_minutes"] = json!(number(f["Time limit · minutes"].trim(), 1, 240)?)
+                }
+                if data["kind"] == "custom_app" {
+                    data["custom_app_slug"] = json!(required(&f["App slug"])?);
+                    data["custom_app_tool"] = json!(required(&f["App tool"])?);
+                    let args = read_json(&f["Tool arguments"])?;
+                    if !args.is_object() {
+                        return Err("Enter tool arguments as a JSON object.".into());
+                    }
+                    data["custom_app_args"] = args;
+                } else if !f["Budget · USD"].trim().is_empty() {
+                    let (whole, part) = f["Budget · USD"]
+                        .trim()
+                        .split_once('.')
+                        .unwrap_or((f["Budget · USD"].trim(), ""));
+                    if part.len() > 6 || !part.bytes().all(|c| c.is_ascii_digit()) {
+                        return Err("Enter dollars with up to six decimal places.".into());
+                    }
+                    data["max_cost_micros"] =
+                        json!(number(&format!("{whole}{part:0<6}"), 1, i64::MAX)?);
+                }
                 let (m, path) = if id.is_empty() {
                     (Method::POST, "scheduled-tasks".into())
                 } else {
@@ -748,13 +813,13 @@ impl Workspace {
                         data["notes"]=json!(format!("{}\n{}",f["Notes"],marker));
                     }
                     if !f["Due · optional"].is_empty() {
-                        data["due_at"] = json!(date_input(&f["Due · optional"])?)
+                        data["due_at"] = json!(edited_time(&v,"due_at",&f["Due · optional"])?)
                     } else if !id.is_empty() {
                         data["clear_due_at"] = json!(true)
                     }
                 } else {
-                    data["start_at"] = json!(date_input(&f["Start"])?);
-                    data["end_at"] = json!(date_input(&f["End"])?);
+                    data["start_at"] = json!(edited_time(&v,"start_at",&f["Start"])?);
+                    data["end_at"] = json!(edited_time(&v,"end_at",&f["End"])?);
                     data["location"] = json!(f["Location"]);
                 }
                 let method = if id.is_empty() {
@@ -998,5 +1063,41 @@ fn spend_chart_selects_the_clicked_day(cx: &mut TestAppContext) {
             view.unwrap().read(cx).hub.tools.pages.spend_day.as_deref(),
             Some("2026-12-11")
         )
+    });
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn schedule_and_local_edits_preserve_valid_values(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(960.), px(720.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            for frequency in ["daily", "cron"] {
+                let cron = frequency == "cron";
+                let task = json!({
+                    "id": "abc", "name": "Review", "frequency": frequency,
+                    "kind": "prompt", "at_time": if cron { "" } else { "09:30" },
+                    "timezone": "America/Los_Angeles", "cron": if cron { "0 9 * * 2" } else { "" },
+                    "instructions": "Compare", "revision": 1, "enabled": false
+                });
+                s.task_form(task, w, cx);
+                s.submit_form(w, cx);
+                assert_eq!(
+                    s.hub.tools.form.as_ref().and_then(|f| f.error.as_deref()),
+                    Some("Connect to Vesper to save.")
+                );
+            }
+            for t in [
+                "2026-11-01T08:30:00Z",
+                "2026-11-01T09:30:00Z",
+                "2026-12-16T15:23:45Z",
+            ] {
+                let event = json!({"start_at":t});
+                let text = local(&event, "start_at");
+                assert_eq!(edited_time(&event, "start_at", &text).unwrap(), t);
+            }
+        });
+        gpui_component::Root::new(ws, w, cx)
     });
 }

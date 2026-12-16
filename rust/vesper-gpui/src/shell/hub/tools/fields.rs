@@ -45,7 +45,7 @@ fn occurrences(
     None
 }
 impl Form {
-    fn line(&self, name: &str, cx: &Cx) -> String {
+    pub(super) fn line(&self, name: &str, cx: &Cx) -> String {
         self.fields
             .iter()
             .find_map(|(k, e)| match e {
@@ -170,9 +170,35 @@ impl Workspace {
             "Credential · blank keeps existing" if matches!(auth.as_str(), "none" | "inherit") => {
                 return div();
             }
-            "Run context" => select(&["Fresh context", "Keep context", "Separate hidden chat"]),
+            "Run context" if f.line("Task kind", cx) != "custom_app" => {
+                select(&["Fresh context", "Keep context", "Separate hidden chat"])
+            }
             "Case sensitive" => select(&["Yes", "No"]),
-            "Task kind" => select(&["prompt", "workflow"]),
+            "Task kind" => select(&["prompt", "workflow", "custom_app"]),
+            "App slug" | "App tool" if f.line("Task kind", cx) != "custom_app" => return div(),
+            "Time · HH:MM" if frequency == "cron" => return div(),
+            "Budget · USD" | "Run as" | "In space" | "Run context"
+                if f.line("Task kind", cx) == "custom_app" =>
+            {
+                return div();
+            }
+            "App slug" => self
+                .hub
+                .rows("Apps", "apps")
+                .iter()
+                .filter(|v| !array(v, "mcp_tools").is_empty())
+                .map(|v| (string(v, "slug"), string(v, "name")))
+                .collect(),
+            "App tool" => self
+                .hub
+                .rows("Apps", "apps")
+                .iter()
+                .find(|v| field(v, "slug") == f.line("App slug", cx))
+                .into_iter()
+                .flat_map(|v| array(v, "mcp_tools"))
+                .map(|v| (string(v, "name"), string(v, "name")))
+                .collect(),
+            "Panel preset" => select(&["auto", "architecture", "product", "red_team"]),
             "Frequency" => select(&["daily", "weekly", "monthly", "cron"]),
             "Weekdays" if frequency == "weekly" => {
                 ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]

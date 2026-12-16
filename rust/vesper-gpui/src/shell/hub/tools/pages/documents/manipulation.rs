@@ -366,6 +366,8 @@ fn slide_and_design_geometry_round_trip_without_touching_other_fields() {
             images: Artwork::new(),
             image: None,
             presenting: false,
+            jump: String::new(),
+            shortcuts: false,
             canvas: CanvasState::default(),
         };
         let mut locked = original.clone();

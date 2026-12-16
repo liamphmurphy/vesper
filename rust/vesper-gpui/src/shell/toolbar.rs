@@ -428,7 +428,7 @@ impl Workspace {
                 return;
             }
             Quit => {
-                if self.recording_safe_to_close(cx) && self.flush_desktop(cx) && !host::request_close("quit", cx) {
+                if self.safe_to_quit(cx) && !host::request_close("quit", cx) {
                     cx.quit();
                 }
                 return;
@@ -562,6 +562,7 @@ impl Workspace {
         let dot = activity.as_deref().and_then(session::activity_color);
         let workspace = cx.weak_entity();
         let can_reopen = self.nav.can_reopen();
+        let cannot_move = doc.route.is_some_and(|r| r != Route::Home) || doc.pasting != 0;
         let count = self.nav.len();
         div()
             .id(("tab", index))
@@ -685,7 +686,7 @@ impl Workspace {
                     ("Close Other Tabs", Others, count < 2),
                     ("Close Tabs to the Right", Right, index + 1 == count),
                     ("Duplicate Tab", Duplicate, false),
-                    ("Move Tab to New Window", Move, false),
+                    ("Move Tab to New Window", Move, cannot_move),
                     ("Reopen Closed Tab", Reopen, !can_reopen),
                 ] {
                     let workspace = workspace.clone();

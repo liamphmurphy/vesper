@@ -154,38 +154,63 @@ impl Workspace {
             )
         }
         for (i, persona) in room.temporary.iter().enumerate() {
-            people = people.child(
-                link(
-                    ("guest", i),
-                    format!("{} ×", field(persona, "name")),
+            let guest = persona.clone();
+            people = people
+                .child(link(
+                    ("edit-guest", i),
+                    format!("Edit {}", field(persona, "name")),
                     cx,
-                    move |s, _, _| {
-                        s.hub.tools.room.temporary.remove(i);
+                    move |s, w, cx| {
+                        s.form(
+                            "Temporary panelist",
+                            "Apply",
+                            vec![
+                                item("Name", field(&guest, "name")),
+                                item("Role", field(&guest, "role")),
+                                area("Instructions", field(&guest, "instructions")),
+                            ],
+                            w,
+                            cx,
+                            move |s, f, _, _| {
+                                let person = s
+                                    .hub
+                                    .tools
+                                    .room
+                                    .temporary
+                                    .get_mut(i)
+                                    .ok_or("Panel changed.")?;
+                                let name = required(&f["Name"])?;
+                                let instructions = required(&f["Instructions"])?;
+                                person["name"] = json!(name);
+                                person["role"] = json!(f["Role"]);
+                                person["instructions"] = json!(instructions);
+                                Ok(())
+                            },
+                        )
                     },
-                )
-                .tooltip(string(persona, "role")),
-            )
+                ))
+                .child(link(("guest", i), "Remove", cx, move |s, _, _| {
+                    s.hub.tools.room.temporary.remove(i);
+                }));
         }
-        let suggest = link("suggest", "Generate panel…", cx, |s, _, cx| {
-            let r = &s.hub.tools.room;
-            match r.panel(cx) {
-                Ok(v) => s.ask(
-                    "Replace temporary panelists with a new panel for this prompt?".into(),
-                    Method::POST,
-                    "war-room/suggest-panel".into(),
-                    Some(json!({
-                        "title":v["title"],
-                        "prompt":v["prompt"],
-                        "context_summary":v["context_summary"],
-                        "count":4.min(6-r.chosen.len()),
-                        "model":v["default_model"]
-                    })),
-                    cx,
-                ),
-                Err(_) => s.hub.notice = Some("Enter a title and decision prompt first.".into()),
-            }
-        })
-        .disabled(chosen.len() > 4);
+        let suggest = link("suggest", "Generate panel…", cx, |s,w,cx| {
+            let max = 6usize.saturating_sub(s.hub.tools.room.chosen.len());
+            let fields = vec![item("Panel preset","auto"),item("Guest count",max.min(4).to_string())];
+            s.form("Replace temporary panelists", "Generate", fields, w, cx, |s,f,w,cx| {
+                let room = &s.hub.tools.room;
+                let v = room.panel(cx)?;
+                let count = number(&f["Guest count"], 2, 6 - room.chosen.len() as i64)?;
+                let mut data = json!({
+                    "title": v["title"], "prompt": v["prompt"], "context_summary": v["context_summary"],
+                    "count": count, "model": v["default_model"]
+                });
+                if f["Panel preset"] != "auto" {
+                    data["preset"] = json!(f["Panel preset"])
+                }
+                s.hub_write(Method::POST, "war-room/suggest-panel".into(), Some(data), w, cx);
+                Ok(())
+            })
+        }).disabled(chosen.len()>4);
         let guest = link("guest", "Add guest…", cx, |s, w, cx| {
             s.form(
                 "Temporary panelist",
@@ -319,7 +344,7 @@ impl Workspace {
                     "title":required(&f["Title"])?,
                     "decision_summary":required(&f["Decision"])?,
                     "chosen_option":f["Chosen option"],
-                    "confidence_pct":number(&f["Confidence %"],0,100)?,
+                    "confidence_pct":number(&f["Confidence %"],1,99)?,
                     "kill_criteria":f["Kill criteria"],
                     "dissent_summary":f["Dissent"],
                     "review_interval_days":number(&f["Review in days"],1,3650)?,
