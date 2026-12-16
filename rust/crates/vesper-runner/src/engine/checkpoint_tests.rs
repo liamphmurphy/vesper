@@ -252,7 +252,11 @@ async fn states(e: &Env, id: Uuid, state: &str) -> Vec<RunEvent> {
 async fn chat_workspaces_are_checkpointed_or_kept() {
     let Some(e) = setup().await else { return };
     let (_, run) = ended_chat(&e).await;
+    // A microVM's `/workspace` is an ext4 disk root, which always has one.
+    let dir = e.runner.backend.workspace_dir(&run.id.to_string());
+    std::fs::create_dir(Path::new(&dir).join("lost+found")).unwrap();
     e.runner.checkpoint(&e.ctx, run.id).await.unwrap();
+    assert!(states(&e, run.id, "workspace_kept").await.is_empty());
     let row = run_row(&e, run.id).await;
     assert!(row.checkpoint_at.is_some() && row.checkpoint_branch.is_none());
     // Done once: a later sweep leaves it alone.
