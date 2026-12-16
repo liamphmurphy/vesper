@@ -122,14 +122,11 @@ impl Workspace {
             return self.message_row(index, ix, m, cx).into_any_element();
         }
         ix -= tab.page.messages.len();
-        let cards = tab.card_count();
-        if ix < cards {
-            return self.proposal_card(index, ix, None, cx);
-        }
-        ix -= cards;
-        if let Some(live) = &tab.session {
-            let speaker = tab.speaker(self.account.demo);
-            if ix == 0 && (live.partial.is_some() || (live.busy && tab.activity.has_steps())) {
+        if let Some(live) = &tab.session
+            && (live.partial.is_some() || (live.busy && tab.activity.has_steps()))
+        {
+            if ix == 0 {
+                let speaker = tab.speaker(self.account.demo);
                 let author = live
                     .proposal
                     .as_ref()
@@ -147,6 +144,10 @@ impl Workspace {
                 )
                 .into_any_element();
             }
+            ix -= 1;
+        }
+        if ix < tab.card_count() {
+            return self.proposal_card(index, ix, None, cx);
         }
         #[cfg(target_os = "macos")]
         if index == 0

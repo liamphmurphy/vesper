@@ -653,6 +653,9 @@ impl Workspace {
                             }
                             r.data.remove("push-requests");
                         }
+                        if target.is_none() {
+                            ws.sync_cards(i, w, cx)
+                        }
                         if ws.inspector && ws.nav.current() == i {
                             ws.refresh_inspector(i, w, cx);
                         }

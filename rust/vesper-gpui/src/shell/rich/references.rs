@@ -151,8 +151,15 @@ struct Reference {
 fn collect(text: &mut String, citations: &[Value]) -> Vec<Reference> {
     let mut refs = vec![];
     if text.contains("[[") || text.contains("](") || text.contains("http") {
-        let split = cs_split_source_list(std::mem::take(text));
-        *text = split.body;
+        let split = cs_split_source_list(text.clone());
+        // Leave the original list intact if a link can't become a safe chip.
+        if split
+            .sources
+            .iter()
+            .all(|s| s.ref_name.is_some() || safe_link(&s.url))
+        {
+            *text = split.body;
+        }
         for CcChatEntityRef::Page { ref_path } in cc_chat_entity_ref_extract(text.clone()) {
             refs.push(Reference {
                 title: ref_path.clone(),

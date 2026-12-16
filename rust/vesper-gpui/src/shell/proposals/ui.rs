@@ -359,7 +359,13 @@ impl Workspace {
                 persona = serde_json::json!({})
             }
             persona["character_svg"] = v["character_svg"].clone();
-            head = head.child(character::badge(field(&persona, "name"), &persona));
+            head = head.child(character::sized_portrait(
+                ix,
+                field(&persona, "name"),
+                &persona,
+                vesper_client_scenes::character::ScCharacterState::Idle,
+                72.,
+            ));
         }
         panel = panel
             .border_color(rgba((color << 8) | 0x66))
@@ -550,6 +556,41 @@ impl Workspace {
                         cx.notify()
                     })),
             )
+        }
+        if matches!(kind, Audio | Video) {
+            let total = v["frames_total"].as_u64().unwrap_or(0);
+            let progress = if total > 0 {
+                Some(format!("{} / {total} frames", v["frames_done"]))
+            } else {
+                v["percent"].as_u64().map(|n| format!("{n}%"))
+            };
+            if v["state"] == "running" {
+                panel = panel.children(progress);
+            }
+            #[cfg(target_os = "macos")]
+            if v["state"] == "done" {
+                let chat = p.chat.clone();
+                let media_id = field(v, "id").to_owned();
+                bar = bar.child(
+                    Button::new(format!("{key}-play"))
+                        .small()
+                        .primary()
+                        .label(if kind == Video {
+                            "Play video"
+                        } else {
+                            "Listen"
+                        })
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            ws.play_chat_media(
+                                chat.clone(),
+                                media_id.clone(),
+                                kind == Video,
+                                w,
+                                cx,
+                            );
+                        })),
+                );
+            }
         }
         if matches!(kind, Audio | Video)
             && let Some(item) = v["library_item_id"].as_str().filter(|s| valid(s))

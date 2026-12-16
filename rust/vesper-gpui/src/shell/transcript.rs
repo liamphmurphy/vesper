@@ -59,6 +59,21 @@ impl Workspace {
                     v.child(format!("{} tokens", label(t)))
                 }
             })
+            .when_some(d.pending_card(), |v, item| {
+                v.child(
+                    Button::new(("pending-card", i))
+                        .small()
+                        .ghost()
+                        .text_color(rgb(style::ORANGE))
+                        .icon(Glyph::CircleAlert)
+                        .tooltip("Jump to pending review")
+                        .when(!narrow, |b| b.label("Review"))
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            ws.pages[i].scroll.scroll_to_top_of_item(item);
+                            cx.notify();
+                        })),
+                )
+            })
             .when(!d.canvases.is_empty(), |v| {
                 v.child(
                     Button::new("canvases")

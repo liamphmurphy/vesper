@@ -21,8 +21,8 @@ pub(super) enum Kind {
 }
 use Kind::*;
 pub(super) const ALL: [Kind; 14] = [
-    Skill, Mining, Vm, Connector, Secret, Character, Gate, Calendar, Workflow, Audio, Video, Goal,
-    Persona, Push,
+    Audio, Video, Workflow, Vm, Goal, Push, Calendar, Connector, Secret, Character, Gate, Persona,
+    Mining, Skill,
 ];
 
 pub(super) fn field<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -33,6 +33,22 @@ pub(super) fn array<'a>(v: &'a Value, k: &str) -> &'a [Value] {
 }
 
 impl Kind {
+    pub fn topic(self) -> &'static str {
+        match self {
+            Skill | Mining => "skill",
+            Vm => "vm_dep",
+            Connector => "connector",
+            Secret => "api_secret",
+            Persona | Character => "persona",
+            Gate => "pr_gate",
+            Calendar => "calendar",
+            Workflow => "workflow",
+            Audio => "chat_audio",
+            Video => "chat_video",
+            Push => "push",
+            Goal => "goal",
+        }
+    }
     pub fn title(self) -> &'static str {
         match self {
             Skill => "Skill",
@@ -233,13 +249,13 @@ impl Ticket {
             }
             Vm if v["state"] == "pending" && v["chat_id"] == chat => {
                 let decision = match action {
-                    Reject => "deny",
-                    Scope(s) if scopes(v).contains(&s) => s,
+                    Reject => json!({"decision":"deny"}),
+                    Scope(s) if scopes(v).contains(&s) => json!({"decision":"approve","scope":s}),
                     _ => return None,
                 };
                 (
                     format!("vm-dependency-requests/{id}/decide"),
-                    Some(json!({"decision":decision})),
+                    Some(decision),
                 )
             }
             Connector | Secret if v["state"].is_null() || v["state"] == "pending" => {
@@ -445,12 +461,12 @@ pub(super) fn payload(v: &Value) -> &Value {
 pub(super) fn goal_actions(v: &Value) -> Vec<Decision> {
     use Decision::GoalAction;
     let mut actions = match field(v, "status") {
-        "verdict_countdown" | "awaiting_approval" => {
+        "countdown_next" | "verdict_countdown" | "awaiting_approval" => {
             vec!["accept-done", "continue", "continue-edited", "stop"]
         }
         "paused_needs_you" => vec!["custom_reply", "accept-done", "stop"],
         "paused_user" => vec!["continue", "stop"],
-        "running" | "verifying" => vec!["pause", "stop"],
+        "running_worker" | "running" | "verifying" => vec!["pause", "stop"],
         _ => vec![],
     };
     if v["status"] == "paused_needs_you" {

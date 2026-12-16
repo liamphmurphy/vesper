@@ -71,7 +71,7 @@ fn scope_signature_and_gate_requirements_are_not_inferred() {
     assert!(vm.post("c", Scope("persona"), "").is_none());
     assert_eq!(
         vm.post("c", Scope("chat"), "").unwrap().1,
-        Some(json!({"decision":"chat"}))
+        Some(json!({"decision":"approve","scope":"chat"}))
     );
     let mut bundle = ticket(
         Connector,
@@ -144,38 +144,58 @@ fn job_lifecycle_and_missing_parents() {
 fn chat_without_reply_loads_and_reviews_skill(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
     let mut requests = None;
-    let handle=cx.open_window(size(px(1100.),px(900.)),|w,cx|{
- let mut sample=Cards::default();
- sample.skill_sample(false);
- let (client,rx)=crate::live::review_fixture(cx,json!({"proposals":sample.rows[&Skill],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]}));
- requests=Some(rx);
- let view=cx.new(|cx|{
- let mut ws=Workspace::new(w,cx);
- ws.client=Some(client);
- let d=&mut ws.pages[0];
- d.existing=Some("review".into());
- d.page.messages.clear();
- d.items.clear();d.meta.clear();
- ws.sync_cards(0,w,cx);
- ws
- });
- gpui_component::Root::new(view,w,cx)
- });
+    let changed = Rc::new(std::cell::Cell::new(false));
+    let observe = changed.clone();
+    let handle = cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+        let mut sample = Cards::default();
+        sample.skill_sample(false);
+        let (client, rx) = crate::live::review_fixture_with(cx, move |path| {
+            if path == "/api/v1/skill-proposals?status=pending" {
+                let mut v = sample.rows[&Skill][0].clone();
+                if observe.get() {
+                    v["body"] = json!("New revision");
+                }
+                return json!({"proposals":[v]});
+            }
+            if path.ends_with("connector-proposals") {
+                return Value::Null;
+            }
+            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+        });
+        requests = Some(rx);
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            let d = &mut ws.pages[0];
+            d.existing = Some("review".into());
+            d.page.messages.clear();
+            d.items.clear();
+            d.meta.clear();
+            ws.sync_cards(0, w, cx);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
     let requests = requests.unwrap();
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
     visual.run_until_parked();
     visual.update(|w, _| w.activate_window());
     visual.run_until_parked();
     assert!(visual.update(|w, _| w.is_window_active()));
-    let bounds = visual
-        .debug_bounds("Skill-Approve")
-        .expect("skill card missing");
-    visual.simulate_click(bounds.center(), Default::default());
-    visual.run_until_parked();
-    assert!(requests.is_empty());
-    assert!(visual.has_pending_prompt());
-    visual.simulate_prompt_answer("Confirm");
-    visual.run_until_parked();
+    for (answer, edit) in [("Cancel", false), ("Confirm", true), ("Confirm", false)] {
+        let bounds = visual
+            .debug_bounds("Skill-Approve")
+            .expect("skill card missing");
+        visual.simulate_click(bounds.center(), Default::default());
+        visual.run_until_parked();
+        assert!(requests.is_empty());
+        assert!(visual.has_pending_prompt());
+        if edit {
+            changed.set(true)
+        }
+        visual.simulate_prompt_answer(answer);
+        visual.run_until_parked();
+    }
     assert_eq!(
         requests.try_recv().unwrap(),
         (
@@ -184,4 +204,76 @@ fn chat_without_reply_loads_and_reviews_skill(cx: &mut TestAppContext) {
         )
     );
     assert!(requests.is_empty());
+}
+
+#[test]
+fn vm_scope_and_decision_are_separate_fields() {
+    let t = ticket(
+        Vm,
+        json!({"id":"req","chat_id":"c","state":"pending","kind":"nix_packages","packages":["jq"],"repo_key":"org/repo","space_id":"s"}),
+    );
+    for scope in ["once", "space", "repo", "always"] {
+        let (path, body) = t.post("c", Scope(scope), "").unwrap();
+        assert_eq!(path, "/api/v1/vm-dependency-requests/req/decide");
+        assert_eq!(body, Some(json!({"decision":"approve","scope":scope})));
+    }
+    assert_eq!(
+        t.post("c", Reject, "").unwrap().1,
+        Some(json!({"decision":"deny"}))
+    );
+}
+
+#[test]
+fn active_goals_and_gate_decisions_obey_current_server_states() {
+    let response =
+        json!({"proposals":[],"goal":{"chat_id":"c","id":"g","status":"countdown_next"}});
+    let mut t = Ticket {
+        kind: Goal,
+        rows: Goal.rows("c", response).unwrap(),
+    };
+    assert_eq!(
+        t.post("c", GoalAction("continue"), "").unwrap().0,
+        "/api/v1/goals/g/continue"
+    );
+    assert!(t.post("c", GoalAction("extend_budget"), "").is_none());
+    t.rows[0]["status"] = json!("running_worker");
+    assert!(t.post("c", GoalAction("pause"), "").is_some());
+    assert!(t.post("c", GoalAction("accept-done"), "").is_none());
+    let gate = ticket(
+        Workflow,
+        json!({"id":"r","chat_id":"c","state":"waiting",
+ "steps":[{"node_id":"build","state":"done","check_result":"failed"},{"node_id":"gate","state":"waiting","attempt":1}],
+ "graph":{"nodes":[{"type":"gate","id":"gate","config":{"requires_check":"build"}}]}}),
+    );
+    assert!(gate.post("c", WorkflowChoice("approve"), "").is_none());
+    assert!(gate.post("c", WorkflowChoice("changes"), "").is_none());
+    assert!(gate.post("c", WorkflowChoice("reject"), "").is_some());
+}
+
+#[test]
+fn each_review_source_filters_foreign_chats_and_preserves_the_decision_route() {
+    for kind in [Persona, Character, Gate] {
+        let response = json!({"proposals":[{"id":"a","chat_id":"c","state":"pending"},{"id":"b","chat_id":"other","state":"pending"},{"id":"d","chat_id":"c","state":"declined"}]});
+        let t = Ticket {
+            kind,
+            rows: kind.rows("c", response).unwrap(),
+        };
+        assert_eq!(t.rows.len(), 1);
+        let (path, body) = t.post("c", Reject, "").unwrap();
+        assert_eq!(path, format!("{}/a", kind.list("c")));
+        assert_eq!(body, Some(json!({"decision":"decline"})));
+    }
+    let mut cards = Cards {
+        chat: "c".into(),
+        ..Default::default()
+    };
+    cards.receive(
+        Push,
+        Some(json!({"requests":[{"id":"p","state":"pending"}]})),
+    );
+    assert!(pending(Push, &cards.rows[&Push][0]));
+    assert_eq!(
+        payload(&json!({"payload_json":{"title":"Team review"}}))["title"],
+        "Team review"
+    );
 }

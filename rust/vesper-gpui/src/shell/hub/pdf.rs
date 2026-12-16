@@ -27,13 +27,49 @@ impl Workspace {
         cx: &mut Cx,
     ) {
         let Some(client) = &self.client else { return };
-        let origin = self.nav.current();
-        let editor = self.knowledge.editor.entity_id();
         let rx = if from_library {
             client.library_bytes(id)
         } else {
             client.asset_bytes(id)
         };
+        self.read_asset(rx, name, true, w, cx)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::shell) fn play_chat_media(
+        &self,
+        chat: String,
+        id: String,
+        video: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        if self.pages[self.nav.current()].existing.as_ref() != Some(&chat) {
+            return;
+        }
+        let Some(client) = self.client.as_ref() else {
+            return;
+        };
+        let name = if video { "Video.mp4" } else { "Audio.mp3" };
+        self.read_asset(
+            client.chat_media(chat, id, video),
+            name.into(),
+            false,
+            w,
+            cx,
+        )
+    }
+
+    fn read_asset(
+        &self,
+        rx: async_channel::Receiver<Result<Vec<u8>, &'static str>>,
+        name: String,
+        pdf: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let origin = self.nav.current();
+        let editor = self.knowledge.editor.entity_id();
         let epoch = self.account.epoch;
         cx.spawn_in(w, async move |this, cx| {
             let data = rx.recv().await;
@@ -48,18 +84,25 @@ impl Workspace {
                 return;
             }
             let result = match data {
-                Ok(Ok(bytes)) if bytes.starts_with(b"%PDF-") => {
+                Ok(Ok(bytes)) if !bytes.is_empty() && (!pdf || bytes.starts_with(b"%PDF-")) => {
                     cx.background_executor()
                         .spawn(async move { library::open_reader(bytes, name) })
                         .await
                 }
-                _ => Err("Could not open this PDF."),
+                Ok(Err(error)) => Err(error),
+                _ => Err(if pdf {
+                    "Could not open this PDF."
+                } else {
+                    "Could not open this media."
+                }),
             };
             if let Err(e) = result {
                 let _ = this.update_in(cx, |s, _, cx| {
                     if s.account.epoch == epoch {
                         if origin == NOTE {
                             s.desktop.warning = Some(e);
+                        } else if s.pages[origin].existing.is_some() {
+                            s.pages[origin].notice = Some(e.into());
                         } else {
                             s.hub.notice = Some(e.into());
                         }

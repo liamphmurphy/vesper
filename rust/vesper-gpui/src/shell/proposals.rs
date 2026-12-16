@@ -19,6 +19,23 @@ fn valid(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+fn pending(k: Kind, v: &Value) -> bool {
+    match k {
+        Kind::Vm => v["state"] == "pending",
+        Kind::Audio | Kind::Video | Kind::Mining => false,
+        Kind::Workflow => gate(v).is_some(),
+        Kind::Goal => matches!(
+            field(v, "status"),
+            "pending"
+                | "countdown_next"
+                | "verdict_countdown"
+                | "paused_needs_you"
+                | "awaiting_approval"
+        ),
+        _ => true,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Cards {
     chat: String,
@@ -27,7 +44,7 @@ pub(super) struct Cards {
     failures: HashSet<Kind>,
     remaining: usize,
     epoch: Rc<()>,
-    dirty: bool,
+    queued: HashSet<Kind>,
     busy: bool,
     error: Option<String>,
     expanded: HashSet<(Kind, String)>,
@@ -41,18 +58,10 @@ impl Cards {
     pub(super) fn needs_attention(&self) -> bool {
         self.busy
             || self.has_notice()
-            || self.rows.iter().any(|(k, rows)| {
-                rows.iter().any(|v| match k {
-                    Kind::Vm => v["state"] == "pending",
-                    Kind::Workflow => gate(v).is_some(),
-                    Kind::Goal => matches!(
-                        field(v, "status"),
-                        "pending" | "verdict_countdown" | "paused_needs_you" | "awaiting_approval"
-                    ),
-                    Kind::Audio | Kind::Video | Kind::Mining => false,
-                    _ => true,
-                })
-            })
+            || self
+                .rows
+                .iter()
+                .any(|(k, rows)| rows.iter().any(|v| pending(*k, v)))
     }
     fn receive(&mut self, kind: Kind, value: Option<Value>) -> bool {
         let Some(rows) = value.and_then(|v| kind.rows(&self.chat, v)) else {
@@ -138,6 +147,12 @@ impl Cards {
         self.rows.iter().any(|(k, rows)| {
             rows.iter().any(|v| {
                 *k == Kind::Mining
+                    || (*k == Kind::Vm && v["state"] == "approved")
+                    || (*k == Kind::Goal
+                        && matches!(
+                            field(v, "status"),
+                            "running_worker" | "verifying" | "countdown_next"
+                        ))
                     || matches!(
                         field(v, "state"),
                         "running" | "queued" | "installing" | "generating"
@@ -170,6 +185,17 @@ impl Document {
             })
             .filter(move |(k, v)| *k != Kind::Persona || !first.is_some_and(|p| v["id"] == p.id))
     }
+    pub(super) fn pending_card(&self) -> Option<usize> {
+        if self.deleted || self.existing.as_ref() != Some(&self.proposals.chat) {
+            return None;
+        }
+        let i = self.cards(None).position(|(k, v)| pending(k, v))?;
+        let live = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.partial.is_some() || (s.busy && self.activity.has_steps()));
+        Some(i + self.page.messages.len() + usize::from(self.more) + usize::from(live))
+    }
     pub(super) fn card_count(&self) -> usize {
         if self.deleted || self.existing.as_ref() != Some(&self.proposals.chat) {
             return 0;
@@ -190,6 +216,29 @@ impl Workspace {
             })
     }
     pub(super) fn sync_cards(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.read_cards(i, ALL.into_iter().collect(), w, cx)
+    }
+
+    pub(super) fn cards_changed(
+        &mut self,
+        topics: &[&str],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kinds = ALL
+            .into_iter()
+            .filter(|kind| topics.contains(&"reset") || topics.contains(&kind.topic()))
+            .collect();
+        self.read_cards(self.nav.current(), kinds, w, cx);
+    }
+
+    fn read_cards(
+        &mut self,
+        i: usize,
+        mut kinds: HashSet<Kind>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let d = &mut self.pages[i];
         let Some(chat) = d
             .existing
@@ -201,19 +250,23 @@ impl Workspace {
         };
         let p = &mut d.proposals;
         if p.chat != chat {
+            kinds.extend(ALL);
             *p = Cards {
                 chat: chat.clone(),
                 ..Default::default()
             }
         }
         if p.busy || p.remaining != 0 {
-            p.dirty = true;
+            p.queued.extend(kinds);
+            return;
+        }
+        if kinds.is_empty() {
             return;
         }
         p.epoch = Rc::new(());
-        p.remaining = ALL.len();
-        p.dirty = false;
-        for kind in ALL {
+        p.remaining = kinds.len();
+        p.queued.clear();
+        for kind in ALL.into_iter().filter(|k| kinds.contains(k)) {
             let epoch = self.pages[i].proposals.epoch.clone();
             self.request(
                 Method::GET,
@@ -227,6 +280,14 @@ impl Workspace {
                     }
                     let d = &mut ws.pages[i];
                     let p = &mut d.proposals;
+                    if kind == Kind::Push
+                        && let Ok(v) = &res
+                        && let Some(rows) = v["requests"].as_array()
+                        && d.pushes != *rows
+                    {
+                        d.pushes = rows.clone();
+                        d.scroll.invalidate();
+                    }
                     if p.receive(kind, res.ok()) {
                         if matches!(kind, Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm) {
                             p.place(&d.meta, d.more)
@@ -239,8 +300,9 @@ impl Workspace {
                     }
                     p.remaining -= 1;
                     if p.remaining == 0 {
-                        if p.dirty {
-                            ws.sync_cards(i, w, cx)
+                        if !p.queued.is_empty() {
+                            let queued = std::mem::take(&mut p.queued);
+                            ws.read_cards(i, queued, w, cx)
                         } else if p.running() || d.session.as_ref().is_some_and(|s| s.busy) {
                             cx.spawn_in(w, async move |this, cx| {
                                 cx.background_executor().timer(Duration::from_secs(5)).await;
@@ -339,7 +401,7 @@ impl Workspace {
         p.epoch = Rc::new(());
         p.remaining = 0;
         p.error = None;
-        p.dirty = false;
+        p.queued.clear();
         let epoch = p.epoch.clone();
         let title = format!("{}?", ui::label(&t, a));
         let prompt = w.prompt(

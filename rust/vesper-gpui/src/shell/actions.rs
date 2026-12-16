@@ -24,14 +24,7 @@ impl Workspace {
         };
         doc.generation += 1;
         let generation = doc.generation;
-        for path in [
-            "",
-            "/execution",
-            "/push-requests",
-            "/canvases",
-            "/followups",
-            "/research",
-        ] {
+        for path in ["", "/execution", "/canvases", "/followups", "/research"] {
             self.request(
                 Method::GET,
                 format!("/api/v1/chats/{id}{path}"),
@@ -50,7 +43,6 @@ impl Workspace {
                                 d.extra = v;
                             }
                             "/execution" => d.execution = v,
-                            "/push-requests" => d.pushes = array(&v, "requests"),
                             "/canvases" => d.canvases = array(&v, "canvases"),
                             "/research" => d.jobs = array(&v, "jobs"),
                             "/followups" => d.followups = array(&v, "followups"),
