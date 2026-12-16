@@ -360,9 +360,11 @@ impl Workspace {
         self.sync_cards(i, w, cx);
         cx.notify();
     }
-    fn card_allowed(&self, i: usize, t: &Ticket, w: &Window) -> bool {
+    // Deliberately not gated on window focus: the confirmation sheet holds key
+    // status when it answers, and a first click may land before the window is
+    // key. The button click plus the confirmation are the user's gesture.
+    fn card_allowed(&self, i: usize, t: &Ticket) -> bool {
         self.nav.current() == i
-            && w.is_window_active()
             && self.client.is_some()
             && self.pages.get(i).is_some_and(|d| {
                 let p = &d.proposals;
@@ -381,7 +383,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.card_allowed(i, &t, w) {
+        if !self.card_allowed(i, &t) {
             return;
         }
         let d = &mut self.pages[i];
@@ -467,7 +469,7 @@ impl Workspace {
             } else { true };
             let _=this.update_in(cx,|ws,w,cx|{
                 if !ws.current_cards(i,&epoch){return}
-                if !confirmed || !ws.card_allowed(i,&t,w){
+                if !confirmed || !ws.card_allowed(i,&t){
                     ws.finish_card(i,None,w,cx);return
                 }
                 if !authorized{
@@ -478,7 +480,7 @@ impl Workspace {
                 ws.request(Method::GET,t.kind.list(&chat),None,w,cx,move |ws,res,w,cx|{
                     if !ws.current_cards(i,&epoch){return}
                     let current=res.ok().and_then(|v|t.kind.rows(&chat,v));
-                    if !ws.card_allowed(i,&t,w) || !current.is_some_and(|rows|t.present(&rows)){
+                    if !ws.card_allowed(i,&t) || !current.is_some_and(|rows|t.present(&rows)){
                         let msg="Could not verify this request. Review the latest card and try again.";
                         ws.finish_card(i,Some(msg),w,cx);
                         return

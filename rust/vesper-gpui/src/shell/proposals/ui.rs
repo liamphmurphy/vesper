@@ -544,7 +544,7 @@ impl Workspace {
                         "Set up goal"
                     })
                     .on_click(cx.listener(move |ws, _, w, cx| {
-                        if !ws.card_allowed(i, &target, w) {
+                        if !ws.card_allowed(i, &target) {
                             return;
                         }
                         let d = &mut ws.pages[i];
