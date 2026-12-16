@@ -378,7 +378,7 @@ macos/Tests/VesperCoreTests/        XCTest, incl. bridge fixture decoding
 macos/scripts/build-app.sh          assemble + sign Vesper.app
 macos/Resources/                    Info.plist template, icons, tray images
 make gen-icons (rust/xtask)         regenerate Resources/AppIcon.icns and tray/ from assets/logo.svg
-macos/Makefile                      build, test, dmg, clean
+macos/Makefile                      build, test (Swift + GPUI), swift-*, gpui-*, dmg, clean
 macos/staged/                       staged resources (git-ignored; scripts/stage-mac-resources.sh)
 ```
 
@@ -1073,7 +1073,11 @@ Manual click-through checklist:
 
 ## Build and test
 
-- `make test-mac` (or `make -C macos test`) → `swift test` (VesperCore).
+- `make test-mac` (`make -C macos check`) → builds and tests the Swift package and GPUI
+  (`rust/vesper-gpui`: `cargo test --features snapshots` and `scripts/check-parity.py`).
+  `make -C macos swift-build|swift-test` run the Swift half alone (the agent `mac` sandbox has no
+  Rust); `make -C macos gpui-check` runs the GPUI half, which also works on Linux given pkg-config
+  and the fontconfig, freetype, xkbcommon, Wayland and X11 dev packages.
 - `make mac-app` → auto-rebuilds stale microVM kernel/rootfs images (`deploy/microvm/build-images.sh --auto`),
   builds and signs `macos/build/Vesper.app`, and installs it to `/Applications/Vesper.app`
   (`SKIP_STAGE=1` reuses `macos/staged`; `FORCE_IMAGES=1` forces rebuilding both images; `SKIP_IMAGES=1` skips image checks).

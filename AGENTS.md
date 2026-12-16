@@ -149,14 +149,18 @@ generated `VesperAPI` (`api/openapi.yaml` + `rust/vesper-client/domain-api-schem
 - **Build.** `scripts/build-rust-apple.sh` (`make build-rust-apple`) builds the
   three Apple static libraries (macOS, iOS, iOS Simulator; arm64) and the
   Swift bindings into `macos/staged/rust-ffi`. Every `swift build`/`swift test`
-  entry point (`make -C macos build|test`, `make test-mac-changed`,
+  entry point (`make -C macos build|test|swift-build|swift-test`, `make test-mac-changed`,
   `make build-ios`, `build-app.sh`) runs it first; it skips in about a second
   when nothing it hashes changed. A bare `swift build` in a fresh checkout fails
   until it has run once.
 - **Agent runs.** The macOS VM has no Rust and no network. Cross-compile on
   Linux and hand the result over before any `mac` build or test:
-  `scripts/mac-rust-ffi.sh && mac make -C macos build`. Run it again after
-  changing `rust/vesper-client`.
+  `scripts/mac-rust-ffi.sh && mac make -C macos swift-build` (or `swift-test`).
+  Run it again after changing `rust/vesper-client`. `make -C macos build|test`
+  also build GPUI with cargo, so they fail in the `mac` sandbox. GPUI's half is
+  `make -C macos gpui-check`; on Linux it needs pkg-config and the fontconfig,
+  freetype, xkbcommon, Wayland and X11 dev packages, which the agent image
+  doesn't have yet, so CI's `macos` job is what tests GPUI for now.
 - **Tests.** `make test-rust` runs `cargo test` (seconds, on Linux) and
   `make lint-rust` runs fmt and clippy. Test parsers against the shared
   fixtures in `protocol/` (`markdown/tests.rs` checks every
