@@ -202,12 +202,7 @@ impl Workspace {
                                 .rounded_md()
                                 .overflow_hidden()
                                 .bg(rgb(SURFACE))
-                                .child(
-                                    img(data.clone())
-                                        .w_full()
-                                        .h(px(112.))
-                                        .object_fit(ObjectFit::Contain),
-                                ),
+                                .child(crate::shell::style::preview(data.clone(), 112.)),
                         );
                     }
                 }

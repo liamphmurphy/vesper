@@ -374,12 +374,10 @@ impl Review {
         let mut base = panel()
             .child(header.child(button("refresh", "Refresh", |s, w, cx| s.load(None, w, cx))));
         if let Some(image) = &self.image {
-            base = base.child(
-                img(image.clone())
-                    .object_fit(ObjectFit::Contain)
-                    .w_full()
-                    .h(px(if self.large { 650. } else { 345. })),
-            );
+            base = base.child(crate::shell::style::preview(
+                image.clone(),
+                if self.large { 650. } else { 345. },
+            ));
         }
         if self.busy {
             return base.child(muted("Loading mockup…".into()));

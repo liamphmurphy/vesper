@@ -482,12 +482,9 @@ pub(super) fn pictures(
                     .map(|(i, (src, label))| {
                         let item = section().flex_1().child(strong(label.clone()));
                         match reply.and_then(|r| r.picture(&src.raw, i, cx)) {
-                            Some((Some(image), _)) => item.child(
-                                img(image)
-                                    .w_full()
-                                    .h(px(222.))
-                                    .object_fit(ObjectFit::Contain),
-                            ),
+                            Some((Some(image), _)) => {
+                                item.child(crate::shell::style::preview(image, 222.))
+                            }
                             Some((None, control)) => item.child(control),
                             _ => item.child(muted("Image unavailable".into())),
                         }

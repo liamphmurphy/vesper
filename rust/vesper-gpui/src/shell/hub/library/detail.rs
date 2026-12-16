@@ -354,14 +354,7 @@ impl Workspace {
         }
         if let Some(photo) = l.thumbnail(&id) {
             match photo {
-                Ok(photo) => {
-                    body = body.child(
-                        img(photo.clone())
-                            .w_full()
-                            .h(px(385.))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                }
+                Ok(photo) => body = body.child(crate::shell::style::preview(photo.clone(), 385.)),
                 Err(e) => body = body.child(muted(*e)),
             }
         }
