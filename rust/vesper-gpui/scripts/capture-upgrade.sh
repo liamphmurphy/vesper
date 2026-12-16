@@ -2,7 +2,7 @@
 # Capture the app's own scene from an isolated upgrade and relaunch.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo +stable build --locked --features snapshots --target-dir "$PWD/target"
+cargo build --locked --features snapshots --target-dir "$PWD/target"
 base="$PWD/../../macos"
 swift build --package-path "$base" --product VesperHost
 host="$(cd "$base" && swift build --show-bin-path)/VesperHost"

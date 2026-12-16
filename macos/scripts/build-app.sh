@@ -49,7 +49,7 @@ fi
 
 # 1. The GPUI executable and its native service host.
 desktop="${repo_root}/rust/vesper-gpui"
-(cd "$desktop" && cargo +stable build --locked --release --target-dir "$desktop/target" --bin vesper-gpui)
+(cd "$desktop" && cargo build --locked --release --target-dir "$desktop/target" --bin vesper-gpui)
 "${repo_root}/scripts/build-rust-apple.sh" --macos-only
 log "swift build -c release"
 (cd "${macos_dir}" && swift build -c release --product VesperHost)
