@@ -1,0 +1,441 @@
+//! Server-backed chat cards, independent of message text and the work log.
+use super::*;
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
+use vesper_transport::Method;
+mod contract;
+#[cfg(test)]
+mod tests;
+mod ui;
+use contract::*;
+
+fn valid(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+#[derive(Default)]
+pub(super) struct Cards {
+    chat: String,
+    anchors: HashMap<String, String>,
+    rows: HashMap<Kind, Vec<Value>>,
+    failures: HashSet<Kind>,
+    remaining: usize,
+    epoch: Rc<()>,
+    dirty: bool,
+    busy: bool,
+    error: Option<String>,
+    expanded: HashSet<(Kind, String)>,
+    input: Option<(Ticket, Entity<InputState>)>,
+}
+impl Cards {
+    fn has_notice(&self) -> bool {
+        self.error.is_some() || !self.failures.is_empty()
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) fn needs_attention(&self) -> bool {
+        self.busy
+            || self.has_notice()
+            || self.rows.iter().any(|(k, rows)| {
+                rows.iter().any(|v| match k {
+                    Kind::Vm => v["state"] == "pending",
+                    Kind::Workflow => gate(v).is_some(),
+                    Kind::Goal => matches!(
+                        field(v, "status"),
+                        "pending" | "verdict_countdown" | "paused_needs_you" | "awaiting_approval"
+                    ),
+                    Kind::Audio | Kind::Video | Kind::Mining => false,
+                    _ => true,
+                })
+            })
+    }
+    fn receive(&mut self, kind: Kind, value: Option<Value>) -> bool {
+        let Some(rows) = value.and_then(|v| kind.rows(&self.chat, v)) else {
+            return self.failures.insert(kind);
+        };
+        let recovered = self.failures.remove(&kind);
+        if self.rows.get(&kind).map_or(&[][..], Vec::as_slice) == rows {
+            return recovered;
+        }
+        if self
+            .input
+            .as_ref()
+            .is_some_and(|(t, _)| t.kind == kind && !t.present(&rows))
+        {
+            self.input = None
+        }
+        self.expanded.retain(|(k, id)| {
+            *k != kind
+                || self
+                    .rows
+                    .get(k)
+                    .is_some_and(|old| old.iter().any(|r| r["id"] == *id && rows.contains(r)))
+        });
+        self.rows.insert(kind, rows);
+        true
+    }
+    pub(super) fn place(&mut self, meta: &[Value], more: bool) {
+        use vesper_client_workbenches::engineering::tools::vm_deps::*;
+        self.anchors.clear();
+        let vm = self.rows.get(&Kind::Vm).map_or(&[][..], Vec::as_slice);
+        let jobs = [Kind::Audio, Kind::Video, Kind::Workflow];
+        if vm.is_empty()
+            && !jobs
+                .iter()
+                .any(|k| self.rows.get(k).is_some_and(|r| !r.is_empty()))
+        {
+            return;
+        }
+        let ids: HashSet<_> = meta.iter().filter_map(|m| m["id"].as_str()).collect();
+        for k in jobs {
+            for v in self.rows.get(&k).into_iter().flatten() {
+                if let Some(mid) = v["message_id"].as_str().filter(|mid| ids.contains(mid)) {
+                    self.anchors.insert(field(v, "id").into(), mid.into());
+                }
+            }
+        }
+        if vm.is_empty() {
+            return;
+        }
+        let requests = vm
+            .iter()
+            .map(|v| SettledRequestInput {
+                id: field(v, "id").into(),
+                state: field(v, "state").into(),
+                created_at: field(v, "created_at").into(),
+                run_id: v["run_id"].as_str().map(str::to_owned),
+                completed_at: v["completed_at"].as_str().map(str::to_owned),
+            })
+            .collect::<Vec<_>>();
+        let messages = meta
+            .iter()
+            .map(|v| AnchorMessageInput {
+                id: field(v, "id").into(),
+                created_at: field(v, "created_at").into(),
+                is_user: v["role"] == "user",
+                is_assistant: v["role"] == "assistant",
+                run_id: v["run_id"].as_str().map(str::to_owned),
+                turn_seq: v["turn_seq"].as_i64(),
+            })
+            .collect::<Vec<_>>();
+        let placement = place_settled_requests(&requests, &messages, &[], false, None, more);
+        for (mid, keys) in placement
+            .by_message
+            .into_iter()
+            .chain(placement.after_message)
+        {
+            for key in keys {
+                self.anchors.insert(key, mid.clone());
+            }
+        }
+    }
+    fn running(&self) -> bool {
+        self.rows.iter().any(|(k, rows)| {
+            rows.iter().any(|v| {
+                *k == Kind::Mining
+                    || matches!(
+                        field(v, "state"),
+                        "running" | "queued" | "installing" | "generating"
+                    )
+            })
+        })
+    }
+}
+impl Document {
+    fn cards<'a>(&'a self, anchor: Option<&'a str>) -> impl Iterator<Item = (Kind, &'a Value)> {
+        let first = self.session.as_ref().and_then(|s| s.proposal.as_ref());
+        ALL.into_iter()
+            .flat_map(|k| {
+                self.proposals
+                    .rows
+                    .get(&k)
+                    .into_iter()
+                    .flatten()
+                    .map(move |row| (k, row))
+            })
+            .filter(move |(k, v)| match k {
+                Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm => {
+                    self.proposals
+                        .anchors
+                        .get(field(v, "id"))
+                        .map(String::as_str)
+                        == anchor
+                }
+                _ => anchor.is_none(),
+            })
+            .filter(move |(k, v)| *k != Kind::Persona || !first.is_some_and(|p| v["id"] == p.id))
+    }
+    pub(super) fn card_count(&self) -> usize {
+        if self.deleted || self.existing.as_ref() != Some(&self.proposals.chat) {
+            return 0;
+        }
+        self.cards(None).count()
+            + usize::from(!self.canvases.is_empty())
+            + usize::from(self.proposals.has_notice())
+    }
+}
+
+impl Workspace {
+    fn current_cards(&self, i: usize, epoch: &Rc<()>) -> bool {
+        self.client.is_some()
+            && self.pages.get(i).is_some_and(|d| {
+                !d.deleted
+                    && d.existing.as_ref() == Some(&d.proposals.chat)
+                    && Rc::ptr_eq(&d.proposals.epoch, epoch)
+            })
+    }
+    pub(super) fn sync_cards(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let d = &mut self.pages[i];
+        let Some(chat) = d
+            .existing
+            .clone()
+            .filter(|c| valid(c) && !d.deleted && self.client.is_some())
+        else {
+            d.proposals = Cards::default();
+            return;
+        };
+        let p = &mut d.proposals;
+        if p.chat != chat {
+            *p = Cards {
+                chat: chat.clone(),
+                ..Default::default()
+            }
+        }
+        if p.busy || p.remaining != 0 {
+            p.dirty = true;
+            return;
+        }
+        p.epoch = Rc::new(());
+        p.remaining = ALL.len();
+        p.dirty = false;
+        for kind in ALL {
+            let epoch = self.pages[i].proposals.epoch.clone();
+            self.request(
+                Method::GET,
+                kind.list(&chat),
+                None,
+                w,
+                cx,
+                move |ws, res, w, cx| {
+                    if !ws.current_cards(i, &epoch) {
+                        return;
+                    }
+                    let d = &mut ws.pages[i];
+                    let p = &mut d.proposals;
+                    if p.receive(kind, res.ok()) {
+                        if matches!(kind, Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm) {
+                            p.place(&d.meta, d.more)
+                        }
+                        let follow = d.scroll.at_end();
+                        d.scroll.invalidate();
+                        if follow {
+                            d.scroll.scroll_to_bottom()
+                        }
+                    }
+                    p.remaining -= 1;
+                    if p.remaining == 0 {
+                        if p.dirty {
+                            ws.sync_cards(i, w, cx)
+                        } else if p.running() || d.session.as_ref().is_some_and(|s| s.busy) {
+                            cx.spawn_in(w, async move |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(5)).await;
+                                let _ = this.update_in(cx, |ws, w, cx| {
+                                    if ws.current_cards(i, &epoch) && ws.nav.current() == i {
+                                        ws.sync_cards(i, w, cx)
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    }
+                },
+            );
+        }
+    }
+    fn finish_card(
+        &mut self,
+        i: usize,
+        error: Option<&str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let d = &mut self.pages[i];
+        d.proposals.busy = false;
+        d.proposals.error = error.map(str::to_string);
+        d.proposals.input = None;
+        d.scroll.invalidate();
+        self.sync_cards(i, w, cx);
+        cx.notify();
+    }
+    fn card_allowed(&self, i: usize, t: &Ticket, w: &Window) -> bool {
+        self.nav.current() == i
+            && w.is_window_active()
+            && self.client.is_some()
+            && self.pages.get(i).is_some_and(|d| {
+                let p = &d.proposals;
+                !d.deleted
+                    && !d.archived
+                    && d.existing.as_ref() == Some(&p.chat)
+                    && !p.failures.contains(&t.kind)
+                    && p.rows.get(&t.kind).is_some_and(|rows| t.present(rows))
+            })
+    }
+    fn decide_card(
+        &mut self,
+        i: usize,
+        t: Ticket,
+        a: Decision,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.card_allowed(i, &t, w) {
+            return;
+        }
+        let d = &mut self.pages[i];
+        let p = &mut d.proposals;
+        if p.busy {
+            return;
+        }
+        let needs_input = t.needs_secret() && a == Decision::Approve
+            || matches!(
+                a,
+                Decision::WorkflowChoice("changes")
+                    | Decision::GoalAction("custom_reply" | "continue-edited")
+            );
+        let mut input = String::new();
+        if needs_input {
+            if let Some((_, e)) = p.input.as_ref().filter(|(ticket, _)| ticket == &t) {
+                input = e.read(cx).value().to_string();
+                if input.trim().is_empty() {
+                    return;
+                }
+            } else {
+                let e = cx.new(|cx| {
+                    InputState::new(w, cx).masked(t.needs_secret()).placeholder(
+                        if t.needs_secret() {
+                            "Enter secret"
+                        } else {
+                            "Enter your instructions"
+                        },
+                    )
+                });
+                e.update(cx, |s, cx| s.focus(w, cx));
+                p.input = Some((t, e));
+                d.scroll.invalidate();
+                cx.notify();
+                return;
+            }
+        }
+        let chat = p.chat.clone();
+        let Some((path, body)) = t.post(&chat, a, &input) else {
+            return;
+        };
+        p.busy = true;
+        p.epoch = Rc::new(());
+        p.remaining = 0;
+        p.error = None;
+        p.dirty = false;
+        let epoch = p.epoch.clone();
+        let title = format!("{}?", ui::label(&t, a));
+        let prompt = w.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(&ui::summary(&t)),
+            &["Cancel", "Confirm"],
+            cx,
+        );
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let confirmed=matches!(prompt.await,Ok(1));
+            let authorized = if confirmed && t.authenticate(a) {
+                #[cfg(target_os="macos")]
+                { cx.background_executor().spawn(async{permissions::authenticate_device()}).await }
+                #[cfg(not(target_os="macos"))]
+                { false }
+            } else { true };
+            let _=this.update_in(cx,|ws,w,cx|{
+                if !ws.current_cards(i,&epoch){return}
+                if !confirmed || !ws.card_allowed(i,&t,w){
+                    ws.finish_card(i,None,w,cx);return
+                }
+                if !authorized{
+                    ws.finish_card(i,Some("Device authorization required. No changes were made."),w,cx);return
+                }
+                // Re-read only this source. A matching ID alone is insufficient
+                // after an edit, a guard finding or a change of scope.
+                ws.request(Method::GET,t.kind.list(&chat),None,w,cx,move |ws,res,w,cx|{
+                    if !ws.current_cards(i,&epoch){return}
+                    let current=res.ok().and_then(|v|t.kind.rows(&chat,v));
+                    if !ws.card_allowed(i,&t,w) || !current.is_some_and(|rows|t.present(&rows)){
+                        let msg="Could not verify this request. Review the latest card and try again.";
+                        ws.finish_card(i,Some(msg),w,cx);
+                        return
+                    }
+                    ws.request(Method::POST,path,body,w,cx,move|ws,res,w,cx|{
+                        if !ws.current_cards(i,&epoch){return}
+                        match res {
+                            Err(e)=>ws.finish_card(i,Some(e),w,cx),
+                            Ok(v)=>ws.card_result(i,t,a,v,w,cx),
+                        }
+                    });
+                });
+            });
+        }).detach();
+    }
+
+    fn card_result(
+        &mut self,
+        i: usize,
+        t: Ticket,
+        a: Decision,
+        v: Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if t.kind == Kind::Connector
+            && a == Decision::Approve
+            && self.nav.current() == i
+            && let Some(url) = v["authorize_url"].as_str().filter(|url| {
+                url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.has_host())
+            })
+        {
+            cx.open_url(url)
+        }
+        let d = &mut self.pages[i];
+        // Keep jobs and partial batches until the authoritative refresh.
+        if !matches!(
+            t.kind,
+            Kind::Workflow | Kind::Audio | Kind::Vm | Kind::Calendar | Kind::Goal
+        ) && let Some(rows) = d.proposals.rows.get_mut(&t.kind)
+        {
+            rows.retain(|r| !t.rows.contains(r))
+        }
+        if let Some(s) = d.session.as_mut().filter(|s| s.ready()) {
+            s.submit(crate::live::Intent::Refresh)
+        }
+        let message = (!array(&v, "failed").is_empty())
+            .then_some("Some events could not be approved. Review the remaining requests.");
+        self.finish_card(i, message, w, cx);
+        self.refresh_context(i, w, cx);
+        self.hub_changed(w, cx);
+    }
+}
+
+#[cfg(any(test, feature = "snapshots"))]
+impl Cards {
+    pub(super) fn skill_sample(&mut self, locked: bool) {
+        use serde_json::json;
+        self.chat = "review".into();
+        self.receive(Kind::Skill,Some(json!({"proposals":[{
+ "id":"skill-1","chat_id":"review","name":"verify-desktop-release","scope":"project","target_id":"Vesper","status":"pending","kind":"auto_mined",
+ "guard_status":if locked{"flagged"}else{"clean"},"guard_findings":if locked{vec!["Contains an unreviewed external reference."]}else{vec![]},
+ "body":"# Verify the release\nCheck the installer and search across apps.","description":"Run the installer and global search checks before publishing a desktop release.",
+ "evidence_summary":"The last release check caught a search timeout.","max_skills":30,"resolved_skill_count":12,"source_kind":"ci_failure_resolved"
+ }]})));
+    }
+}

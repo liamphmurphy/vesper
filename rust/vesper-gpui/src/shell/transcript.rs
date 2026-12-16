@@ -198,12 +198,9 @@ impl Workspace {
             }
             row = row.child(self.attachment(file, false, cx));
         }
-        for (k, pr) in d
-            .pushes
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| meta["id"].is_string() && p["message_id"] == meta["id"])
-        {
+        for (k, pr) in d.pushes.iter().enumerate().filter(|(_, p)| {
+            p["state"] != "pending" && meta["id"].is_string() && p["message_id"] == meta["id"]
+        }) {
             let sum = |key: &str| {
                 pr["files"]
                     .as_array()
@@ -292,7 +289,8 @@ impl Workspace {
                     ),
             );
         }
-        row.child(self.research_controls(i, n, cx))
+        row.children(self.message_cards(i, meta["id"].as_str().unwrap_or_default(), cx))
+            .child(self.research_controls(i, n, cx))
             .child(
                 actions
                     .child(self.media_actions(i, n, cx))

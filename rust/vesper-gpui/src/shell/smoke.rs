@@ -598,6 +598,14 @@ impl Workspace {
                 d.session.as_mut().unwrap().busy = true;
             }
         }
+        if matches!(mode, "skill" | "skill-locked") {
+            self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
+            let d = &mut self.pages[0];
+            d.existing = Some("review".into());
+            d.page.title = "Release checklist and desktop rollout review".into();
+            d.proposals.skill_sample(mode == "skill-locked");
+            d.scroll.scroll_to_bottom();
+        }
         if mode == "new-chat" {
             self.compact = std::env::var_os("VESPER_GPUI_STANDARD").is_none();
             self.pages[0].existing = Some("recent".into());

@@ -537,6 +537,7 @@ impl Workspace {
                                 }
                             }
                             crate::live::Change::Expired => ws.desktop.expired = true,
+                            crate::live::Change::Cards => ws.sync_cards(ws.nav.current(), w, cx),
                             crate::live::Change::Hub => ws.hub_changed(w, cx),
                             crate::live::Change::Knowledge => ws.sync_knowledge(w, cx),
                         }

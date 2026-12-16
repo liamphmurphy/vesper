@@ -12,6 +12,7 @@ impl Document {
         }
         self.scroll.invalidate();
         self.activity.group_notes(&self.meta);
+        self.proposals.place(&self.meta, self.more);
         self.page.messages = self
             .items
             .iter()
@@ -350,6 +351,7 @@ impl Workspace {
         if sync {
             self.sync_activity(page, window, cx);
             self.sync_permissions(page, window, cx);
+            self.sync_cards(page, window, cx);
         }
         if settled {
             self.reveal_match(page, window, cx);
@@ -429,6 +431,7 @@ impl Workspace {
             || !d.options.context_refs.is_empty()
             || !d.editor.read(cx).value().is_empty()
             || d.permissions.needs_attention()
+            || d.proposals.needs_attention()
         {
             return false;
         }

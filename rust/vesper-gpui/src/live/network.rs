@@ -236,6 +236,8 @@ async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
     let mut disconnected = false;
     let mut dirty = false;
     let mut hub_dirty = true;
+    let mut cards_dirty = false;
+    let mut card_tick = tokio::time::interval(Duration::from_millis(900));
     let mut hub_tick = tokio::time::interval(Duration::from_millis(1200));
     hub_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next = tokio::time::interval(Duration::from_millis(450));
@@ -248,17 +250,19 @@ async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
             _=check.tick(),if disconnected=>{
                 if matches!(request(app,Method::GET,"/api/v1/me",None).await,Err(EXPIRED)){Some(Change::Expired)}else{None}
             }
+            _=card_tick.tick(),if cards_dirty=>{cards_dirty=false;Some(Change::Cards)}
             _=hub_tick.tick(),if hub_dirty=>{hub_dirty=false;Some(Change::Hub)}
             _=next.tick(), if dirty=>{dirty=false;Some(Change::Knowledge)}
             event=events.recv()=>match event {
                 Ok(SseEvent::Disconnected{..})=>{disconnected=true;Some(Change::Online(false))}
-                Ok(SseEvent::Connected{reconnected})=>{disconnected=false;dirty|=reconnected;hub_dirty|=reconnected;Some(Change::Online(true))}
+                Ok(SseEvent::Connected{reconnected})=>{disconnected=false;dirty|=reconnected;hub_dirty|=reconnected;cards_dirty|=reconnected;Some(Change::Online(true))}
                 Ok(SseEvent::Server(ev))=>{
+                    cards_dirty |= ["reset","push","skill","vm_dependency","connector","api_secret","persona","pr_gate","calendar.proposal","calendar_proposal","workflow","chat_audio","chat_video","goal"].iter().any(|prefix|ev.event_type.starts_with(prefix));
                     hub_dirty |= ["reset","inbox","chat.","chat_","workflow","mail","knowledge","wiki","push","approval","home","calendar","reminder","custom_app","artifact","library"].iter().any(|prefix| ev.event_type.starts_with(prefix)) && !ev.event_type.contains("delta");
                     dirty|=ev.event_type=="reset"||["knowledge","artifact","wiki"].iter().any(|prefix|ev.event_type.starts_with(prefix));
                     None
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{dirty=true;hub_dirty=true;None}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{dirty=true;hub_dirty=true;cards_dirty=true;None}
                 Err(_)=>return,
             }
         };

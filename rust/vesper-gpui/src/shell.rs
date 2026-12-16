@@ -13,6 +13,7 @@ mod inspector;
 mod knowledge;
 mod media;
 mod permissions;
+mod proposals;
 mod research;
 mod restore;
 mod rich;
@@ -81,6 +82,7 @@ struct Document {
     review: inspector::Review,
     activity: activity::Activity,
     permissions: permissions::Permissions,
+    proposals: proposals::Cards,
     notice: Option<String>,
     archived: bool,
     deleted: bool,
@@ -139,6 +141,7 @@ impl Document {
             review: Default::default(),
             activity: Default::default(),
             permissions: Default::default(),
+            proposals: Default::default(),
             notice: None,
             archived: false,
             deleted: false,
@@ -389,6 +392,8 @@ impl Workspace {
         }
         if self.pages[index].existing.is_some() && self.pages[index].session.is_none() {
             self.attach_chat(index, window, cx);
+        } else if self.pages[index].existing.is_some() {
+            self.sync_cards(index, window, cx);
         }
         self.pages[index]
             .editor

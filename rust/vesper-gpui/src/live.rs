@@ -126,6 +126,7 @@ pub enum Change {
     Online(bool),
     Expired,
     Hub,
+    Cards,
     Knowledge,
 }
 #[derive(Clone)]
@@ -151,8 +152,8 @@ pub(crate) fn review_fixture(
                 Work::Request(Method::GET, _, _, reply) => {
                     reply.try_send(Ok(data.clone())).unwrap()
                 }
-                Work::Request(Method::POST, path, Some(body), reply) => {
-                    post.try_send((path, body)).unwrap();
+                Work::Request(Method::POST, path, body, reply) => {
+                    post.try_send((path, body.unwrap_or_default())).unwrap();
                     reply.try_send(Ok(Value::Null)).unwrap();
                 }
                 Work::Preview(_, false, reply) => {
@@ -341,7 +342,7 @@ async fn restore(app: &VesperAppRuntime, chat: &str, events: &Sender<Update>) ->
     let busy = summary.active_run_id.is_some();
     events.send(Update::Opened(summary)).await.ok();
     let messages = load_messages(app, chat).await?;
-    let proposal = pending(app, chat).await?;
+    let proposal = pending(app, chat).await.unwrap_or_default();
     events.send(Update::Settled(messages, proposal)).await.ok();
     if busy {
         events.send(Update::Running).await.ok();
@@ -478,7 +479,7 @@ async fn observe(
                         failures=0;
                         if summary.active_run_id.is_none(){
                             let messages=load_messages(app,chat).await?;
-                            let proposal=pending(app,chat).await?;
+                            let proposal=pending(app,chat).await.unwrap_or_default();
                             events.send(Update::Settled(messages,proposal)).await.ok();
                             return Ok(());
                         }

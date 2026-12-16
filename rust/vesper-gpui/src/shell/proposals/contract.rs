@@ -1,0 +1,464 @@
+use super::*;
+use serde_json::json;
+use vesper_client_scenes::node_graph::workflows::*;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(super) enum Kind {
+    Skill,
+    Mining,
+    Vm,
+    Connector,
+    Secret,
+    Character,
+    Gate,
+    Calendar,
+    Workflow,
+    Audio,
+    Video,
+    Goal,
+    Persona,
+    Push,
+}
+use Kind::*;
+pub(super) const ALL: [Kind; 14] = [
+    Skill, Mining, Vm, Connector, Secret, Character, Gate, Calendar, Workflow, Audio, Video, Goal,
+    Persona, Push,
+];
+
+pub(super) fn field<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+pub(super) fn array<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+    v[k].as_array().map_or(&[], Vec::as_slice)
+}
+
+impl Kind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Skill => "Skill",
+            Mining => "Skill learning",
+            Vm => "VM dependencies",
+            Connector => "Connector",
+            Secret => "API secret",
+            Character => "Persona character",
+            Gate => "PR gates",
+            Calendar => "Calendar",
+            Workflow => "Workflow",
+            Audio => "Audio",
+            Video => "Video",
+            Goal => "Goal",
+            Persona => "Persona",
+            Push => "Push request",
+        }
+    }
+    pub fn list(self, chat: &str) -> String {
+        let suffix = match self {
+            Skill => return "/api/v1/skill-proposals?status=pending".into(),
+            Mining => return format!("/api/v1/skill-mining-jobs?chat_id={chat}&limit=10"),
+            Calendar => {
+                return format!(
+                    "/api/v1/calendar/proposals?status=pending&limit=50&session_id={chat}"
+                );
+            }
+            Vm => "vm-dependencies",
+            Connector => "connector-proposals",
+            Secret => "api-secret-proposals",
+            Character => "persona-character-proposals",
+            Gate => "pr-gate-proposals",
+            Workflow => "workflows",
+            Audio => "audio",
+            Video => "videos",
+            Goal => "goal",
+            Persona => "persona-proposals",
+            Push => "push-requests",
+        };
+        format!("/api/v1/chats/{chat}/{suffix}")
+    }
+    pub fn rows(self, chat: &str, mut value: Value) -> Option<Vec<Value>> {
+        let key = match self {
+            Mining => "jobs",
+            Vm | Push => "requests",
+            Workflow => "runs",
+            Audio => "audio",
+            Video => "videos",
+            _ => "proposals",
+        };
+        let mut rows = std::mem::take(value.get_mut(key)?.as_array_mut()?);
+        rows.retain(|v| {
+            if !valid(field(v, "id")) || (!v["chat_id"].is_null() && v["chat_id"] != chat) {
+                return false;
+            }
+            match self {
+                Skill => v["status"] == "pending",
+                Mining => {
+                    v["chat_id"] == chat && matches!(field(v, "status"), "queued" | "running")
+                }
+                Calendar => v["session_id"] == chat && v["status"] == "pending",
+                Character | Gate | Persona => v["chat_id"] == chat && v["state"] == "pending",
+                Vm | Workflow => v["chat_id"] == chat,
+                Connector | Secret => v["state"].is_null() || v["state"] == "pending",
+                Goal => {
+                    v["chat_id"] == chat && matches!(field(v, "status"), "pending" | "proposed")
+                }
+                Audio | Video => true,
+                Push => v["state"] == "pending",
+            }
+        });
+        if self == Goal && value["goal"]["chat_id"] == chat && valid(field(&value["goal"], "id")) {
+            let mut goal = value["goal"].take();
+            if let Some(iteration) = array(&value, "iterations").last() {
+                goal["iteration"] = iteration.clone();
+            }
+            rows.push(goal);
+        }
+        Some(rows)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Decision {
+    Approve,
+    Reject,
+    Scope(&'static str),
+    Batch,
+    Stop,
+    GoalAction(&'static str),
+    WorkflowChoice(&'static str),
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Ticket {
+    pub kind: Kind,
+    pub rows: Vec<Value>,
+}
+impl Ticket {
+    pub fn data(&self) -> &Value {
+        &self.rows[0]
+    }
+    pub fn present(&self, rows: &[Value]) -> bool {
+        !self.rows.is_empty() && self.rows.iter().all(|v| rows.contains(v))
+    }
+    pub fn managed(&self) -> bool {
+        let v = self.data();
+        matches!(field(v, "kind"), "desktop_stdio" | "server_stdio")
+            || v["source_type"] == "scripted_bundle"
+            || v["bundle_files"].as_object().is_some_and(|m| !m.is_empty())
+    }
+    pub fn needs_secret(&self) -> bool {
+        self.kind == Secret
+            || (self.kind == Connector && !self.managed() && self.data()["auth_kind"] == "token")
+    }
+    pub fn authenticate(&self, action: Decision) -> bool {
+        action != Decision::Reject
+            && ((self.kind == Vm && self.data()["kind"] == "capability")
+                || (self.kind == Connector && self.data()["kind"] == "desktop_stdio"))
+    }
+    pub fn post(
+        &self,
+        chat: &str,
+        action: Decision,
+        input: &str,
+    ) -> Option<(String, Option<Value>)> {
+        use Decision::*;
+        if !valid(chat) || self.rows.is_empty() || (self.rows.len() != 1 && action != Batch) {
+            return None;
+        }
+        let v = self.data();
+        let id = field(v, "id");
+        let input = input.trim();
+        let positive = action == Approve;
+        let verb = match action {
+            Approve => "approve",
+            Reject => "decline",
+            _ => "",
+        };
+        if self
+            .rows
+            .iter()
+            .any(|r| !valid(field(r, "id")) || (!r["chat_id"].is_null() && r["chat_id"] != chat))
+        {
+            return None;
+        }
+        let (path, body) = match self.kind {
+            Skill if v["status"] == "pending" && !verb.is_empty() => {
+                if positive
+                    && (v["guard_status"] != "clean"
+                        || !v["guard_findings"].is_array()
+                        || field(v, "name").trim().is_empty()
+                        || !v["body"].is_string()
+                        || !array(v, "guard_findings").is_empty())
+                {
+                    return None;
+                }
+                (
+                    format!(
+                        "skill-proposals/{id}/{}",
+                        if positive { "approve" } else { "reject" }
+                    ),
+                    None,
+                )
+            }
+            Calendar
+                if self
+                    .rows
+                    .iter()
+                    .all(|p| p["status"] == "pending" && p["session_id"] == chat) =>
+            {
+                if action == Batch {
+                    (
+                        "calendar/proposals/approve-batch".into(),
+                        Some(
+                            json!({"ids":self.rows.iter().map(|v|field(v,"id")).collect::<Vec<_>>()}),
+                        ),
+                    )
+                } else if !verb.is_empty() {
+                    (
+                        format!(
+                            "calendar/proposals/{id}/{}",
+                            if positive { "approve" } else { "reject" }
+                        ),
+                        None,
+                    )
+                } else {
+                    return None;
+                }
+            }
+            Character | Gate | Persona
+                if !verb.is_empty() && v["chat_id"] == chat && v["state"] == "pending" =>
+            {
+                return Some((
+                    format!("{}/{id}", self.kind.list(chat)),
+                    Some(json!({"decision":verb})),
+                ));
+            }
+            Vm if v["state"] == "pending" && v["chat_id"] == chat => {
+                let decision = match action {
+                    Reject => "deny",
+                    Scope(s) if scopes(v).contains(&s) => s,
+                    _ => return None,
+                };
+                (
+                    format!("vm-dependency-requests/{id}/decide"),
+                    Some(json!({"decision":decision})),
+                )
+            }
+            Connector | Secret if v["state"].is_null() || v["state"] == "pending" => {
+                if action == Reject {
+                    let resource = if self.kind == Connector {
+                        "connector-proposals"
+                    } else {
+                        "api-secret-proposals"
+                    };
+                    (format!("{resource}/{id}/decline"), None)
+                } else if !positive || (self.needs_secret() && input.is_empty()) {
+                    return None;
+                } else if self.kind == Secret {
+                    if ["host", "name", "placement"]
+                        .iter()
+                        .any(|k| field(v, k).is_empty())
+                    {
+                        return None;
+                    }
+                    let mut data = json!({"allowed_hosts":[v["host"]],"name":v["name"],"placement":v["placement"],"proposal_id":id,"value":input});
+                    if !field(v, "placement_key").is_empty() {
+                        data["placement_key"] = v["placement_key"].clone()
+                    }
+                    ("api-secrets".into(), Some(data))
+                } else {
+                    let mut data = json!({});
+                    if self.needs_secret() {
+                        data["token"] = json!(input)
+                    }
+                    if !v["space_ids"].is_null() {
+                        data["space_ids"] = v["space_ids"].clone()
+                    }
+                    if !field(v, "bundle_sha256").is_empty() {
+                        data["expected_sha256"] = v["bundle_sha256"].clone()
+                    } else if v["source_type"] == "scripted_bundle"
+                        || v["bundle_files"].as_object().is_some_and(|m| !m.is_empty())
+                    {
+                        return None;
+                    }
+                    (format!("connector-proposals/{id}/approve"), Some(data))
+                }
+            }
+            Audio if action == Stop && matches!(field(v, "state"), "running" | "queued") => {
+                (format!("chats/{chat}/audio/{id}/stop"), None)
+            }
+            Workflow
+                if v["chat_id"] == chat && matches!(field(v, "state"), "waiting" | "running") =>
+            {
+                if action == Stop {
+                    (format!("workflow-runs/{id}/stop"), None)
+                } else if let WorkflowChoice(decision) = action {
+                    let (node, approve, changes) = gate(v)?;
+                    if !match decision {
+                        "approve" => approve,
+                        "changes" => changes && !input.is_empty(),
+                        "reject" => true,
+                        _ => false,
+                    } {
+                        return None;
+                    }
+                    (
+                        format!("workflow-runs/{id}/gate"),
+                        Some(json!({"node_id":node["id"],"decision":decision,"note":input})),
+                    )
+                } else {
+                    return None;
+                }
+            }
+            Push if v["state"] == "pending"
+                && (action == Reject || (positive && inspector::push_allowed(v))) =>
+            {
+                (
+                    format!("push-requests/{id}"),
+                    Some(json!({"decision":if positive{"push"}else{"deny"}})),
+                )
+            }
+            Goal if positive && v["chat_id"] == chat && v["status"] == "pending" => {
+                let draft = &v["draft_contract"];
+                let title = field(draft, "title");
+                if title.is_empty() || array(draft, "criteria").is_empty() {
+                    return None;
+                }
+                let mut body = json!({"proposal_id":id,"title":title,"original_prompt":title});
+                for key in [
+                    "criteria",
+                    "protected_paths",
+                    "max_iterations",
+                    "max_tokens",
+                    "max_spend_usd",
+                    "max_wall_clock_sec",
+                    "auto_continue_sec",
+                    "lifetime",
+                    "surface",
+                    "budget_period",
+                    "notify_policy",
+                    "worker_speed",
+                    "wake_sources",
+                    "side_effects",
+                ] {
+                    if !draft[key].is_null() {
+                        body[key] = draft[key].clone()
+                    }
+                }
+                for k in ["persona_id", "harness", "model", "effort"] {
+                    if let Some(s) = draft["verifier"][k].as_str().filter(|s| !s.is_empty()) {
+                        body[format!("verifier_{k}")] = json!(s)
+                    }
+                }
+                (format!("chats/{chat}/goals"), Some(body))
+            }
+            Goal if v["chat_id"] == chat && goal_actions(v).contains(&action) => {
+                let GoalAction(action) = action else {
+                    return None;
+                };
+                let mut body = None;
+                let route = match action {
+                    "custom_reply" | "continue-edited" if input.is_empty() => return None,
+                    "custom_reply" => {
+                        body = Some(json!({"action":"custom_reply","message":input}));
+                        "resolve-pause"
+                    }
+                    "continue-edited" => {
+                        body = Some(json!({"edited_brief":input}));
+                        "continue"
+                    }
+                    "retry_now" | "extend_budget" | "stop_and_draft_pr" => {
+                        body = Some(if action == "extend_budget" {
+                            json!({"action":action,"add_iterations":4,"add_tokens":2000000,"add_spend_usd":10})
+                        } else {
+                            json!({"action":action})
+                        });
+                        "resolve-pause"
+                    }
+                    _ => action,
+                };
+                (format!("goals/{id}/{route}"), body)
+            }
+            Goal if action == Reject && v["status"] == "pending" => {
+                (format!("goal-proposals/{id}/dismiss"), None)
+            }
+            _ => return None,
+        };
+        Some((format!("/api/v1/{path}"), body))
+    }
+}
+
+pub(super) fn scopes(v: &Value) -> Vec<&'static str> {
+    match field(v, "kind") {
+        "capability" if !field(v, "capability").is_empty() => {
+            let mut s = vec!["chat"];
+            if v["persona"].is_object() || v["persona_id"].is_string() {
+                s.push("persona")
+            }
+            s
+        }
+        "space_packages" if v["space_id"].is_string() => vec!["space"],
+        "nix_packages" if !array(v, "packages").is_empty() => {
+            let mut s = vec!["once"];
+            if v["space_id"].is_string() {
+                s.push("space")
+            }
+            if !field(v, "repo_key").is_empty() {
+                s.push("repo")
+            }
+            s.push("always");
+            s
+        }
+        _ => vec![],
+    }
+}
+
+pub(super) fn gate(run: &Value) -> Option<(&Value, bool, bool)> {
+    let steps = array(run, "steps");
+    let step = steps.iter().rev().find(|s| s["state"] == "waiting")?;
+    let node = array(&run["graph"], "nodes")
+        .iter()
+        .find(|n| n["id"] == step["node_id"] && n["type"] == "gate" && n["id"].is_string())?;
+    let cfg = &node["config"];
+    let failed = ng_workflow_failed_gate_check(
+        cfg["requires_check"].as_str().map(str::to_owned),
+        steps
+            .iter()
+            .rev()
+            .map(|s| NgWorkflowStepInput {
+                node_id: field(s, "node_id").into(),
+                state: field(s, "state").into(),
+                check_result: field(s, "check_result").into(),
+            })
+            .collect(),
+    );
+    let changes = ng_workflow_can_request_changes(
+        cfg["retry_from"].as_str().map(str::to_owned),
+        cfg["max_attempts"].as_i64(),
+        step["attempt"].as_i64().unwrap_or_default(),
+    );
+    Some((node, failed.is_none(), changes))
+}
+
+pub(super) fn payload(v: &Value) -> &Value {
+    v.get("payload_json").unwrap_or(&v["payload"])
+}
+
+pub(super) fn goal_actions(v: &Value) -> Vec<Decision> {
+    use Decision::GoalAction;
+    let mut actions = match field(v, "status") {
+        "verdict_countdown" | "awaiting_approval" => {
+            vec!["accept-done", "continue", "continue-edited", "stop"]
+        }
+        "paused_needs_you" => vec!["custom_reply", "accept-done", "stop"],
+        "paused_user" => vec!["continue", "stop"],
+        "running" | "verifying" => vec!["pause", "stop"],
+        _ => vec![],
+    };
+    if v["status"] == "paused_needs_you" {
+        for a in ["retry_now", "extend_budget", "stop_and_draft_pr"] {
+            if array(v, "pause_options").iter().any(|o| o["action"] == a) {
+                actions.push(a)
+            }
+        }
+    }
+    actions.into_iter().map(GoalAction).collect()
+}
