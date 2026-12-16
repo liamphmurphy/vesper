@@ -263,6 +263,9 @@ impl Workspace {
                 });
                 let key = format!("permission-{i}-{kind:?}-{}", field(data, "id"));
                 let mut buttons = div().flex().flex_wrap().gap_2();
+                let disclose = matches!(kind, Kind::Connector | Kind::Secret);
+                let open = !disclose || p.disclosed.contains(&key);
+                let disclosure_key = key.clone();
                 for choice in [
                     Deny,
                     Once,
@@ -350,18 +353,35 @@ impl Workspace {
                                     field(data, "id")
                                 )),
                         )
-                        .child(
-                            div()
-                                .id(key)
-                                .my_2()
-                                .p_2()
-                                .bg(rgb(BG))
-                                .rounded_md()
-                                .overflow_x_scroll()
-                                .font_family("Menlo")
-                                .text_size(px(12.))
-                                .child(card.context()),
-                        )
+                        .when(disclose, |v| {
+                            v.child(
+                                Button::new(format!("{key}-details"))
+                                    .small()
+                                    .ghost()
+                                    .label(if open { "Hide request" } else { "Show request" })
+                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                        let keys = &mut ws.pages[i].permissions.disclosed;
+                                        if !keys.remove(&disclosure_key) {
+                                            keys.insert(disclosure_key.clone());
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(open, |v| {
+                            v.child(
+                                div()
+                                    .id(key)
+                                    .my_2()
+                                    .p_2()
+                                    .bg(rgb(BG))
+                                    .rounded_md()
+                                    .overflow_x_scroll()
+                                    .font_family("Menlo")
+                                    .text_size(px(12.))
+                                    .child(card.context()),
+                            )
+                        })
                         .when(
                             [AllInChat, Always, Unrestricted]
                                 .iter()

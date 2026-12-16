@@ -506,12 +506,36 @@ impl Workspace {
                 panel = panel.child("Required check failed. Approval is locked.")
             }
         }
-        if kind == Calendar {
-            panel = panel.child(rich::source_code(
-                format!("{key}-event"),
-                &serde_json::to_string_pretty(payload(v)).unwrap_or_default(),
-                "json",
-            ))
+        if kind == Calendar
+            && let Some(event) = payload(v).as_object()
+        {
+            for (name, value) in event {
+                if matches!(name.as_str(), "summary" | "title")
+                    && value.as_str() == Some(first(payload(v), &["summary", "title"]))
+                {
+                    continue;
+                }
+                if value.is_null() {
+                    continue;
+                }
+                let text = value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string());
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(117.))
+                                .flex_none()
+                                .text_color(rgb(MUTED))
+                                .child(name.replace('_', " ")),
+                        )
+                        .child(div().flex_1().min_w_0().child(text)),
+                );
+            }
         }
         if expanded {
             let (body, lang) = if kind == Skill {
