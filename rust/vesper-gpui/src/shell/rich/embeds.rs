@@ -103,33 +103,18 @@ impl RenderOnce for View {
                         "This preview is unavailable in this conversation.".into(),
                     ));
                 };
-                #[cfg(target_os = "macos")]
                 {
                     let Some(client) = ws.client.clone() else {
                         return panel().child("Reconnect to load the preview");
                     };
-                    div().child(embed::Attachment {
+                    div().child(inline::Attachment {
                         path,
                         client,
                         hidden: ws.hide_preview(),
                     })
                 }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let _ = path;
-                    panel().child(muted("Interactive previews need WebKit on macOS.".into()))
-                }
             }
-            Content::App(source) => {
-                #[cfg(target_os = "macos")]
-                {
-                    embed::inline(source, ws.hide_preview(), w, cx)
-                }
-                #[cfg(not(target_os = "macos"))]
-                panel()
-                    .child("Interactive preview requires WebKit on macOS")
-                    .child(source_code("html", source, "html"))
-            }
+            Content::App(source) => embed::inline(source, ws.hide_preview(), w, cx),
         }
     }
 }

@@ -53,6 +53,7 @@ mkdir -p "$bundle/Contents/MacOS"
 cp "$plist" "$bundle/Contents/Info.plist"
 cp "$target/$profile/vesper-gpui" "$bundle/Contents/MacOS/Vesper GPUI"
 if [[ $(xcrun --sdk macosx --show-sdk-version | cut -d. -f1) -ge 26 ]]; then
+    plutil -insert NSAudioCaptureUsageDescription -string "Include other apps when recording system audio." "$bundle/Contents/Info.plist"
     plutil -insert NSMicrophoneUsageDescription -string \
         "Record a meeting or dictate a chat draft when you start recording." "$bundle/Contents/Info.plist"
 fi

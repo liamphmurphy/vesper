@@ -1,0 +1,90 @@
+"""Private, network-isolated Qt WebEngine renderer. Only pixels leave the helper."""
+import json
+import os
+import struct
+import sys
+import tempfile
+from PyQt6.QtCore import QBuffer, QIODevice, QPoint, QTimer, Qt, QSocketNotifier
+from PyQt6.QtGui import QInputMethodEvent
+from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile,
+                                 QWebEngineUrlRequestInterceptor)
+from PyQt6.QtWebEngineWidgets import QWebEngineView
+from PyQt6.QtTest import QTest
+
+
+class Offline(QWebEngineUrlRequestInterceptor):
+    def interceptRequest(self, info):
+        if info.requestUrl().scheme() not in ("about", "data", "blob"):
+            info.block(True)
+
+
+class Page(QWebEnginePage):
+    def chooseFiles(self, *_):
+        return []
+
+    def createWindow(self, *_):
+        return None
+
+    def javaScriptAlert(self, *_):
+        pass
+
+    def javaScriptConfirm(self, *_):
+        return False
+
+    def javaScriptPrompt(self, *_):
+        return False, ""
+
+
+def paint():
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    view.grab().save(buf, "PNG")
+    data = bytes(buf.data())
+    sys.stdout.buffer.write(struct.pack(">I", len(data)) + data)
+    sys.stdout.buffer.flush()
+
+
+def command():
+    line = sys.stdin.buffer.readline()
+    if not line:
+        app.quit()
+        return
+    kind, *args = json.loads(line)
+    target = view.focusProxy() or view
+    if kind == "click":
+        QTest.mouseClick(target, Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.NoModifier, QPoint(*args))
+    if kind == "key":
+        key = {"enter": "Return", "backspace": "Backspace", "space": "Space",
+               "left": "Left", "right": "Right", "tab": "Tab", "up": "Up",
+               "down": "Down", "pageup": "PageUp", "pagedown": "PageDown"}.get(args[0])
+        if key:
+            QTest.keyClick(target, getattr(Qt.Key, "Key_" + key))
+        elif len(args[0]) == 1:
+            event = QInputMethodEvent()
+            event.setCommitString(args[0])
+            app.sendEvent(target, event)
+    QTimer.singleShot(65, paint)
+
+
+with tempfile.TemporaryDirectory() as directory:
+    os.environ["HOME"] = directory
+    os.environ["XDG_RUNTIME_DIR"] = directory
+    app = QApplication(["Vesper Preview"])
+    view = QWebEngineView()
+    profile = QWebEngineProfile(view)
+    assert profile.isOffTheRecord()
+    deny = Offline(profile)
+    profile.setUrlRequestInterceptor(deny)
+    profile.downloadRequested.connect(lambda item: item.cancel())
+    page = Page(profile, view)
+    view.setPage(page)
+    view.resize(960, 600)
+    view.show()
+    page.renderProcessTerminated.connect(lambda *_: app.quit())
+    page.loadFinished.connect(lambda ok: QTimer.singleShot(150, paint) if ok else app.quit())
+    page.setHtml(json.loads(sys.stdin.buffer.readline()))
+    notifier = QSocketNotifier(0, QSocketNotifier.Type.Read)
+    notifier.activated.connect(lambda *_: command())
+    app.exec()

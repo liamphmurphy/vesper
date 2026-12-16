@@ -4,10 +4,12 @@ use super::*;
 use vesper_client_scenes::node_graph::workflows::*;
 #[derive(Default)]
 pub(super) struct Flow {
-    workflow: Option<String>,
+    pub(super) workflow: Option<String>,
     pub(super) run: Option<String>,
     pub(super) node: String,
     graph_scroll: ScrollHandle,
+    zoom: Option<f32>,
+    follow: bool,
     history: bool,
     section: usize,
     launch: bool,
@@ -612,19 +614,19 @@ impl Workspace {
     }
     fn schedule_flow(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
         self.form(
-            "New automation",
+            "New automation · starts enabled",
             "Schedule",
             vec![
                 item("Name", ""),
-                item("Daily at · HH:MM", "09:00"),
-                item("Time zone", "UTC"),
-                item("Cron · optional", ""),
+                item("Time · HH:MM", "09:00"),
+                item("Time zone", fields::device_zone()),
+                item("Cron expression", ""),
                 area("Instructions", ""),
             ],
             w,
             cx,
             move |s, v, w, cx| {
-                let cron = &v["Cron · optional"];
+                let cron = &v["Cron expression"];
                 let data = json!({
                     "name":required(&v["Name"])?,
                     "kind":"workflow",
@@ -632,7 +634,7 @@ impl Workspace {
                     "workflow_id":id,
                     "instructions":v["Instructions"],
                     "enabled":true,
-                    "at_time":v["Daily at · HH:MM"],
+                    "at_time":v["Time · HH:MM"],
                     "timezone":v["Time zone"],
                     "cron":cron,
                     "fresh_chat_per_run":true
@@ -800,13 +802,26 @@ impl Workspace {
             d = d.child(label(string(r, "error")).text_color(rgb(RED)))
         }
         let steps = array(r, "steps");
-        for (i, step) in steps.iter().enumerate().rev() {
+        let flow = &self.hub.tools.flow;
+        let selected = if flow.follow {
+            steps.last().map(|v| field(v, "node_id")).unwrap_or("")
+        } else {
+            flow.node.as_str()
+        };
+        let mut ordered = steps.iter().enumerate().rev().collect::<Vec<_>>();
+        if !selected.is_empty() {
+            ordered.sort_by_key(|(_, s)| field(s, "node_id") != selected);
+        }
+        for (i, step) in ordered {
             let id = string(step, "node_id");
             let node = array(&r["graph"], "nodes")
                 .iter()
                 .find(|n| n["id"] == id)
                 .unwrap_or(&Value::Null);
             let mut c = card()
+                .when(id == selected, |v| {
+                    v.border_color(rgb(BLUE)).child(muted("Selected step"))
+                })
                 .child(
                     row()
                         .child(label(string(node, "title")).flex_1())
@@ -815,6 +830,15 @@ impl Workspace {
                 )
                 .child(div().child(string(step, "output")))
                 .child(muted(string(step, "note")));
+            if id == selected || step["state"] == "waiting" {
+                for edge in array(&r["graph"], "edges").iter().filter(|e| e["to"] == id) {
+                    let from = field(edge, "from");
+                    if let Some(input) = steps[..i].iter().rev().find(|v| v["node_id"] == from) {
+                        let output = field(input, "output").chars().take(480).collect::<String>();
+                        c = c.child(muted(format!("From {from} · {output}")));
+                    }
+                }
+            }
             if step["state"] == "waiting" && node["type"] == "gate" && active(r) {
                 let cfg = &node["config"];
                 let failed = ng_workflow_failed_gate_check(
@@ -834,7 +858,16 @@ impl Workspace {
                     cfg["max_attempts"].as_i64(),
                     n(step, "attempt"),
                 );
-                c = c.child(label(string(cfg, "prompt")));
+                c = c
+                    .child(label(string(cfg, "prompt")))
+                    .child(muted("Approve to continue this run. Reject to stop it."));
+                if let Some(max) = cfg["max_attempts"].as_i64() {
+                    c = c.child(muted(format!(
+                        "{} of {max} attempts · Request changes returns to {}",
+                        n(step, "attempt"),
+                        field(cfg, "retry_from")
+                    )))
+                }
                 if let Some(check) = &failed {
                     c = c.child(
                         muted(format!("Check {check} has not passed.")).text_color(rgb(GOLD)),

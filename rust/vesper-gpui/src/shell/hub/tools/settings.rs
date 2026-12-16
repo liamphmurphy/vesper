@@ -3,6 +3,7 @@ use crate::shell::style as hig;
 mod access;
 mod desktop;
 mod models;
+pub(in crate::shell) use models::picker as model_picker;
 mod privacy;
 mod profile;
 mod resources;
@@ -75,7 +76,8 @@ impl Prefs {
                 ("Memory", "memories?limit=100"),
                 ("Recall sources", "search/source-settings"),
             ],
-            "prompt-templates" => &[("Templates", "prompt-templates")],
+            "prompt-templates" => &[("Templates", "prompt-templates"), ("Personas", "personas")],
+            "spaces" => &[("Settings spaces", "chat-spaces")],
             "personas" => &[("Personas", "personas"), ("Models", "chat-models")],
             "secrets" => &[("Credentials", "secrets"), ("API secrets", "api-secrets")],
             "connectors" => &[
@@ -256,6 +258,42 @@ impl Workspace {
             .gap_1()
             .child(Input::new(&p.filter).small().aria_label("Search settings"));
         let mut count = 0;
+        if !q.is_empty() {
+            for (key, caption, aliases) in [
+                (
+                    "runners",
+                    "Automatic subagent tier routing",
+                    "deep standard fast parent model effort",
+                ),
+                (
+                    "local-models",
+                    "Offline models",
+                    "deep default fast privacy locks",
+                ),
+                (
+                    "prompt-templates",
+                    "Template scope",
+                    "slash commands variables preview",
+                ),
+                ("workspace", "Compaction", "context threshold concurrency"),
+                ("personas", "Persona permissions", "approval PR gates"),
+                ("spaces", "Space memory", "isolation"),
+                ("mail", "Mail rules", "account delivery triage"),
+                ("connectors", "Tool policies", "ask allow off"),
+                ("appearance", "Palette", "colors theme contrast"),
+            ] {
+                if format!("{caption} {aliases}").to_lowercase().contains(&q) {
+                    count += 1;
+                    d = d.child(
+                        link(format!("setting-{key}"), caption, cx, move |s, w, cx| {
+                            s.settings_page(key, w, cx);
+                            s.hub.tools.prefs.destination = Some(caption.into());
+                        })
+                        .accessibility_label(caption),
+                    );
+                }
+            }
+        }
         for &(key, name, group) in PANES {
             if !sh_set_route_matches_pane(key.into(), name.into(), q.clone()) {
                 continue;
@@ -304,6 +342,21 @@ impl Workspace {
                 .child(heading(name))
                 .child(self.tool_actions(Route::Settings, cx)),
         );
+        if let Some(target) = p.destination.as_deref().filter(|s| !s.starts_with('/')) {
+            d = d.child(hig::badge(target.to_owned(), BLUE, Glyph::Search));
+            if target == "Automatic subagent tier routing" {
+                return body("settings-tier-focus", d.child(self.routing_card(cx)));
+            }
+            if target == "Compaction" {
+                return body(
+                    "settings-compact-focus",
+                    d.child(self.compaction_card(self.hub.data("Runner"), cx)),
+                );
+            }
+            if target == "Palette" {
+                return body("settings-palette-focus", d.child(self.palette_controls(cx)));
+            }
+        }
         if let Some(editor) = self.settings_editor(page, cx) {
             d = d.child(editor);
         }
@@ -346,12 +399,34 @@ impl Workspace {
                         continue;
                     }
                     let id = space.id.clone();
-                    v = v.child(row().child(label(space.name.clone()).flex_1()).child(link(
-                        ("space", i),
-                        "Manage",
-                        cx,
-                        move |s, w, cx| s.show_spaces(Some(id.clone()), w, cx),
-                    )))
+                    let entry = self
+                        .hub
+                        .rows("Settings spaces", "spaces")
+                        .iter()
+                        .find(|value| value["id"] == id);
+                    v = v.child(
+                        row()
+                            .flex_wrap()
+                            .child(label(space.name.clone()).flex_1())
+                            .when_some(entry, |row, space| {
+                                let status = match space["space_memory"].as_bool() {
+                                    Some(true) => "Space memory on",
+                                    Some(false) => "Space memory off",
+                                    None => "Memory status unknown",
+                                };
+                                row.child(chip(status, BLUE))
+                                    .when_some(space["memory_count"].as_i64(), |row, n| {
+                                        row.child(muted(format!("{n} memories")))
+                                    })
+                                    .child(muted(format!(
+                                        "PR gates · {}",
+                                        field(&crate::shell::spaces::gate_policy(space), "preset")
+                                    )))
+                            })
+                            .child(link(("space", i), "Manage", cx, move |s, w, cx| {
+                                s.show_spaces(Some(id.clone()), w, cx)
+                            })),
+                    )
                 }
                 v
             }

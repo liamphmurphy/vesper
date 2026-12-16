@@ -571,7 +571,7 @@ impl Workspace {
             let target = t.clone();
             let editing = goal_editor.is_some();
             if let Some(editor) = goal_editor {
-                panel = panel.child(editor.render(locked));
+                panel = panel.child(editor.render(locked, self, cx));
             }
             bar = bar.child(
                 Button::new(format!("{key}-edit"))

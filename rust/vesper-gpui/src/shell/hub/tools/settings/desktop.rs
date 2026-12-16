@@ -330,7 +330,7 @@ impl Workspace {
         )
     }
 
-    fn palette_controls(&self, cx: &Cx) -> Div {
+    pub(super) fn palette_controls(&self, cx: &Cx) -> Div {
         use vesper_client_shell::settings::palette_tokens::*;
         let pref = self.appearance_preference();
         let select =

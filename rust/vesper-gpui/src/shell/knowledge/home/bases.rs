@@ -8,6 +8,21 @@ use vesper_client_knowledge::core::{
     types::normalize_folder_path,
 };
 
+#[derive(Clone)]
+struct PageDrag {
+    id: String,
+    ticket: u64,
+    title: String,
+}
+impl Render for PageDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .rounded_md()
+            .bg(rgb(SURFACE))
+            .p_2()
+            .child(self.title.clone())
+    }
+}
 enum Source {
     Saved(String),
     Query(Value),
@@ -38,6 +53,8 @@ pub(super) struct Bases {
     query: Entity<InputState>,
     name: Entity<InputState>,
     value: Entity<InputState>,
+    layout: Option<String>,
+    group: Option<String>,
     source: Option<Source>,
     table: Option<Table>,
     sort: Option<Sort>,
@@ -58,6 +75,8 @@ impl Bases {
             query: field("Search text", w, cx, Some(Workspace::home_query)),
             name: field("Base name", w, cx, Some(Workspace::home_save_base)),
             value: field("Property value", w, cx, Some(Workspace::home_save_cell)),
+            layout: None,
+            group: None,
             source: None,
             table: None,
             sort: None,
@@ -71,6 +90,8 @@ impl Bases {
         self.ticket += 1;
         self.loading = false;
         self.table = None;
+        self.layout = None;
+        self.group = None;
         self.source = None;
         self.sort = None;
         self.editing = None;
@@ -237,19 +258,37 @@ impl Workspace {
     fn home_save_base(&mut self, w: &mut Window, cx: &mut Cx) {
         let h = &mut self.knowledge.home;
         let b = &h.bases;
-        let Some(Source::Query(spec)) = &b.source else {
+        let Some(table) = &b.table else {
             return;
         };
         let name = b.name.read(cx).value();
         if name.trim().is_empty() || h.writing || b.table.is_none() || b.editing.is_some() {
             return;
         }
-        let mut spec = spec.clone();
+        let mut spec = match &b.source {
+            Some(Source::Query(spec)) => spec.clone(),
+            _ => json!(table.spec),
+        };
+        let layout = b
+            .layout
+            .as_deref()
+            .or(table.spec.view.as_deref())
+            .unwrap_or(&table.view_type);
+        spec["view"] = json!(layout);
+        if layout == "board" {
+            spec["group_by"] = json!(
+                b.group
+                    .clone()
+                    .or_else(|| table.spec.group_by.clone())
+                    .or_else(|| logic::group_by_options(table).into_iter().next())
+                    .unwrap_or_else(|| "status".into())
+            );
+        }
         if let Some(sort) = &b.sort {
             spec["sort"] = json!([sort]);
         }
         let body =
-            json!({"name":name.trim(),"folder":spec["folder"],"view_type":"table","spec":spec});
+            json!({"name":name.trim(),"folder":spec["folder"],"view_type":layout,"spec":spec});
         h.writing = true;
         h.error = None;
         let ticket = b.ticket;
@@ -466,7 +505,32 @@ impl Workspace {
                 "No results available. Try refreshing."
             }));
         };
-        if matches!(b.source, Some(Source::Query(_))) {
+        let layout = b
+            .layout
+            .as_deref()
+            .or(table.spec.view.as_deref())
+            .unwrap_or(&table.view_type);
+        let mut modes = row().flex_wrap();
+        for (mode, name) in [
+            ("table", "Table"),
+            ("board", "Board"),
+            ("gallery", "Gallery"),
+        ] {
+            modes = modes.child(
+                action(mode, name, cx, move |ws, _, cx| {
+                    ws.knowledge.home.bases.layout = Some(mode.into());
+                    cx.notify()
+                })
+                .when(mode == layout, |v| v.primary())
+                .disabled(b.editing.is_some() || h.writing),
+            );
+        }
+        page = page.child(modes);
+        if matches!(b.source, Some(Source::Query(_)))
+            || b.layout.is_some()
+            || b.group.is_some()
+            || b.sort.is_some()
+        {
             page = page.child(
                 row().child(input(&b.name, h.writing)).child(
                     action("base-save", "Save as Base", cx, Self::home_save_base)
@@ -510,6 +574,157 @@ impl Workspace {
             .enumerate()
             .filter(|(_, c)| c.hidden != Some(true))
             .collect();
+        if matches!(layout, "board" | "gallery") {
+            let mut options = logic::group_by_options(table);
+            for (_, c) in &columns {
+                if matches!(c.r#type.as_str(), "select" | "text")
+                    && logic::is_editable_column(c)
+                    && !options.contains(&c.key)
+                {
+                    options.push(c.key.clone())
+                }
+            }
+            let group = b
+                .group
+                .as_ref()
+                .or(table.spec.group_by.as_ref())
+                .or(options.first())
+                .map(String::as_str)
+                .unwrap_or("status");
+            let board = layout == "board";
+            let mut groups = Vec::<String>::new();
+            let group_col = columns.iter().find(|(_, c)| c.key == group).copied();
+            let category = |r: &Record| {
+                logic::format_value(r.properties.get(group).or_else(|| r.computed.get(group)))
+            };
+            if board {
+                let mut bar = row().flex_wrap().child(muted("Group by"));
+                for (i, option) in options.iter().enumerate() {
+                    let name = option.clone();
+                    bar = bar.child(
+                        action(format!("group-{i}"), name.clone(), cx, move |ws, _, cx| {
+                            ws.knowledge.home.bases.group = Some(name.clone());
+                            cx.notify()
+                        })
+                        .when(group == option, |v| v.primary())
+                        .disabled(h.writing || b.editing.is_some()),
+                    );
+                }
+                page = page.child(bar);
+                if table.spec.group_by.as_deref() == Some(group) {
+                    groups = table.spec.board_columns.clone().unwrap_or_default();
+                }
+                for r in &table.rows {
+                    let key = category(r);
+                    if !groups.contains(&key) {
+                        groups.push(key)
+                    }
+                }
+            } else {
+                groups.push(String::new());
+            }
+            let mut lanes = row().items_start().gap_3();
+            for (i, key) in groups.into_iter().enumerate() {
+                let mut lane = div()
+                    .flex()
+                    .gap_2()
+                    .when(board, |v| {
+                        v.flex_col()
+                            .w(px(238.))
+                            .flex_shrink_0()
+                            .min_h(px(116.))
+                            .bg(rgb(hig::HOVER))
+                            .rounded_lg()
+                            .p_2()
+                            .child(heading(if key.is_empty() {
+                                "Ungrouped".into()
+                            } else {
+                                key.clone()
+                            }))
+                    })
+                    .when(!board, |v| v.flex_wrap().flex_1())
+                    .id(("base-lane", i));
+                let ticket = b.ticket;
+                if board
+                    && !key.is_empty()
+                    && !h.writing
+                    && b.editing.is_none()
+                    && let Some((index, c)) = group_col
+                    && matches!(c.r#type.as_str(), "select" | "text")
+                {
+                    let value = key.clone();
+                    lane = lane.on_drop(cx.listener(move |ws, d: &PageDrag, w, cx| {
+                        let h = &mut ws.knowledge.home;
+                        if h.writing
+                            || d.ticket != ticket
+                            || h.bases.ticket != ticket
+                            || h.bases.editing.is_some()
+                        {
+                            return;
+                        }
+                        h.bases.editing = Some((d.id.clone(), index));
+                        h.bases
+                            .value
+                            .update(cx, |s, cx| s.set_value(value.clone(), w, cx));
+                        ws.home_save_cell(w, cx)
+                    }));
+                }
+                for record in rows
+                    .iter()
+                    .filter(|r| !board || category(r) == key)
+                    .take(h.visible)
+                {
+                    let id = record.id.clone();
+                    let title = record.title.clone();
+                    let mut tile = stack()
+                        .p_3()
+                        .rounded_lg()
+                        .gap_2()
+                        .border_1()
+                        .border_color(rgb(LINE))
+                        .bg(rgb(SURFACE))
+                        .when(!board, |v| v.w(px(220.)))
+                        .child(
+                            action(format!("open-{id}"), title.clone(), cx, move |ws, w, cx| {
+                                ws.open_note(id.clone(), w, cx)
+                            })
+                            .ghost(),
+                        );
+                    for (_, c) in columns
+                        .iter()
+                        .filter(|(_, c)| c.key != "title" && (!board || c.key != group))
+                        .take(4)
+                    {
+                        let value = logic::format_value(logic::cell_value(record, c).as_ref());
+                        if !value.is_empty() {
+                            tile = tile.child(muted(format!("{} · {value}", c.label)).truncate())
+                        }
+                    }
+                    lane = lane.child(tile.id(format!("base-card-{}", record.id)).when(
+                        board && group_col.is_some_and(|(_, c)| editable(record, c)),
+                        |v| {
+                            v.on_drag(
+                                PageDrag {
+                                    id: record.id.clone(),
+                                    ticket,
+                                    title,
+                                },
+                                |d, _, _, cx| cx.new(|_| d.clone()),
+                            )
+                        },
+                    ));
+                }
+                lanes = lanes.child(lane);
+            }
+            return page
+                .child(div().id("base-cards").overflow_x_scroll().child(lanes))
+                .when(rows.len() > h.visible, |v| {
+                    v.child(action("cards-more", "Show more", cx, |ws, _, cx| {
+                        ws.knowledge.home.visible += 50;
+                        cx.notify()
+                    }))
+                });
+        }
         let total_width = columns.iter().map(|(_, c)| width(c)).sum::<f32>() + 36.;
         let line = || {
             row()

@@ -351,7 +351,7 @@ impl RenderOnce for View {
             Diff(v) => displays::diff(base, v),
             Products(v) => plans::products(base, v),
             Gallery(v) => plans::gallery(base, v),
-            Pictures(v) => plans::pictures(base, v, reply, cx),
+            Pictures(v) => plans::pictures(base, v, reply, window, cx),
             Workflow(v) => base.child(
                 special::section()
                     .child(special::strong("Workflow input"))

@@ -489,6 +489,43 @@ impl Workspace {
 
 // Only local image content routes are eligible for an authenticated preview.
 // Never turn a model-supplied arbitrary API path into an authenticated request.
+pub(super) fn note_picture(
+    raw: &str,
+    i: usize,
+    w: &Window,
+    cx: &App,
+) -> Option<(Option<Arc<Image>>, AnyElement)> {
+    let owner = w
+        .root::<gpui_component::Root>()??
+        .read(cx)
+        .view()
+        .clone()
+        .downcast::<Workspace>()
+        .ok()?;
+    let path = picture_path(raw, &[])?;
+    let ws = owner.read(cx);
+    let epoch = ws.account.epoch;
+    let label = match ws.media.picture(&path) {
+        Ok(Some(image)) => return Some((Some(image), div().into_any_element())),
+        Ok(None) => "Load image",
+        Err(e) => e,
+    };
+    let owner = owner.downgrade();
+    Some((
+        None,
+        Button::new(("load-note-image", i))
+            .small()
+            .label(label)
+            .on_click(move |_, w, cx| {
+                let _ = owner.update(cx, |ws, cx| {
+                    if ws.account.epoch == epoch {
+                        ws.load_preview(path.clone(), w, cx)
+                    }
+                });
+            })
+            .into_any_element(),
+    ))
+}
 fn picture_path(raw: &str, meta: &[Value]) -> Option<String> {
     let library = raw.strip_prefix("library:").or_else(|| {
         raw.strip_prefix("/api/v1/library/")?

@@ -9,7 +9,7 @@ pub(super) struct Room {
     repo: Entity<InputState>,
     temporary: Vec<Value>,
     section: usize,
-    session: String,
+    pub(super) session: String,
     chosen: Vec<String>,
 }
 pub(super) fn active(v: &Value) -> bool {
@@ -548,6 +548,81 @@ impl Workspace {
                     n(v, "due_count")
                 ))),
         );
+        let mut points = array(v, "buckets")
+            .iter()
+            .filter_map(|b| {
+                let x = b["avg_confidence_pct"].as_f64()?;
+                let y = b["actual_success_pct"].as_f64()?;
+                ((0.0..=100.).contains(&x) && (0.0..=100.).contains(&y) && n(b, "count") > 0)
+                    .then_some((x as f32, y as f32, n(b, "count")))
+            })
+            .collect::<Vec<_>>();
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if !points.is_empty() {
+            let mut graph = div()
+                .relative()
+                .h(px(204.))
+                .w_full()
+                .border_l_1()
+                .border_b_1()
+                .border_color(rgb(BORDER));
+            for (i, &(x, y, count)) in points.iter().enumerate() {
+                let text = format!("{x:.0}% forecast · {y:.0}% outcome · {count} decisions");
+                graph = graph.child(
+                    div()
+                        .id(("bin", i))
+                        .absolute()
+                        .left(relative(x / 100.))
+                        .top(relative(1. - y / 100.))
+                        .ml(px(-5.))
+                        .mt(px(-5.))
+                        .rounded_full()
+                        .size(px(10.))
+                        .bg(rgb(GREEN))
+                        .tooltip(move |w, cx| {
+                            gpui_component::tooltip::Tooltip::new(text.clone()).build(w, cx)
+                        }),
+                );
+            }
+            let curve = canvas(
+                |_, _, _| {},
+                move |b, _, w, _| {
+                    let pt = |x: f32, y: f32| {
+                        b.origin + point(b.size.width * (x / 100.), b.size.height * (1. - y / 100.))
+                    };
+                    for (color, vertices) in [
+                        (MUTED, vec![(0., 0.), (100., 100.)]),
+                        (GREEN, points.iter().map(|&(x, y, _)| (x, y)).collect()),
+                    ] {
+                        if vertices.len() < 2 {
+                            continue;
+                        }
+                        let mut path = PathBuilder::stroke(px(2.));
+                        path.move_to(pt(vertices[0].0, vertices[0].1));
+                        for &(x, y) in &vertices[1..] {
+                            path.line_to(pt(x, y))
+                        }
+                        if let Ok(path) = path.build() {
+                            w.paint_path(path, rgb(color))
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0();
+            d = d.child(
+                card()
+                    .gap_3()
+                    .child(label("Observed success · 0–100%"))
+                    .when_some(v["brier_score"].as_f64(), |c, score| {
+                        c.child(muted(format!("Brier score {score:.3}")))
+                    })
+                    .child(graph.child(curve))
+                    .child(muted(
+                        "Forecast   0% → 100%     ·     Diagonal = perfect calibration",
+                    )),
+            );
+        }
         for b in array(v, "buckets") {
             let mut c = card().child(label(format!(
                 "{}   ·   {} decisions",
@@ -558,7 +633,10 @@ impl Workspace {
                 ("avg_confidence_pct", "Forecast", BLUE),
                 ("actual_success_pct", "Outcome", GREEN),
             ] {
-                let Some(pct) = b[k].as_f64().filter(|v| (0.0..=100.0).contains(v)) else {
+                let Some(pct) = b[k]
+                    .as_f64()
+                    .filter(|v| n(b, "count") > 0 && (0.0..=100.0).contains(v))
+                else {
                     c = c.child(row().child(muted(title).w(px(84.))).child(muted("No data")));
                     continue;
                 };

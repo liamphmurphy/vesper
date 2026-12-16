@@ -466,31 +466,139 @@ pub(super) fn week(base: Div, v: &RbWeek) -> Div {
     base
 }
 
+#[derive(IntoElement)]
+struct Comparison(Arc<Image>, Arc<Image>);
+pub(in crate::shell) fn comparison(before: Arc<Image>, after: Arc<Image>) -> impl IntoElement {
+    Comparison(before, after)
+}
+impl RenderOnce for Comparison {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_component::slider::{Slider, SliderEvent, SliderState};
+        let mode = w.use_keyed_state("compare-mode", cx, |_, _| (false, false, 0.5f32));
+        let slider = w.use_keyed_state("compare-percent", cx, |_, cx| {
+            let slider = cx.entity();
+            mode.update(cx, |_, cx| {
+                cx.subscribe(&slider, |state, _, e: &SliderEvent, cx| {
+                    if let SliderEvent::Change(v) = e {
+                        state.2 = v.start();
+                        cx.notify()
+                    }
+                })
+                .detach()
+            });
+            SliderState::new()
+                .min(0.)
+                .max(1.)
+                .step(0.01)
+                .default_value(0.5)
+        });
+        let (wipe, large, fraction) = *mode.read(cx);
+        let h = if large { 560. } else { 250. };
+        let mut header = row().flex_wrap();
+        for (i, name) in [
+            if wipe { "Side by side" } else { "Wipe" },
+            if large { "Fit" } else { "Enlarge" },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let state = mode.clone();
+            header = header.child(Button::new(name).small().label(name).on_click(
+                move |_, w, cx| {
+                    state.update(cx, |s, _| if i == 0 { s.0 = !s.0 } else { s.1 = !s.1 });
+                    w.refresh()
+                },
+            ));
+        }
+        let mut d = section().child(header);
+        if wipe {
+            let fraction = fraction.clamp(0.001, 1.);
+            let mut control = row()
+                .flex_wrap()
+                .child(muted(format!("Divider · {:.0}%", fraction * 100.)));
+            for (label, change) in [("Move left", -0.1), ("Move right", 0.1)] {
+                let target = slider.clone();
+                let state = mode.clone();
+                control = control.child(Button::new(label).small().label(label).on_click(
+                    move |_, w, cx| {
+                        let value = (fraction + change).clamp(0., 1.);
+                        target.update(cx, |s, cx| s.set_value(value, w, cx));
+                        state.update(cx, |s, cx| {
+                            s.2 = value;
+                            cx.notify()
+                        });
+                        w.refresh()
+                    },
+                ));
+            }
+            d = d.child(control);
+            d = d
+                .child(
+                    hig::preview(self.1, h)
+                        .relative()
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .overflow_hidden()
+                                .h_full()
+                                .w(relative(fraction))
+                                .child(hig::preview(self.0, h).w(relative(1. / fraction))),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(relative(fraction))
+                                .w(px(2.))
+                                .h_full()
+                                .bg(rgb(BLUE)),
+                        ),
+                )
+                .child(Slider::new(&slider).bg(rgb(BLUE)));
+        } else {
+            d = d.child(
+                row()
+                    .child(div().flex_1().min_w_0().child(hig::preview(self.0, h)))
+                    .child(div().flex_1().min_w_0().child(hig::preview(self.1, h))),
+            )
+        }
+        d
+    }
+}
 pub(super) fn pictures(
     base: Div,
     v: &comparisons::RbCompareImagesSpec,
     reply: Option<&Reply>,
+    w: &Window,
     cx: &App,
 ) -> Div {
-    title(base, &v.title)
-        .children(v.subtitle.clone().map(muted))
-        .child(
-            row().items_start().children(
-                [(&v.before, &v.before_label), (&v.after, &v.after_label)]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (src, label))| {
-                        let item = section().flex_1().child(strong(label.clone()));
-                        match reply.and_then(|r| r.picture(&src.raw, i, cx)) {
-                            Some((Some(image), _)) => {
-                                item.child(crate::shell::style::preview(image, 222.))
-                            }
-                            Some((None, control)) => item.child(control),
-                            _ => item.child(muted("Image unavailable".into())),
-                        }
-                    }),
-            ),
-        )
+    let mut d = title(base, &v.title).children(v.subtitle.clone().map(muted));
+    let mut images = vec![];
+    let mut pair = row().items_start();
+    for (i, (src, label)) in [(&v.before, &v.before_label), (&v.after, &v.after_label)]
+        .into_iter()
+        .enumerate()
+    {
+        let item = section().flex_1().child(strong(label.clone()));
+        let image = match reply {
+            Some(r) => r.picture(&src.raw, i, cx),
+            None => replies::note_picture(&src.raw, i, w, cx),
+        };
+        pair = pair.child(match image {
+            Some((Some(image), _)) => {
+                images.push(image);
+                item
+            }
+            Some((None, control)) => item.child(control),
+            None => item.child(muted("Image unavailable".into())),
+        });
+    }
+    d = d.child(pair);
+    if let [before, after] = images.as_slice() {
+        d = d.child(comparison(before.clone(), after.clone()))
+    }
+    d
 }
 pub(super) fn products(base: Div, v: &cards::RbProductSpec) -> Div {
     title(base, &v.title).children(v.items.iter().enumerate().map(|(i, item)| {

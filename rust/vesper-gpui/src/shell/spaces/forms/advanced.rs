@@ -13,7 +13,7 @@ const CHECKS: [(&str, &str); 10] = [
     ("no_unwired_exports", "No unwired exports"),
 ];
 
-fn preset(name: &str) -> Value {
+pub(in crate::shell) fn preset(name: &str) -> Value {
     let strict = name == "strict";
     let enabled = match name {
         "fast" => 3,
@@ -65,7 +65,7 @@ fn joined(value: &Value, key: &str) -> String {
         .join(", ")
 }
 
-fn policy_for(space: &Value) -> Value {
+pub(in crate::shell) fn policy_for(space: &Value) -> Value {
     let raw = &space["pr_gates"];
     let mut policy = preset(s(raw, "preset"));
     if let Some(fields) = raw.as_object() {

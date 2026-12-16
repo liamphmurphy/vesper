@@ -1,6 +1,9 @@
 use super::*;
 pub(super) struct Recording {
     bytes: Vec<u8>,
+    segments: Vec<Value>,
+    combined: bool,
+    speakers: Vec<(&'static str, Entity<InputState>)>,
     text: String,
     duration: i64,
     id: String,
@@ -36,6 +39,9 @@ impl Recording {
         }
         Ok(Some(Self {
             bytes,
+            segments: array(&meta, "segments").to_vec(),
+            combined: meta["combined"] == true,
+            speakers: vec![],
             duration,
             text: string(&meta, "transcript"),
             id: String::new(),
@@ -55,13 +61,24 @@ impl Workspace {
                 .spawn(async { Recording::capture() })
                 .await;
             let _ =
-                this.update_in(cx, |s, _, cx| {
+                this.update_in(cx, |s, w, cx| {
                     if s.account.epoch != epoch {
                         return;
                     }
                     s.hub.tools.pages.capture = false;
                     match result {
-                        Ok(Some(audio)) => s.hub.tools.pages.pending_audio = Some(audio),
+                        Ok(Some(mut audio)) => {
+                            for channel in ["Microphone", "System"] {
+                                if audio
+                                    .segments
+                                    .iter()
+                                    .any(|v| field(v, "speaker") == channel)
+                                {
+                                    audio.speakers.push((channel, input(channel, w, cx)));
+                                }
+                            }
+                            s.hub.tools.pages.pending_audio = Some(audio)
+                        }
                         Ok(None) => s.hub.notice = Some(
                             "No audio saved. Check microphone access if you did not discard it."
                                 .into(),
@@ -137,7 +154,17 @@ impl Workspace {
                     s.finish_audio(id, duration, w, cx);
                     return;
                 }
-                let segments = json!({"replace":true,"segments":[{"id":"mic","start_ms":0,"end_ms":duration,"speaker":"Microphone","text":audio.text}]});
+                let mut turns = audio.segments.clone();
+                if turns.is_empty(){
+                    turns.push(json!({"id":"mic","start_ms":0,"end_ms":duration,"speaker":"Microphone","text":audio.text}));
+                }
+                for turn in &mut turns {
+                    if let Some((_,editor))=audio.speakers.iter().find(|(channel,_)| *channel==field(turn,"speaker")){
+                        let name=editor.read(cx).value();
+                        if !name.trim().is_empty() {turn["speaker"]=json!(name.trim())}
+                    }
+                }
+                let segments=json!({"replace":true,"segments":turns});
                 s.request(Method::POST, format!("/api/v1/recordings/{id}/segments"), Some(segments), w, cx, move |s, v, w, cx| {
                     if v.is_ok() {
                         s.finish_audio(id, duration, w, cx)
@@ -231,7 +258,7 @@ impl Workspace {
         if id.is_empty() && pages.pending_audio.is_none() {
             let record=card().gap_3().w_full().max_w(px(560.))
             .child(label("New recording"))
-            .child(muted("In person   ·   Microphone only"))
+            .child(muted("Microphone   ·   Optional system audio on macOS 26"))
             .child(muted("Transcription runs on this Mac when speech recognition is available. Review the recording before saving it to your server."))
             .child(link("capture",if pages.capture{"Recording or transcribing…"}else{"Start recording…"},cx,Self::start_capture).primary().w_full().disabled(self.client.is_none()||pages.capture||!cfg!(target_os="macos")))
             .child(link("notes","Create meeting notes without audio…",cx,|s,w,cx|s.meeting_form("","",w,cx)));
@@ -280,9 +307,14 @@ impl Workspace {
             }
             d = d.child(
                 card()
-                    .child(label(format!("Unsaved microphone recording · {} seconds", audio.duration / 1000)))
+                    .child(label(format!("Unsaved {} · {} seconds", if audio.combined {"microphone and system audio"}else{"microphone recording"}, audio.duration / 1000)))
                     .child(muted("Audio is in memory until you quit. Save uploads audio and available transcript to your server."))
-                    .child(lines_view(audio.text.chars().take(480).collect::<String>()))
+                    .children(audio.speakers.iter().map(|(channel,input)|row().child(label(format!("{channel} speaker"))).child(Input::new(input).aria_label(format!("{channel} speaker")).disabled(self.hub.busy))))
+                    .when(audio.segments.is_empty(), |d|d.child(muted("No local transcript available.")))
+                    .child(stack().id("speaker-review").max_h(px(300.)).overflow_y_scroll().children(audio.segments.iter().map(|t|{
+                        let secs=n(t,"start_ms")/1000;
+                        lines_view(format!("{:02}:{:02} · {}  {}",secs/60,secs%60,field(t,"speaker"),field(t,"text")))
+                    })))
                     .child(controls),
             )
         }
@@ -345,12 +377,51 @@ impl Workspace {
                 )
             }
         }
-        for a in array(v, "action_items") {
-            d = d.child(muted(format!(
-                "{}   ·   {}",
-                field(a, "owner"),
-                field(a, "text")
-            )))
+        for (i, a) in array(v, "action_items").iter().enumerate() {
+            let text = string(a, "text");
+            let key = if valid(field(a, "id")) {
+                string(a, "id")
+            } else {
+                format!("item-{i}")
+            };
+            let marker = format!("[Meeting {id}/{key}]");
+            let reminders = self.hub.rows("Meeting reminders", "reminders");
+            let created = reminders
+                .iter()
+                .any(|r| field(r, "notes").contains(&marker));
+            let pending = self.hub.pending.contains_key("Meeting reminders")
+                || self.hub.data("Meeting reminders").is_null()
+                || self.hub.failed.contains(&"Meeting reminders");
+            let details = json!({"title":text,"due_at":a["due_at"],"notes":format!("{} · {}",title(v),field(a,"owner")),"meeting_ref":marker});
+            let evidence = field(v, "transcript_text")
+                .lines()
+                .find(|line| !text.is_empty() && line.to_lowercase().contains(&text.to_lowercase()))
+                .map(|line| line.chars().take(350).collect::<String>());
+            d = d.child(
+                card()
+                    .child(label(text))
+                    .when_some(evidence, |c, line| {
+                        c.child(muted(format!("Transcript · {line}")))
+                    })
+                    .child(muted(format!(
+                        "{}   {}",
+                        field(a, "owner"),
+                        field(a, "due_at")
+                    )))
+                    .child(
+                        link(
+                            ("review-reminder", i),
+                            if created {
+                                "Reminder created"
+                            } else {
+                                "Review reminder…"
+                            },
+                            cx,
+                            move |s, w, cx| s.event_form(details.clone(), true, w, cx),
+                        )
+                        .disabled(created || pending || a["done"] == true || self.hub.busy),
+                    ),
+            );
         }
         d
     }
@@ -362,6 +433,12 @@ impl Workspace {
         // Only demo.py's temporary account. Exercise blob transfer and transcript
         // writes without asking for device access or invoking the microphone helper.
         self.hub.tools.pages.pending_audio = Some(Recording {
+            segments: vec![
+                json!({"id":"one","start_ms":0,"end_ms":450,"text":"Test transcript","speaker":"Microphone"}),
+                json!({"id":"two","start_ms":500,"end_ms":950,"text":"Another voice","speaker":"System"}),
+            ],
+            combined: false,
+            speakers: vec![],
             bytes: b"synthetic audio transfer fixture".to_vec(),
             text: "Test transcript".into(),
             duration: 1000,

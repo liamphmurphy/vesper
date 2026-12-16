@@ -29,6 +29,10 @@ use crate::navigation::Navigation;
 pub use toolbar::install_menu;
 #[cfg(target_os = "macos")]
 mod embed;
+#[cfg(target_os = "linux")]
+#[path = "shell/linux_preview.rs"]
+mod embed;
+mod inline;
 mod palette;
 mod row;
 #[cfg(feature = "snapshots")]

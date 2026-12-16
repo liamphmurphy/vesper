@@ -5,10 +5,12 @@ use crate::shell::style as hig;
 use std::rc::Rc;
 #[cfg(feature = "snapshots")]
 mod checks;
+mod fields;
 mod flows;
 pub(in crate::shell) mod pages;
 mod reviews;
 mod settings;
+pub(in crate::shell) use settings::model_picker;
 mod war;
 type Keys = Vec<(&'static str, String)>;
 impl Route {
@@ -23,6 +25,8 @@ pub(super) struct Tools {
     pub(super) serial: u64,
     poll: u64,
     form: Option<Form>,
+    submitting: Option<Rc<Submit>>,
+    drafts: HashMap<String, Form>,
     pages: pages::State,
     flow: flows::Flow,
     pr: reviews::Review,
@@ -30,11 +34,32 @@ pub(super) struct Tools {
     prefs: settings::Prefs,
 }
 impl Tools {
+    pub(super) fn submitting(&self) -> Option<Rc<Submit>> {
+        self.submitting.clone()
+    }
+    pub(super) fn settle_background_form(&mut self, submit: &Rc<Submit>, succeeded: bool) {
+        let keep = |form: &mut Form| {
+            if !Rc::ptr_eq(&form.submit, submit) {
+                return true;
+            }
+            if !succeeded {
+                form.error = Some("Save failed. Your edits are still here.".into());
+            }
+            !succeeded
+        };
+        self.drafts.retain(|_, form| keep(form));
+        if self.form.as_mut().is_some_and(|form| !keep(form)) {
+            self.form = None;
+        }
+    }
+
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
             serial: 0,
             poll: 0,
             form: None,
+            submitting: None,
+            drafts: HashMap::new(),
             pages: Default::default(),
             flow: Default::default(),
             pr: reviews::Review::new(w, cx),
@@ -44,7 +69,11 @@ impl Tools {
     }
     pub(super) fn enter(&mut self, _: Route) {
         self.serial += 1;
-        self.form = None;
+        if let Some(f) = self.form.take()
+            && let Some(key) = f.key.clone()
+        {
+            self.drafts.insert(key, f);
+        }
     }
 }
 fn search(hint: &'static str, w: &mut Window, cx: &mut Cx) -> Entity<InputState> {
@@ -129,13 +158,60 @@ fn item(name: &'static str, value: impl Into<String>) -> Field {
 fn area(name: &'static str, value: impl Into<String>) -> Field {
     Field(name, value.into(), 4)
 }
+struct Pair {
+    source: Value,
+    key: Entity<InputState>,
+    value: Entity<InputState>,
+    enabled: bool,
+}
+impl Pair {
+    fn new(v: Value, w: &mut Window, cx: &mut Cx) -> Self {
+        Self {
+            key: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder("Key")
+                    .default_value(string(&v, "key"))
+            }),
+            value: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .masked(
+                        v["secret_handle"].is_string()
+                            || matches!(
+                                field(&v, "key").to_ascii_lowercase().as_str(),
+                                "authorization"
+                                    | "proxy-authorization"
+                                    | "cookie"
+                                    | "set-cookie"
+                                    | "x-api-key"
+                            ),
+                    )
+                    .placeholder("Value")
+                    .default_value(string(&v, "value"))
+            }),
+            enabled: v["enabled"].as_bool().unwrap_or(true),
+            source: v,
+        }
+    }
+    fn read(&self, cx: &Cx) -> Value {
+        let mut v = self.source.clone();
+        v["key"] = json!(self.key.read(cx).value().to_string());
+        v["value"] = json!(self.value.read(cx).value().to_string());
+        v["enabled"] = json!(self.enabled);
+        v
+    }
+}
 enum Editor {
+    Pairs(Vec<Pair>),
     Line(Entity<InputState>),
     Area(Entity<TextareaState>),
 }
 type Values = HashMap<&'static str, String>;
-type Submit = dyn Fn(&mut Workspace, &Values, &mut Window, &mut Cx) -> Result<(), String>;
+pub(super) type Submit =
+    dyn Fn(&mut Workspace, &Values, &mut Window, &mut Cx) -> Result<(), String>;
 struct Form {
+    answers: Vec<String>,
+    advanced: bool,
+    key: Option<String>,
     title: String,
     action: &'static str,
     fields: Vec<(&'static str, Editor)>,
@@ -156,6 +232,18 @@ fn required(t: &str) -> Result<&str, String> {
     }
 }
 impl Workspace {
+    fn draft_key(&self, r: Route) -> Option<String> {
+        match r {
+            Route::Page(p) => Some(format!("{p:?}/{:?}/{:?}", self.selected(p), self.sub(p))),
+            Route::Workflows => Some(format!(
+                "workflow/{:?}/{:?}",
+                self.hub.tools.flow.workflow, self.hub.tools.flow.run
+            )),
+            Route::Reviews => Some(format!("review/{}", self.hub.tools.pr.target)),
+            Route::War => Some(format!("war/{}", self.hub.tools.room.session)),
+            _ => None,
+        }
+    }
     fn form(
         &mut self,
         title: impl Into<String>,
@@ -165,10 +253,24 @@ impl Workspace {
         cx: &mut Cx,
         submit: impl Fn(&mut Workspace, &Values, &mut Window, &mut Cx) -> Result<(), String> + 'static,
     ) {
+        let key = if fields
+            .iter()
+            .any(|f| f.2 == 0 && f.0 != "Credential · blank keeps existing")
+        {
+            None
+        } else {
+            self.route().and_then(|r| self.draft_key(r))
+        };
         let fields = fields
             .into_iter()
             .map(|Field(label, value, rows)| {
-                let editor = if rows > 1 {
+                let editor = if matches!(label, "Headers" | "Parameters" | "Form data")
+                    && rows > 1
+                    && let Ok(entries) = serde_json::from_str::<Vec<Value>>(&value)
+                    && entries.iter().all(Value::is_object)
+                {
+                    Editor::Pairs(entries.into_iter().map(|v| Pair::new(v, w, cx)).collect())
+                } else if rows > 1 {
                     Editor::Area(
                         cx.new(|cx| TextareaState::new(w, cx).rows(rows).default_value(value)),
                     )
@@ -179,11 +281,28 @@ impl Workspace {
                             .default_value(value)
                     }))
                 };
+                if matches!(
+                    label,
+                    "Time zone"
+                        | "Frequency"
+                        | "Time · HH:MM"
+                        | "Month day"
+                        | "Weekdays"
+                        | "Cron expression"
+                        | "Authentication"
+                        | "Task kind"
+                ) && let Editor::Line(ref i) = editor
+                {
+                    cx.observe(i, |_, _, cx| cx.notify()).detach();
+                }
                 (label, editor)
             })
             .collect();
         self.hub.confirmation = None;
         self.hub.tools.form = Some(Form {
+            answers: Vec::new(),
+            advanced: false,
+            key,
             title: title.into(),
             action,
             fields,
@@ -206,16 +325,25 @@ impl Workspace {
                 (
                     *k,
                     match e {
+                        Editor::Pairs(items) => {
+                            json!(items.iter().map(|p| p.read(cx)).collect::<Vec<_>>()).to_string()
+                        }
                         Editor::Line(i) => i.read(cx).value().to_string(),
                         Editor::Area(i) => i.read(cx).value().to_string(),
                     },
                 )
             })
             .collect();
-        if let Err(e) = (f.submit)(self, &vals, w, cx) {
+        self.hub.tools.submitting = Some(f.submit.clone());
+        let result = (f.submit)(self, &vals, w, cx);
+        self.hub.tools.submitting = None;
+        if let Err(e) = result {
             f.error = Some(e);
             self.hub.tools.form = Some(f)
-        } else if self.hub.busy {
+        } else if self.hub.busy || self.client.is_none() {
+            if self.client.is_none() {
+                f.error = Some("Connect to Vesper to save.".into())
+            }
             self.hub.tools.form = Some(f)
         }
         cx.notify()
@@ -250,12 +378,149 @@ impl Workspace {
                         .w_full()
                         .max_w(px(760.))
                         .gap_3()
-                        .children(f.fields.iter().map(|(name, e)| {
+                        .children(f.fields.iter().enumerate().map(|(idx, (name, e))| {
+                            if *name == "Known lesson keys" && !f.advanced {
+                                return div();
+                            }
                             let field = stack().gap_1().child(label(*name));
                             match e {
-                                Editor::Line(i) => field
-                                    .child(Input::new(i).aria_label(*name).disabled(self.hub.busy)),
+                                Editor::Pairs(entries) => {
+                                    let mut field = field;
+                                    for (j, p) in entries.iter().enumerate() {
+                                        field = field.child(
+                                            row()
+                                                .child(
+                                                    link(
+                                                        format!("enabled-{idx}-{j}"),
+                                                        if p.enabled { "On" } else { "Off" },
+                                                        cx,
+                                                        move |s, _, _| {
+                                                            if let Some(Editor::Pairs(items)) = s
+                                                                .hub
+                                                                .tools
+                                                                .form
+                                                                .as_mut()
+                                                                .and_then(|f| f.fields.get_mut(idx))
+                                                                .map(|p| &mut p.1)
+                                                                && let Some(p) = items.get_mut(j)
+                                                            {
+                                                                p.enabled = !p.enabled
+                                                            }
+                                                        },
+                                                    )
+                                                    .disabled(self.hub.busy),
+                                                )
+                                                .child(
+                                                    Input::new(&p.key)
+                                                        .aria_label("Key")
+                                                        .disabled(self.hub.busy),
+                                                )
+                                                .child(
+                                                    Input::new(&p.value)
+                                                        .aria_label("Value")
+                                                        .disabled(self.hub.busy),
+                                                )
+                                                .child(
+                                                    link(
+                                                        format!("remove-{idx}-{j}"),
+                                                        "Remove",
+                                                        cx,
+                                                        move |s, _, _| {
+                                                            if let Some(Editor::Pairs(items)) = s
+                                                                .hub
+                                                                .tools
+                                                                .form
+                                                                .as_mut()
+                                                                .and_then(|f| f.fields.get_mut(idx))
+                                                                .map(|p| &mut p.1)
+                                                                && j < items.len()
+                                                            {
+                                                                items.remove(j);
+                                                            }
+                                                        },
+                                                    )
+                                                    .disabled(self.hub.busy),
+                                                ),
+                                        );
+                                    }
+                                    field.child(
+                                        link(("add-row", idx), "+ Add row", cx, move |s, w, cx| {
+                                            if let Some(Editor::Pairs(items)) = s
+                                                .hub
+                                                .tools
+                                                .form
+                                                .as_mut()
+                                                .and_then(|f| f.fields.get_mut(idx))
+                                                .map(|p| &mut p.1)
+                                            {
+                                                items.push(Pair::new(json!({}), w, cx))
+                                            }
+                                        })
+                                        .disabled(self.hub.busy),
+                                    )
+                                }
+                                Editor::Line(i) => self.choice_field(f, idx, field, name, i, cx),
                                 Editor::Area(i) => {
+                                    let mut field = field;
+                                    if matches!(*name, "Units and lessons" | "Cases · JSON") {
+                                        if *name == "Units and lessons" {
+                                            field = field.child(self.outline_rows(i, f, cx));
+                                        } else if let Ok(cases) =
+                                            serde_json::from_str::<Vec<Value>>(&i.read(cx).value())
+                                        {
+                                            field = stack()
+                                                .gap_1()
+                                                .child(label("Existing cases"))
+                                                .children(
+                                                    cases.iter().map(|v| muted(string(v, "name"))),
+                                                );
+                                        }
+                                        field = field.child(link(
+                                            "raw-editor",
+                                            if f.advanced {
+                                                "Hide advanced fields"
+                                            } else {
+                                                "Advanced fields…"
+                                            },
+                                            cx,
+                                            |s, _, _| {
+                                                if let Some(f) = s.hub.tools.form.as_mut() {
+                                                    f.advanced = !f.advanced
+                                                }
+                                            },
+                                        ));
+                                        if !f.advanced {
+                                            return field;
+                                        }
+                                    }
+                                    if *name == "Answer · one option per line" {
+                                        for (ix, opt) in f.answers.iter().enumerate() {
+                                            let editor = i.clone();
+                                            let opt = opt.clone();
+                                            let selected =
+                                                i.read(cx).value().lines().any(|v| v == opt);
+                                            field = field.child(
+                                                tab(("option", ix), opt.clone(), selected)
+                                                    .disabled(self.hub.busy)
+                                                    .on_click(cx.listener(move |_, _, w, cx| {
+                                                        let mut vals = editor
+                                                            .read(cx)
+                                                            .value()
+                                                            .lines()
+                                                            .filter(|v| *v != opt)
+                                                            .map(str::to_string)
+                                                            .collect::<Vec<_>>();
+                                                        if !selected {
+                                                            vals.push(opt.clone())
+                                                        }
+                                                        editor.update(cx, |s, cx| {
+                                                            s.set_value(vals.join("\n"), w, cx)
+                                                        });
+                                                        cx.notify()
+                                                    })),
+                                            );
+                                        }
+                                    }
                                     field.child(Textarea::new(i).disabled(self.hub.busy))
                                 }
                             }
@@ -279,9 +544,15 @@ impl Workspace {
             self.fetch_hub(k, path, w, cx)
         }
     }
+    pub(super) fn resume_tool_draft(&mut self, r: Route) {
+        if let Some(key) = self.draft_key(r) {
+            self.hub.tools.form = self.hub.tools.drafts.remove(&key);
+        }
+    }
     fn choose_tool(&mut self, r: Route, w: &mut Window, cx: &mut Cx) {
         self.hub.pending.remove("Document version");
         self.hub.tools.enter(r);
+        self.resume_tool_draft(r);
         self.hub.confirmation = None;
         self.hub.notice = None;
         if self.route() == Some(r) {

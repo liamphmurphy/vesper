@@ -18,6 +18,7 @@ mod mission;
 mod pdf;
 mod tools;
 use tools::Tools;
+pub(in crate::shell) use tools::model_picker;
 pub(super) use tools::pages::Destination;
 
 type Cx<'a> = Context<'a, Workspace>;
@@ -133,6 +134,31 @@ impl Hub {
             notice: None,
             busy: false,
             confirmation: None,
+        }
+    }
+    pub(super) fn reading_positions(&self) -> std::collections::BTreeMap<String, i32> {
+        self.library
+            .positions
+            .iter()
+            .filter_map(|(id, handle)| {
+                let y = f32::from(handle.offset().y).round() as i32;
+                (y < 0).then(|| (id.clone(), y))
+            })
+            .collect()
+    }
+    pub(super) fn restore_reading_positions(
+        &mut self,
+        positions: std::collections::BTreeMap<String, i32>,
+    ) {
+        self.library.positions.clear();
+        for (id, y) in positions {
+            if valid(&id) && y < 0 {
+                self.library
+                    .positions
+                    .entry(id)
+                    .or_default()
+                    .set_offset(point(px(0.), px(y as f32)))
+            }
         }
     }
     pub(super) fn preferences(&self) -> (String, bool, String) {
@@ -295,6 +321,7 @@ impl Workspace {
         };
         self.hub.pending.remove("Document version");
         self.hub.tools.enter(r);
+        self.resume_tool_draft(r);
         self.hub.confirmation = None;
         self.hub.notice = None;
         if r == Route::Mission {
@@ -443,6 +470,7 @@ impl Workspace {
         let origin = self.route();
         let revision = self.hub.tools.serial;
         let action = path.clone();
+        let submit = self.hub.tools.submitting();
         let clear = path == "mission/clear";
         self.request(
             method,
@@ -455,6 +483,9 @@ impl Workspace {
                 if origin.is_some_and(Route::tool)
                     && (origin != ws.route() || revision != ws.hub.tools.serial)
                 {
+                    if let Some(submit) = submit {
+                        ws.hub.tools.settle_background_form(&submit, result.is_ok());
+                    }
                     cx.notify();
                     return;
                 }

@@ -1,5 +1,5 @@
 use super::*;
-mod advanced;
+pub(in crate::shell) mod advanced;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {

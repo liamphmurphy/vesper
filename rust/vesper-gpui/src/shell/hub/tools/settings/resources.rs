@@ -46,6 +46,8 @@ fn resource(page: &str) -> Resource {
                 ("Title", "title", 1),
                 ("Slash command", "slug", 1),
                 ("Description", "description", 1),
+                ("Template persona", "persona_id", 1),
+                ("Template space", "space_id", 1),
                 ("Prompt", "body", 6),
             ],
         },
@@ -147,7 +149,9 @@ impl Workspace {
                     {
                         return Err("Use neutral, friendly, concise, formal or playful.".into());
                     }
-                    if matches!(key, "repos" | "tags") {
+                    if page == "prompt-templates" && matches!(key, "persona_id" | "space_id") {
+                        data[key] = json!((!value.is_empty()).then_some(value));
+                    } else if matches!(key, "repos" | "tags") {
                         data[key] = json!(parts(value))
                     } else if !create || !value.is_empty() {
                         data[key] = json!(value)
@@ -210,7 +214,51 @@ impl Workspace {
             };
             header = header.child(remove_button(i, delete, title, cx));
             let mut c = card().child(header);
+            if page == "prompt-templates" {
+                let persona = self
+                    .hub
+                    .rows("Personas", "personas")
+                    .iter()
+                    .find(|p| p["id"] == v["persona_id"])
+                    .map(|p| string(p, "name"))
+                    .unwrap_or_else(|| {
+                        if v["persona_id"].is_string() {
+                            "Restricted persona".into()
+                        } else {
+                            "All personas".into()
+                        }
+                    });
+                let space = self
+                    .spaces
+                    .iter()
+                    .find(|s| v["space_id"] == s.id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_else(|| {
+                        if v["space_id"].is_string() {
+                            "Restricted Space".into()
+                        } else {
+                            "All Spaces".into()
+                        }
+                    });
+                c = c
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(chip(persona, BLUE))
+                            .child(chip(space, GREEN)),
+                    )
+                    .child(
+                        div().child(
+                            field(v, "body")
+                                .lines()
+                                .take(5)
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        ),
+                    );
+            }
             let detail: &[&str] = match page {
+                "prompt-templates" => &["slug", "description"],
                 "personas" => &["tone", "custom_instructions"],
                 "memory" => &["type", "summary", "body", "space_name"],
                 "connectors" => &["kind", "status", "runtime_state", "last_error"],
@@ -231,7 +279,24 @@ impl Workspace {
                             s.hub_write(Method::POST, path.clone(), None, w, cx)
                         }))
                 }
-                c = c.child(self.persona_defaults(v, cx));
+                let policy = crate::shell::spaces::gate_policy(v);
+                let current = field(&policy, "preset");
+                let mut gates = row()
+                    .flex_wrap()
+                    .child(label(format!("PR gates · {current}")));
+                for name in ["off", "fast", "standard", "strict"] {
+                    let path = base.clone();
+                    let body = json!({"revision":v["revision"],"pr_gates":crate::shell::spaces::gate_preset(name)});
+                    gates=gates.child(tab(format!("persona-gates-{i}-{name}"),name,current==name).disabled(self.hub.busy||current==name).on_click(cx.listener(move|s,_,_,cx|{
+                        s.ask(format!("Replace this persona’s PR checks and limits with the {name} preset? Space rules are unchanged."),Method::PATCH,path.clone(),Some(body.clone()),cx)
+                    })));
+                }
+                c = c
+                    .child(gates)
+                    .child(muted(
+                        "Applies to this persona. A Space may also require checks.",
+                    ))
+                    .child(self.persona_defaults(v, cx));
                 for (key, name) in [
                     ("in_chat_list", "Chat switcher and @ menu"),
                     ("suggest_followups", "Follow-up prompts"),

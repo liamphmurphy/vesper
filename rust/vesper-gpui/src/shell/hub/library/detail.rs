@@ -52,7 +52,10 @@ impl Workspace {
             return;
         }
         let l = &mut self.hub.library;
+        l.archive_folder.clear();
+        l.positions.entry(id.clone()).or_default();
         l.name.update(cx, |v, cx| v.set_value(title(&it), w, cx));
+        l.structured = Value::Null;
         l.preview = ["summary", "note", "content"]
             .into_iter()
             .map(|k| field(&it, k))
@@ -81,6 +84,7 @@ impl Workspace {
                 move |ws, r, _, _| {
                     let l = &mut ws.hub.library;
                     if l.detail.as_ref().is_some_and(|v| v["id"] == id) {
+                        l.structured = r.as_ref().ok().cloned().unwrap_or_default();
                         l.preview = r
                             .as_ref()
                             .map(file_preview)
@@ -366,7 +370,95 @@ impl Workspace {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
                     }),
                 )
-                .child(div().child(l.preview.clone()));
+                .child(match field(&l.structured, "kind") {
+                    "table" => {
+                        let mut grid = stack().gap_0();
+                        for (i, line) in array(&l.structured, "rows").iter().enumerate() {
+                            let mut cells = row().gap_0().flex_shrink_0().when(i == 0, |v| {
+                                v.bg(rgb(SURFACE)).font_weight(FontWeight::SEMIBOLD)
+                            });
+                            for (j, col) in line.as_array().into_iter().flatten().enumerate() {
+                                let text = col.as_str().unwrap_or_default().to_owned();
+                                cells = cells.child(
+                                    div()
+                                        .id(format!("table-{i}-{j}"))
+                                        .w(px(148.))
+                                        .flex_shrink_0()
+                                        .px_2()
+                                        .py_1()
+                                        .border_1()
+                                        .border_color(rgb(BORDER))
+                                        .truncate()
+                                        .child(text.clone())
+                                        .tooltip(move |w, cx| {
+                                            gpui_component::tooltip::Tooltip::new(text.clone())
+                                                .build(w, cx)
+                                        }),
+                                );
+                            }
+                            grid = grid.child(cells)
+                        }
+                        stack()
+                            .child(div().id("library-table").overflow_x_scroll().child(grid))
+                            .when(l.structured["truncated"] == true, |v| {
+                                v.child(muted("Preview truncated"))
+                            })
+                    }
+                    "zip" => {
+                        // Archive paths are display keys only. Never extract or join to a host path.
+                        let prefix = &l.archive_folder;
+                        let mut content = stack().gap_2().child(label(if prefix.is_empty() {
+                            "Archive".into()
+                        } else {
+                            prefix.clone()
+                        }));
+                        if !prefix.is_empty() {
+                            let parent = prefix
+                                .trim_end_matches('/')
+                                .rsplit_once('/')
+                                .map(|(p, _)| format!("{p}/"))
+                                .unwrap_or_default();
+                            content =
+                                content.child(button("archive-up", "‹ Up one folder").on_click(
+                                    cx.listener(move |s, _, _, cx| {
+                                        s.hub.library.archive_folder = parent.clone();
+                                        cx.notify()
+                                    }),
+                                ));
+                        }
+                        let mut seen = std::collections::BTreeSet::new();
+                        for (i, entry) in array(&l.structured, "entries").iter().enumerate() {
+                            let Some(name) = field(entry, "name")
+                                .strip_prefix(prefix)
+                                .filter(|n| !n.is_empty())
+                            else {
+                                continue;
+                            };
+                            if let Some((folder, _)) = name.split_once('/') {
+                                if seen.insert(folder) {
+                                    let next = format!("{prefix}{folder}/");
+                                    content = content.child(
+                                        button(("archive-folder", i), format!("{folder}/  ›"))
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.hub.library.archive_folder = next.clone();
+                                                cx.notify()
+                                            })),
+                                    )
+                                }
+                            } else {
+                                content = content.child(
+                                    row()
+                                        .child(hig::icon(Glyph::FileText, MUTED, 15.))
+                                        .child(name.to_owned()),
+                                );
+                            }
+                        }
+                        content.when(l.structured["truncated"] == true, |v| {
+                            v.child(muted("Preview truncated"))
+                        })
+                    }
+                    _ => div().child(l.preview.clone()),
+                });
         }
         if kind == "link" {
             body = body.child(self.link_reader(it, cx))
@@ -374,6 +466,18 @@ impl Workspace {
         stack().flex_1().child(actions.p_3()).child(
             div()
                 .id("library-preview")
+                .when_some(
+                    l.positions.get(field(it, "id")).filter(|_| {
+                        if kind == "link" {
+                            !self.hub.data("Reader").is_null()
+                                && !self.hub.pending.contains_key("Reader")
+                                && !self.hub.pending.contains_key("Highlights")
+                        } else {
+                            l.preview != "Loading preview…"
+                        }
+                    }),
+                    |d, handle| d.track_scroll(handle),
+                )
                 .flex_1()
                 .overflow_y_scroll()
                 .child(body),

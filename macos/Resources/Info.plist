@@ -41,6 +41,8 @@
 		<true/>
 	</dict>
 	<!-- Live Voice and Browser media permissions -->
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Include audio from other applications when you choose to record system audio.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Vesper listens while Live Voice is on or when you allow a website in the internal Browser to use your microphone.</string>
 	<key>NSCameraUsageDescription</key>

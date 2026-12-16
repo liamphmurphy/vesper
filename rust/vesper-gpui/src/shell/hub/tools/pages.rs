@@ -45,11 +45,17 @@ pub(super) struct State {
     selected: HashMap<Destination, String>,
     sub: HashMap<Destination, String>,
     section: HashMap<Destination, usize>,
+    pin: Option<(String, f32, f32)>,
+    zoom_mockup: bool,
+    baseline: Option<(String, String)>,
     period: usize,
+    report_persona: String,
+    report_effort: String,
     by_model: bool,
     spend_day: Option<String>,
     feedback: Option<(Destination, Value)>,
     reveal: bool,
+    canvas_drafts: HashMap<(Destination, String), documents::DocumentView>,
     document: Option<documents::DocumentView>,
     pub(super) present: bool,
     console: Option<console::Console>,
@@ -121,7 +127,7 @@ fn chat(id: String, cx: &Cx) -> Button {
     })
 }
 impl Workspace {
-    fn selected(&self, p: Destination) -> &str {
+    pub(super) fn selected(&self, p: Destination) -> &str {
         self.hub
             .tools
             .pages
@@ -130,7 +136,7 @@ impl Workspace {
             .map(String::as_str)
             .unwrap_or_default()
     }
-    fn sub(&self, p: Destination) -> &str {
+    pub(super) fn sub(&self, p: Destination) -> &str {
         self.hub
             .tools
             .pages
@@ -205,7 +211,13 @@ impl Workspace {
         if matches!(p, Slides | Designs | Canvases) {
             self.hub.pending.remove("Document version");
             self.hub.tools.pages.present = false;
-            self.hub.tools.pages.document = None;
+            let pages = &mut self.hub.tools.pages;
+            if let Some(doc) = pages.document.take()
+                && !doc.canvas.undo.is_empty()
+            {
+                pages.canvas_drafts.insert((doc.kind, doc.id.clone()), doc);
+            }
+            pages.document = pages.canvas_drafts.remove(&(p, id.to_owned()));
         }
         let state = &mut self.hub.tools.pages;
         state.selected.insert(p, id.into());
@@ -246,6 +258,10 @@ impl Workspace {
         let id = self.selected(p);
         match p {
             Reports => return self.report_keys(),
+            Scheduled => keys.extend([
+                ("Automation", "workflows".into()),
+                ("Personas", "personas".into()),
+            ]),
             Calendar => keys.extend([
                 ("Reminders", "calendar/reminders".into()),
                 ("Calendar proposals", "calendar/proposals".into()),
@@ -255,7 +271,13 @@ impl Workspace {
         }
         if valid(id) {
             match p {
-                Recorder => keys.push(("Recording", format!("recordings/{id}"))),
+                Recorder => {
+                    keys.push(("Recording", format!("recordings/{id}")));
+                    keys.push((
+                        "Meeting reminders",
+                        format!("calendar/reminders?q={id}&limit=200"),
+                    ));
+                }
                 Learn => keys.push(("Course", format!("learn/courses/{id}"))),
                 Http => {
                     keys.push(("Collection", format!("http/workspaces/{id}")));
@@ -267,7 +289,17 @@ impl Workspace {
                     keys.push(("Evaluations", format!("evals/suites/{id}/runs")));
                     let run = self.sub(p);
                     if valid(run) {
-                        keys.push(("Evaluation", format!("evals/runs/{run}")))
+                        keys.push(("Evaluation", format!("evals/runs/{run}")));
+                        if let Some((suite, base)) = &self.hub.tools.pages.baseline
+                            && suite == id
+                            && valid(base)
+                            && base != run
+                        {
+                            keys.push((
+                                "Evaluation comparison",
+                                format!("evals/compare?baseline={base}&candidate={run}"),
+                            ));
+                        }
                     }
                 }
                 Artifacts => keys.push(("Artifact", format!("artifacts/{id}"))),
@@ -290,6 +322,12 @@ impl Workspace {
         _cx: &mut Cx,
     ) {
         let (_, root, _) = p.index();
+        if path.ends_with("/versions")
+            && let Some(doc) = self.hub.tools.pages.document.as_mut()
+            && doc.kind == p
+        {
+            doc.canvas.undo.clear()
+        }
         if path == root {
             let id = match p {
                 Learn => field(&v["summary"], "id"),

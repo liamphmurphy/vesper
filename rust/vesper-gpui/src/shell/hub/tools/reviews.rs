@@ -7,7 +7,7 @@ use vesper_client_workbenches::engineering::{
 pub(super) struct Review {
     query: Entity<InputState>,
     scope: &'static str,
-    target: String,
+    pub(super) target: String,
     panel: &'static str,
     file: usize,
     order: Vec<usize>,
@@ -797,6 +797,28 @@ impl Workspace {
                 .child(muted(string(c, "summary")));
             let log = self.hub.data("Check log");
             if self.hub.tools.pr.log == Some(id) && n(log, "check_run_id") == id {
+                for (index, file) in array(p, "files").iter().enumerate() {
+                    let name = field(file, "filename");
+                    if !name.is_empty() && field(log, "log").contains(name) {
+                        let name = name.to_owned();
+                        view = view.child(link(
+                            ("log-file", index),
+                            format!("Review {name}"),
+                            cx,
+                            move |s, _, cx| {
+                                let v = s.hub.data("PR detail").clone();
+                                if let Some(index) = array(&v["pr"], "files")
+                                    .iter()
+                                    .position(|f| f["filename"] == name)
+                                {
+                                    s.hub.tools.pr.file_rows(&v, index);
+                                    s.hub.tools.pr.panel = "Files";
+                                    cx.notify()
+                                }
+                            },
+                        ));
+                    }
+                }
                 view = view.child(
                     div()
                         .font_family("Menlo")

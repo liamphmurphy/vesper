@@ -10,6 +10,50 @@ fn json_field(name: &'static str, v: &Value, key: &str) -> Field {
         },
     )
 }
+fn request_auth(old: &Value, f: &Values) -> Result<Value, String> {
+    let kind = &f["Authentication"];
+    let same = old["type"] == *kind;
+    let mut auth = if same {
+        old.clone()
+    } else {
+        json!({"type":kind})
+    };
+    let secret = &f["Credential · blank keeps existing"];
+    let key = match kind.as_str() {
+        "inherit" | "none" => return Ok(auth),
+        "bearer" => "token",
+        "basic" => {
+            auth["username"] = json!(f["Basic username"]);
+            "password"
+        }
+        "apikey" => {
+            auth["api_key_name"] = json!(f["API key name"]);
+            auth["api_key_in"] = json!(f["API key location"]);
+            "api_key_value"
+        }
+        "oauth2" => {
+            let cfg = &mut auth["oauth2"];
+            for (k, label) in [
+                ("token_url", "Token URL"),
+                ("client_id", "Client ID"),
+                ("scope", "OAuth scope"),
+                ("audience", "OAuth audience"),
+            ] {
+                cfg[k] = json!(f[label]);
+            }
+            if !secret.is_empty() {
+                cfg["client_secret"] = json!(secret)
+            }
+            return Ok(auth);
+        }
+        _ => return Err("Select an authentication method.".into()),
+    };
+    if !secret.is_empty() {
+        auth[key] = json!(secret)
+    }
+    Ok(auth)
+}
+
 fn response(v: &Value) -> Div {
     let raw = field(v, "response_body");
     let code = n(v, "status_code");
@@ -78,6 +122,27 @@ impl Workspace {
             item("URL", field(&v, "url")),
             json_field("Parameters", &v, "params"),
             json_field("Headers", &v, "headers"),
+            json_field("Form data", &v, "body_form"),
+            item(
+                "Follow redirects",
+                if v["follow_redirects"] == false {
+                    "No"
+                } else {
+                    "Yes"
+                },
+            ),
+            item("Authentication", initial(&v["auth"], "type", "inherit")),
+            item("Basic username", field(&v["auth"], "username")),
+            item("API key name", field(&v["auth"], "api_key_name")),
+            item(
+                "API key location",
+                initial(&v["auth"], "api_key_in", "header"),
+            ),
+            item("Token URL", field(&v["auth"]["oauth2"], "token_url")),
+            item("Client ID", field(&v["auth"]["oauth2"], "client_id")),
+            item("OAuth scope", field(&v["auth"]["oauth2"], "scope")),
+            item("OAuth audience", field(&v["auth"]["oauth2"], "audience")),
+            Field("Credential · blank keeps existing", String::new(), 0),
             item("Body mode", initial(&v, "body_mode", "none")),
             area("Body", field(&v, "body")),
             item("Timeout · ms", n(&v, "timeout_ms").max(1000).to_string()),
@@ -85,7 +150,10 @@ impl Workspace {
         self.form("Saved request", "Save", fields, w, cx, move |s, f, w, cx| {
             let mut data = json!({"name":required(&f["Name"])?,"method":required(&f["Method"])?.to_uppercase(),"url":required(&f["URL"])?,
  "params":read_json(&f["Parameters"])?,"headers":read_json(&f["Headers"])?,"body":f["Body"],"body_mode":f["Body mode"],"timeout_ms":number(&f["Timeout · ms"],1,120000)?});
-            for key in ["folder_id", "auth", "sort_order", "body_form", "follow_redirects"] {
+            data["auth"]=request_auth(&v["auth"],f)?;
+            data["body_form"]=read_json(&f["Form data"])?;
+            data["follow_redirects"]=json!(f["Follow redirects"]=="Yes");
+            for key in ["folder_id", "sort_order"] {
                 if !v[key].is_null() {
                     data[key] = v[key].clone()
                 }
@@ -402,4 +470,17 @@ fn s_form(
             Ok(())
         },
     )
+}
+
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn blank_credential_keeps_secret_references_only_for_the_same_scheme() {
+    let old = json!({"type":"bearer","token":"{{API_TOKEN}}","extension":"future"});
+    let mut values = Values::from([
+        ("Authentication", "bearer".into()),
+        ("Credential · blank keeps existing", String::new()),
+    ]);
+    assert_eq!(request_auth(&old, &values).unwrap(), old);
+    values.insert("Authentication", "none".into());
+    assert_eq!(request_auth(&old, &values).unwrap(), json!({"type":"none"}));
 }

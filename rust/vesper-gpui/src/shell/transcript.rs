@@ -137,6 +137,17 @@ impl Workspace {
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
         ));
         if live {
+            if meta["role"] == "assistant"
+                && let Some(user) = d.items[..n].iter().rev().find(|m| m.role == "user")
+            {
+                let prompt = user.body_md.clone();
+                let expected = m.body.clone();
+                actions = actions.child(action("Promote to Eval").icon(Glyph::Target).on_click(
+                    cx.listener(move |s, _, w, cx| {
+                        s.promote_eval(prompt.clone(), expected.clone(), w, cx)
+                    }),
+                ));
+            }
             let bookmarked = meta["bookmarked"] == true;
             actions = actions
                 .child(
@@ -194,7 +205,6 @@ impl Workspace {
                 self.turn_steps(i, n, cx),
             ));
         for file in meta["attachments"].as_array().into_iter().flatten() {
-            #[cfg(target_os = "macos")]
             if let Some(client) = &self.client
                 && let Some(path) = crate::live::media::assistant_html(
                     file,
@@ -206,7 +216,7 @@ impl Workspace {
                         .id(SharedString::from(format!("html-{i}-{n}-{path}")))
                         .w_full()
                         .max_w(px(self.hub.appearance.column()))
-                        .child(embed::Attachment {
+                        .child(inline::Attachment {
                             path,
                             client: client.clone(),
                             hidden: self.hide_preview(),

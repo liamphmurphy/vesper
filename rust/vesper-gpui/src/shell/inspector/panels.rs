@@ -370,6 +370,118 @@ impl Review {
 impl Review {
     pub(super) fn threads(&self, doc: &Document, cx: &mut Context<Workspace>) -> Div {
         let mut v = stack();
+        let space = self.get("space");
+        if field(space, "coordinator_chat_id") == self.chat
+            && !self.chat.is_empty()
+            && self.thread.is_none()
+        {
+            let threads = list(self.get("coordinator"), "threads");
+            let classify = |t: &Value| match field(t, "coordinator_state") {
+                "paused_budget" | "waiting_on_you" => 0,
+                "ready_for_review" => 2,
+                "resolved" => 3,
+                _ => 1,
+            };
+            for (index, name) in ["Waiting on you", "Working", "Ready for review", "Resolved"]
+                .into_iter()
+                .enumerate()
+            {
+                let group = threads
+                    .iter()
+                    .filter(|t| classify(t) == index)
+                    .collect::<Vec<_>>();
+                v = v.child(title(format!("{name} · {}", group.len())));
+                for t in group {
+                    let id = field(t, "chat_id");
+                    if !valid(id) {
+                        continue;
+                    }
+                    let path = format!("/chat/{id}");
+                    v = v.child(
+                        card()
+                            .child(
+                                button(format!("coord-{id}"), field(t, "title").to_owned())
+                                    .on_click(
+                                        cx.listener(move |s, _, w, cx| s.hub_open(&path, w, cx)),
+                                    ),
+                            )
+                            .child(muted(format!(
+                                "{} · {} tokens · {} approvals",
+                                field(t, "persona_name"),
+                                t["tokens_used"].as_i64().unwrap_or(0),
+                                t["pending_approvals"].as_i64().unwrap_or(0)
+                            )))
+                            .child(muted(field(t, "brief").to_owned()))
+                            .when(t["coordinator_state"] == "paused_budget", |card| {
+                                let Some(space) = doc.space_id.as_ref().filter(|s| valid(s)) else {
+                                    return card;
+                                };
+                                let path = format!(
+                                    "/api/v1/chat-spaces/{space}/coordinator/threads/{id}/budget"
+                                );
+                                let mut actions = row().flex_wrap();
+                                for (label, body) in [
+                                    (
+                                        "Continue +50k",
+                                        json!({"action":"continue","add_tokens":50000}),
+                                    ),
+                                    ("Uncap", json!({"action":"continue","uncap":true})),
+                                    ("Stop thread", json!({"action":"stop"})),
+                                ] {
+                                    let key = format!("budget-{id}-{label}");
+                                    let path = path.clone();
+                                    let confirming =
+                                        self.confirm.as_ref().is_some_and(|(k, _)| *k == key);
+                                    actions = actions.child(
+                                        button(
+                                            key.clone(),
+                                            if confirming {
+                                                format!("Confirm {label}")
+                                            } else {
+                                                label.into()
+                                            },
+                                        )
+                                        .disabled(self.pending > 0 || self.sending)
+                                        .on_click(
+                                            cx.listener(move |s, _, w, cx| {
+                                                let r = &mut s.pages[s.nav.current()].review;
+                                                if confirming
+                                                    && r.confirm.take() == Some((key.clone(), true))
+                                                {
+                                                    s.inspector_post(
+                                                        path.clone(),
+                                                        body.clone(),
+                                                        None,
+                                                        w,
+                                                        cx,
+                                                    )
+                                                } else {
+                                                    r.confirm = Some((key.clone(), true));
+                                                    cx.notify()
+                                                }
+                                            }),
+                                        ),
+                                    );
+                                }
+                                card.child(actions)
+                            }),
+                    );
+                }
+            }
+            let proposals = list(self.get("proposals"), "proposals");
+            if let Some(space) = doc.space_id.clone() {
+                v = v.child(
+                    button(
+                        "coord-space",
+                        format!("Manage budgets and memory · {} pending", proposals.len()),
+                    )
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.show_spaces(Some(space.clone()), w, cx)),
+                    ),
+                );
+            }
+            v = v.child(title("Conversation threads"));
+        }
         let asides = list(self.get("asides"), "asides");
         let disabled = self.sending || self.prompt.is_some() || self.pending > 0;
         if let Some(id) = &self.thread {
@@ -607,6 +719,7 @@ impl Workspace {
         {
             return;
         }
+        let budget = path.ends_with("/budget");
         r.sending = true;
         r.notice = None;
         let generation = r.generation.clone();
@@ -639,10 +752,12 @@ impl Workspace {
                         }
                         r.notice = Some(if target.is_some() {
                             "Message sent."
+                        } else if budget {
+                            "Thread budget updated."
                         } else {
                             "Push decision submitted."
                         });
-                        if target.is_none() {
+                        if target.is_none() && !budget {
                             // Keep the transcript's inline push card in sync with this decision.
                             if let Some(push) = doc
                                 .pushes
@@ -653,7 +768,7 @@ impl Workspace {
                             }
                             r.data.remove("push-requests");
                         }
-                        if target.is_none() {
+                        if target.is_none() && !budget {
                             ws.sync_cards(i, w, cx)
                         }
                         if ws.inspector && ws.nav.current() == i {
