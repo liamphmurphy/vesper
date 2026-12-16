@@ -265,6 +265,9 @@ impl Workspace {
             Update::Running | Update::Accepted(..) | Update::Settled(..) | Update::Failed(..)
         );
         let settled = matches!(update, Update::Settled(..));
+        // Initial transcript loads also settle, without changing usage.
+        let usage_changed = matches!(update, Update::Running | Update::Accepted(..))
+            || (session.busy && matches!(update, Update::Settled(..) | Update::Failed(..)));
         match update {
             Update::Connection(connected) => session.online = connected,
             Update::Opened(_) => unreachable!(),
@@ -347,6 +350,9 @@ impl Workspace {
         }
         if follow {
             tab.scroll.scroll_to_bottom();
+        }
+        if usage_changed {
+            self.refresh_usage(window, cx);
         }
         if sync {
             self.sync_activity(page, window, cx);
@@ -514,6 +520,35 @@ mod interaction_tests {
     use gpui::{
         AppContext, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
     };
+    #[gpui::test]
+    fn finished_turn_refreshes_harness_usage_before_the_next_poll(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (tx, rx) = async_channel::unbounded();
+        cx.open_window(size(px(960.), px(700.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            view.update(cx, |v, cx| {
+                v.client = Some(
+                    crate::live::review_fixture_with(cx, move |path| {
+                        if path == "/api/v1/persona-dock" {
+                            tx.try_send(()).unwrap();
+                        }
+                        serde_json::json!({"harnesses":[]})
+                    })
+                    .0,
+                );
+                let mut session = Session::fixture();
+                session.busy = true;
+                v.pages[0].session = Some(session);
+                let fresh =
+                    crate::live::Transcript::parse(&serde_json::json!({"messages":[]})).unwrap();
+                v.receive(0, Update::Settled(fresh, None), w, cx);
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(rx.len(), 1);
+    }
+
     #[gpui::test]
     fn settled_turn_invalidates_old_revision_before_a_rename(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);

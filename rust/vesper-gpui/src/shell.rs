@@ -5,6 +5,7 @@ mod actions;
 mod activity;
 mod character;
 mod composer;
+mod harness;
 mod history;
 pub mod host;
 mod hub;
@@ -185,6 +186,7 @@ pub struct Workspace {
     personal_chat: Option<usize>,
     repos: Vec<vesper_app_core::RepositorySummary>,
     models: Value,
+    usage: harness::Usage,
     paging: bool,
     archive_view: bool,
     archive_offset: usize,
@@ -275,6 +277,7 @@ impl Workspace {
             personal_chat: None,
             repos: vec![],
             models: Value::Null,
+            usage: Default::default(),
             paging: false,
             archive_view: false,
             archive_offset: 0,
@@ -645,6 +648,7 @@ impl Render for Workspace {
                 } else {
                     128. + (side_width - 128.) * side
                 },
+                window.viewport_size(),
                 cx,
             ))
             .child(self.desktop_status(cx))

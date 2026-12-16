@@ -51,13 +51,6 @@ fn resolve(rows: &[Model], harness: Option<&str>, id: Option<&str>) -> Option<us
 fn effort_label(e: &str) -> String {
     cc_chat_picker_effort_label(e.to_owned())
 }
-fn provider(harness: &str) -> Icon {
-    match harness {
-        "codex" => style::icon(Glyph::Aperture, style::BLUE, 15.),
-        "claude-code" => style::icon(Glyph::Asterisk, style::ORANGE, 15.),
-        _ => style::icon(Glyph::Sparkles, style::VIOLET, 15.),
-    }
-}
 fn effort_hint(e: &str) -> Option<&'static str> {
     Some(match e {
         "low" => "Fast answers for simple questions.",
@@ -148,6 +141,37 @@ fn column(title: &'static str, width: f32, rows: Div, reset: Option<Button>) -> 
         .child(rows.id(title).p_1().max_h(px(328.)).overflow_y_scroll())
 }
 impl Workspace {
+    fn model_choice(&self, i: usize) -> (Option<&str>, Option<&str>) {
+        let d = &self.pages[i];
+        let harness = d
+            .options
+            .harness
+            .as_deref()
+            .or(d.extra["harness"].as_str())
+            .or(d.current_harness.as_deref())
+            .or_else(|| {
+                let name = d.persona.as_ref().or(d.fallback_persona.as_ref())?;
+                self.personas
+                    .iter()
+                    .find(|p| &p.name == name)?
+                    .default_harness
+                    .as_deref()
+            });
+        (
+            harness,
+            d.options.model.as_deref().or(d.current_model.as_deref()),
+        )
+    }
+
+    pub(in crate::shell) fn active_harness(&self) -> Option<&str> {
+        let (preferred, id) = self.model_choice(self.composer_page());
+        let Some(id) = id else { return preferred };
+        let rows = catalog(&self.models);
+        resolve(&rows, preferred, Some(id))
+            .map(|index| rows[index].harness)
+            .or(preferred)
+    }
+
     fn close_model(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.model_picker = None;
         self.pages[i].editor.update(cx, |s, cx| s.focus(w, cx));
@@ -157,12 +181,7 @@ impl Workspace {
         let d = &self.pages[i];
         let opts = &d.options;
         let rows = catalog(&self.models);
-        let id = opts.model.as_deref().or(d.current_model.as_deref());
-        let prefer = opts
-            .harness
-            .as_deref()
-            .or(d.extra["harness"].as_str())
-            .or(d.current_harness.as_deref());
+        let (prefer, id) = self.model_choice(i);
         let selected = resolve(&rows, prefer, id);
         let current = selected.map(|index| &rows[index]);
         let effort = opts
@@ -184,7 +203,9 @@ impl Workspace {
             .accessibility_label(format!("Model and reasoning effort · {caption}"))
             .tooltip(caption.clone())
             .when(open, |v| v.bg(rgb(0x202d3d)))
-            .when_some(current, |v, m| v.child(provider(m.harness)))
+            .when_some(current.map(|m| m.harness).or(prefer), |v, h| {
+                v.child(self.harness_character("model", h, 21., false))
+            })
             .child(
                 div()
                     .max_w(px(if small { 184. } else { 282. }))
@@ -239,7 +260,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(provider(m.harness))
+                        .child(self.harness_character("group", m.harness, 22., false))
                         .child(m.group.to_owned()),
                 );
             }
@@ -412,11 +433,22 @@ mod tests {
         let view = view.unwrap();
         let mut ui = VisualTestContext::from_window(handle.into(), cx);
         ui.run_until_parked();
+        assert!(ui.debug_bounds("model-character-codex").is_some());
         for name in ["picker-trigger", "option-Opus 5.5", "option-Medium"] {
+            if name == "option-Opus 5.5" {
+                for selector in [
+                    "group-character-claude-code",
+                    "group-character-codex",
+                    "group-character-antigravity",
+                ] {
+                    assert!(ui.debug_bounds(selector).is_some());
+                }
+            }
             let point = ui.debug_bounds(name).expect(name).center();
             ui.simulate_click(point, Default::default());
             ui.run_until_parked();
         }
+        assert!(ui.debug_bounds("model-character-claude-code").is_some());
         cx.read(|cx| {
             let ws = view.read(cx);
             let d = &ws.pages[0];

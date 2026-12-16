@@ -183,8 +183,11 @@ impl Workspace {
         cx.spawn_in(w, async move |this, cx| {
             while let Ok(event) = rx.recv().await {
                 if this.update_in(cx, |ws, w, cx| {
-                    if let Some(prep)=event.get("sandbox_prep"){
-                        ws.desktop.sandbox_prep=prep.clone();
+                    if let Some(_prep) = event.get("sandbox_prep") {
+                        #[cfg(target_os = "macos")]
+                        {
+                            ws.desktop.sandbox_prep = _prep.clone();
+                        }
                     } else if let Some(action) = event["action"].as_str() {
                         match action {
                             "quit" => cx.quit(),

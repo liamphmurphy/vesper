@@ -604,7 +604,12 @@ impl Workspace {
             })
     }
 
-    pub(super) fn navbar(&self, side_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn navbar(
+        &self,
+        side_width: f32,
+        viewport: Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         use Command::*;
         let button = |title, icon, command| {
             tool(title, icon)
@@ -663,7 +668,10 @@ impl Workspace {
             .when(self.nav.current() == NOTE && self.client.is_some(), |v| {
                 v.child(self.note_actions(cx))
             })
-            .when(self.client.is_some(), |v| v.child(self.needs_button(cx)))
+            .when(self.client.is_some(), |v| {
+                v.child(self.usage_button(viewport, cx))
+                    .child(self.needs_button(cx))
+            })
             .child(
                 Button::new("global-search")
                     .ghost()
