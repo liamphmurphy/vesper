@@ -1,4 +1,6 @@
-# Vesper — Design Handoff
+# Vesper — Original Design Handoff
+
+> For current desktop work, use the [interactive Human Interface Guidelines](hig.html) and [GPUI implementation notes](../../rust/vesper-gpui/DESIGN.md). This handoff preserves the earlier issue tracker studies.
 
 Vesper is a lightweight issue tracker for autonomous LLM coding agents: projects, epics, tickets, agent assignments and the context documents (PRDs, specs, ADRs, reports) agents read and write.
 

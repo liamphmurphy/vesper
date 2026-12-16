@@ -39,6 +39,7 @@ enum Command {
     SearchMessages,
     Compact,
     Settings,
+    Guidelines,
     Capture,
     Screenshot,
     Workflows,
@@ -211,6 +212,7 @@ pub fn install_menu(cx: &mut App) {
             MenuItem::action("Back", Back),
             MenuItem::action("Forward", Forward),
         ]),
+        Menu::new("Help").items([MenuItem::action("Human Interface Guidelines", Guidelines)]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", ZoomWindow),
@@ -378,6 +380,7 @@ impl Workspace {
                 }
                 return;
             }
+            Guidelines => return guidelines::open(w, cx),
             Settings => return self.show_route(Route::Settings, w, cx),
             Workflows => return self.show_route(Route::Workflows, w, cx),
             Reviews => return self.show_route(Route::Reviews, w, cx),

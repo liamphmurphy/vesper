@@ -1,0 +1,958 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vesper Human Interface Guidelines</title>
+<style>
+  :root { --zoom: 1; --ease: cubic-bezier(.33, 1, .68, 1); --dur: 220ms; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
+    background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased;
+  }
+  body[data-platform="linux"] { font-family: "Noto Sans", "DejaVu Sans", Inter, system-ui, sans-serif; }
+  code, .mono { font-family: ui-monospace, "SF Mono", Menlo, "JetBrains Mono", monospace; font-size: 12.5px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+  body.still *, body.still *::before, body.still *::after { transition: none !important; animation: none !important; }
+
+  .app { display: grid; grid-template-rows: 52px 1fr; height: 100vh; }
+  .chrome {
+    display: flex; align-items: center; gap: 10px; padding: 0 14px;
+    background: var(--bg-panel); border-bottom: 1px solid var(--border-subtle);
+  }
+  .chrome .title { font-weight: 600; font-size: 13px; }
+  .chrome .crumb { color: var(--text-secondary); font-size: 13px; }
+  .chrome .search {
+    margin-left: auto; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; min-width: 200px;
+    background: var(--surface-sunken); border: 1px solid var(--border-subtle); border-radius: 7px; color: var(--text-tertiary); font-size: 13px;
+  }
+  .chrome .search kbd { margin-left: auto; font: 11px ui-monospace, monospace; padding: 1px 5px; border: 1px solid var(--border); border-radius: 4px; }
+  .seg { display: inline-flex; background: var(--surface-sunken); border: 1px solid var(--border-subtle); border-radius: 7px; padding: 2px; }
+  .seg button {
+    border: 0; background: transparent; padding: 4px 10px; border-radius: 5px; font-size: 12.5px; color: var(--text-secondary);
+  }
+  .seg button[aria-pressed="true"] { background: var(--surface-raised); color: var(--text); font-weight: 600; box-shadow: 0 1px 0 rgba(0,0,0,.08); }
+
+  .body { display: grid; grid-template-columns: 232px 1fr; min-height: 0; }
+  .rail { background: var(--bg-sidebar); border-right: 1px solid var(--border-subtle); overflow: auto; padding: 14px 10px; }
+  .rail .group { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-tertiary); padding: 10px 10px 4px; }
+  .rail a {
+    display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 7px; color: var(--text-secondary); font-size: 13px;
+  }
+  .rail a:hover { background: var(--hover); text-decoration: none; }
+  .rail a.active { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+  .rail .n { font-size: 11px; color: var(--text-tertiary); width: 20px; }
+  main { overflow: auto; }
+  .doc { max-width: 920px; margin: 0 auto; padding: 28px 36px 96px; }
+
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -.01em; }
+  h2 { font-size: 16px; margin: 44px 0 10px; display: flex; align-items: center; gap: 10px; }
+  h2 .n { font-size: 11px; color: var(--text-tertiary); font-weight: 600; letter-spacing: .04em; }
+  h3 { font-size: 14px; margin: 24px 0 8px; }
+  p, li { color: var(--text-secondary); font-size: 14px; }
+  p strong, li strong { color: var(--text); font-weight: 600; }
+  .lead { font-size: 15px; color: var(--text-secondary); max-width: 70ch; }
+  hr { border: 0; border-top: 1px solid var(--border-subtle); margin: 36px 0 0; }
+  ul.rules { padding-left: 18px; margin: 8px 0 0; }
+  ul.rules li { margin: 4px 0; }
+
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; padding: 3px 7px; border-radius: 6px; line-height: 1.2; }
+  .pill.done { color: var(--state-done); background: color-mix(in srgb, var(--state-done) 11%, transparent); }
+  .pill.human { color: var(--state-human); background: color-mix(in srgb, var(--state-human) 11%, transparent); }
+  .pill.blocked { color: var(--state-blocked); background: color-mix(in srgb, var(--state-blocked) 11%, transparent); }
+  .pill.accent { color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, transparent); }
+  .pill.muted { color: var(--text-tertiary); background: var(--surface-raised); }
+  .tag { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 5px; vertical-align: middle; margin-left: 6px; }
+  .tag.code { color: var(--state-done); background: color-mix(in srgb, var(--state-done) 12%, transparent); }
+  .tag.prop { color: var(--state-human); background: color-mix(in srgb, var(--state-human) 12%, transparent); }
+  .tag.moved { color: var(--text-tertiary); background: var(--surface-raised); }
+
+  .card { background: var(--surface); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 16px; }
+  .grid { display: grid; gap: 12px; }
+  .cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .principle h4 { margin: 0 0 4px; font-size: 14px; }
+  .principle p { margin: 0; font-size: 13px; }
+  .principle .k { font-size: 11px; color: var(--accent); font-weight: 700; letter-spacing: .04em; margin-bottom: 8px; }
+
+  .callout { display: flex; gap: 12px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--surface-raised); margin: 12px 0; }
+  .callout.caution { background: var(--caution); }
+  .callout.positive { background: var(--positive); }
+  .callout .i { flex: none; width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+  .callout p { margin: 0; font-size: 13px; }
+
+  .swgroup { margin-top: 18px; }
+  .swgroup h3 { display: flex; align-items: baseline; gap: 8px; margin-top: 18px; }
+  .swgroup h3 span { font-weight: 400; color: var(--text-tertiary); font-size: 12px; }
+  .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .sw { border-radius: 10px; overflow: hidden; border: 1px solid var(--border-subtle); background: var(--surface); }
+  .sw .chip { height: 48px; display: flex; align-items: flex-end; justify-content: flex-end; padding: 6px; }
+
+  .sw .chip .sample { font-size: 13px; font-weight: 600; padding: 2px 6px; border-radius: 5px; }
+  .sw .meta { padding: 8px 10px 9px; }
+  .sw .name { font-size: 12px; font-weight: 600; }
+  .sw .use { font-size: 11.5px; color: var(--text-tertiary); margin: 2px 0 6px; min-height: 2.6em; }
+  .sw .hex { font-size: 11px; color: var(--text-secondary); display: flex; justify-content: space-between; }
+  .sw .cr { margin-top: 6px; font-size: 11px; font-weight: 600; display: inline-flex; gap: 4px; align-items: center; padding: 1px 6px; border-radius: 5px; }
+  .cr.ok { color: var(--state-done); background: color-mix(in srgb, var(--state-done) 12%, transparent); }
+  .cr.raise { color: var(--state-human); background: color-mix(in srgb, var(--state-human) 12%, transparent); }
+
+  .type-row { display: grid; grid-template-columns: 160px 1fr; gap: 16px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--border-subtle); }
+  .type-row:last-child { border-bottom: 0; }
+  .type-row .lbl { font-size: 12px; color: var(--text-tertiary); }
+  .type-row .lbl b { display: block; color: var(--text-secondary); font-weight: 600; }
+  .spec { color: var(--text); }
+  .toolrow { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-secondary); margin: 8px 0 14px; }
+  .toolrow label { display: inline-flex; align-items: center; gap: 8px; }
+  input[type=range] { accent-color: var(--accent); width: 160px; }
+  input[type=checkbox] { accent-color: var(--accent); }
+
+  .scale { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+  .scale .step { text-align: center; font-size: 11px; color: var(--text-tertiary); }
+  .scale .box { background: var(--accent); opacity: .85; border-radius: 3px; margin: 0 auto 6px; }
+  .radii { display: flex; gap: 14px; flex-wrap: wrap; }
+  .radii .r { width: 120px; height: 64px; background: var(--surface-raised); border: 1px solid var(--border); display: grid; place-items: center; font-size: 12px; color: var(--text-secondary); text-align: center; line-height: 1.3; }
+
+  .mini { position: relative; height: 200px; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--bg); display: grid; grid-template-rows: 22px 1fr; font-size: 9px; color: var(--text-tertiary); }
+  .mini .mchrome { background: var(--bg-panel); border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; gap: 4px; padding: 0 8px; }
+  .mini .dots { display: flex; gap: 4px; }
+  .mini .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--border); display: block; }
+  body[data-platform="mac"] .mini .dots i:nth-child(1) { background: #ff5f57; }
+  body[data-platform="mac"] .mini .dots i:nth-child(2) { background: #febc2e; }
+  body[data-platform="mac"] .mini .dots i:nth-child(3) { background: #28c840; }
+  .mini .wm { display: none; margin-left: auto; gap: 6px; }
+  .mini .wm i { width: 8px; height: 8px; border: 1px solid var(--text-tertiary); border-radius: 2px; display: block; }
+  body[data-platform="linux"] .mini .dots { display: none; }
+  body[data-platform="linux"] .mini .wm { display: flex; }
+  body[data-platform="linux"] .mini .mtitle { margin: 0 auto; }
+  .mini .mtitle { font-weight: 600; color: var(--text-secondary); }
+  .mini .mbody { display: grid; grid-template-columns: var(--rail-w, 64px) 1fr var(--insp-w, 72px); min-height: 0; }
+  .mini .mrail { background: var(--bg-sidebar); border-right: 1px solid var(--border-subtle); padding: 6px; overflow: hidden; }
+  .mini .mrail div { height: 7px; border-radius: 3px; background: var(--surface-raised); margin: 4px 0; }
+  .mini .mrail div.sel { background: var(--selected); box-shadow: inset 2px 0 0 var(--accent); }
+  .mini .mcontent { padding: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .mini .mcontent .blk { background: var(--surface); border: 1px solid var(--border-subtle); border-radius: 5px; padding: 5px; }
+  .mini .minsp { background: var(--bg-panel); border-left: 1px solid var(--border-subtle); padding: 6px; }
+  .mini .minsp div { height: 6px; border-radius: 3px; background: var(--surface-raised); margin: 4px 0; }
+  .mini .label { position: absolute; font-size: 9px; color: var(--text); background: var(--surface-raised); border: 1px solid var(--border); padding: 1px 5px; border-radius: 4px; }
+  .mini .ruler { position: absolute; left: 0; right: 0; top: 0; height: 22px; border-bottom: 1px dashed var(--accent); pointer-events: none; opacity: .6; }
+  .mini.slide .mrail { transition: width var(--dur) var(--ease), opacity var(--dur) var(--ease); width: 64px; }
+  .mini.slide.closed .mrail { width: 0; opacity: 0; padding: 0; border: 0; }
+  .mini.slide .mbody { grid-template-columns: auto 1fr; }
+
+  .navstates { display: grid; gap: 4px; }
+  .navstates .row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 7px; font-size: 13px; color: var(--text-secondary); position: relative; }
+  .navstates .row .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border); flex: none; }
+  .navstates .row.active { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+  .navstates .row.focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .navstates .row.unread { color: var(--text); font-weight: 600; }
+  .navstates .row.unread .dot { background: var(--accent); }
+  .navstates .row.running .dot { border: 2px solid var(--accent); border-right-color: transparent; background: transparent; width: 9px; height: 9px; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .navstates .what { margin-left: auto; font-size: 11.5px; color: var(--text-tertiary); font-weight: 400; }
+
+  .list .row { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 8px; }
+  .list .row:hover { background: var(--hover); }
+  .list .row + .row { border-top: 1px solid var(--border-subtle); }
+  .list .t { font-size: 14px; color: var(--text); }
+  .list .m { font-size: 12px; color: var(--text-tertiary); }
+  .list .chev { color: var(--text-tertiary); }
+
+  .settings .row { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; padding: 10px 12px; }
+  .settings .row + .row { border-top: 1px solid var(--border-subtle); }
+  .settings .t { font-size: 14px; color: var(--text); }
+  .settings .d { font-size: 12px; color: var(--text-tertiary); }
+  .settings .v { font-size: 13px; color: var(--text-secondary); display: inline-flex; gap: 6px; align-items: center; }
+  .settings .row.off .t, .settings .row.off .v { color: var(--text-tertiary); }
+  .settings .why { font-size: 12px; }
+
+  .approval { border-radius: 13px; border: 1px solid var(--border); background: var(--surface); overflow: hidden; }
+  .approval .hd { display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--surface-raised); border-bottom: 1px solid var(--border-subtle); }
+
+
+  .approval .hd .when { margin-left: auto; font-size: 12px; color: var(--text-tertiary); }
+  .approval dl { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; margin: 0; padding: 14px 16px; font-size: 13px; }
+  .approval dt { color: var(--text-tertiary); }
+  .approval dd { margin: 0; color: var(--text); }
+  .approval .actions { display: flex; gap: 8px; padding: 12px 16px 14px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap; align-items: center; }
+  .btn { border: 1px solid var(--border); background: var(--surface); padding: 6px 12px; border-radius: 7px; font-size: 13px; font-weight: 600; color: var(--text); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--text-secondary); font-weight: 500; }
+  .btn.danger { border-color: transparent; background: transparent; color: var(--state-blocked); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .approval .result { margin-left: auto; font-size: 12.5px; color: var(--text-secondary); }
+
+  .rich { border-radius: 13px; border: 1px solid var(--border-subtle); background: var(--surface); overflow: hidden; }
+  .rich .hd { display: flex; align-items: baseline; gap: 8px; padding: 12px 14px 4px; }
+
+  .rich .hd .unit { font-size: 12px; color: var(--text-tertiary); }
+  .rich .hd .readout { margin-left: auto; font-size: 12px; color: var(--text-secondary); min-width: 150px; text-align: right; }
+  .rich svg { display: block; width: 100%; height: 120px; }
+  .rich .bar { fill: var(--viz-1); cursor: pointer; }
+  .rich .bar:hover, .rich .bar:focus { fill: var(--brand-violet); stroke: var(--text); stroke-width: 1; }
+  .rich .axis { stroke: var(--border); }
+  .rich .lbl { fill: var(--text-tertiary); font-size: 10px; }
+  .rich .ft { display: flex; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--border-subtle); align-items: center; }
+  .rich .ft .src { margin-left: auto; font-size: 12px; color: var(--text-tertiary); }
+
+  .states { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .state { border-radius: 10px; border: 1px solid var(--border-subtle); background: var(--surface); padding: 12px; min-height: 120px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+  .state b { font-size: 12px; color: var(--text-tertiary); font-weight: 600; letter-spacing: .03em; text-transform: uppercase; }
+  .skel { height: 10px; border-radius: 5px; background: var(--surface-raised); animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .5; } }
+  .state .t { color: var(--text); }
+  .state .act { margin-top: auto; }
+
+  .ref { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .frame { border-radius: 12px; border: 1px solid var(--border); background: var(--bg); overflow: hidden; }
+  .frame .fchrome { height: 18px; background: var(--bg-panel); border-bottom: 1px solid var(--border-subtle); }
+  .frame .fbody { padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 10px; color: var(--text-tertiary); }
+  .frame .fblk { background: var(--surface); border: 1px solid var(--border-subtle); border-radius: 7px; padding: 7px 8px; }
+  .frame .fblk b { color: var(--text-secondary); font-weight: 600; display: block; font-size: 10px; margin-bottom: 2px; }
+  .frame .hero { height: 54px; border-radius: 9px; background: linear-gradient(180deg, color-mix(in srgb, var(--brand-violet) 35%, var(--bg)), var(--bg)); position: relative; overflow: hidden; }
+  .frame .hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 22px; background: radial-gradient(60% 100% at 30% 100%, var(--surface-raised) 0, transparent 70%), radial-gradient(50% 100% at 75% 100%, var(--surface-raised) 0, transparent 70%); }
+  .frame .hero span { position: absolute; left: 10px; top: 10px; font-size: 13px; font-weight: 600; color: var(--text); }
+  .frame .composer { border-radius: 16px; border: 1px solid var(--border); background: var(--surface); padding: 8px 10px; color: var(--text-tertiary); }
+  .frame .msg { display: flex; gap: 6px; align-items: flex-start; }
+  .frame .msg .av { width: 14px; height: 14px; border-radius: 50%; background: var(--brand-violet); flex: none; }
+  .frame .msg .mtext { flex: 1; min-width: 0; }
+  .frame .msg .meta { color: var(--text-tertiary); margin-bottom: 2px; }
+  .frame .msg .ans { color: var(--text); font-size: 10.5px; }
+  .frame .worklog { display: inline-flex; gap: 4px; align-items: center; color: var(--text-tertiary); padding: 2px 6px; border-radius: 5px; background: var(--surface-raised); }
+  .frame .anchor { margin-top: auto; }
+
+  .plat { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .plat ul { margin: 6px 0 0; padding-left: 18px; }
+  .plat li { font-size: 13px; }
+  .plat h4 { margin: 0 0 6px; font-size: 14px; display: flex; gap: 8px; align-items: center; }
+
+  .moved li { margin: 6px 0; }
+  .check { list-style: none; padding: 0; margin: 8px 0 0; }
+  .check li label { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }
+  .check li:last-child { border-bottom: 0; }
+  .check .box { flex: none; width: 16px; height: 16px; border-radius: 4px; border: 1.5px solid var(--border); margin-top: 2px; }
+  footer { margin-top: 40px; font-size: 12px; color: var(--text-tertiary); }
+
+  @media (max-width: 820px) {
+    .body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    .rail { border-right: 0; border-bottom: 1px solid var(--border-subtle); display: flex; gap: 4px; overflow-x: auto; padding: 8px 10px; }
+    .rail .group { display: none; }
+    .rail a { white-space: nowrap; padding: 5px 9px; }
+    .rail .n { display: none; }
+    .doc { padding: 20px 16px 72px; }
+    .cols-2, .cols-3, .ref, .plat { grid-template-columns: 1fr; }
+    .states { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .chrome .search { display: none; }
+    .type-row { grid-template-columns: 1fr; gap: 4px; }
+  }
+  @media (max-width: 620px) {
+    .chrome { gap: 6px; padding: 0 10px; }
+    .chrome .crumb { display: none; }
+    .seg button { padding: 4px 7px; font-size: 12px; }
+    .states { grid-template-columns: 1fr; }
+    .approval dl { grid-template-columns: 90px 1fr; }
+  }
+  .chrome input { border: 0; background: transparent; color: var(--text); font: inherit; width: 148px; }
+  .chrome input::placeholder { color: var(--text-tertiary); }
+  .chrome .seg, .chrome .title { flex: none; }
+  .app { height: 100dvh; }
+  .body, main, .doc, .spec { min-width: 0; }
+  .doc { overflow-wrap: anywhere; }
+  h2 { scroll-margin: 18px; }
+  .sw .hex { gap: 4px; }
+  .sw .hex .mono { font-size: 11px; }
+  .sw .cr { cursor: pointer; display: list-item; }
+  .sw .cr:hover, .btn:hover:enabled:not(.primary) { background: var(--hover); }
+  .check label { cursor: pointer; }
+  .toolrow label { flex-wrap: wrap; }
+  .approval, .rich { border: 1px solid var(--border); border-radius: 14px; }
+  .approval { --tone: var(--state-human); border-color: color-mix(in srgb, var(--tone) 45%, transparent); }
+  .rich { --tone: var(--accent); }
+  .approval .hd, .rich .hd {
+    display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 15px;
+    background: linear-gradient(100deg, color-mix(in srgb, var(--tone) 8%, transparent), transparent 80%);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .hd .tile { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 11px; background: color-mix(in srgb, var(--tone) 12%, transparent); color: var(--tone); }
+  .hd .mono { font-size: 12px; color: var(--text-secondary); }
+  .hd .pill { margin-left: auto; border-radius: 99px; padding: 4px 9px; }
+  .hd b { font-size: 15px; font-weight: 600; }
+  .approval .actions, .rich .ft { padding: 12px 15px; flex-wrap: wrap; }
+  .approval .actions .result { margin: 0; }
+  .rich .readout { font-variant-numeric: tabular-nums; }
+  .rich svg { height: auto; min-height: 110px; }
+  .rich table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+  .rich th, .rich td { padding: 5px 15px; border-top: 1px solid var(--border-subtle); }
+  .rich th:first-child, .rich td:first-child { text-align: left; }
+  dialog { background: var(--surface); color: var(--text); padding: 0; width: 92vw; border: 0; border-radius: 14px; }
+  dialog::backdrop { background: rgb(0 0 0 / 55%); }
+  @media (max-width: 980px) {
+    .chrome .crumb { display: none; }
+    .navstates .row { flex-wrap: wrap; }
+    .navstates .what { width: 100%; padding-left: 16px; }
+    .states { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 820px) {
+    .chrome .title { margin-right: auto; }
+    .body { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); }
+    .rail a { flex: none; }
+  }
+  @media (max-width: 560px) {
+    .states, .settings .row, .approval dl { grid-template-columns: 1fr; }
+    .approval dd { margin-bottom: 4px; }
+    .list .row { grid-template-columns: 1fr auto; gap: 6px; }
+    .list .row div { grid-column: 1/-1; }
+    .list .pill { justify-self: start; }
+    .rich .hd .readout { text-align: left; margin: 0; width: 100%; }
+    .mini { --rail-w: 42px; --insp-w: 40px; height: 235px; }
+    .mini .label { font-size: 8px; }
+    .approval .hd .pill { margin-left: 0; }
+    .seg button { padding: 4px 6px; }
+    .pill { flex-wrap: wrap; }
+  }
+  @media (max-width: 380px) {
+    .chrome .title { display: none; }
+    .chrome { justify-content: space-between; }
+    .swatches { grid-template-columns: 1fr; }
+  }
+  @media (prefers-contrast: more) {
+    body { --border: var(--text-secondary); --border-subtle: var(--text-secondary); --text-tertiary: var(--text); }
+  }
+</style>
+</head>
+<body data-mode="dark" data-platform="mac">
+<div class="app">
+  <header class="chrome" aria-label="Window chrome, 52 pt">
+    <span class="title">Vesper</span>
+    <span class="crumb">Designs / Human Interface Guidelines</span>
+    <label class="search"><input type="search" id="find" placeholder="Find a section" aria-label="Find a section" list="headings"><datalist id="headings"></datalist><kbd>⌘K</kbd></label>
+    <div class="seg" role="group" aria-label="Appearance">
+      <button id="mode-dark" aria-pressed="true">Dusk</button>
+      <button id="mode-light" aria-pressed="false">Dusk light</button>
+    </div>
+    <div class="seg" role="group" aria-label="Platform">
+      <button id="plat-mac" aria-pressed="true">macOS</button>
+      <button id="plat-linux" aria-pressed="false">Linux</button>
+    </div>
+  </header>
+  <div class="body">
+    <nav class="rail" aria-label="Sections">
+      <div class="group">Guidelines</div>
+      <a href="#principles" class="active"><span class="n">01</span>Principles</a>
+      <div class="group">Foundations</div>
+      <a href="#color"><span class="n">02</span>Color roles</a>
+      <a href="#type"><span class="n">03</span>Type</a>
+      <a href="#shape"><span class="n">04</span>Spacing &amp; shape</a>
+      <a href="#motion"><span class="n">05</span>Motion &amp; access</a>
+      <div class="group">Patterns</div>
+      <a href="#shell"><span class="n">06</span>Shell</a>
+      <a href="#nav"><span class="n">07</span>Navigation</a>
+      <a href="#lists"><span class="n">08</span>Lists</a>
+      <a href="#forms"><span class="n">09</span>Forms &amp; settings</a>
+      <a href="#approvals"><span class="n">10</span>Approvals</a>
+      <a href="#results"><span class="n">11</span>Rich results</a>
+      <a href="#states"><span class="n">12</span>States</a>
+      <div class="group">Reference</div>
+      <a href="#home"><span class="n">13</span>Home</a>
+      <a href="#chat"><span class="n">14</span>Chat</a>
+      <a href="#platforms"><span class="n">15</span>Platforms</a>
+      <a href="#review"><span class="n">16</span>Reviewing a change</a>
+      <a href="#moved"><span class="n">—</span>Moved to the tracker</a>
+    </nav>
+    <main>
+      <div class="doc">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <span class="pill accent">Desktop</span>
+          <span class="pill muted">Interactive reference</span>
+          <span class="pill muted">palette.rs · style.rs</span>
+        </div>
+        <h1>Vesper Human Interface Guidelines</h1>
+        <p class="lead">How Vesper looks and behaves on the desktop. Every view, state and overlay conforms to this page. The <a href="vesper://page/01a27db0-6742-7e4a-97a8-dfa9fd08dcd4">Home and Chat references</a> take precedence over earlier explorations. Use the <a href="#moved">tracker</a> for release decisions and evidence.</p>
+        <div class="toolrow" style="margin-top:14px">
+          <span>Sources</span>
+          <span><span class="tag code" style="margin:0">from code</span> value read from the GPUI shell</span>
+          <span><span class="tag prop" style="margin:0">proposed</span> design proposal</span>
+          <span><span class="tag moved" style="margin:0">moved</span> relocated to the tracker</span>
+        </div>
+
+        <h2 id="principles"><span class="n">01</span>Principles</h2>
+        <div class="grid cols-3">
+          <div class="card principle"><div class="k">ANSWER FIRST</div><h4>The answer outranks the work log</h4><p>Lead with what the person asked for. Steps, tool calls and traces fold behind it and open on request.</p></div>
+          <div class="card principle"><div class="k">AT THE POINT OF CHOICE</div><h4>Show what a decision needs, where it's made</h4><p>A permission shows who, what, target, scope, duration and consequence. A palette shows colors before selection. A setting shows its value and why it's unavailable.</p></div>
+          <div class="card principle"><div class="k">SEMANTIC COLOR</div><h4>Name the role, never the hue</h4><p>Accent, done, needs-you, blocked. In Dusk the accent is violet. Other palettes assign their own accent.</p></div>
+          <div class="card principle"><div class="k">CALM TOOLS</div><h4>Expressive scenes, calm instruments</h4><p>Home and persona scenes may breathe. Reading, reviewing, writing and operating surfaces stay quiet.</p></div>
+          <div class="card principle"><div class="k">NOTHING LOST</div><h4>Return to exactly where you were</h4><p>Focus, selection, drafts and scroll position survive navigation, theme changes and relaunch.</p></div>
+          <div class="card principle"><div class="k">RECEDE, DON'T VANISH</div><h4>Secondary tools can recede</h4><p>They never hide a destination or remove a capability. Global search, splits and keyboard navigation always work.</p></div>
+        </div>
+
+        <h2 id="color"><span class="n">02</span>Color roles</h2>
+        <p>Every painted color comes from a role. Dusk is the reference palette; the roles below are its dark and light values. Text and semantic inks are raised to at least 4.5∶1 against the three backgrounds at paint time, data series to 3∶1. <span class="tag code">from code</span></p>
+        <div class="callout caution"><div class="i" style="background:color-mix(in srgb,var(--state-human) 20%,transparent);color:var(--state-human)">!</div><p><strong>Use <code>accent</code> for focus and action.</strong> Violet is the Dusk value. Resolve roles again when the user changes appearance, custom colors or contrast, including cached charts, illustrations and syntax highlighting. Expand a ratio to inspect all three backgrounds.</p></div>
+        <div id="swatches"></div>
+
+        <h2 id="type"><span class="n">03</span>Type</h2>
+        <p>System typeface. Sizes are at default scale and follow the user's zoom. Drag the slider to scale just these specimens.</p>
+        <div class="toolrow">
+          <label>User zoom <input type="range" id="zoom" min="90" max="140" value="100" step="5"> <span id="zoomv" class="mono">100%</span></label>
+          <span class="tag code" style="margin:0">sizes from code</span>
+        </div>
+        <div class="card specimens">
+          <div class="type-row"><div class="lbl"><b>Greeting</b>28 · semibold · Home only</div><div class="spec" style="font-size:calc(28px * var(--zoom));font-weight:600;line-height:1.2">Good evening, Liam.</div></div>
+          <div class="type-row"><div class="lbl"><b>Section heading</b>16 · semibold</div><div class="spec" style="font-size:calc(16px * var(--zoom));font-weight:600">Decisions waiting on you</div></div>
+          <div class="type-row"><div class="lbl"><b>Reading copy</b>14–15 · regular · 1.5 line height</div><div class="spec" style="font-size:calc(14.5px * var(--zoom))">The new agenda keeps your next meeting in view. Open a meeting to see its notes, then return to the same place in the list.</div></div>
+          <div class="type-row"><div class="lbl"><b>Controls &amp; metadata</b>12–13 · regular or semibold</div><div class="spec" style="font-size:calc(12.5px * var(--zoom));color:var(--text-secondary)">Judy · 14:02 · contained · 38k of 200k context · <span class="pill done" style="font-size:calc(12px * var(--zoom))">✓ Done</span></div></div>
+          <div class="type-row"><div class="lbl"><b>Code</b>12.5 · monospace</div><div class="spec mono" style="font-size:calc(12.5px * var(--zoom))">cargo nextest run -p vesper golden_spine</div></div>
+        </div>
+
+        <h2 id="shape"><span class="n">04</span>Spacing &amp; shape</h2>
+        <p>Prefer spacing and type to repeated boxes. When a box is needed, it is a raised surface with a subtle border.</p>
+        <div class="grid cols-2">
+          <div class="card">
+            <h3 style="margin-top:0">Spacing scale <span class="tag prop">proposed</span></h3>
+            <div class="scale" id="scale"></div>
+            <p style="font-size:12.5px;margin:12px 0 0">4 for icon-to-label gaps, 8 inside controls, 12 between rows, 16 card padding, 24 between groups, 32 between sections.</p>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0">Radii <span class="tag code">from code</span></h3>
+            <div class="radii">
+              <div class="r" style="border-radius:6px">5–7<br><span style="font-size:11px;color:var(--text-tertiary)">controls, badges, rows</span></div>
+              <div class="r" style="border-radius:12px">10–13<br><span style="font-size:11px;color:var(--text-tertiary)">cards, panels, results</span></div>
+              <div class="r" style="border-radius:18px">16–18<br><span style="font-size:11px;color:var(--text-tertiary)">composer, hero</span></div>
+            </div>
+            <p style="font-size:12.5px;margin:12px 0 0">Separators are 1 px <code>border-subtle</code>. Raised surfaces use <code>border</code>. Review cards use a 14 px radius and 15 px insets. The chrome is 52 pt. <span class="tag code">from code</span></p>
+          </div>
+        </div>
+
+        <h2 id="motion"><span class="n">05</span>Motion &amp; accessibility</h2>
+        <div class="grid cols-2">
+          <div class="card">
+            <h3 style="margin-top:0">Motion <span class="tag code">from code</span></h3>
+            <p style="font-size:13px">Panes slide over 220 ms with an ease-out cubic and reverse from wherever they are. Rows enter with a short fade and rise. With reduced motion, nothing animates and the final frame paints at once.</p>
+            <div class="toolrow"><label><input type="checkbox" id="still"> Reduce motion</label><button class="btn" id="toggle-rail" aria-expanded="true" aria-controls="slide-demo">Toggle sidebar</button></div>
+            <div class="mini slide" id="slide-demo">
+              <div class="mchrome"><div class="dots"><i></i><i></i><i></i></div><span class="mtitle">Chat</span><div class="wm"><i></i><i></i><i></i></div></div>
+              <div class="mbody">
+                <div class="mrail"><div class="sel"></div><div></div><div></div><div></div><div></div></div>
+                <div class="mcontent"><div class="blk">Answer</div><div class="blk" style="flex:1">Rich result</div><div class="blk">Composer</div></div>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0">Accessibility <span class="tag code">from code</span></h3>
+            <ul class="rules" style="font-size:13px">
+              <li><strong>Contrast.</strong> 4.5∶1 for text, 3∶1 for essential marks. Enforced when the palette resolves, not left to review.</li>
+              <li><strong>More than color.</strong> Every state pairs its color with text, a glyph or a shape. See the navigation states below.</li>
+              <li><strong>Focus is visible.</strong> A 2 px <code>accent</code> ring, offset 2 px, on every focusable element. Tab through this page.</li>
+              <li><strong>Reduced motion</strong> follows the OS setting and can be overridden in Appearance.</li>
+              <li><strong>Names.</strong> Every control has an accessible name. Icon-only buttons carry a label for assistive tech and a tooltip for everyone else.</li>
+              <li><strong>Streaming reserves space</strong> so content never jumps under the reader. Reading position is preserved while a reply grows.</li>
+            </ul>
+          </div>
+        </div>
+
+        <h2 id="shell"><span class="n">06</span>Shell</h2>
+        <p>A 52 pt chrome, a distinct rail, raised content and a contextual inspector. Keep global search, splits and keyboard navigation available when the rail or inspector closes. Toggle the platform in the chrome to see what the host owns.</p>
+        <div class="card">
+          <div class="mini" id="shell-demo">
+            <div class="ruler"></div>
+            <div class="mchrome"><div class="dots"><i></i><i></i><i></i></div><span class="mtitle">liamphmurphy/vesper · Chat</span><div class="wm"><i></i><i></i><i></i></div></div>
+            <div class="mbody">
+              <div class="mrail"><div></div><div class="sel"></div><div></div><div></div><div></div><div></div></div>
+              <div class="mcontent"><div class="blk">Title · location · primary action · status</div><div class="blk" style="flex:1">Content, max 760 px reading width</div><div class="blk">Composer, anchored</div></div>
+              <div class="minsp"><div></div><div></div><div></div><div></div></div>
+            </div>
+            <span class="label" style="left:8px;top:26px">chrome · 52 pt</span>
+            <span class="label" style="left:8px;bottom:8px">rail · bg-sidebar</span>
+            <span class="label" style="right:8px;bottom:8px">inspector · bg-panel</span>
+          </div>
+          <ul class="rules" style="font-size:13px">
+            <li>Keep the active title, current location, primary action and relevant status visible in the chrome.</li>
+            <li>Align pane edges. The rail, content and inspector share one baseline grid.</li>
+            <li>Keep Home, Chats, Spaces, Knowledge and Library in one row. Distinguish global search from a current-view filter.</li>
+            <li>Bind the inspector to the selected item. Identify the target, put its status and primary action first, and return focus to the originating row when the inspector closes.</li>
+          </ul>
+        </div>
+
+        <h2 id="nav"><span class="n">07</span>Navigation &amp; ownership</h2>
+        <p>Distinguish the active tab, focused split and selected rail row. Preserve focus, selection, drafts and scroll on return. These six rows show the cues. Each one is legible without its color.</p>
+        <div class="card navstates" aria-label="Navigation state specimens">
+          <div class="row active"><span class="dot"></span>Design language review<span class="what">active · selected + accent bar</span></div>
+          <div class="row focus"><span class="dot"></span>Golden spine flake<span class="what">focused split · accent ring</span></div>
+          <div class="row unread"><span class="dot"></span>Qt Home mockup<span class="what">unread · dot + weight</span></div>
+          <div class="row"><span class="dot"></span>Palette picker <span class="pill muted" style="margin-left:4px">✎ Draft</span><span class="what">draft · glyph + word</span></div>
+          <div class="row running"><span class="dot"></span>Node Link cutover <span class="pill accent" style="margin-left:4px">Running</span><span class="what">running · ring + word</span></div>
+          <div class="row"><span class="dot" style="background:var(--state-human)"></span>Push feat/hig <span class="pill human" style="margin-left:4px">Needs you</span><span class="what">needs you · state-human + word</span></div>
+        </div>
+
+        <h2 id="lists"><span class="n">08</span>Lists &amp; tables</h2>
+        <p>Title at reading size, metadata at 12–13, a status pill with glyph and word, one trailing action. Hover uses <code>hover</code>; selection uses <code>selected</code>. Separate rows with <code>border-subtle</code>. Tables keep headings, units, sort order and missing values explicit.</p>
+        <div class="card list" style="padding:4px">
+          <div class="row"><div><div class="t">Protect meeting exports and drafts</div><div class="m">PR #1078 · merged 2 h ago · 14 files</div></div><span class="pill done">✓ Done</span><span class="chev">›</span></div>
+          <div class="row"><div><div class="t">Refuse contained turns whose harness has no login</div><div class="m">PR #1077 · gates passed · awaiting your review</div></div><span class="pill human">● Needs you</span><span class="chev">›</span></div>
+          <div class="row"><div><div class="t">Restore palette comparison in Appearance</div><div class="m">V86 · lint failed · 1 check</div></div><span class="pill blocked">✕ Blocked</span><span class="chev">›</span></div>
+        </div>
+
+        <h2 id="forms"><span class="n">09</span>Forms &amp; settings</h2>
+        <p>A setting shows its current value inline. When it is unavailable it says why, in place. Keep labels and validation next to fields. Preserve edits after errors. A separate editor can handle deeper changes.</p>
+        <div class="card settings" style="padding:4px">
+          <div class="row"><div><div class="t">Palette</div><div class="d">18 presets and Custom. Compared before selection.</div></div><div class="v"><span style="display:inline-flex;gap:3px"><i style="width:10px;height:10px;border-radius:3px;background:var(--bg);border:1px solid var(--border)"></i><i style="width:10px;height:10px;border-radius:3px;background:var(--accent)"></i><i style="width:10px;height:10px;border-radius:3px;background:var(--state-done)"></i></span>Dusk ›</div></div>
+          <div class="row"><div><div class="t">Reduce motion</div><div class="d">Follows the system setting unless overridden.</div></div><div class="v">System · On ›</div></div>
+          <div class="row off"><div><div class="t">Push to GitHub</div><div class="d">Unavailable in this chat: no credential can push. <a class="why" href="#approvals">Request a push instead</a></div></div><div class="v">Off</div></div>
+        </div>
+
+        <h2 id="approvals"><span class="n">10</span>Approvals &amp; dialogs</h2>
+        <p>Before a confirmation, show who is asking, what runs, on which target, at what scope, for how long and with what consequence. One-time and standing grants look different. Dialogs name the target, offer cancellation and restore focus on dismissal. Destructive actions use <code>state-blocked</code> and say what they destroy. Try a simulated decision below. No branch or permissions will change.</p>
+        <div class="approval" id="approval">
+          <div class="hd"><span class="tile" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12m0 0c7 0 12-1 12-6"/></svg></span>
+          <div><b>Judy wants to push a branch</b><div class="mono">feat/hig-restructure · contained</div></div><span id="decision" class="pill human">Needs you</span></div>
+          <dl>
+            <dt>Who</dt><dd>Judy, in this chat</dd>
+            <dt>What</dt><dd><code>git push origin feat/hig-restructure</code></dd>
+            <dt>Target</dt><dd>liamphmurphy/vesper</dd>
+            <dt>Scope</dt><dd>This branch once, or future eligible pushes to this repository without another prompt</dd>
+            <dt>Duration</dt><dd>Once, or until you revoke repository access</dd>
+            <dt>Consequence</dt><dd>Publishes 3 commits and opens a pull request</dd>
+          </dl>
+          <div class="actions">
+            <button class="btn primary" data-choice="Allowed once">Allow once</button>
+            <button class="btn" data-choice="Allowed for this repository">Always for this repo</button>
+            <button class="btn danger" data-choice="Denied">Deny</button>
+            <span class="result" id="approval-result" role="status">Awaiting your decision</span>
+          </div>
+        </div>
+
+        <h2 id="results"><span class="n">11</span>Rich results</h2>
+        <p>Title and the useful content first. Labels, units and legends are always visible. Every value is inspectable by pointer and keyboard. Data, expansion and export sit in the same place on every card. A chart answers its question without a trip to the raw data.</p>
+        <div class="rich" id="rich">
+          <div class="hd"><b>Context used per turn</b><span class="unit">k tokens · last 6 turns</span><span class="readout" id="readout" role="status">Hover or tab to a bar</span></div>
+          <svg viewBox="0 0 600 120" role="group" aria-label="Bar chart of context tokens used in the last six turns"></svg>
+          <table hidden id="values"><thead><tr><th>Turn</th><th>Tokens</th><th>Context used</th></tr></thead><tbody></tbody></table><div class="ft">
+            <button class="btn ghost" id="data" aria-expanded="false" aria-controls="values">Data</button><button class="btn ghost" id="expand">Expand</button><button class="btn ghost" id="export">Export CSV</button>
+            <span class="src">Source · sample turn telemetry</span>
+          </div>
+        </div>
+
+        <dialog aria-label="Expanded context chart"></dialog>
+        <h2 id="states"><span class="n">12</span>States</h2>
+        <p>Loading reserves its final space. Empty states offer a real next action or disappear. Failures retry where they happened. Announce recovery in place.</p>
+        <div class="states">
+          <div class="state"><b>Loading</b><div class="skel" style="width:70%"></div><div class="skel" style="width:90%"></div><div class="skel" style="width:50%"></div><span class="act" style="color:var(--text-tertiary)">height reserved · no layout shift</span></div>
+          <div class="state"><b>Empty</b><span class="t">No decisions waiting.</span><span>Omit this group on Home when there are no decisions.</span><span class="act"><button id="empty" class="btn ghost">Open Mission Control ›</button></span></div>
+          <div class="state"><b>Failure</b><span class="t" style="color:var(--state-blocked)">✕ Couldn't load the agenda</span><span>Calendar did not respond.</span><span class="act"><button id="retry" class="btn">Retry</button></span></div>
+          <div class="state"><b>Recovery</b><span class="t" style="color:var(--state-done)">✓ Draft restored</span><span>From 2 minutes ago, after the window closed.</span><span class="act"><button id="discard" class="btn danger">Discard</button></span></div>
+        </div>
+
+        <h2 id="home"><span class="n">13</span>Reference view · Home</h2>
+        <p>These frames show structure. Use the Home and Chat PNGs in <a href="vesper://page/01a27db0-6742-7e4a-97a8-dfa9fd08dcd4">Designs / Vesper Human Interface Guidelines</a> for pixel comparisons. Open the <a href="vesper://chat/01a27d6d-d783-747d-8a28-a2a005c2a609">original interactive study</a> to compare behavior.</p>
+        <div class="ref">
+          <div class="frame">
+            <div class="fchrome"></div>
+            <div class="fbody" style="min-height:300px">
+              <div class="hero"><span>Good evening, Liam.</span></div>
+              <div class="composer">Ask, plan or hand something off…</div>
+              <div class="fblk"><b>Decisions · 2</b>Push feat/hig · Accept HIG v1 suggestion</div>
+              <div class="fblk"><b>Agenda</b>Standup 09:30 · Review PR #1077</div>
+              <div class="fblk"><b>Trends</b>Context per turn ↓ 18% this week · source: telemetry</div>
+              <div class="fblk"><b>Recent</b>Qt Home mockup · Golden spine flake</div>
+            </div>
+          </div>
+          <div>
+            <ul class="rules">
+              <li>Lead with a personal greeting and a quiet landscape for the local time of day.</li>
+              <li>Composer first, then decisions, agenda, contextual trends, recent work. In that order.</li>
+              <li>Omit a group with nothing in it. Never show an empty box.</li>
+              <li>An insight shows its period, direction and source, and leads back to where it came from.</li>
+              <li>Counts, drafts and decisions are the same numbers Chat and Mission Control show.</li>
+            </ul>
+          </div>
+        </div>
+
+        <h2 id="chat"><span class="n">14</span>Reference view · Chat</h2>
+        <div class="ref">
+          <div class="frame">
+            <div class="fchrome"></div>
+            <div class="fbody" style="min-height:300px">
+              <div class="msg"><span class="av"></span><div class="mtext"><div class="meta">Judy · 14:02 · contained · 38k / 200k</div><div class="ans">Context usage fell 18% this week. Turn four used the most tokens.</div><div style="margin-top:4px"><span class="worklog">▸ 6 steps · 3 files read</span></div></div></div>
+              <div class="fblk"><b>Context used per turn · k tokens</b><div style="display:flex;gap:3px;align-items:flex-end;height:26px"><i style="flex:1;height:40%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:70%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:55%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:90%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:60%;background:var(--viz-1);border-radius:2px"></i></div>Data · Expand · Export</div>
+              <div class="fblk" style="border-color:var(--border)"><b>Judy wants to push a branch</b>scope: this branch · once / always · <span style="color:var(--accent)">Allow once</span> · Deny</div>
+              <div class="composer anchor">Reply to Judy…</div>
+            </div>
+          </div>
+          <div>
+            <ul class="rules">
+              <li>Anchor the composer below one focused reading column.</li>
+              <li>The answer precedes the work log. The log folds and is one click away.</li>
+              <li>Persona, time, environment and context usage are legible on every reply, at metadata size.</li>
+              <li>A rich result shows units, an inspectable value, and data and expansion where every card puts them.</li>
+              <li>An interactive result opens in the conversation with the full experience. A link to source does not count.</li>
+              <li>Approvals distinguish one-time from standing grants and state scope before confirmation.</li>
+            </ul>
+          </div>
+        </div>
+
+        <h2 id="platforms"><span class="n">15</span>Platforms <span class="tag prop">proposed</span></h2>
+        <p>Vesper owns its content and its design language. The host owns the window frame, system dialogs and conventions people already know. Respect the host for genuine host actions and don't imitate it elsewhere.</p>
+        <div class="plat">
+          <div class="card"><h4>macOS <span class="pill muted">GPUI</span></h4><ul><li>Host owns traffic lights, the menu bar, native sheets for files and printing, Keychain and notification prompts.</li><li>Vesper owns the 52 pt chrome below the title bar, the rail, inspector, command palette and every in-content control.</li><li>Points, SF typefaces, the system appearance by default, the user's palette on top.</li></ul></div>
+          <div class="card"><h4>Linux <span class="pill muted">Qt 6 · proposed</span></h4><ul><li>Host owns the window decorations, the system color scheme signal and the file portal.</li><li>Vesper owns everything inside the frame. Map the same roles to Breeze and keep the shared layout.</li><li>Logical pixels, the system UI font, Breeze Dark or Light following the desktop. See the Qt Home mockup page for the reference study.</li></ul></div>
+        </div>
+
+        <h2 id="review"><span class="n">16</span>Reviewing a change</h2>
+        <p>Use this checklist during a review. Checks reset when you reload the page.</p>
+        <ul class="check">
+          <li><label><input class="box" type="checkbox">Capture the current state first, populated with real content, in both appearances.</label></li>
+          <li><label><input class="box" type="checkbox">Compare against the reference view and the pattern it uses. Name the roles, sizes and radii you see.</label></li>
+          <li><label><input class="box" type="checkbox">Exercise the workflow with the keyboard, reduced motion, zoom, high contrast, light mode, another palette and a narrow window.</label></li>
+          <li><label><input class="box" type="checkbox">Leave and come back. Focus, selection, draft and scroll must be where you left them.</label></li>
+          <li><label><input class="box" type="checkbox">Record the IDs, build, route, state, expected and observed behavior and captures separately for macOS and Linux. Leave missing checks open.</label></li>
+        </ul>
+
+        <hr>
+        <h2 id="moved"><span class="n">—</span>Moved to the tracker <span class="tag moved">moved</span></h2>
+        <p><a href="vesper://page/01a27d9f-d66c-75f7-832a-d3ba8440cddf">Roadmap / Vesper v1.0 GPUI design language and release tracker</a></p><ul class="rules moved">
+          <li><strong>The two release gates</strong> and the "blocks release regardless of priority" rule. Still true, still binding, and owned by the release tracker where the blockers are actually named.</li>
+          <li><strong>"Use SwiftUI to recover lost information"</strong> and the SwiftUI and GPUI baselines. Migration-era guidance with an expiry date.</li>
+          <li><strong>The implementation log, V and S IDs, and evidence links.</strong> The HIG says what good looks like. The tracker says whether we got there.</li>
+        </ul>
+        <footer>Dusk values verified against <code>rust/vesper-gpui/src/shell/palette.rs</code> and <code>style.rs</code>. Items marked proposed have no code behind them yet. Names, requests and numbers are examples. The controls on this page only affect the examples.</footer>
+      </div>
+    </main>
+  </div>
+</div>
+<script type="application/json" id="dusk">
+{
+  "dark": {
+    "bg": ["#14141c", "#14141c"],
+    "bg-sidebar": ["#101017", "#101017"],
+    "bg-panel": ["#191921", "#191921"],
+    "surface": ["#1c1c27", "#1c1c27"],
+    "surface-raised": ["#292937", "#292937"],
+    "surface-sunken": ["#12121a", "#12121a"],
+    "border": ["#343441", "#343441"],
+    "border-subtle": ["#30303d", "#30303d"],
+    "hover": ["#2c2c38", "#2c2c38"],
+    "selected": ["#302b4b", "#302b4b"],
+    "text": ["#f0eff7", "#f0eff7"],
+    "text-secondary": ["#b3b2c5", "#b3b2c5"],
+    "text-tertiary": ["#9998af", "#9998af"],
+    "accent": ["#b3a5ff", "#b3a5ff"],
+    "state-done": ["#6ddac1", "#6ddac1"],
+    "state-human": ["#ffc28b", "#ffc28b"],
+    "state-blocked": ["#ff938e", "#ff938e"],
+    "brand-violet": ["#c79dff", "#c79dff"],
+    "viz-7": ["#f49aba", "#f49aba"],
+    "viz-1": ["#b3a5ff", "#b3a5ff"],
+    "viz-2": ["#6ddac1", "#6ddac1"],
+    "viz-3": ["#ffc28b", "#ffc28b"],
+    "viz-4": ["#c79dff", "#c79dff"],
+    "viz-5": ["#ff938e", "#ff938e"],
+    "viz-6": ["#008300", "#008300"],
+    "viz-8": ["#e66767", "#e66767"],
+    "positive": ["#263339", "#263339"],
+    "negative": ["#372a33", "#372a33"],
+    "caution": ["#373033", "#373033"]
+  },
+  "light": {
+    "bg": ["#fbfaff", "#fbfaff"],
+    "bg-sidebar": ["#f0eff7", "#f0eff7"],
+    "bg-panel": ["#f5f4fa", "#f5f4fa"],
+    "surface": ["#ffffff", "#ffffff"],
+    "surface-raised": ["#f0eff8", "#f0eff8"],
+    "surface-sunken": ["#f6f5fa", "#f6f5fa"],
+    "border": ["#dedde9", "#dedde9"],
+    "border-subtle": ["#e6e5ee", "#e6e5ee"],
+    "hover": ["#eae9f3", "#eae9f3"],
+    "selected": ["#e8e3ff", "#e8e3ff"],
+    "text": ["#212035", "#212035"],
+    "text-secondary": ["#605e76", "#605e76"],
+    "text-tertiary": ["#67667d", "#67667d"],
+    "accent": ["#6041c6", "#6041c6"],
+    "state-done": ["#007962", "#007962"],
+    "state-human": ["#995011", "#995011"],
+    "state-blocked": ["#b63042", "#b63042"],
+    "brand-violet": ["#7044b8", "#7044b8"],
+    "viz-7": ["#af3b6a", "#af3b6a"],
+    "viz-1": ["#6041c6", "#6041c6"],
+    "viz-2": ["#007962", "#007962"],
+    "viz-3": ["#995011", "#995011"],
+    "viz-4": ["#7044b8", "#7044b8"],
+    "viz-5": ["#b63042", "#b63042"],
+    "viz-6": ["#008300", "#008300"],
+    "viz-8": ["#e34948", "#e34948"],
+    "positive": ["#e0efec", "#e0efec"],
+    "negative": ["#f6e6e8", "#f6e6e8"],
+    "caution": ["#f3eae2", "#f3eae2"]
+  }
+}
+</script>
+<script>
+(function () {
+  // [source, painted] pairs verified by desktop_guidelines_match_dusk in palette.rs.
+  const dusk = JSON.parse(document.getElementById('dusk').textContent);
+  const ROLES = [
+    { g:'Backgrounds', items:[
+      ['bg','Window and reading background','bg'],['bg-sidebar','The rail','bg'],['bg-panel','Chrome and inspector','bg'],
+      ['surface','Cards, rows, results','bg'],['surface-raised','Raised controls, callouts, hover targets','bg'],['surface-sunken','Inputs, search, wells','bg'] ]},
+    { g:'Lines and interaction', items:[
+      ['border','Edges of raised surfaces','line'],['border-subtle','Separators between rows','line'],['hover','Pointer hover on rows','line'],['selected','Selected row or tab; active with an accent bar','line'] ]},
+    { g:'Text', items:[
+      ['text','Reading copy and titles','ink'],['text-secondary','Supporting copy, values','ink'],['text-tertiary','Metadata, placeholders, kickers','ink'] ]},
+    { g:'Semantic inks', items:[
+      ['accent','Focus, action, primary buttons, links, active selection bar','ink'],['state-done','Success, passed, merged','ink'],['state-human','Needs you, attention, waiting on a person','ink'],
+      ['state-blocked','Failure, blocked, destructive actions','ink'],['brand-violet','Persona identity, scenes, code keys','ink'] ]},
+    { g:'Tints', items:[
+      ['positive','Background wash behind a success message (surface mixed with state-done at 12%)','tint'],['negative','Wash behind a failure (surface + state-blocked, 12%)','tint'],['caution','Wash behind attention (surface + state-human, 12%)','tint'] ]},
+    { g:'Data series', items:[
+      ['viz-1','Series 1 · from accent','viz'],['viz-2','Series 2 · from state-done','viz'],['viz-3','Series 3 · from state-human','viz'],['viz-4','Series 4 · from brand-violet','viz'],
+      ['viz-5','Series 5 · from state-blocked','viz'],['viz-6','Series 6 · inherited from the base preset','inherit'],['viz-7','Series 7','viz'],['viz-8','Series 8 · inherited from the base preset','inherit'] ]}
+  ];
+  const hex2rgb = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
+  const lum = h => { const [r,g,b] = hex2rgb(h).map(v => { v /= 255; return v <= .04045 ? v/12.92 : Math.pow((v+.055)/1.055, 2.4); }); return .2126*r + .7152*g + .0722*b; };
+  const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); return (Math.max(l1,l2) + .05) / (Math.min(l1,l2) + .05); };
+
+  function apply(dark) {
+    const palette = dark ? dusk.dark : dusk.light;
+    const root = document.documentElement.style;
+    root.colorScheme = dark ? 'dark' : 'light';
+    for (const [role, [,painted]] of Object.entries(palette)) root.setProperty('--' + role, painted);
+    document.body.dataset.mode = dark ? 'dark' : 'light';
+    document.getElementById('mode-dark').setAttribute('aria-pressed', String(dark));
+    document.getElementById('mode-light').setAttribute('aria-pressed', String(!dark));
+    renderSwatches(palette);
+  }
+
+  function renderSwatches(palette) {
+    const backgrounds = ['bg', 'surface', 'bg-sidebar'];
+    const el = document.getElementById('swatches');
+    el.innerHTML = '';
+    for (const group of ROLES) {
+      const g = document.createElement('div'); g.className = 'swgroup';
+      g.innerHTML = '<h3>' + group.g + ' <span>' + group.items.length + ' roles</span></h3>';
+      const grid = document.createElement('div'); grid.className = 'swatches';
+      for (const [name, use, kind] of group.items) {
+        const sw = document.createElement('div'); sw.className = 'sw';
+        const [raw, color] = palette[name];
+        const ink = kind === 'ink';
+        const test = ink || kind === 'viz' || kind === 'inherit';
+        const chip = test
+          ? `<div class="chip"><span class="sample" style="color:${color}">${ink ? 'Aa' : '▇'}</span></div>`
+          : `<div class="chip" style="background:${color}"></div>`;
+        let contrast = '';
+        if (test) {
+          const ratios = c => backgrounds.map(bg => ratio(c, palette[bg][1]));
+          const floor = ink ? 4.5 : 3;
+          const minimum = Math.min(...ratios(raw));
+          const values = ratios(color);
+          const raised = minimum < floor;
+          const result = raised ? `↑ ${minimum.toFixed(2)}∶1 · raised at paint to ${Math.min(...values).toFixed(2)}∶1`
+                                : `✓ ${minimum.toFixed(2)}∶1 · ≥ ${floor}`;
+          contrast = `<details><summary class="cr ${raised ? 'raise' : 'ok'}">${result}</summary>
+            ${backgrounds.map((bg,i) => `<div class="hex">${bg} <span>${values[i].toFixed(2)}∶1</span></div>`).join('')}
+            <div class="hex">Paint <span>${color}</span></div></details>`;
+        }
+        sw.innerHTML = `${chip}<div class="meta"><div class="name mono">${name}</div>
+          <div class="use">${use}</div>
+          <div class="hex"><span class="mono">${dusk.dark[name][0]}</span><span class="mono">${dusk.light[name][0]}</span></div>
+          <div class="hex"><span>dark</span><span>light</span></div>${contrast}</div>`;
+        grid.appendChild(sw);
+      }
+      g.appendChild(grid); el.appendChild(g);
+    }
+  }
+
+  document.getElementById('mode-dark').addEventListener('click', () => apply(true));
+  document.getElementById('mode-light').addEventListener('click', () => apply(false));
+  const setPlat = p => { document.body.dataset.platform = p; document.querySelector('kbd').textContent = p === 'mac' ? '⌘K' : 'Ctrl K'; document.getElementById('plat-mac').setAttribute('aria-pressed', String(p === 'mac')); document.getElementById('plat-linux').setAttribute('aria-pressed', String(p === 'linux')); };
+  document.getElementById('plat-mac').addEventListener('click', () => setPlat('mac'));
+  document.getElementById('plat-linux').addEventListener('click', () => setPlat('linux'));
+
+  const zoom = document.getElementById('zoom'), zoomv = document.getElementById('zoomv');
+  zoom.addEventListener('input', () => { document.documentElement.style.setProperty('--zoom', zoom.value / 100); zoomv.textContent = zoom.value + '%'; });
+
+  const still = document.getElementById('still');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const applyStill = () => document.body.classList.toggle('still', still.checked);
+  const followSystem = () => { still.checked = reduced.matches; applyStill(); };
+  followSystem();
+  reduced.addEventListener('change', followSystem);
+  still.addEventListener('change', () => {
+    reduced.removeEventListener('change', followSystem);
+    applyStill();
+  });
+  document.getElementById('toggle-rail').addEventListener('click', event => {
+    const closed = document.getElementById('slide-demo').classList.toggle('closed');
+    event.currentTarget.setAttribute('aria-expanded', String(!closed));
+  });
+
+  const scale = document.getElementById('scale');
+  for (const s of [4, 8, 12, 16, 24, 32]) { const d = document.createElement('div'); d.className = 'step'; d.innerHTML = '<div class="box" style="width:' + s + 'px;height:' + s + 'px"></div>' + s; scale.appendChild(d); }
+
+  const result = document.getElementById('approval-result');
+  const decision = document.getElementById('decision');
+  const buttons = document.querySelectorAll('#approval [data-choice]');
+  buttons.forEach(button => button.addEventListener('click', () => {
+    const when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const choice = button.dataset.choice;
+    const denied = choice === 'Denied';
+    const scope = choice.includes('repository') ? 'liamphmurphy/vesper' : 'feat/hig-restructure';
+    decision.className = denied ? 'pill blocked' : 'pill done';
+    decision.textContent = denied ? '× Denied' : '✓ Allowed';
+    document.getElementById('approval').style.setProperty('--tone', denied ? 'var(--state-blocked)' : 'var(--state-done)');
+    result.textContent = `${choice} · ${when} · ${scope} `;
+    buttons.forEach(x => x.disabled = true);
+    const reset = document.createElement('button');
+    reset.className = 'btn ghost';
+    reset.textContent = 'Reset';
+    reset.id = 'reset';
+    result.append(reset);
+    reset.focus({preventScroll:true});
+    reset.onclick = () => {
+      document.getElementById('approval').style.removeProperty('--tone');
+      decision.className = 'pill human';
+      decision.textContent = 'Needs you';
+      buttons.forEach(x => x.disabled = false);
+      result.textContent = 'Awaiting your decision';
+      button.focus({preventScroll:true});
+    };
+  }));
+
+  const data = [31, 54, 42, 68, 47, 38];
+  const svg = document.querySelector('#rich svg'); const ns = 'http://www.w3.org/2000/svg';
+  const readout = document.getElementById('readout');
+  const W = 600, H = 120, pad = 28, bw = (W - pad * 2) / data.length;
+  const max = Math.max(...data);
+  const axis = document.createElementNS(ns, 'line'); axis.setAttribute('x1', pad); axis.setAttribute('x2', W - pad); axis.setAttribute('y1', H - 18); axis.setAttribute('y2', H - 18); axis.setAttribute('class', 'axis'); svg.appendChild(axis);
+  data.forEach((v, i) => {
+    const h = (v / max) * (H - 40);
+    const r = document.createElementNS(ns, 'rect');
+    r.setAttribute('x', pad + i * bw + 10); r.setAttribute('y', H - 18 - h); r.setAttribute('width', bw - 20); r.setAttribute('height', h); r.setAttribute('rx', 3); r.setAttribute('class', 'bar'); r.setAttribute('tabindex', '0');
+    r.setAttribute('role', 'img'); r.setAttribute('aria-label', 'Turn ' + (i + 1) + ': ' + v + 'k tokens');
+    r.dataset.value = 'Turn ' + (i + 1) + ' · ' + v + 'k tokens · ' + Math.round(v / 200 * 100) + '% of window';
+    const show = () => readout.textContent = r.dataset.value;
+    const hide = () => {
+      const active = svg.querySelector('.bar:hover') || svg.querySelector('.bar:focus');
+      if (active) readout.textContent = active.dataset.value;
+      else readout.textContent = 'Hover or tab to a bar';
+    };
+    r.addEventListener('mouseenter', show); r.addEventListener('focus', show); r.addEventListener('mouseleave', hide); r.addEventListener('blur', hide);
+    svg.appendChild(r);
+    const l = document.createElementNS(ns, 'text'); l.setAttribute('x', pad + i * bw + bw / 2); l.setAttribute('y', H - 5); l.setAttribute('text-anchor', 'middle'); l.setAttribute('class', 'lbl'); l.textContent = 'T' + (i + 1); svg.appendChild(l);
+  });
+
+  const values = document.getElementById('values');
+  const rows = data.map((v,i) => [i+1, v*1000, Math.round(v / 200 * 100) + '%']);
+  for (const valuesRow of rows) {
+    const row = values.tBodies[0].insertRow();
+    for (const value of valuesRow) row.insertCell().textContent = value;
+  }
+  document.getElementById('data').onclick = event => {
+    values.hidden = !values.hidden;
+    event.currentTarget.setAttribute('aria-expanded', String(!values.hidden));
+    event.currentTarget.textContent = values.hidden ? 'Data' : 'Hide data';
+  };
+  document.getElementById('export').onclick = () => {
+    const link = document.createElement('a');
+    link.download = 'context-per-turn.csv';
+    const csv = ['Turn,Tokens,Context used', ...rows.map(row => row.join(','))].join('\r\n');
+    link.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
+    link.click();
+  };
+  const chart = document.getElementById('rich');
+  const dialog = document.querySelector('dialog');
+  const expand = document.getElementById('expand');
+  expand.onclick = () => {
+    if (dialog.open) return dialog.close();
+    dialog.append(chart);
+    expand.textContent = 'Close';
+    dialog.showModal();
+    expand.focus();
+  };
+  dialog.onclose = () => {
+    dialog.before(chart);
+    expand.textContent = 'Expand';
+    expand.focus({preventScroll:true});
+  };
+
+  // Exercise local recovery without changing a real agenda, draft or account.
+  for (const [id, message] of [
+    ['retry', '✓ Agenda restored · Standup at 09:30'],
+    ['empty', 'Mission Control · All decisions reviewed'],
+    ['discard', 'Draft discarded']
+  ]) {
+    const button = document.getElementById(id);
+    const status = button.closest('.state').querySelector('.t');
+    const description = status.nextElementSibling;
+    const initial = status.textContent;
+    const previousColor = status.style.color;
+    const label = button.textContent;
+    status.setAttribute('role','status');
+    button.onclick = () => {
+      description.hidden = !description.hidden;
+      status.textContent = description.hidden ? message : initial;
+      status.style.color = description.hidden ? 'var(--text)' : previousColor;
+      button.textContent = description.hidden ? 'Reset' : label;
+    };
+  }
+
+  const links = Array.from(document.querySelectorAll('.rail a'));
+  const sections = links.map(a => document.querySelector(a.hash));
+  const main = document.querySelector('main');
+  const rail = document.querySelector('.rail');
+  const find = document.getElementById('find');
+  const names = links.map(a => a.lastChild.textContent.trim());
+  names.forEach(name => document.getElementById('headings').append(new Option(name, name)));
+  const locate = () => {
+    const term = find.value.toLowerCase().trim();
+    const index = names.findIndex(name => name.toLowerCase().includes(term));
+    if (!term || index < 0) return;
+    links[index].click();
+    find.value = '';
+  };
+  find.oninput = () => { if (names.includes(find.value)) locate(); };
+  find.onkeydown = event => { if (event.key === 'Enter') locate(); };
+  document.addEventListener('keydown', event => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !dialog.open) {
+      event.preventDefault();
+      (find.offsetWidth ? find : rail.querySelector('.active')).focus();
+    }
+  });
+  function trackSection() {
+    const bottom = main.scrollTop + main.clientHeight >= main.scrollHeight - 1;
+    const edge = main.getBoundingClientRect().top + 28;
+    const index = bottom ? sections.length - 1 : Math.max(0,sections.findLastIndex(s => s.getBoundingClientRect().top <= edge));
+    if (links[index].hasAttribute('aria-current')) return;
+    links.forEach((link,i) => {
+      link.classList.toggle('active', i === index);
+      if (i === index) link.setAttribute('aria-current','location');
+      else link.removeAttribute('aria-current');
+    });
+    const active = links[index];
+    const rect = active.getBoundingClientRect();
+    const box = rail.getBoundingClientRect();
+    if (rect.top < box.top || rect.bottom > box.bottom || rect.left < box.left || rect.right > box.right) {
+      active.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
+  }
+  main.onscroll = trackSection;
+  window.addEventListener('resize', trackSection);
+  links.forEach((link,i) => {
+    sections[i].tabIndex = -1;
+    link.onclick = event => {
+      event.preventDefault();
+      sections[i].focus({preventScroll:true});
+      sections[i].scrollIntoView({ behavior: still.checked ? 'instant' : 'smooth', block: 'start' });
+    };
+  });
+  trackSection();
+
+  if (/platform=linux/.test(location.search)) setPlat('linux');
+  apply(!/mode=light/.test(location.search));
+})();
+</script>
+</body>
+</html>
