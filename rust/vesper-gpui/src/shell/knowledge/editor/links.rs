@@ -15,6 +15,10 @@ pub(super) struct Links {
     // Rescanned on text changes only; caret moves just filter this list.
     links: Vec<Link>,
     hidden: Option<TextDecorationCollection>,
+    // What `hidden` last received. `TextDecorationCollection::set` notifies the
+    // editor even when nothing changed, and this runs from the editor's
+    // observer, so setting unconditionally re-notifies forever and hangs the UI.
+    applied: Option<Vec<TextDecoration>>,
 }
 
 fn scan(text: &str) -> Vec<Link> {
@@ -70,22 +74,32 @@ fn decorations(links: &[Link], selection: &Range<usize>) -> Vec<TextDecoration> 
 
 impl Workspace {
     pub(in crate::shell::knowledge) fn sync_note_links(&mut self, cx: &mut Context<Self>) {
-        self.knowledge.edit.links.links = scan(&self.knowledge.editor.read(cx).value());
+        let links = &mut self.knowledge.edit.links;
+        links.links = scan(&self.knowledge.editor.read(cx).value());
+        // The editor shifted the applied ranges through the edit, so they no
+        // longer match what was set.
+        links.applied = None;
         self.update_link_brackets(cx);
     }
 
     pub(in crate::shell) fn update_link_brackets(&mut self, cx: &mut Context<Self>) {
         let k = &mut self.knowledge;
         let selection = k.editor.read(cx).selected_range();
-        let spans = decorations(&k.edit.links.links, &selection);
-        if let Some(hidden) = &k.edit.links.hidden {
-            hidden.set(spans, cx);
+        let links = &mut k.edit.links;
+        let spans = decorations(&links.links, &selection);
+        if links.applied.as_ref() == Some(&spans) {
+            return;
+        }
+        if let Some(hidden) = &links.hidden {
+            hidden.set(spans.clone(), cx);
         } else if !spans.is_empty() {
-            k.edit.links.hidden = Some(
+            let initial = spans.clone();
+            links.hidden = Some(
                 k.editor
-                    .update(cx, |s, cx| s.create_decorations_collection(spans, cx)),
+                    .update(cx, |s, cx| s.create_decorations_collection(initial, cx)),
             );
         }
+        links.applied = Some(spans);
     }
 }
 
