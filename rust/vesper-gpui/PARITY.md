@@ -2,6 +2,8 @@
 
 The Mac bundle launches GPUI. VesperHost owns the local server and native services. The last SwiftUI reference for these checks is revision 697795fb. These rows record journeys and review findings. User acceptance and signed upgrade testing remain separate.
 
+See [Chat card audit](CHAT_CARDS.md) for the source-by-source comparison, regression coverage and remaining differences.
+
 ## Scope check
 
 Run `python3 scripts/check-parity.py` in this directory after navigation changes. It compares the paths below with VesperCore’s NativeRoutes.swift and checks Settings against the reference labels and order captured from SettingsView.swift. It cannot verify interactions or layout. Compare NativeScreenHost.swift at the reference revision with src/shell/hub.rs and src/shell/hub/tools.rs.
