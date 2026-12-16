@@ -296,3 +296,49 @@ fn each_review_source_filters_foreign_chats_and_preserves_the_decision_route() {
         "Team review"
     );
 }
+
+#[test]
+fn goal_proposals_keep_the_prompt_and_start_with_unverified_criteria() {
+    let t = Ticket {
+        kind: Goal,
+        rows: Goal.rows("c", json!({"default_verifier":{"harness":"codex"},
+            "proposals":[{"id":"a","chat_id":"c","status":"pending","mode":"contract","draft_contract":{
+            "title":"Review","original_prompt":"Check the release build","max_iterations":7,
+            "criteria":[{"text":"Tests pass","status":"met","evidence":"unverified"}]}}]})).unwrap(),
+    };
+    let posted = t.post("c", Approve, "").unwrap().1.unwrap();
+    assert_eq!(posted["original_prompt"], "Check the release build");
+    assert_eq!(posted["verifier_harness"], "codex");
+    assert_eq!(posted["max_iterations"], 7);
+    assert_eq!(posted["max_tokens"], 4000000);
+    assert_eq!(
+        posted["criteria"][0],
+        json!({"id":"c1","source":"drafted","text":"Tests pass","status":"pending","evidence":""})
+    );
+    assert_eq!(
+        t.post("c", GoalAction("suppress"), "").unwrap().1,
+        Some(json!({"suppress_future":true}))
+    );
+    assert_eq!(
+        t.post("c", Reject, "").unwrap().1,
+        Some(json!({"suppress_future":false}))
+    );
+    assert!(t.post("other", GoalAction("suppress"), "").is_none());
+}
+
+#[test]
+fn budget_validation_rejects_nonfinite_and_out_of_range_values() {
+    let mut d = json!({});
+    for (key, value) in [
+        ("max_spend_usd", "NaN"),
+        ("max_tokens", "100"),
+        ("max_iterations", "-2"),
+        ("auto_continue_sec", "5000"),
+        ("max_wall_clock_sec", "0"),
+    ] {
+        assert!(goal::set_field(&mut d, key, value).is_err());
+    }
+    goal::set_field(&mut d, "max_spend_usd", "5.50").unwrap();
+    goal::set_field(&mut d, "max_tokens", "8000000").unwrap();
+    assert_eq!(d, json!({"max_spend_usd":5.5,"max_tokens":8000000}));
+}

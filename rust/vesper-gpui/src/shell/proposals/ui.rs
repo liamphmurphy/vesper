@@ -63,6 +63,7 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
         },
         Stop => "Stop",
         GoalAction(a) => match a {
+            "suppress" => "Don’t suggest in this chat",
             "accept-done" => "Accept as done",
             "continue" => "Continue",
             "continue-edited" => "Edit brief and continue",
@@ -202,6 +203,7 @@ fn actions(t: &Ticket) -> Vec<Decision> {
         Mining | Video => vec![],
         Audio => vec![Stop],
         Goal if t.data()["draft_contract"].is_null() => goal_actions(t.data()),
+        Goal if t.data()["mode"] != "contract" => vec![Approve, Reject, GoalAction("suppress")],
         Goal => vec![Approve, Reject],
         Vm => scopes(t.data())
             .into_iter()
@@ -523,6 +525,42 @@ impl Workspace {
                     .on_click(cx.listener(move |ws, _, w, cx| ws.inspect_chat(true, w, cx))),
             );
         }
+        let goal_editor = p.goal_editor.as_ref().filter(|e| e.source == t);
+        if kind == Goal && v["draft_contract"].is_object() {
+            let target = t.clone();
+            let editing = goal_editor.is_some();
+            if let Some(editor) = goal_editor {
+                panel = panel.child(editor.render(locked));
+            }
+            bar = bar.child(
+                Button::new(format!("{key}-edit"))
+                    .small()
+                    .disabled(locked)
+                    .label(if editing {
+                        "Discard edits"
+                    } else if v["mode"] == "contract" {
+                        "Edit goal"
+                    } else {
+                        "Set up goal"
+                    })
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        if !ws.card_allowed(i, &target, w) {
+                            return;
+                        }
+                        let d = &mut ws.pages[i];
+                        d.proposals.goal_editor = if editing {
+                            None
+                        } else {
+                            d.proposals
+                                .expanded
+                                .insert((Goal, field(target.data(), "id").to_owned()));
+                            Some(goal::Editor::new(target.clone(), w, cx))
+                        };
+                        d.scroll.invalidate();
+                        cx.notify()
+                    })),
+            );
+        }
         if kind == Vm && settled_receipt(v) {
             let receipt = id.clone();
             bar = bar.child(Button::new(format!("{key}-dismiss")).small().ghost()
@@ -638,7 +676,12 @@ impl Workspace {
             ))
         }
         for (ticket, action) in choices {
-            let possible = ticket.post(&p.chat, action, "input").is_some();
+            if kind == Goal && action == Approve && v["mode"] != "contract" && goal_editor.is_none()
+            {
+                continue;
+            }
+            let possible = (goal_editor.is_some() && action == Approve)
+                || ticket.post(&p.chat, action, "input").is_some();
             if !possible && !(warn && action == Approve) {
                 continue;
             }

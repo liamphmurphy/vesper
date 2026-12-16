@@ -7,6 +7,7 @@ use std::{
 };
 use vesper_transport::Method;
 mod contract;
+mod goal;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -48,6 +49,7 @@ pub(super) struct Cards {
     busy: bool,
     error: Option<String>,
     expanded: HashSet<(Kind, String)>,
+    goal_editor: Option<goal::Editor>,
     input: Option<(Ticket, Entity<InputState>)>,
 }
 fn settled_receipt(v: &Value) -> bool {
@@ -90,6 +92,14 @@ impl Cards {
             .is_some_and(|(t, _)| t.kind == kind && !t.present(&rows))
         {
             self.input = None
+        }
+        if kind == Kind::Goal
+            && self
+                .goal_editor
+                .as_ref()
+                .is_some_and(|e| !e.source.present(&rows))
+        {
+            self.goal_editor = None;
         }
         self.expanded.retain(|(k, id)| {
             *k != kind
@@ -410,7 +420,26 @@ impl Workspace {
             }
         }
         let chat = p.chat.clone();
-        let Some((path, body)) = t.post(&chat, a, &input) else {
+        let mut reviewed = &t;
+        let edited;
+        if a == Decision::Approve
+            && let Some(editor) = p.goal_editor.as_mut().filter(|e| e.source == t)
+        {
+            match editor.edited(cx) {
+                Ok(ticket) => {
+                    edited = ticket;
+                    reviewed = &edited;
+                    editor.error = None;
+                }
+                Err(e) => {
+                    editor.error = Some(e);
+                    d.scroll.invalidate();
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        let Some((path, body)) = reviewed.post(&chat, a, &input) else {
             return;
         };
         p.busy = true;
@@ -423,7 +452,7 @@ impl Workspace {
         let prompt = w.prompt(
             PromptLevel::Warning,
             &title,
-            Some(&ui::summary(&t)),
+            Some(&ui::summary(reviewed)),
             &["Cancel", "Confirm"],
             cx,
         );

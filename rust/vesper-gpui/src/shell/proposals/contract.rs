@@ -120,6 +120,32 @@ impl Kind {
                 Push => v["state"] == "pending",
             }
         });
+        if self == Goal {
+            for row in &mut rows {
+                let d = &mut row["draft_contract"];
+                if !d.is_object() {
+                    *d = json!({});
+                }
+                if !d["verifier"].is_object() {
+                    d["verifier"] = value["default_verifier"].clone();
+                }
+                // Match GoalContractDraftSeed when the proposal only suggests a title.
+                for (k, n) in [
+                    ("max_tokens", 4000000),
+                    ("max_spend_usd", 25),
+                    ("max_iterations", 8),
+                    ("max_wall_clock_sec", 21600),
+                    ("auto_continue_sec", 30),
+                ] {
+                    if d[k].is_null() {
+                        d[k] = json!(n);
+                    }
+                }
+                if d["protected_paths"].is_null() {
+                    d["protected_paths"] = json!(["tests/**", ".vesper/gates.yaml"]);
+                }
+            }
+        }
         if self == Goal && value["goal"]["chat_id"] == chat && valid(field(&value["goal"], "id")) {
             let mut goal = value["goal"].take();
             if let Some(iteration) = array(&value, "iterations").last() {
@@ -338,9 +364,20 @@ impl Ticket {
                 if title.is_empty() || array(draft, "criteria").is_empty() {
                     return None;
                 }
-                let mut body = json!({"proposal_id":id,"title":title,"original_prompt":title});
+                let prompt = field(draft, "original_prompt").trim();
+                let mut criteria = Vec::new();
+                for (index, c) in array(draft, "criteria").iter().enumerate() {
+                    let text = field(c, "text").trim();
+                    if text.is_empty() {
+                        return None;
+                    }
+                    let cid = field(c, "id");
+                    let source = field(c, "source");
+                    criteria.push(json!({"id":if cid.is_empty(){format!("c{}",index+1)} else {cid.to_owned()},
+                        "text":text,"source":if source.is_empty() {"drafted"} else {source},"status":"pending","evidence":""}));
+                }
+                let mut body = json!({"proposal_id":id,"title":title,"original_prompt":if prompt.is_empty(){title}else{prompt},"criteria":criteria});
                 for key in [
-                    "criteria",
                     "protected_paths",
                     "max_iterations",
                     "max_tokens",
@@ -393,8 +430,14 @@ impl Ticket {
                 };
                 (format!("goals/{id}/{route}"), body)
             }
-            Goal if action == Reject && v["status"] == "pending" => {
-                (format!("goal-proposals/{id}/dismiss"), None)
+            Goal if matches!(action, Reject | GoalAction("suppress"))
+                && v["chat_id"] == chat
+                && v["status"] == "pending" =>
+            {
+                (
+                    format!("goal-proposals/{id}/dismiss"),
+                    Some(json!({"suppress_future":action==GoalAction("suppress")})),
+                )
             }
             _ => return None,
         };
