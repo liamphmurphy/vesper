@@ -190,15 +190,58 @@ impl RenderOnce for View {
         let reply = self.1.as_ref();
         let state = window.use_state(cx, |_, _| controls::State::default());
         let s = state.read(cx).clone();
-        let header = div()
+        let chart = if let Ok(Chart(v, _)) = &card.content {
+            Some(v)
+        } else {
+            None
+        };
+        let mut header = div()
             .flex()
             .items_center()
             .gap_2()
-            .child(muted(card.kind.to_uppercase()).flex_1())
+            .flex_wrap()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        chart
+                            .and_then(|c| c.title.clone())
+                            .unwrap_or_else(|| card.kind.replace('-', " ").to_uppercase()),
+                    ),
+            )
+            .when(chart.is_some() && !s.source, |h| {
+                h.child(controls::chip(
+                    "mode",
+                    if s.expanded == Some(true) {
+                        "Chart"
+                    } else {
+                        "Data"
+                    },
+                    false,
+                    &state,
+                    |s| s.expanded = Some(!s.expanded.unwrap_or(false)),
+                ))
+                .child(controls::chip(
+                    "expand-chart",
+                    if s.large { "Fit" } else { "Enlarge" },
+                    false,
+                    &state,
+                    |s| s.large = !s.large,
+                ))
+            })
             .child(controls::chip("source", "Source", s.source, &state, |s| {
                 s.source = !s.source
             }))
             .child(copy("copy-source", "Copy source", card.source.clone()));
+        if let Ok(Chart(_, Some(graph))) = &card.content
+            && !s.source
+            && s.expanded != Some(true)
+        {
+            header = header.child(inspection::copy_plot(graph, &state, &s));
+        }
         let base = panel().child(header);
         let content = if s.source {
             return base.child(nested(controls::fenced(&card.source, None)));

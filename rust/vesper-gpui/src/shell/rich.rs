@@ -16,6 +16,7 @@ mod controls;
 mod displays;
 pub(super) use displays::sparkline;
 mod embeds;
+mod inspection;
 mod plans;
 mod references;
 mod replies;
@@ -161,6 +162,75 @@ fn copy(id: impl Into<ElementId>, label: &'static str, value: String) -> Button 
         })
 }
 
+pub(super) fn text_style() -> gpui_component::text::TextViewStyle {
+    gpui_component::text::TextViewStyle {
+        is_dark: crate::shell::palette::dark(),
+        highlight_theme: if crate::shell::palette::dark() {
+            gpui_component::highlighter::HighlightTheme::default_dark()
+        } else {
+            gpui_component::highlighter::HighlightTheme::default_light()
+        },
+        ..Default::default()
+    }
+    .table_head(
+        StyleRefinement::default()
+            .bg(rgb(hig::RAISED))
+            .text_color(rgb(TEXT))
+            .font_weight(FontWeight::SEMIBOLD),
+    )
+}
+
+// Knowledge may be shared or imported. Only local visualizations may be
+// mounted in notes. Chat actions, network references and HTML stay literal.
+pub(super) fn note_extensions() -> MarkdownExtensions {
+    MarkdownExtensions::default()
+        .raw_html(false)
+        .block_parser(|node, ctx| {
+            let Node::Code(code) = node else { return None };
+            let language = code.lang.as_deref()?;
+            let kind = streaming::rb_streaming_canonical_kind(language.to_owned());
+            if !matches!(
+                kind.as_str(),
+                "chart"
+                    | "graph"
+                    | "plot"
+                    | "map"
+                    | "timeline"
+                    | "datatable"
+                    | "stats"
+                    | "gauge"
+                    | "palette"
+                    | "diff"
+                    | "kv"
+                    | "json"
+                    | "tree"
+                    | "compare"
+                    | "code-group"
+                    | "tabs"
+                    | "details"
+            ) {
+                return None;
+            }
+            let card = card::parse(language, code.meta.as_deref(), &code.value)?;
+            Some(
+                MarkdownNode::new("note-visual", Arc::new(card))
+                    .text(code.value.clone())
+                    .markdown(ctx.node_source(node)?.to_owned()),
+            )
+        })
+        .block_renderer("note-visual", |node, _, _| {
+            let mut hash = DefaultHasher::new();
+            (node.source_range(), node.as_markdown()).hash(&mut hash);
+            div()
+                .id(("note-visual", hash.finish() as usize))
+                .min_w_0()
+                .children(
+                    node.data::<Arc<card::Card>>()
+                        .cloned()
+                        .map(|card| card::View(card, None)),
+                )
+        })
+}
 fn markdown_view(
     id: impl Into<ElementId>,
     text: String,
@@ -168,17 +238,7 @@ fn markdown_view(
 ) -> TextView {
     TextView::markdown(id, text)
         .style(
-            gpui_component::text::TextViewStyle {
-                is_dark: crate::shell::palette::dark(),
-                highlight_theme: if crate::shell::palette::dark(){gpui_component::highlighter::HighlightTheme::default_dark()}else{gpui_component::highlighter::HighlightTheme::default_light()},
-                ..Default::default()
-            }
-            .table_head(
-                StyleRefinement::default()
-                    .bg(rgb(hig::RAISED))
-                    .text_color(rgb(TEXT))
-                    .font_weight(FontWeight::SEMIBOLD),
-            ),
+            text_style(),
         )
         .selectable(true)
         .markdown_extensions(extensions)
@@ -223,7 +283,7 @@ fn panel() -> Div {
         .flex_col()
         .gap_2()
         .min_w_0()
-        .rounded_lg()
+        .rounded(px(13.))
         .border_1()
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE))

@@ -1,16 +1,24 @@
 //! Small diagrams are constructed once when Markdown is parsed. Only numeric
 //! geometry and fixed colors enter the SVG. All labels stay in GPUI.
 use super::*;
+use crate::shell::palette;
 use crate::shell::style as hig;
 use special::*;
+use std::sync::Mutex;
 use std::{collections::HashMap, fmt::Write as _};
 use vesper_client_rich_blocks::graphs::*;
-pub(super) const COLORS: [u32; 8] = [BLUE, GREEN, GOLD, VIOLET, RED, 0x71dbea, 0xff93cc, 0xb7d76d];
 pub(super) fn color(i: usize) -> u32 {
-    COLORS[i % COLORS.len()]
+    palette::SERIES[i % palette::SERIES.len()]
+}
+struct Artwork {
+    revision: u64,
+    isolate: Option<usize>,
+    image: Arc<Image>,
 }
 pub(super) struct Diagram {
-    image: Arc<Image>,
+    body: String,
+    artwork: Mutex<Option<Artwork>>,
+    pub(super) axis: Option<(f64, f64)>,
     labels: Vec<(f64, f64, String)>,
     legend: Vec<(u32, String)>,
     title: Option<String>,
@@ -23,11 +31,31 @@ impl Diagram {
             subtitle,
             labels: vec![],
             legend: vec![],
-            image: svg(&body),
+            body,
+            artwork: Mutex::new(None),
+            axis: None,
         }
     }
+    // Parsed cards can outlive a theme. Cache geometry independently from paint.
+    pub(super) fn image(&self, isolate: Option<usize>) -> Arc<Image> {
+        let mut cache = self.artwork.lock().unwrap_or_else(|e| e.into_inner());
+        let revision = palette::revision();
+        if let Some(a) = cache.as_ref()
+            && a.revision == revision
+            && a.isolate == isolate
+        {
+            return a.image.clone();
+        }
+        let image = svg(&self.body, isolate);
+        *cache = Some(Artwork {
+            revision,
+            isolate,
+            image: image.clone(),
+        });
+        image
+    }
     pub(super) fn render(&self, base: Div) -> Div {
-        let mut plot = surface(&self.image);
+        let mut plot = surface(&self.image(None));
         for (x, y, label) in &self.labels {
             plot = plot.child(
                 div()
@@ -59,7 +87,28 @@ impl Diagram {
             )
     }
 }
-pub(super) fn svg(body: &str) -> Arc<Image> {
+fn svg(body: &str, isolate: Option<usize>) -> Arc<Image> {
+    // Role markers are inserted by our geometry builders only. No message
+    // text, title, or category label is interpolated into SVG.
+    let mut body = body.to_owned();
+    for key in palette::SERIES
+        .into_iter()
+        .chain([BLUE, GREEN, RED, GOLD, MUTED, BORDER, hig::SOFT])
+    {
+        body = body.replace(
+            &format!("#{key:06x}"),
+            &format!("#{:06x}", palette::raw(key)),
+        );
+    }
+    if let Some(index) = isolate {
+        body = body
+            .replace("<g id='series-", "<g opacity='.14' id='series-")
+            .replace(
+                &format!("<g opacity='.14' id='series-{index}'"),
+                "<g opacity='1'",
+            );
+    }
+
     let svg = format!(
         "<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='480' viewBox='0 0 640 240'>{body}</svg>"
     );
@@ -83,7 +132,7 @@ fn grid() -> String {
     for i in 1..6 {
         let _ = write!(path, "M0 {}h640 ", 40 * i);
     }
-    format!("<path d='{path}' stroke='#34353a'/>")
+    format!("<path d='{path}' stroke='#{BORDER:06x}'/>")
 }
 pub(super) fn graph(v: RbGraphSpec) -> Diagram {
     let mut body = String::new();
@@ -117,13 +166,13 @@ pub(super) fn graph(v: RbGraphSpec) -> Diagram {
         };
         let _ = write!(
             body,
-            "<path d='M{x} {y}L{u} {w}' stroke='#8298b9' stroke-width='2'/>"
+            "<path d='M{x} {y}L{u} {w}' stroke='#{MUTED:06x}' stroke-width='2'/>"
         );
         if e.directed {
             let theta = (w - y).atan2(u - x);
             let _ = write!(
                 body,
-                "<path d='M0 0L-10 -5V5Z' fill='#a6c8ff' transform='translate({} {}) rotate({})'/>",
+                "<path d='M0 0L-10 -5V5Z' fill='#{BLUE:06x}' transform='translate({} {}) rotate({})'/>",
                 u - 22. * theta.cos(),
                 w - 22. * theta.sin(),
                 theta.to_degrees()
@@ -331,7 +380,10 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
     let scale = |y: f64| 228. - 216. * (y - lo) / (hi - lo);
     let y = scale(0.);
     let x = 20. - 600. * v.x_min / (v.x_max - v.x_min);
-    let _ = write!(body, "<path d='M0 {y}h640 M{x} 0v240' stroke='#888990'/>");
+    let _ = write!(
+        body,
+        "<path d='M0 {y}h640 M{x} 0v240' stroke='#{MUTED:06x}'/>"
+    );
     for (i, curve) in curves.iter().enumerate() {
         let mut path = String::new();
         let mut previous = None;
@@ -412,6 +464,7 @@ pub(super) fn timeline(base: Div, v: &comparisons::RbTimelineSpec) -> Div {
 pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
     use charts::RbChartType::*;
     let mut body = grid();
+    let mut axis = None;
     let mut legend = vec![];
     match v.chart_type {
         Scatter => {
@@ -439,7 +492,7 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                 let h = 212. * f64::from(b.count) / f64::from(max);
                 let _ = write!(
                     body,
-                    "<rect x='{}' y='{}' width='{}' height='{h}' rx='2' fill='#79b5ff'/>",
+                    "<rect x='{}' y='{}' width='{}' height='{h}' rx='2' fill='#{BLUE:06x}'/>",
                     10. + i as f64 * step,
                     228. - h,
                     step * 0.94
@@ -461,7 +514,7 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                 let h = 236. / rows as f64;
                 let _ = write!(
                     body,
-                    "<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='#66d8b2' opacity='{}'/>",
+                    "<rect x='{}' y='{}' width='{}' height='{}' rx='2' fill='#{GREEN:06x}' opacity='{}'/>",
                     2. + i as f64 * w,
                     2. + j as f64 * h,
                     w * 0.93,
@@ -558,7 +611,7 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                 if i + 1 < v.waterfall_items.len() {
                     let _ = write!(
                         body,
-                        "<path d='M{} {to}h{}' stroke='#aaa'/>",
+                        "<path d='M{} {to}h{}' stroke='#{MUTED:06x}'/>",
                         x + 0.8 * step,
                         0.2 * step
                     );
@@ -586,7 +639,7 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                     .collect::<String>();
                 let _ = write!(
                     body,
-                    "<polygon points='{poly}' stroke='#53545b' fill='none'/>"
+                    "<polygon points='{poly}' stroke='#{BORDER:06x}' fill='none'/>"
                 );
             }
             let max = v
@@ -643,13 +696,31 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
-            let (lo, hi) = bounds(layers.iter().flatten().flatten().flat_map(|p| [p.0, p.1]));
+            let (lo, hi) = if v.chart_type == Line {
+                bounds(layers.iter().flatten().flatten().map(|p| p.1))
+            } else {
+                bounds(layers.iter().flatten().flatten().flat_map(|p| [p.0, p.1]))
+            };
+            axis = Some((lo, hi));
             let y = |value: f64| 224. - 208. * (value - lo) / (hi - lo);
-            let _ = write!(body, "<path d='M10 {}h620' stroke='#888'/>", y(0.));
+            body.clear();
+            for i in 0..=4 {
+                let y = 16 + i * 52;
+                let _ = write!(body, "<path d='M0 {y}h640' stroke='#{BORDER:06x}'/>");
+            }
+            if lo < 0. && hi > 0. {
+                let _ = write!(body, "<path d='M0 {}h640' stroke='#{MUTED:06x}'/>", y(0.));
+            }
             let step = 620. / n as f64;
             for (j, layer) in layers.iter().enumerate() {
                 let c = color(j);
                 legend.push((c, v.series[j].name.clone()));
+                let _ = write!(body, "<g id='series-{j}'>");
+                let dash = if j % 2 == 1 {
+                    "stroke-dasharray='6 4'"
+                } else {
+                    ""
+                };
                 if matches!(v.chart_type, StackedBar | Bar) {
                     let width = step * 0.78 / if stack { 1. } else { layers.len() as f64 };
                     for (i, part) in layer.iter().enumerate() {
@@ -683,28 +754,20 @@ pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
                             }
                             let _ = write!(
                                 body,
-                                "<path d='M{u} {w}L{x} {top}' stroke='#{c:06x}' stroke-width='2.6'/>"
+                                "<path d='M{u} {w}L{x} {top}' stroke='#{c:06x}' stroke-width='2.6' {dash}/>"
                             );
                         }
                         let _ = write!(body, "<circle cx='{x}' cy='{top}' r='3' fill='#{c:06x}'/>");
                         previous = Some((x, top, bottom));
                     }
                 }
+                body.push_str("</g>");
             }
-            legend.push((
-                MUTED,
-                format!(
-                    "{} → {}    ·    {} … {}",
-                    v.categories.first()?,
-                    v.categories.last()?,
-                    v.formatted_value(lo),
-                    v.formatted_value(hi)
-                ),
-            ));
         }
         _ => return None,
     }
     Some(Diagram {
+        axis,
         legend,
         ..Diagram::new(None, None, body)
     })

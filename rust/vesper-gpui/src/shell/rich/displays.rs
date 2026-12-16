@@ -353,22 +353,7 @@ pub(super) fn chart(
 ) -> Div {
     let spark = v.chart_type == charts::RbChartType::Sparkline && v.sparkline_values.len() > 1;
     let show = spark || diagram.is_some() || v.sankey.is_some();
-    let base = base
-        .children(v.title.clone())
-        .children(v.subtitle.clone().map(muted))
-        .when(show, |b| {
-            b.child(chip(
-                "mode",
-                if s.expanded == Some(true) {
-                    "Show chart"
-                } else {
-                    "Show data"
-                },
-                false,
-                state,
-                |s| s.expanded = Some(!s.expanded.unwrap_or_default()),
-            ))
-        });
+    let base = base.children(v.subtitle.clone().map(muted));
     if !show || s.expanded == Some(true) {
         let data = v.table_rows();
         return table(
@@ -407,6 +392,9 @@ pub(super) fn chart(
         return base.child(div().w_full().h(px(245.)).child(chart));
     }
     if let Some(graph) = diagram {
+        if let Some(domain) = graph.axis {
+            return inspection::render(base, v, graph, domain, state, s);
+        }
         return graph.render(base);
     }
     base

@@ -8,6 +8,11 @@ use vesper_client_chat::chat::cards::{
 #[derive(Clone, Default)]
 pub(super) struct State {
     pub source: bool,
+    pub large: bool,
+    pub cursor: Option<usize>,
+    pub pinned: bool,
+    pub isolate: Option<usize>,
+    pub export: Option<bool>,
     pub index: usize,
     pub expanded: Option<bool>,
     pub toggled: HashSet<usize>,

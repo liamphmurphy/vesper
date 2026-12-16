@@ -10,8 +10,7 @@ use vesper_client_knowledge::editor::{
     markdown_source::{encode_uri_component, percent_decode},
 };
 
-static MARKDOWN: LazyLock<MarkdownExtensions> =
-    LazyLock::new(|| MarkdownExtensions::default().raw_html(false));
+static MARKDOWN: LazyLock<MarkdownExtensions> = LazyLock::new(crate::shell::rich::note_extensions);
 
 pub(super) struct Preview {
     pub(super) rendered: SharedString,
@@ -255,6 +254,7 @@ impl Workspace {
             ("note-rendered", generation as usize),
             preview.rendered.clone(),
         )
+        .style(crate::shell::rich::text_style())
         .markdown_extensions(MARKDOWN.clone())
         .selectable(true)
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
