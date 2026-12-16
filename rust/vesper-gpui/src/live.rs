@@ -253,6 +253,21 @@ impl Client {
         let _ = self.0.try_send(Work::Speech(chat, id, tx));
         rx
     }
+    pub fn document_upload(&self, path: String, file: PathBuf) -> Receiver<Result<Value>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::DocumentUpload(path, file, tx));
+        rx
+    }
+    pub fn mockup(
+        &self,
+        id: String,
+        version: String,
+        source: Option<String>,
+    ) -> Receiver<Result<Value>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::Mockup(id, version, source, tx));
+        rx
+    }
     pub fn library_upload(&self, file: PathBuf) -> Receiver<Result<Value>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::LibraryUpload(file, tx));

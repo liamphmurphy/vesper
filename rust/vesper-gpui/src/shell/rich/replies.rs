@@ -17,7 +17,7 @@ pub(super) struct Reply {
     page: usize,
     editor: EntityId,
     row: usize,
-    message: Option<String>,
+    pub(super) message: Option<String>,
 }
 
 impl Reply {

@@ -15,7 +15,7 @@ pub(super) use study::card_source;
 mod files;
 pub(super) use files::open_reader;
 #[cfg(target_os = "macos")]
-pub(super) use files::reader_process;
+pub(super) use files::{reader_at, reader_process};
 mod fridge;
 pub(super) const KINDS: [(&str, &str); 9] = [
     ("image", "Images"),
@@ -58,6 +58,7 @@ pub(super) struct Library {
     pub(super) study_target: Option<Value>,
     pub(super) preview: String,
     archive_folder: String,
+    scroll_save: Option<gpui::Task<()>>,
     pub(super) positions: HashMap<String, ScrollHandle>,
     structured: Value,
     cache: VecDeque<(String, Photo)>,
@@ -92,6 +93,7 @@ impl Library {
             study_target: None,
             preview: String::new(),
             archive_folder: String::new(),
+            scroll_save: None,
             positions: HashMap::new(),
             structured: Value::Null,
             cache: VecDeque::new(),

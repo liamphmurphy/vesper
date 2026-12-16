@@ -67,12 +67,13 @@ private struct Segment: Encodable, Sendable {
     let id: String
     let start_ms: Int
     let end_ms: Int
-    let speaker: String
+    var speaker: String
     let text: String
 }
 private struct Metadata: Encodable {
     let duration: String
     let segments: [Segment]
+    let clusters: [LocalCluster]
     let notes: String
     let transcript: String
     let combined: Bool
@@ -172,7 +173,29 @@ struct Recorder {
             turns += await transcribe(remote, speaker: "System", duration: ms)
             turns.sort { $0.start_ms < $1.start_ms }
         }
-        let meta = Metadata(duration: String(ms), segments: turns,
+        var clusters = [LocalCluster]()
+        if let extractor = try? CoreMLWeSpeakerEmbedder(compiledModelURL: CoreMLSpeakerModelStore.modelDirectoryURL()) {
+            let segmentation = try? CoreMLPyannoteSegmenter(compiledModelURL: CoreMLSpeakerModelStore.segmentationModelDirectoryURL())
+            for (track, channel) in [(url, "Microphone"), (remote, "System")] where turns.contains(where: { $0.speaker == channel }) {
+                guard let stream = try? AVAudioFile(forReading: track),
+                      let buffer = AVAudioPCMBuffer(pcmFormat: stream.processingFormat, frameCapacity: 4096) else { continue }
+                let diarizer = OnDeviceSpeakerDiarizer(extractor: extractor, segmenter: segmentation, synchronousInference: true)
+                while stream.framePosition < stream.length {
+                    try stream.read(into: buffer)
+                    if buffer.frameLength == 0 { break }
+                    let ms = Int64(Double(stream.framePosition) * 1000 / stream.processingFormat.sampleRate)
+                    _ = diarizer.processAudioBuffer(buffer, atMs: ms)
+                }
+                let voices = diarizer.clusterEmbeddings()
+                guard !voices.isEmpty else { continue }
+                clusters += voices.map { LocalCluster(clusterLabel: channel + " · " + $0.clusterLabel, embedding: $0.embedding) }
+                for i in turns.indices where turns[i].speaker == channel {
+                    let name = diarizer.dominantSpeakerLabel(from: Int64(turns[i].start_ms), to: Int64(turns[i].end_ms))
+                    turns[i].speaker = channel + " · " + name
+                }
+            }
+        }
+        let meta = Metadata(duration: String(ms), segments: turns, clusters: clusters,
                             notes: notes.string, transcript: turns.map(\.text).joined(separator: "\n"), combined: combined)
         guard getppid() == owner else { return }
         FileHandle.standardOutput.write(try JSONEncoder().encode(meta) + Data([10]))

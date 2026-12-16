@@ -5,7 +5,8 @@ pub(super) struct Recording {
     bytes: Vec<u8>,
     segments: Vec<Value>,
     combined: bool,
-    speakers: Vec<(&'static str, Entity<InputState>)>,
+    speakers: Vec<(String, Entity<InputState>)>,
+    clusters: Vec<Value>,
     text: String,
     duration: i64,
     id: String,
@@ -74,6 +75,7 @@ impl Recording {
             notes: string(&meta, "notes"),
             attach: None,
             bytes,
+            clusters: array(&meta, "clusters").to_vec(),
             segments: array(&meta, "segments").to_vec(),
             combined: meta["combined"] == true,
             speakers: vec![],
@@ -103,13 +105,14 @@ impl Workspace {
                     s.hub.tools.pages.capture = false;
                     match result {
                         Ok(Some(mut audio)) => {
-                            for channel in ["Microphone", "System"] {
-                                if audio
-                                    .segments
-                                    .iter()
-                                    .any(|v| field(v, "speaker") == channel)
+                            for v in &audio.segments {
+                                let name = field(v, "speaker");
+                                if !name.is_empty()
+                                    && !audio.speakers.iter().any(|(label, _)| label == name)
                                 {
-                                    audio.speakers.push((channel, input(channel, w, cx)));
+                                    audio
+                                        .speakers
+                                        .push((name.into(), input("Optional name", w, cx)));
                                 }
                             }
                             s.hub.tools.pages.pending_audio = Some(audio)
@@ -224,7 +227,16 @@ impl Workspace {
             move |s, v, w, cx| {
                 s.hub.busy = false;
                 if v.is_ok() {
-                    s.hub.tools.pages.pending_audio = None;
+                    if let Some(audio)=s.hub.tools.pages.pending_audio.take(){
+                        let mut clusters=audio.clusters;
+                        for c in &mut clusters{
+                            if let Some((_,input))=audio.speakers.iter().find(|(k,_)|c["cluster_label"]==*k){
+                                let name=input.read(cx).value().to_string();
+                                if !name.trim().is_empty(){c["cluster_label"]=json!(name.trim())}
+                            }
+                        }
+                        s.hub.tools.pages.recent_voices=Some((id.clone(),clusters));
+                    }
                     if s.route() == Some(Route::Page(Recorder)) {
                         s.open_page(Recorder, &id, w, cx)
                     }
@@ -234,7 +246,7 @@ impl Workspace {
             },
         )
     }
-    fn play_recording(&self, id: String, w: &mut Window, cx: &mut Cx) {
+    fn play_recording(&self, id: String, ms: i64, w: &mut Window, cx: &mut Cx) {
         let Some(client) = &self.client else { return };
         let rx = client.recording_audio(id.clone(), None);
         let epoch = self.account.epoch;
@@ -252,7 +264,19 @@ impl Workspace {
             }
             let result = cx
                 .background_executor()
-                .spawn(async move { library::open_reader(bytes?, "Meeting.m4a".into()) })
+                .spawn(async move {
+                    {
+                        #[cfg(target_os = "macos")]
+                        {
+                            library::reader_at(bytes?, "Meeting.m4a".into(), false, ms)
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let _ = ms;
+                            library::open_reader(bytes?, "Meeting.m4a".into())
+                        }
+                    }
+                })
                 .await;
             if let Err(e) = result {
                 let _ = this.update_in(cx, |s, _, cx| {
@@ -293,6 +317,25 @@ impl Workspace {
         let pages = &self.hub.tools.pages;
         let mut d = stack().gap_3();
         if id.is_empty() && pages.pending_audio.is_none() {
+            d = d.child(
+                row()
+                    .flex_wrap()
+                    .child(link(
+                        "find-words",
+                        "Search transcripts…",
+                        cx,
+                        Self::find_words,
+                    ))
+                    .child(link("voiceprints", "Saved voices…", cx, Self::saved_voices))
+                    .when(pages.capture, |r| {
+                        r.child(link(
+                            "live-context",
+                            "Recall during recording…",
+                            cx,
+                            |s, w, cx| s.meeting_recall(None, w, cx),
+                        ))
+                    }),
+            );
             let record=card().gap_3().w_full().max_w(px(560.))
             .child(label("New recording"))
             .child(muted("Microphone   ·   Optional system audio on macOS 26"))
@@ -380,7 +423,7 @@ impl Workspace {
         d = d.child(row().child(heading(title(v))).child(status(field(v, "status")))).child(
             row()
                 .flex_wrap()
-                .child(link("play", "Play", cx, move |s, w, cx| s.play_recording(playback.clone(), w, cx)).disabled(n(v, "audio_size") == 0))
+                .child(link("play", "Play", cx, move |s, w, cx| s.play_recording(playback.clone(),0,w,cx)).disabled(n(v, "audio_size") == 0))
                 .child(link("edit", "Edit notes…", cx, move |s, w, cx| {
                     let edit = edit.clone();
                     s.form(
@@ -408,12 +451,49 @@ impl Workspace {
                 .child(change("export", "Export…", cx, "Export this recording to Knowledge?".into(), Method::POST, format!("{path}/export-knowledge"), Some(json!({}))))
                 .child(clear("delete", path, v, cx)),
         );
+        let meeting = v.clone();
+        let context = id.to_string();
+        let speakers = id.to_string();
+        d = d.child(
+            row()
+                .flex_wrap()
+                .child(link("recall", "Recall…", cx, move |s, w, cx| {
+                    s.meeting_recall(Some(context.clone()), w, cx)
+                }))
+                .child(link("speakers", "Speakers…", cx, move |s, w, cx| {
+                    s.speaker_review(&speakers, w, cx)
+                }))
+                .child(link("fuse", "Export meeting…", cx, move |s, w, cx| {
+                    s.fuse_preview(meeting.clone(), w, cx)
+                })),
+        );
+        for (i, t) in array(v, "segments").iter().enumerate() {
+            let ms = n(t, "start_ms").max(0);
+            let key = id.to_owned();
+            d = d.child(
+                row()
+                    .items_start()
+                    .child(
+                        link(
+                            ("seek", i),
+                            format!("{}:{:02}", ms / 60000, ms / 1000 % 60),
+                            cx,
+                            move |s, w, cx| s.play_recording(key.clone(), ms, w, cx),
+                        )
+                        .disabled(n(v, "audio_size") == 0),
+                    )
+                    .child(label(string(t, "speaker")))
+                    .child(lines_view(string(t, "text")).flex_1()),
+            );
+        }
         for (heading, key) in [
             ("Notes", "notes_md"),
             ("Summary", "summary_md"),
             ("Transcript", "transcript_text"),
         ] {
-            if !field(v, key).is_empty() {
+            if !field(v, key).is_empty()
+                && (key != "transcript_text" || array(v, "segments").is_empty())
+            {
                 d = d.child(
                     card()
                         .child(label(heading))
@@ -483,6 +563,7 @@ impl Workspace {
                 json!({"id":"one","start_ms":0,"end_ms":450,"text":"Test transcript","speaker":"Microphone"}),
                 json!({"id":"two","start_ms":500,"end_ms":950,"text":"Another voice","speaker":"System"}),
             ],
+            clusters: vec![],
             combined: false,
             speakers: vec![],
             bytes: b"synthetic audio transfer fixture".to_vec(),
@@ -491,5 +572,260 @@ impl Workspace {
             id: String::new(),
         });
         self.save_audio(w, cx)
+    }
+}
+impl Workspace {
+    fn find_words(&mut self, w: &mut Window, cx: &mut Cx) {
+        let sh = Sheet::new(
+            "Search transcripts",
+            "Find a spoken phrase across your recordings.",
+        )
+        .line("Phrase", "", w, cx)
+        .action("Search", |s, f, w, cx| {
+            let q = url::form_urlencoded::byte_serialize(required(&f[0])?.as_bytes())
+                .collect::<String>();
+            s.sheet_request(
+                Method::GET,
+                format!("/api/v1/recordings/search?q={q}"),
+                None,
+                w,
+                cx,
+                |s, v, w, cx| {
+                    let hits = array(&v, "hits");
+                    let mut sh =
+                        Sheet::new("Transcript matches", format!("{} passages", hits.len()));
+                    if !hits.is_empty() {
+                        let results = hits.to_vec();
+                        sh = sh
+                            .choices(
+                                "Matches",
+                                hits.iter()
+                                    .enumerate()
+                                    .map(|(i, t)| {
+                                        (
+                                            i.to_string(),
+                                            format!(
+                                                "{} · {}s · {}",
+                                                title(t),
+                                                n(&t["segment"], "start_ms") / 1000,
+                                                field(t, "snippet")
+                                            ),
+                                        )
+                                    })
+                                    .collect(),
+                                vec![],
+                                false,
+                            )
+                            .action("Open passage", move |s, f, w, cx| {
+                                let hit = f[0]
+                                    .parse::<usize>()
+                                    .ok()
+                                    .and_then(|i| results.get(i))
+                                    .ok_or("Choose a passage.")?;
+                                let id = string(hit, "recording_id");
+                                s.close_sheet(cx);
+                                s.open_page(Recorder, &id, w, cx);
+                                if hit["segment"].is_object() {
+                                    s.play_recording(
+                                        id,
+                                        n(&hit["segment"], "start_ms").max(0),
+                                        w,
+                                        cx,
+                                    )
+                                }
+                                Ok(())
+                            });
+                    }
+                    s.show_sheet(sh, w, cx)
+                },
+            );
+            Ok(())
+        });
+        self.show_sheet(sh, w, cx)
+    }
+    fn saved_voices(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.inspect_resource(
+            "Saved voices",
+            "/api/v1/recordings/voiceprints".into(),
+            w,
+            cx,
+            |s, v, w, cx| {
+                let voices = array(&v, "voiceprints");
+                let mut sh = Sheet::new(
+                    "Saved voices",
+                    format!(
+                        "{} voiceprints. Deleting one leaves existing transcripts unchanged.",
+                        voices.len()
+                    ),
+                );
+                if !voices.is_empty() {
+                    sh = sh
+                        .choices(
+                            "Voiceprints",
+                            voices
+                                .iter()
+                                .map(|v| (string(v, "id"), string(v, "speaker_name")))
+                                .collect(),
+                            vec![],
+                            false,
+                        )
+                        .action("Delete…", |s, f, w, cx| {
+                            let id = required(&f[0])?.to_owned();
+                            let sh = Sheet::new(
+                                "Delete this voiceprint?",
+                                "Future recordings will no longer match this voice.",
+                            )
+                            .action(
+                                "Delete voiceprint",
+                                move |s, _, w, cx| {
+                                    s.sheet_request(
+                                        Method::DELETE,
+                                        format!("/api/v1/recordings/voiceprints/{id}"),
+                                        None,
+                                        w,
+                                        cx,
+                                        |s, _, w, cx| s.saved_voices(w, cx),
+                                    );
+                                    Ok(())
+                                },
+                            );
+                            s.show_sheet(sh, w, cx);
+                            Ok(())
+                        });
+                }
+                s.show_sheet(sh, w, cx)
+            },
+        )
+    }
+    fn speaker_review(&mut self, id: &str, w: &mut Window, cx: &mut Cx) {
+        let rec = self.hub.data("Recording");
+        let mut names = std::collections::BTreeSet::new();
+        for seg in array(rec, "segments") {
+            names.insert(string(seg, "speaker"));
+        }
+        let path = format!("/api/v1/recordings/{id}");
+        let rename = path.clone();
+        let mut sh=Sheet::new("Speakers","Renaming corrects this transcript only. Voice matching requires the local speaker models at capture time.")
+            .choices("Speaker",names.into_iter().map(|n|(n.clone(),n)).collect(),vec![],false)
+            .line("Correct name","",w,cx)
+            .action("Rename",move|s,f,w,cx|{
+                let data=json!({"speaker_rename":{"from":required(&f[0])?,"to":required(&f[1])?}});
+                s.sheet_request(Method::PATCH,rename.clone(),Some(data),w,cx,|s,_,w,cx|{s.close_sheet(cx);s.refresh_hub(w,cx)});Ok(())
+            });
+        if let Some((_, voices)) = self
+            .hub
+            .tools
+            .pages
+            .recent_voices
+            .as_ref()
+            .filter(|(key, a)| key == id && !a.is_empty())
+        {
+            let voices = voices.clone();
+            sh=sh.action("Match or save voice…",move|s,f,w,cx|{
+                let voice=voices.iter().find(|c|c["cluster_label"]==f[0]).ok_or("Select a locally detected speaker.")?.clone();
+                let name=f[1].trim().to_string();let path=path.clone();
+                let sh=Sheet::new("Share one voice embedding?",format!("Send the selected voice embedding to your server for matching. Saving a voiceprint also requires a name. Selected speaker · {}",f[0]))
+                .pick("Retention",&["Match only","Save voiceprint"],"Match only")
+                .action("Send selected embedding",move|s,f,w,cx|{
+                    let mut c=voice.clone();let save=f[0]=="Save voiceprint";
+                    if save{c["explicit_name"]=json!(required(&name)?)}c["save_voiceprint"]=json!(save);
+                    let data=json!({"clusters":[c],"attendee_hints":[],"threshold":0.75});
+                    s.sheet_request(Method::POST,format!("{path}/match-speakers"),Some(data),w,cx,|s,v,w,cx|{
+                        let result=array(&v,"matches").iter().map(|v|format!("{} · {}",field(v,"speaker_name"),field(v,"source"))).collect::<Vec<_>>().join("\n");
+                        s.refresh_hub(w,cx);s.result_sheet("Speaker match",&result,w,cx)
+                    });Ok(())
+                });s.show_sheet(sh,w,cx);Ok(())
+            });
+        }
+        self.show_sheet(sh, w, cx)
+    }
+    fn meeting_recall(&mut self, id: Option<String>, w: &mut Window, cx: &mut Cx) {
+        let detail = if id.is_some() {
+            "Recall sources and save the results with this meeting."
+        } else {
+            "Search Knowledge while recording. Only the entered query goes to the server. The local audio and scratchpad stay private."
+        };
+        let sh = Sheet::new("Meeting recall", detail)
+            .line("Query", "", w, cx)
+            .action("Send query", move |s, f, w, cx| {
+                let query = required(&f[0])?;
+                if let Some(id) = &id {
+                    s.sheet_request(
+                        Method::POST,
+                        format!("/api/v1/recordings/{id}/copilot-context"),
+                        Some(json!({"query":query,"limit":6})),
+                        w,
+                        cx,
+                        |s, v, w, cx| s.meeting_hints(array(&v, "hints"), w, cx),
+                    )
+                } else {
+                    let q =
+                        url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
+                    s.sheet_request(
+                        Method::GET,
+                        format!("/api/v1/search/workspace?q={q}&limit=6"),
+                        None,
+                        w,
+                        cx,
+                        |s, v, w, cx| s.meeting_hints(array(&v, "results"), w, cx),
+                    )
+                }
+                Ok(())
+            });
+        self.show_sheet(sh, w, cx)
+    }
+    fn meeting_hints(&mut self, hints: &[Value], w: &mut Window, cx: &mut Cx) {
+        let mut sh = Sheet::new(
+            "Related context",
+            if hints.is_empty() {
+                "No matches."
+            } else {
+                "Open a result to inspect its source."
+            },
+        );
+        for h in hints.iter().take(6) {
+            let id = initial(h, "source_id", field(h, "id"));
+            let kind = initial(h, "source_kind", "page");
+            let name = title(h);
+            sh = sh.area(
+                &name,
+                format!("{}\n{}", field(h, "snippet"), field(h, "citation")),
+                w,
+                cx,
+            );
+            if valid(&id)
+                && matches!(
+                    kind.as_str(),
+                    "recording" | "page" | "calendar" | "mail" | "chat"
+                )
+            {
+                sh = sh.action(format!("Open {name}"), move |s, _, w, cx| {
+                    s.close_sheet(cx);
+                    match kind.as_str() {
+                        "recording" => s.open_page(Recorder, &id, w, cx),
+                        "page" => s.open_note(id.clone(), w, cx),
+                        "calendar" => s.open_page(Calendar, &id, w, cx),
+                        _ => s.hub_open(&format!("/{kind}/{id}"), w, cx),
+                    }
+                    Ok(())
+                });
+            }
+        }
+        self.show_sheet(sh, w, cx)
+    }
+    fn fuse_preview(&mut self, v: Value, w: &mut Window, cx: &mut Cx) {
+        let items = array(&v, "action_items")
+            .iter()
+            .filter(|a| a["done"] != true)
+            .map(|a| format!("• {}", field(a, "text")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sh=Sheet::new("Export meeting",format!("Knowledge page · {}\nCombine notes, transcript and context.\n\nOpen reminders to sync\n{}",title(&v),if items.is_empty(){"None"}else{&items}))
+            .line("Destination folder","Meetings",w,cx).pick("Reminders",&["Leave unchanged","Sync action items"],"Leave unchanged")
+            .action("Export",move|s,f,w,cx|{
+                let data=json!({"folder":f[0],"sync_reminders":f[1]=="Sync action items"});
+                s.sheet_request(Method::POST,format!("/api/v1/recordings/{}/fuse-export",field(&v,"id")),Some(data),w,cx,|s,_,w,cx|{s.close_sheet(cx);s.refresh_hub(w,cx)});Ok(())
+            });
+        self.show_sheet(sh, w, cx)
     }
 }

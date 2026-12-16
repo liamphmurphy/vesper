@@ -102,12 +102,18 @@ pub(super) fn choices(
         }))
 }
 
-pub(super) fn recommend(base: Div, v: &cards::RbRecommendCard, reply: Option<&Reply>) -> Div {
+pub(super) fn recommend(
+    base: Div,
+    v: &cards::RbRecommendCard,
+    reply: Option<&Reply>,
+    cx: &App,
+) -> Div {
     let url = v.url.clone();
     let base = base.child(v.note.clone()).child(muted(url.clone()));
     if !safe_link(&url) {
         return base;
     }
+    let save = reply.and_then(|r| r.save_link("save-recommendation".into(), &url, cx));
     let prompt =
         cc_chat_recommend_summarize_prompt(url.clone(), None, v.youtube_video_id.is_some());
     base.child(
@@ -123,6 +129,7 @@ pub(super) fn recommend(base: Div, v: &cards::RbRecommendCard, reply: Option<&Re
                         cx.open_url(&url);
                     }),
             )
+            .children(save)
             .children(reply.map(|r| {
                 r.bind(
                     Button::new("summary")
@@ -139,11 +146,98 @@ pub(super) fn quiz(
     v: &interactive::quiz::RbQuiz,
     state: &Entity<State>,
     s: &State,
+    reply: Option<&Reply>,
+    cx: &App,
 ) -> Div {
     let Some(card) = v.cards.get(s.index) else {
         return base.child(nested(v.markdown_fallback()));
     };
     let revealed = s.expanded.unwrap_or_default();
+    let mut base = base;
+    if let Some(target) = reply
+        && let Some(message) = target.message.clone()
+    {
+        use std::hash::{Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (&card.front, &card.back, &card.card_id, &v.deck).hash(&mut hash);
+        let key = (message, hash.finish());
+        let receipt = target
+            .owner
+            .upgrade()
+            .and_then(|ws| ws.read(cx).hub.quiz_receipts.get(&key).cloned());
+        if let Some(note) = receipt.as_ref() {
+            base = base.child(muted(note.clone()))
+        }
+        if revealed && receipt.is_none_or(|note| note.starts_with("Retry")) {
+            let mut bar = div().flex().flex_wrap().gap_1();
+            for (rating, label) in ["Add to deck", "Again", "Hard", "Good", "Easy"]
+                .into_iter()
+                .enumerate()
+            {
+                let (path, data) = if let Some(id) = &card.card_id {
+                    if rating == 0
+                        || id.is_empty()
+                        || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                    {
+                        continue;
+                    }
+                    (
+                        format!("/api/v1/retention/cards/{id}/review"),
+                        serde_json::json!({"rating":rating,"duration_ms":0}),
+                    )
+                } else {
+                    if rating != 0 {
+                        continue;
+                    }
+                    (
+                        "/api/v1/retention/cards".to_string(),
+                        serde_json::json!({"front":card.front,"back":card.back,"deck":v.deck.as_deref().unwrap_or("Chat")}),
+                    )
+                };
+                let target = target.clone();
+                let key = key.clone();
+                bar = bar.child(
+                    Button::new(("quiz-grade", rating))
+                        .small()
+                        .label(label)
+                        .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
+                            let key = key.clone();
+                            let _ = target.owner.update(cx, |ws, cx| {
+                                if target.current(ws).is_none()
+                                    || ws
+                                        .hub
+                                        .quiz_receipts
+                                        .get(&key)
+                                        .is_some_and(|x| !x.starts_with("Retry"))
+                                {
+                                    return;
+                                }
+                                ws.hub.quiz_receipts.insert(key.clone(), "Saving…".into());
+                                cx.notify();
+                                ws.request(
+                                    vesper_transport::Method::POST,
+                                    path.clone(),
+                                    Some(data.clone()),
+                                    w,
+                                    cx,
+                                    move |ws, r, _, cx| {
+                                        let note = match r {
+                                            Ok(_) if rating == 0 => "Added to deck".into(),
+                                            Ok(_) => format!("Reviewed · {label}"),
+                                            Err(e) => format!("Retry · {e}"),
+                                        };
+                                        ws.hub.quiz_receipts.insert(key, note);
+                                        cx.notify()
+                                    },
+                                )
+                            });
+                        }),
+                );
+            }
+            base = base.child(bar)
+        }
+    }
     base.children(v.title.clone())
         .child(muted(v.progress_label(s.index as i64)))
         .child(nested(if revealed {

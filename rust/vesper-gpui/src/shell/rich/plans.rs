@@ -248,7 +248,7 @@ pub(super) fn external(id: impl Into<ElementId>, caption: &str, url: &str) -> An
         .on_click(move |_, _, cx| cx.open_url(&url))
         .into_any_element()
 }
-pub(super) fn briefing(base: Div, v: &RbBriefing) -> Div {
+pub(super) fn briefing(base: Div, v: &RbBriefing, reply: Option<&Reply>, cx: &App) -> Div {
     title(base, &v.title)
         .children(v.subtitle.clone().map(muted))
         .children(v.items.iter().enumerate().map(|(i, b)| {
@@ -275,11 +275,15 @@ pub(super) fn briefing(base: Div, v: &RbBriefing) -> Div {
                         .child(div().flex_1().child(t.clone()))
                 }));
             if let Some(url) = b.url.as_ref() {
-                item = item.child(external(
-                    ("article", i),
-                    b.source.as_deref().unwrap_or("Read more"),
-                    url,
-                ));
+                item = item
+                    .child(external(
+                        ("article", i),
+                        b.source.as_deref().unwrap_or("Read more"),
+                        url,
+                    ))
+                    .children(
+                        reply.and_then(|r| r.save_link(format!("save-briefing-{i}"), url, cx)),
+                    );
             } else {
                 item = item.children(b.source.clone().map(muted))
             }
@@ -600,7 +604,12 @@ pub(super) fn pictures(
     }
     d
 }
-pub(super) fn products(base: Div, v: &cards::RbProductSpec) -> Div {
+pub(super) fn products(
+    base: Div,
+    v: &cards::RbProductSpec,
+    reply: Option<&Reply>,
+    cx: &App,
+) -> Div {
     title(base, &v.title).children(v.items.iter().enumerate().map(|(i, item)| {
         section()
             .child(
@@ -619,6 +628,9 @@ pub(super) fn products(base: Div, v: &cards::RbProductSpec) -> Div {
                             .as_ref()
                             .map(|u| external(("product", i), "View product", u)),
                     )
+                    .children(reply.and_then(|r| {
+                        r.save_link(format!("save-product-{i}"), item.url.as_ref()?, cx)
+                    }))
                     .children(
                         item.image
                             .as_ref()

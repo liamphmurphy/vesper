@@ -17,6 +17,9 @@ pub(in crate::shell) struct Sheet {
     pub(super) busy: bool,
     pub(super) token: Rc<()>,
     focus: Option<FocusHandle>,
+    pub(super) image: Option<std::sync::Arc<RenderImage>>,
+    paths: HashMap<usize, (bool, bool)>,
+    passages: Vec<usize>,
     swatches: HashMap<String, Vec<u32>>,
 }
 impl Sheet {
@@ -41,6 +44,17 @@ impl Sheet {
         ));
         self
     }
+    pub(super) fn path(
+        mut self,
+        name: &str,
+        files: bool,
+        dirs: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Self {
+        self.paths.insert(self.controls.len(), (files, dirs));
+        self.line(name, "", w, cx)
+    }
     pub(super) fn secret(mut self, name: &str, w: &mut Window, cx: &mut Cx) -> Self {
         self.controls.push((
             name.into(),
@@ -61,6 +75,10 @@ impl Sheet {
             Control::Area(cx.new(|cx| TextareaState::new(w, cx).rows(5).default_value(value))),
         ));
         self
+    }
+    pub(in crate::shell) fn passage(mut self, value: String, w: &mut Window, cx: &mut Cx) -> Self {
+        self.passages.push(self.controls.len());
+        self.area("Select a passage or use all text", value, w, cx)
     }
     pub(in crate::shell) fn choices(
         mut self,
@@ -170,9 +188,21 @@ impl Workspace {
         let values: Vec<String> = sh
             .controls
             .iter()
-            .map(|(_, c)| match c {
+            .enumerate()
+            .map(|(index, (_, c))| match c {
                 Control::Line(i) => i.read(cx).value().to_string(),
-                Control::Area(i) => i.read(cx).value().to_string(),
+                Control::Area(i) => {
+                    let e = i.read(cx);
+                    let text = e.value().to_string();
+                    if sh.passages.contains(&index)
+                        && let Some(selected) =
+                            text.get(e.selected_range()).filter(|s| !s.is_empty())
+                    {
+                        selected.into()
+                    } else {
+                        text
+                    }
+                }
                 Control::Options(_, v, _) => v.join("\n"),
             })
             .collect();
@@ -187,11 +217,52 @@ impl Workspace {
         if !sh.detail.is_empty() {
             body = body.child(div().child(sh.detail.clone()))
         }
+        if let Some(image) = &sh.image {
+            body = body.child(hig::preview(image.clone(), 210.))
+        }
         for (i, (name, c)) in sh.controls.iter().enumerate() {
             body = body.child(label(name.clone()));
             body = match c {
                 Control::Line(e) => {
-                    body.child(Input::new(e).aria_label(name.clone()).disabled(sh.busy))
+                    let input = Input::new(e).aria_label(name.clone()).disabled(sh.busy);
+                    if let Some(&(files, directories)) = sh.paths.get(&i) {
+                        let token = sh.token.clone();
+                        let input_state = e.clone();
+                        body.child(
+                            row().child(div().flex_1().min_w_0().child(input)).child(
+                                link(("browse", i), "Choose…", cx, move |_, w, cx| {
+                                    let result = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                        files,
+                                        directories,
+                                        multiple: false,
+                                        prompt: Some("Choose".into()),
+                                    });
+                                    let token = token.clone();
+                                    let input = input_state.clone();
+                                    cx.spawn_in(w, async move |weak, cx| {
+                                        if let Ok(Ok(Some(paths))) = result.await
+                                            && let Some(path) =
+                                                paths.first().and_then(|p| p.to_str())
+                                        {
+                                            let _ = weak.update_in(cx, |s, w, cx| {
+                                                if s.hub.tools.sheet.as_ref().is_some_and(|sh| {
+                                                    !sh.busy && Rc::ptr_eq(&sh.token, &token)
+                                                }) {
+                                                    input.update(cx, |e, cx| {
+                                                        e.set_value(path.to_string(), w, cx)
+                                                    });
+                                                }
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                })
+                                .disabled(sh.busy),
+                            ),
+                        )
+                    } else {
+                        body.child(input)
+                    }
                 }
                 Control::Area(e) => body.child(Textarea::new(e).disabled(sh.busy)),
                 Control::Options(opts, chosen, multi) => {
@@ -304,3 +375,11 @@ impl Workspace {
 
 #[cfg(all(test, feature = "snapshots"))]
 mod tests;
+impl Sheet {
+    pub(super) fn set_choice(&mut self, index: usize, id: String, name: String) {
+        if let Some((_, Control::Options(opts, chosen, _))) = self.controls.get_mut(index) {
+            opts.push((id.clone(), name));
+            *chosen = vec![id]
+        }
+    }
+}

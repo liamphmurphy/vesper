@@ -7,6 +7,7 @@
 //! construction in HTTP handlers and the runtime `AnyMap` extension bag on
 //! [`crate::Deps`].
 
+mod meetings;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -235,6 +236,8 @@ impl ApplicationServices {
         let mut recordings_val = RecordingsService::new(pool.clone());
         recordings_val.blobs = cfg.blobs.clone();
         recordings_val.bucket = cfg.artifact_bucket.clone();
+        recordings_val.wiki = Some(Arc::new(meetings::Notes(wiki.clone())));
+        recordings_val.semantic = Some(Arc::new(meetings::Recall(semantic.clone())));
         recordings_val.calendar = Some(Arc::clone(&calendar) as Arc<dyn ReminderSyncer>);
         let recordings = Arc::new(recordings_val);
 

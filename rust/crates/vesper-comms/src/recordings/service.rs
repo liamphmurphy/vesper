@@ -1069,7 +1069,11 @@ impl Service {
                     path: path.clone(),
                     title: Some(rec.title.clone()),
                     body: md,
-                    mode: WikiSaveMode::Replace,
+                    mode: if path == rec.knowledge_page_path {
+                        WikiSaveMode::Replace
+                    } else {
+                        WikiSaveMode::Create
+                    },
                     note: "Exported from meeting recording".to_owned(),
                 },
             )

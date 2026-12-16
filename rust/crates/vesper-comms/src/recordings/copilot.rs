@@ -583,7 +583,11 @@ impl Service {
                     path: path.clone(),
                     title: Some(rec.title.clone()),
                     body: md,
-                    mode: WikiSaveMode::Replace,
+                    mode: if path == rec.knowledge_page_path {
+                        WikiSaveMode::Replace
+                    } else {
+                        WikiSaveMode::Create
+                    },
                     note: "Fused export from Meeting Co-Pilot".to_owned(),
                 },
             )
@@ -723,8 +727,7 @@ impl Service {
                     limit: 200,
                 },
             )
-            .await
-            .unwrap_or_default();
+            .await?;
         let mut existing_titles: HashSet<String> = existing
             .iter()
             .map(|r| normalize_action_key(&r.title))

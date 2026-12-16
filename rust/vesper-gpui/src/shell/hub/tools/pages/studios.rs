@@ -1,15 +1,5 @@
 use super::*;
 use crate::shell::style as hig;
-fn json_field(name: &'static str, v: &Value, key: &str) -> Field {
-    area(
-        name,
-        if v[key].is_array() {
-            serde_json::to_string_pretty(&v[key]).unwrap()
-        } else {
-            "[]".into()
-        },
-    )
-}
 fn request_auth(old: &Value, f: &Values) -> Result<Value, String> {
     let kind = &f["Authentication"];
     let same = old["type"] == *kind;
@@ -54,6 +44,8 @@ fn request_auth(old: &Value, f: &Values) -> Result<Value, String> {
     Ok(auth)
 }
 
+mod collections;
+use collections::*;
 fn response(v: &Value) -> Div {
     let raw = field(v, "response_body");
     let code = n(v, "status_code");
@@ -82,7 +74,11 @@ fn response(v: &Value) -> Div {
                     n(v, "size_bytes")
                 ))),
         )
-        .child(muted(string(v, "resolved_url")).truncate())
+        .child(muted(safe_url(field(v, "resolved_url"))).truncate())
+        .child(label("Sent request"))
+        .child(lines_view(sent_request(v)))
+        .child(label("Response headers"))
+        .child(lines_view(headers(&v["response_headers"])))
         .child(lines_view(string(v, "error")).text_color(rgb(RED)))
         .child(body.font_family("Menlo"))
         .when(v["response_truncated"] == true || raw.len() >= 65536, |c| {
@@ -120,9 +116,9 @@ impl Workspace {
             item("Name", field(&v, "name")),
             item("Method", initial(&v, "method", "GET")),
             item("URL", field(&v, "url")),
-            json_field("Parameters", &v, "params"),
-            json_field("Headers", &v, "headers"),
-            json_field("Form data", &v, "body_form"),
+            pairs_field("Parameters", &v, "params"),
+            pairs_field("Headers", &v, "headers"),
+            pairs_field("Form data", &v, "body_form"),
             item(
                 "Follow redirects",
                 if v["follow_redirects"] == false {
@@ -149,9 +145,9 @@ impl Workspace {
         ];
         self.form("Saved request", "Save", fields, w, cx, move |s, f, w, cx| {
             let mut data = json!({"name":required(&f["Name"])?,"method":required(&f["Method"])?.to_uppercase(),"url":required(&f["URL"])?,
- "params":read_json(&f["Parameters"])?,"headers":read_json(&f["Headers"])?,"body":f["Body"],"body_mode":f["Body mode"],"timeout_ms":number(&f["Timeout · ms"],1,120000)?});
+ "params":pairs(&f["Parameters"],&v,"params")?,"headers":pairs(&f["Headers"],&v,"headers")?,"body":f["Body"],"body_mode":f["Body mode"],"timeout_ms":number(&f["Timeout · ms"],1,120000)?});
             data["auth"]=request_auth(&v["auth"],f)?;
-            data["body_form"]=read_json(&f["Form data"])?;
+            data["body_form"]=pairs(&f["Form data"],&v,"body_form")?;
             data["follow_redirects"]=json!(f["Follow redirects"]=="Yes");
             for key in ["folder_id", "sort_order"] {
                 if !v[key].is_null() {
@@ -186,6 +182,8 @@ impl Workspace {
                 row()
                     .flex_wrap()
                     .child(heading(title(space)))
+                    .child(link("http-settings","Defaults…",cx,|s,w,cx|s.collection_settings("workspaces",s.hub.data("Collection")["workspace"].clone(),w,cx)))
+                    .child(link("http-import","Import file…",cx,Self::import_files))
                     .child(link("import", "Import…", cx, move |s, w, cx| {
                         let path = import.clone();
                         s.form("Import collection", "Import", vec![item("Format · curl, openapi or bru", "curl"), area("Content", "")], w, cx, move |s, f, w, cx| {
@@ -204,16 +202,11 @@ impl Workspace {
             return d;
         }
         if self.section(Http) == 1 {
-            let path = format!("{root}/environments");
-            d = d.child(link("env", "+ Environment", cx, move |s, w, cx| {
-                let path = path.clone();
-                s.form("Environment", "Save", vec![item("Name", ""), area("Variables · JSON", "[]")], w, cx, move |s, f, w, cx| {
-                    let data = json!({"name":required(&f["Name"])?,"variables":read_json(&f["Variables · JSON"])?});
-                    s.hub_write(Method::POST, path.clone(), Some(data), w, cx);
-                    Ok(())
-                })
+            d = d.child(link("env", "+ Environment", cx, |s, w, cx| {
+                s.collection_settings("environments", json!({}), w, cx)
             }));
             for (i, env) in array(b, "environments").iter().enumerate() {
+                let env_data = env.clone();
                 let eid = string(env, "id");
                 let route = format!("{root}/active-environment");
                 let active = space["active_environment_id"] == eid;
@@ -221,42 +214,50 @@ impl Workspace {
                     card().child(
                         row()
                             .child(label(title(env)).flex_1())
+                            .child(link(("edit-env", i), "Edit…", cx, move |s, w, cx| {
+                                s.collection_settings("environments", env_data.clone(), w, cx)
+                            }))
                             .child(clear(
                                 ("del", i),
                                 format!("http/environments/{eid}"),
                                 env,
                                 cx,
                             ))
-                            .child(
-                                link(
-                                    ("env", i),
-                                    if active { "Active" } else { "Activate" },
-                                    cx,
-                                    move |s, w, cx| {
-                                        s.hub_write(
-                                            Method::PATCH,
-                                            route.clone(),
-                                            Some(json!({"environment_id":eid})),
-                                            w,
-                                            cx,
-                                        )
-                                    },
-                                )
-                                .disabled(active),
-                            ),
+                            .child(link(
+                                ("env", i),
+                                if active {
+                                    "Active · Clear"
+                                } else {
+                                    "Activate"
+                                },
+                                cx,
+                                move |s, w, cx| {
+                                    s.hub_write(
+                                        Method::PATCH,
+                                        route.clone(),
+                                        Some(json!({"environment_id":(!active).then_some(&eid)})),
+                                        w,
+                                        cx,
+                                    )
+                                },
+                            )),
                     ),
                 )
             }
             return d.child(clear("delete", root, space, cx));
         }
-        let folder = format!("{root}/folders");
         d = d.child(
             row()
                 .flex_wrap()
-                .child(link("new-folder", "+ Folder", cx, move |s, w, cx| {
-                    s_form(s, w, cx, "New folder", &folder, "Name", "name")
+                .child(link("new-folder", "+ Folder", cx, |s, w, cx| {
+                    s.collection_settings("folders", json!({}), w, cx)
                 }))
-                .children(array(b, "folders").iter().map(|v| muted(title(v)))),
+                .children(array(b, "folders").iter().enumerate().map(|(i, v)| {
+                    let folder = v.clone();
+                    link(("folder", i), folder_name(b, v), cx, move |s, w, cx| {
+                        s.collection_settings("folders", folder.clone(), w, cx)
+                    })
+                })),
         );
         if self.feedback(Http).is_object() {
             d = d.child(response(self.feedback(Http)))
@@ -268,12 +269,19 @@ impl Workspace {
             }
             let path = format!("http/requests/{id}");
             let old = r.clone();
+            let request = r.clone();
             d = d.child(
                 card()
                     .child(
                         row()
                             .child(chip(string(r, "method"), GREEN))
                             .child(label(title(r)).flex_1())
+                            .child(link(
+                                ("inherit", i),
+                                "Folder & defaults…",
+                                cx,
+                                move |s, w, cx| s.request_folder(request.clone(), w, cx),
+                            ))
                             .child(link(("edit", i), "Edit", cx, move |s, w, cx| {
                                 s.request_form(old.clone(), w, cx)
                             }))
@@ -285,7 +293,7 @@ impl Workspace {
                                     format!(
                                         "Send {} {} using the active environment?",
                                         field(r, "method"),
-                                        field(r, "url")
+                                        safe_url(field(r, "url"))
                                     ),
                                     Method::POST,
                                     format!("{path}/run"),
@@ -295,7 +303,7 @@ impl Workspace {
                             )
                             .child(clear(("delete", i), path, r, cx)),
                     )
-                    .child(muted(string(r, "url")).truncate()),
+                    .child(muted(safe_url(field(r, "url"))).truncate()),
             )
         }
         d

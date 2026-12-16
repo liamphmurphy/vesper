@@ -10,9 +10,13 @@ xcrun swiftc -parse-as-library src/shell/permissions/Confirm.swift -o "$confirm"
 # description. Keep the original prototype plist and older SDK builds intact.
 if [[ $(xcrun --sdk macosx --show-sdk-version | cut -d. -f1) -ge 26 ]]; then
     recorder="$bundle/Contents/MacOS/VesperRecorder"
-    xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx26.0" \
-        src/shell/hub/tools/pages/Recorder.swift -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist \
-        -Xlinker "$bundle/Contents/Info.plist" -o "$recorder"
+    # The original on-device diarizer shares its numeric routines with VesperClient.
+    ../../scripts/build-rust-apple.sh
+    config=${VESPER_HELPER_CONFIG:-release}
+    plist="$(cd "$bundle/Contents" && pwd)/Info.plist"
+    swift build --package-path ../../macos -c "$config" --product VesperRecorder \
+        -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$plist"
+    cp "$(swift build --package-path ../../macos -c "$config" --show-bin-path)/VesperRecorder" "$recorder"
     helper="$bundle/Contents/MacOS/VesperDictation"
     xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx26.0" \
         src/shell/voice/Dictation.swift src/shell/voice/LiveSpeechRecognizer.swift \

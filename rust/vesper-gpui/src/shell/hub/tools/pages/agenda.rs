@@ -40,6 +40,7 @@ fn task_payload(source: &Value) -> Value {
         "workflow_id",
         "persona_id",
         "space_id",
+        "chat_id",
         "connector_ids",
         "custom_app_slug",
         "custom_app_tool",
@@ -345,6 +346,16 @@ impl Workspace {
                     field(v, "timezone"),
                     field(v, "cron")
                 )))
+                .when_some(
+                    field(v, "next_run_at").parse::<jiff::Timestamp>().ok(),
+                    |d, t| {
+                        d.child(muted(format!(
+                            "Next run · {}",
+                            t.to_zoned(jiff::tz::TimeZone::system())
+                                .strftime("%a, %b %-d · %-I:%M %p %Z")
+                        )))
+                    },
+                )
                 .child(lines_view(string(v, "instructions")))
                 .child(
                     row()
@@ -411,7 +422,7 @@ impl Workspace {
         let mut data = task_payload(&v);
         let id = string(&v, "id");
         if id.is_empty() {
-            data = json!({"kind":"prompt","enabled":false,"fresh_context_per_run":true})
+            data = json!({"kind":"prompt","enabled":false,"fresh_context_per_run":true,"chat_id":v["chat_id"]})
         }
         let zone = fields::device_zone();
         let mut fields = vec![];

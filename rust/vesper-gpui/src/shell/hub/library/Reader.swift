@@ -183,6 +183,9 @@ final class LibraryReader: NSObject, NSWindowDelegate {
             try data.write(to: url, options: .withoutOverwriting)
             let view = AVPlayerView()
             view.player = AVPlayer(url: url)
+            if let raw = ProcessInfo.processInfo.environment["VESPER_SEEK_MS"], let ms = Int64(raw), ms > 0 {
+                view.player?.seek(to: CMTime(value: ms, timescale: 1000))
+            }
             window.contentView = view
             view.player?.play()
         }

@@ -137,16 +137,17 @@ impl Workspace {
             move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
         ));
         if live {
-            if meta["role"] == "assistant"
-                && let Some(user) = d.items[..n].iter().rev().find(|m| m.role == "user")
-            {
-                let prompt = user.body_md.clone();
-                let expected = m.body.clone();
-                actions = actions.child(action("Promote to Eval").icon(Glyph::Target).on_click(
-                    cx.listener(move |s, _, w, cx| {
-                        s.promote_eval(prompt.clone(), expected.clone(), w, cx)
-                    }),
-                ));
+            actions = actions.child(
+                action("Message actions")
+                    .icon(Glyph::Ellipsis)
+                    .on_click(cx.listener(move |s, _, w, cx| s.message_actions(i, n, w, cx))),
+            );
+            if meta["role"] == "assistant" {
+                actions = actions.child(
+                    action("Promote to Eval")
+                        .icon(Glyph::Target)
+                        .on_click(cx.listener(move |s, _, w, cx| s.capture_eval(i, n, w, cx))),
+                );
             }
             let bookmarked = meta["bookmarked"] == true;
             actions = actions

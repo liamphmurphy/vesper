@@ -187,6 +187,15 @@ pub(in crate::shell::hub) fn reader_process(
     name: String,
     print: bool,
 ) -> Result<(), &'static str> {
+    reader_at(bytes, name, print, 0)
+}
+#[cfg(target_os = "macos")]
+pub(in crate::shell::hub) fn reader_at(
+    bytes: Vec<u8>,
+    name: String,
+    print: bool,
+    ms: i64,
+) -> Result<(), &'static str> {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -198,6 +207,7 @@ pub(in crate::shell::hub) fn reader_process(
         .arg(name)
         .args(print.then_some("--print-preview"))
         .env_clear()
+        .env("VESPER_SEEK_MS", ms.to_string())
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|_| "Open the Mac bundle to preview this file.")?;

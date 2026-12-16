@@ -452,6 +452,7 @@ impl Render for Workspace {
         if host::managed() && self.client.is_none() {
             return self
                 .commands(div().track_focus(&self.focus), cx)
+                .on_key_down(cx.listener(Self::study_key))
                 .size_full()
                 .bg(rgb(BG))
                 .text_color(rgb(TEXT))

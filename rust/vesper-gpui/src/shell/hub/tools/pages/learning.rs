@@ -1,4 +1,48 @@
 use super::*;
+use vesper_client_knowledge::panels::learn::{
+    KlLearnOutlineUnitOrder, move_lesson, parsed_spend_limit,
+};
+
+fn outline_edit(outline: &Value, key: &str, dir: i64) -> Value {
+    let mut known = Vec::new();
+    let units = array(outline, "units")
+        .iter()
+        .map(|u| KlLearnOutlineUnitOrder {
+            title: string(u, "title"),
+            lessons: array(u, "lessons")
+                .iter()
+                .map(|l| {
+                    let id = string(l, "key");
+                    if (l["known"] == true) ^ (dir == 0 && id == key) {
+                        known.push(id.clone())
+                    }
+                    id
+                })
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    let order = if dir == 0 {
+        units
+    } else {
+        move_lesson(&units, key, dir)
+    };
+    json!({"known":known,"units":order.into_iter().map(|u|json!({"title":u.title,"lessons":u.lessons})).collect::<Vec<_>>()})
+}
+fn approval(sources: i64, minutes: i64, usd: &str) -> Result<Value, String> {
+    let mut body = json!({"max_sources":sources,"max_minutes":minutes});
+    if !usd.trim().is_empty() {
+        let cap = parsed_spend_limit(usd)
+            .filter(|v| v.is_finite() && *v > 0.)
+            .ok_or("Use a positive USD amount or leave the limit blank.")?;
+        body["max_cost_usd"] = json!(cap);
+    }
+    Ok(body)
+}
+fn due_card(queue: &Value) -> Option<&Value> {
+    let c = &array(queue, "due").first()?["card"];
+    valid(field(c, "id")).then_some(c)
+}
+
 impl Workspace {
     pub(super) fn learn_page(&self, cx: &Cx) -> Div {
         let id = self.selected(Learn);
@@ -87,54 +131,64 @@ impl Workspace {
             for unit in array(outline, "units") {
                 panel = panel.child(label(title(unit)));
                 for lesson in array(unit, "lessons") {
-                    panel = panel.child(muted(format!(
-                        "{}   ·   {} min",
-                        title(lesson),
-                        n(lesson, "minutes")
-                    )))
+                    let key = string(lesson, "key");
+                    let mut line = row().child(
+                        muted(format!("{} · {} min", title(lesson), n(lesson, "minutes"))).flex_1(),
+                    );
+                    for (dir, name) in [
+                        (-1, "↑"),
+                        (1, "↓"),
+                        (
+                            0,
+                            if lesson["known"] == true {
+                                "✓ Known"
+                            } else {
+                                "Known"
+                            },
+                        ),
+                    ] {
+                        let key = key.clone();
+                        let save = format!("{path}/outline");
+                        line = line.child(
+                            link(format!("lesson-{key}-{dir}"), name, cx, move |s, w, cx| {
+                                let data =
+                                    outline_edit(&s.hub.data("Course")["outline"], &key, dir);
+                                s.hub_write(Method::PUT, save.clone(), Some(data), w, cx)
+                            })
+                            .disabled(self.hub.busy),
+                        );
+                    }
+                    panel = panel.child(line)
                 }
             }
-            let units = outline["units"].clone();
-            let save = format!("{path}/outline");
             let approve = format!("{path}/approve");
             panel = panel.child(
-                row()
-                    .flex_wrap()
-                    .child(link("edit-outline", "Edit outline…", cx, move |s, w, cx| {
-                        let save = save.clone();
-                        let known = units
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .flat_map(|u| array(u, "lessons"))
-                            .filter(|v| v["known"] == true)
-                            .map(|l| field(l, "key"))
-                            .collect::<Vec<_>>()
-                            .join(", ");
+                row().flex_wrap().child(
+                    link("approve", "Approve & build…", cx, move |s, w, cx| {
+                        let path = approve.clone();
                         s.form(
-                            "Edit outline",
-                            "Save",
-                            vec![area("Units and lessons", serde_json::to_string_pretty(&units).unwrap()), item("Known lesson keys", known)],
+                            "Approve module",
+                            "Start building",
+                            vec![
+                                item("Source limit", "20"),
+                                item("Time limit in minutes", "30"),
+                                item("Spend limit · USD (blank for no cap)", ""),
+                            ],
                             w,
                             cx,
                             move |s, f, w, cx| {
-                                let data = json!({"units":read_json(&f["Units and lessons"])?,"known":parts(&f["Known lesson keys"])});
-                                s.hub_write(Method::PUT, save.clone(), Some(data), w, cx);
+                                let data = approval(
+                                    number(&f["Source limit"], 5, 200)?,
+                                    number(&f["Time limit in minutes"], 5, 120)?,
+                                    &f["Spend limit · USD (blank for no cap)"],
+                                )?;
+                                s.hub_write(Method::POST, path.clone(), Some(data), w, cx);
                                 Ok(())
                             },
                         )
-                    }))
-                    .child(
-                        link("approve", "Approve & build…", cx, move |s, w, cx| {
-                            let path = approve.clone();
-                            s.form("Approve module", "Start building", vec![item("Source limit", "20"), item("Time limit in minutes", "30")], w, cx, move |s, f, w, cx| {
-                                let data = json!({"max_sources":number(&f["Source limit"],5,200)?,"max_minutes":number(&f["Time limit in minutes"],5,120)?});
-                                s.hub_write(Method::POST, path.clone(), Some(data), w, cx);
-                                Ok(())
-                            })
-                        })
-                        .primary(),
-                    ),
+                    })
+                    .primary(),
+                ),
             );
             d = d.child(panel)
         }
@@ -276,7 +330,94 @@ impl Workspace {
                     })
                 })),
         );
-        if let Some(c) = array(queue, "due").first() {
+        let state = &self.hub.tools.pages;
+        let mut decks = row().flex_wrap();
+        for (idx, name) in std::iter::once("")
+            .chain(array(stats, "decks").iter().map(|d| field(d, "name")))
+            .enumerate()
+        {
+            let key = name.to_string();
+            decks = decks.child(
+                tab(
+                    ("deck", idx),
+                    if name.is_empty() {
+                        "All decks".into()
+                    } else {
+                        key.clone()
+                    },
+                    state.deck == key,
+                )
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.hub.tools.pages.deck = key.clone();
+                    s.reload_cards(w, cx)
+                })),
+            )
+        }
+        d = d.child(decks.child(link(
+            "browse",
+            if state.browse_cards {
+                "Study"
+            } else {
+                "Browse cards"
+            },
+            cx,
+            |s, w, cx| {
+                s.hub.tools.pages.browse_cards ^= true;
+                s.reload_cards(w, cx)
+            },
+        )));
+        if state.browse_cards {
+            for (i, c) in self.hub.rows("Deck cards", "cards").iter().enumerate() {
+                let id = field(c, "id");
+                if !valid(id) {
+                    continue;
+                }
+                let path = format!("retention/cards/{id}");
+                let suspend = c["suspended"] != true;
+                let update = path.clone();
+                d = d.child(
+                    card()
+                        .child(label(string(c, "front")))
+                        .child(muted(string(c, "back")))
+                        .child(
+                            row()
+                                .child(muted(string(c, "deck")))
+                                .child(link(
+                                    ("suspend", i),
+                                    if suspend { "Suspend" } else { "Resume" },
+                                    cx,
+                                    move |s, w, cx| {
+                                        s.hub_write(
+                                            Method::PATCH,
+                                            update.clone(),
+                                            Some(json!({"suspended":suspend})),
+                                            w,
+                                            cx,
+                                        )
+                                    },
+                                ))
+                                .child(change(
+                                    ("remove", i),
+                                    "Delete…",
+                                    cx,
+                                    "Delete this card and its review history?".into(),
+                                    Method::DELETE,
+                                    path,
+                                    None,
+                                )),
+                        ),
+                )
+            }
+            return d;
+        }
+        if queue.is_null() {
+            return d.child(muted(if self.hub.failed.contains(&"Study queue") {
+                "Couldn’t load reviews."
+            } else {
+                "Loading reviews…"
+            }));
+        }
+        if let Some(c) = due_card(queue) {
             let mut panel = card()
                 .child(muted(string(c, "deck")))
                 .child(heading(string(c, "front")));
@@ -300,25 +441,29 @@ impl Workspace {
                     },
                 ));
             }
-            if self.hub.tools.pages.reveal {
+            if state.reveal
+                && state
+                    .review_start
+                    .as_ref()
+                    .is_some_and(|(id, _)| c["id"] == *id)
+            {
                 let mut actions = row().flex_wrap();
                 for (i, t) in ["Again", "Hard", "Good", "Easy"].into_iter().enumerate() {
-                    let path = format!("retention/cards/{}/review", field(c, "id"));
-                    actions = actions.child(link(t, t, cx, move |s, w, cx| {
-                        s.hub.tools.pages.reveal = false;
-                        s.hub_write(
-                            Method::POST,
-                            path.clone(),
-                            Some(json!({"rating":i+1})),
-                            w,
+                    let next = field(&queue["due"][0]["previews"], &t.to_ascii_lowercase());
+                    actions = actions.child(
+                        link(
+                            t,
+                            format!("{} · {t} {next}", i + 1),
                             cx,
+                            move |s, w, cx| s.study_action(i + 1, w, cx),
                         )
-                    }))
+                        .disabled(self.hub.busy),
+                    )
                 }
                 panel = panel.child(lines_view(string(c, "back"))).child(actions)
             } else {
-                panel = panel.child(link("reveal", "Show answer", cx, |s, _, _| {
-                    s.hub.tools.pages.reveal = true
+                panel = panel.child(link("reveal", "Show answer · Space", cx, |s, w, cx| {
+                    s.study_action(0, w, cx)
                 }))
             }
             d = d.child(panel)
@@ -327,6 +472,71 @@ impl Workspace {
         }
         d
     }
+    fn reload_cards(&mut self, w: &mut Window, cx: &mut Cx) {
+        for key in ["Deck cards", "Study queue"] {
+            self.hub.pending.remove(key);
+            self.hub.data.remove(key);
+        }
+        self.hub.tools.pages.reveal = false;
+        self.refresh_hub(w, cx)
+    }
+    fn study_action(&mut self, rating: usize, w: &mut Window, cx: &mut Cx) {
+        if self.hub.busy {
+            return;
+        }
+        let Some(c) = due_card(self.hub.data("Study queue")) else {
+            return;
+        };
+        let id = string(c, "id");
+        let state = &mut self.hub.tools.pages;
+        if rating == 0 {
+            state.reveal = true;
+            state.review_start = Some((id, std::time::Instant::now()));
+            cx.notify();
+            return;
+        }
+        if let Some((k, time)) = &state.review_start
+            && state.reveal
+            && k == &id
+        {
+            let ms = time.elapsed().as_millis().min(3600000) as i64;
+            self.hub_write(
+                Method::POST,
+                format!("retention/cards/{id}/review"),
+                Some(json!({"rating":rating,"duration_ms":ms})),
+                w,
+                cx,
+            )
+        }
+    }
+    pub(in crate::shell) fn study_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.route() != Some(Route::Page(Learn))
+            || self.section(Learn) != 1
+            || !self.selected(Learn).is_empty()
+            || self.hub.tools.pages.browse_cards
+            || self.hub.tools.form.is_some()
+            || self.hub.tools.sheet.is_some()
+            || self.hub.confirmation.is_some()
+            || self.palette.is_some()
+            || self.searching
+            || self.account.showing
+            || !self.focus.is_focused(w)
+            || e.keystroke.modifiers != Default::default()
+        {
+            return;
+        }
+        let rating = match e.keystroke.key.as_str() {
+            "space" => 0,
+            "1" => 1,
+            "2" => 2,
+            "3" => 3,
+            "4" => 4,
+            _ => return,
+        };
+        self.study_action(rating, w, cx);
+        cx.stop_propagation();
+    }
+    #[cfg(feature = "snapshots")]
     pub(in crate::shell) fn promote_eval(
         &mut self,
         prompt: String,
@@ -546,3 +756,6 @@ impl Workspace {
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

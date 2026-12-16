@@ -69,11 +69,12 @@ impl Workspace {
             l.preview = "Loading preview…".into()
         }
         l.detail = Some(it);
-        for k in ["Reader", "Highlights"] {
+        for k in ["Reader", "Highlights", "Reader position"] {
             self.hub.pending.remove(k);
             self.hub.failed.retain(|name| *name != k);
         }
         self.hub.data.remove("Reader");
+        self.hub.data.remove("Reader position");
         self.hub.data.remove("Highlights");
         if load {
             self.request(
@@ -107,6 +108,12 @@ impl Workspace {
         } else {
             "transcript"
         };
+        self.fetch_hub(
+            "Reader position",
+            format!("reader/progress?source_kind={kind}&source_id={id}"),
+            w,
+            cx,
+        );
         self.fetch_hub("Reader", format!("reader/{resource}?item_id={id}"), w, cx);
         self.fetch_hub(
             "Highlights",
@@ -118,7 +125,9 @@ impl Workspace {
     }
     fn link_reader(&self, it: &Value, cx: &mut Cx) -> Div {
         let mut body = stack().gap_2();
-        if self.hub.pending.contains_key("Reader") {
+        if self.hub.pending.contains_key("Reader")
+            || self.hub.pending.contains_key("Reader position")
+        {
             return body.child(muted("Loading reader…"));
         }
         if self.hub.failed.contains(&"Reader") {
@@ -222,17 +231,45 @@ impl Workspace {
             }
             return stack().child(focus);
         }
-        let paragraphs=chunks.into_iter().enumerate().map(|(i,(stamp,quote,locator))|{
+        let total = chunks.len().max(1);
+        let start = self.hub.data("Reader position")["position"]["paragraph"]
+            .as_u64()
+            .unwrap_or(0) as usize;
+        let start = if start < total { start } else { 0 };
+        if start > 0 {
+            body = body.child(
+                button(
+                    "begin-reader",
+                    format!("Resume at passage {} · Show from beginning", start + 1),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if let Some(item) = &s.hub.library.detail {
+                        s.hub
+                            .library
+                            .positions
+                            .entry(string(item, "id"))
+                            .or_default()
+                            .set_offset(point(px(0.), px(0.)));
+                    }
+                    s.hub.data.remove("Reader position");
+                    cx.notify()
+                })),
+            )
+        }
+        let paragraphs=chunks.into_iter().enumerate().skip(start).map(|(i,(stamp,quote,locator))|{
             let value=json!({
                 "source_kind":reader_kind(it),"source_id":id,"source_title":title(it),
                 "source_url":field(it,"url"),"quote":quote,"note":"","color":"yellow","locator":locator
             });
             let card_data=value.clone();
+            let passage=value.clone();
+            let more=button(("passage",i),"Passage…").on_click(cx.listener(move |s,_,w,cx|s.reader_passage(passage.clone(),i,total,w,cx)));
+
             let highlight=button(("highlight",i),"Highlight").on_click(cx.listener(move|s,_,w,cx|{
                 s.hub_write(Method::POST,"reader/annotations".into(),Some(value.clone()),w,cx)
             }));
             row().items_start().when(!stamp.is_empty(),|v|v.child(muted(stamp)))
-                .child(div().flex_1().child(quote)).child(highlight).child(button(("study",i),"Flashcard…").on_click(cx.listener(move|s,_,w,cx|s.study_card(card_data.clone(),w,cx))))
+                .child(div().flex_1().child(quote)).child(more).child(highlight).child(button(("study",i),"Flashcard…").on_click(cx.listener(move|s,_,w,cx|s.study_card(card_data.clone(),w,cx))))
         });
         body.child(label("Reader")).children(paragraphs)
     }
@@ -513,15 +550,99 @@ impl Workspace {
                             !self.hub.data("Reader").is_null()
                                 && !self.hub.pending.contains_key("Reader")
                                 && !self.hub.pending.contains_key("Highlights")
+                                && !self.hub.pending.contains_key("Reader position")
                         } else {
                             l.preview != "Loading preview…"
                         }
                     }),
-                    |d, handle| d.track_scroll(handle),
+                    |d, handle| {
+                        let d = d.track_scroll(handle);
+                        if kind != "link" || l.study_target.is_some() {
+                            return d;
+                        }
+                        let key = string(it, "id");
+                        let source = reader_kind(it);
+                        let handle = handle.clone();
+                        d.on_scroll(cx.listener(move |s, _, w, cx| {
+                            s.save_read_position(source, key.clone(), handle.clone(), w, cx)
+                        }))
+                    },
                 )
                 .flex_1()
                 .overflow_y_scroll()
                 .child(body),
         )
+    }
+}
+impl Workspace {
+    fn reader_passage(
+        &mut self,
+        source: Value,
+        index: usize,
+        total: usize,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let mut sh = Sheet::new("Reading passage", field(&source, "source_title"))
+            .passage(string(&source, "quote"), w, cx)
+            .area("Note or question", "", w, cx);
+        if let Some(sec) = source["locator"]["start_sec"].as_f64()
+            && let Ok(mut url) = url::Url::parse(field(&source, "source_url"))
+            && matches!(url.scheme(), "https" | "http")
+        {
+            let pairs: Vec<_> = url
+                .query_pairs()
+                .filter(|(k, _)| k != "t" && k != "start")
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            url.query_pairs_mut()
+                .clear()
+                .extend_pairs(pairs)
+                .append_pair("t", &format!("{}s", sec as u64));
+            sh = sh.action("Play from here", move |s, _, _, cx| {
+                cx.open_url(url.as_str());
+                s.close_sheet(cx);
+                Ok(())
+            });
+        }
+        let note = source.clone();
+        let ask = source.clone();
+        sh=sh.action("Annotate",move|s,f,w,cx|{
+            let mut v=note.clone();if f[0].trim().is_empty(){return Err("Choose some text.".into())}
+            v["quote"]=json!(f[0]);v["note"]=json!(f[1]);
+            s.sheet_request(Method::POST,"/api/v1/reader/annotations".into(),Some(v),w,cx,|s,_,w,cx|{s.close_sheet(cx);s.read_link(w,cx)});Ok(())
+        }).action("Ask in Chat",move|s,f,w,cx|{
+            let body=format!("> {}\n\n[{}]({})\n\n{}",f[0].replace('\n',"\n> "),field(&ask,"source_title"),field(&ask,"source_url"),f[1]);
+            s.new_in_space(None,w,cx);s.prepare_prompt(s.nav.current(),body,w,cx)
+        }).action("Resume here",move|s,_,w,cx|{
+            let data=json!({"source_id":source["source_id"],"source_kind":source["source_kind"],"position":{"paragraph":index,"locator":source["locator"]},"percent":index as f64/total as f64});
+            s.sheet_request(Method::PUT,"/api/v1/reader/progress".into(),Some(data),w,cx,|s,v,_,cx|{s.hub.library.scroll_save=None;s.hub.library.positions.entry(string(&v,"source_id")).or_default().set_offset(point(px(0.),px(0.)));s.hub.data.insert("Reader position",v);s.close_sheet(cx)});Ok(())
+        });
+        self.show_sheet(sh, w, cx)
+    }
+}
+impl Workspace {
+    fn save_read_position(
+        &mut self,
+        kind: &'static str,
+        id: String,
+        handle: ScrollHandle,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let base = self.hub.data("Reader position")["position"]["paragraph"]
+            .as_u64()
+            .unwrap_or_default();
+        let epoch = self.account.epoch;
+        self.hub.library.scroll_save=Some(cx.spawn_in(w,async move|weak,cx|{
+            cx.background_executor().timer(std::time::Duration::from_millis(450)).await;
+            let _=weak.update_in(cx,|s,w,cx|{
+                if epoch!=s.account.epoch{return}
+                let y=f32::from(handle.offset().y).min(0.);
+                let range=f32::from(handle.max_offset().y).abs().max(1.);
+                let data=json!({"source_kind":kind,"source_id":id,"position":{"paragraph":base,"offset_y":y},"percent":(-y/range).clamp(0.,1.)});
+                s.request(Method::PUT,"/api/v1/reader/progress".into(),Some(data),w,cx,|_,_,_,_|{});
+            });
+        }));
     }
 }

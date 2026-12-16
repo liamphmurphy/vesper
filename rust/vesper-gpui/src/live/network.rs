@@ -97,6 +97,8 @@ pub(super) enum Work {
     Export(String, Vec<u8>, Sender<Result<Value>>),
     #[cfg(target_os = "macos")]
     Speech(String, String, Sender<Result<Vec<u8>>>),
+    DocumentUpload(String, PathBuf, Sender<Result<Value>>),
+    Mockup(String, String, Option<String>, Sender<Result<Value>>),
     LibraryUpload(PathBuf, Sender<Result<Value>>),
     LibraryBytes(String, Sender<Result<Vec<u8>>>),
     #[cfg(target_os = "macos")]
@@ -192,6 +194,83 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                             } else {
                                 Err("Invalid message")
                             };
+                            let _ = tx.send(result).await;
+                        }
+                        Work::DocumentUpload(endpoint, path, tx) => {
+                            let result = timeout(Duration::from_secs(120), async {
+                                let (_, bytes) = file_bytes(path, 64 * 1024 * 1024).await?;
+                                let mime = if endpoint.starts_with("knowledge/imports?")
+                                    && bytes.starts_with(b"PK")
+                                {
+                                    "application/zip"
+                                } else if endpoint.ends_with("/assets")
+                                    && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                                {
+                                    "image/png"
+                                } else if endpoint.ends_with("/assets")
+                                    && bytes.starts_with(&[255, 216, 255])
+                                {
+                                    "image/jpeg"
+                                } else {
+                                    return Err("Choose a ZIP vault or a PNG or JPEG image.");
+                                };
+                                let http = app.http();
+                                let header =
+                                    api_auth_header(http.auth().ok_or("Sign in first")?.clone());
+                                let response = http
+                                    .raw_client()
+                                    .post(format!(
+                                        "{}/api/v1/{endpoint}",
+                                        http.base_url().trim_end_matches('/')
+                                    ))
+                                    .header(header.name, header.value)
+                                    .header("Content-Type", mime)
+                                    .body(bytes)
+                                    .send()
+                                    .await
+                                    .map_err(|_| "Upload failed")?
+                                    .error_for_status()
+                                    .map_err(|_| "Upload rejected. Check the file and size.")?;
+                                response.json().await.map_err(|_| "Invalid upload response")
+                            })
+                            .await
+                            .unwrap_or(Err("Upload timed out. Refresh to check."));
+                            let _ = tx.send(result).await;
+                        }
+                        Work::Mockup(id, version, source, tx) => {
+                            let result = timeout(Duration::from_secs(60), async {
+                                if [&id, &version].iter().any(|id| {
+                                    id.is_empty()
+                                        || !id
+                                            .bytes()
+                                            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                                }) {
+                                    return Err("Invalid artifact");
+                                }
+                                let path = format!("artifacts/{id}/versions");
+                                if let Some(source) = source {
+                                    return multipart_bytes(
+                                        &app,
+                                        "mockup.svg".into(),
+                                        source.into_bytes(),
+                                        &path,
+                                    )
+                                    .await;
+                                }
+                                let url = format!(
+                                    "{}/api/v1/{path}/{version}/content",
+                                    app.http().base_url().trim_end_matches('/')
+                                );
+                                let bytes = download_asset(&app, url).await?;
+                                if bytes.len() > 2 * 1024 * 1024 {
+                                    return Err("Choose a smaller SVG.");
+                                }
+                                String::from_utf8(bytes)
+                                    .map(Value::String)
+                                    .map_err(|_| "Only SVG mockups can be edited")
+                            })
+                            .await
+                            .unwrap_or(Err("Mockup request timed out."));
                             let _ = tx.send(result).await;
                         }
                         Work::LibraryUpload(path, tx) => {
@@ -487,6 +566,12 @@ async fn multipart_bytes(
     let http = app.http();
     let header = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
     let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
+    let part = if endpoint.starts_with("artifacts/") {
+        part.mime_str("image/svg+xml")
+            .map_err(|_| "Invalid media type")?
+    } else {
+        part
+    };
     let url = format!(
         "{}/api/v1/{endpoint}",
         http.base_url().trim_end_matches('/')
