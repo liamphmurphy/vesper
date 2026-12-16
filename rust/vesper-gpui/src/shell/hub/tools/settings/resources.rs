@@ -210,19 +210,14 @@ impl Workspace {
             };
             header = header.child(remove_button(i, delete, title, cx));
             let mut c = card().child(header);
-            let detail = match page {
-                "personas" => [
-                    "tone",
-                    "default_model",
-                    "default_effort",
-                    "custom_instructions",
-                ],
-                "memory" => ["type", "summary", "body", "space_name"],
-                "connectors" => ["kind", "status", "runtime_state", "last_error"],
-                "local-models" => ["kind", "base_url", "default_model", "last_error"],
-                _ => ["slug", "description", "body", ""],
+            let detail: &[&str] = match page {
+                "personas" => &["tone", "custom_instructions"],
+                "memory" => &["type", "summary", "body", "space_name"],
+                "connectors" => &["kind", "status", "runtime_state", "last_error"],
+                "local-models" => &["kind", "base_url", "last_error"],
+                _ => &["slug", "description", "body"],
             };
-            for k in detail {
+            for &k in detail {
                 if !field(v, k).is_empty() {
                     c = c.child(muted(string(v, k)).truncate())
                 }
@@ -236,19 +231,34 @@ impl Workspace {
                             s.hub_write(Method::POST, path.clone(), None, w, cx)
                         }))
                 }
+                c = c.child(self.persona_defaults(v, cx));
                 for (key, name) in [
-                    ("code", "Code"),
+                    ("in_chat_list", "Chat switcher and @ menu"),
+                    ("suggest_followups", "Follow-up prompts"),
+                    ("code_mode", "Code Mode"),
+                    ("code", "Repository access"),
                     ("images", "Images"),
-                    ("workflows", "Workflows"),
-                    ("connectors", "Connectors"),
+                    ("svg", "Render SVG"),
+                    ("personas", "Propose personas"),
+                    ("workflows", "Propose workflows"),
+                    ("connectors", "Propose connectors"),
                 ] {
-                    let on = v["capabilities"][key] == true;
-                    let mut capabilities = v["capabilities"].clone();
-                    if !capabilities.is_object() {
-                        continue;
-                    }
-                    capabilities[key] = json!(!on);
-                    let body = json!({"revision":v["revision"],"capabilities":capabilities});
+                    let (on, body) =
+                        if matches!(key, "in_chat_list" | "suggest_followups" | "code_mode") {
+                            let on = v[key].as_bool().unwrap_or(key == "in_chat_list");
+                            (on, json!({"revision":v["revision"],(key):!on}))
+                        } else {
+                            let mut capabilities = v["capabilities"].clone();
+                            if !capabilities.is_object() {
+                                continue;
+                            }
+                            let on = capabilities[key] == true;
+                            capabilities[key] = json!(!on);
+                            (
+                                on,
+                                json!({"revision":v["revision"],"capabilities":capabilities}),
+                            )
+                        };
                     let path = base.clone();
                     actions = actions.child(
                         tab(
@@ -312,6 +322,7 @@ impl Workspace {
                     move |s, w, cx| s.hub_write(Method::POST, path.clone(), None, w, cx),
                 ));
                 if page == "connectors" {
+                    c = c.child(self.connector_policies(v, cx));
                     for (j, person) in self.hub.rows("Personas", "personas").iter().enumerate() {
                         let mut ids = lines(v, "persona_ids");
                         let id = string(person, "id");
@@ -347,10 +358,11 @@ impl Workspace {
                         )
                     }
                 } else {
+                    c = c.child(self.local_tiers(v, cx));
                     for (k, title) in [
                         ("enabled", "Enabled"),
-                        ("auto_fallback", "Fallback"),
-                        ("background_tasks_local", "Background work"),
+                        ("auto_fallback", "Offline fallback"),
+                        ("background_tasks_local", "Local background tasks"),
                     ] {
                         let on = v[k] == true;
                         let path = base.clone();
@@ -394,20 +406,6 @@ impl Workspace {
         if page == "connectors" {
             for host in self.hub.rows("Plugin hosts", "hosts") {
                 d = d.child(setting(field(host, "name"), string(host, "status")))
-            }
-        }
-        if matches!(page, "personas" | "local-models") {
-            for group in self.models.as_array().into_iter().flatten() {
-                let models = array(group, "models")
-                    .iter()
-                    .map(|m| format!("{} ({})", field(m, "label"), field(m, "id")))
-                    .collect::<Vec<_>>()
-                    .join("   ·   ");
-                d = d.child(
-                    card()
-                        .child(label(string(group, "label")))
-                        .child(muted(models)),
-                )
             }
         }
         d

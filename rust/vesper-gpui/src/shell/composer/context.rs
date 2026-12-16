@@ -305,7 +305,7 @@ impl Workspace {
                 name: p.name.clone(),
                 handle: None,
                 is_default: false,
-                in_chat_list: true,
+                in_chat_list: !self.hidden_personas.contains(&p.id),
             })
             .collect();
         for p in cc_chat_composer_rank_mention_candidates(
@@ -671,6 +671,34 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn mention_list_respects_persona_visibility_and_keeps_participants(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.open_window(size(px(820.), px(700.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                let people = json!({"personas":[
+                    {"id":"1","name":"Iris","in_chat_list":false},
+                    {"id":"2","name":"Judy"}
+                ]});
+                ws.update_personas(&people, w, cx);
+                let query = trigger("@ir", 3).unwrap();
+                let has_iris = |s: &Workspace| {
+                    s.local_rows(0, &query)
+                        .iter()
+                        .any(|row| row.label.contains("@Iris"))
+                };
+                assert!(!has_iris(&ws));
+                assert!(!ws.hidden_personas.contains("2"));
+                ws.pages[0].options.persona = Some("1".into());
+                assert!(has_iris(&ws));
+                ws
+            });
+            gpui_component::Root::new(ws, w, cx)
+        });
+    }
+
     #[test]
     fn only_the_trigger_at_the_caret_is_replaced() {
         for (before, query, slash) in [

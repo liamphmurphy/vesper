@@ -10,18 +10,18 @@ The Mac editor column identifies functionality that opens in an additional windo
 |---|---|---|
 | You | Name, role, photo preview, upload and removal, email addresses, primary address, Memory link | File picker |
 | Appearance | System, light and dark modes, presets, interface and reading scales, avatar size, secondary tools and pins | Custom colors, variants, preview, contrast, import, export and reset |
-| Memory | Browse, filter and edit memories | Recall settings, sources, privacy, bulk operations, import and export |
+| Memory | Recall sources, local-only access, folder and mailbox exclusions, browse, filter and edit memories | Bulk operations, import and export |
 | Prompt Templates | Filter and edit templates | Variables, scope, slash commands and preview |
-| Personas | Browse and manage personas | Profile, voice, instructions, tools, models, approvals and memory |
+| Personas | Model and effort defaults, chat and mention visibility, follow-ups, Code Mode, image engine, SVG and proposal permissions | Avatar, approval rules, PR gates and memory |
 | Credentials & API Secrets | Credential and API secret lists | Provider authorization, secret details and host restrictions |
-| Connectors & Plugins | Connector list and tests | Integrations, local plugins, permissions and diagnostics |
+| Connectors & Plugins | Connection tests, persona access and per-tool Ask, Allow and Off policies | Integrations, local plugin installation, space bindings and diagnostics |
 | Mail Butler | Account and rule controls | Mailbox, server, triage and delivery configuration |
 | Calendar & Reminders | Source list and sync | Apple Calendar, Reminders, CalDAV and permissions |
 | Messaging Bridge | Bridge status and controls | Transport, allowlist, triage and quiet hours |
 | Repositories | Sources, repository list and policies | Discovery, presets, automatic pushes and gate rules |
-| Workspace | Capacity, concurrency and rollover | Setup, media providers, routing and context settings |
-| Local & Offline Models | Providers, models and privacy locks | Discovery, provider details, routing and privacy |
-| Runners | Capacity and runner status | Provisioning, nodes, runtime, environment and cache |
+| Workspace | Setup checklist, concurrency, compaction presets and custom thresholds, image engine and media defaults | Provider credentials and advanced settings |
+| Local & Offline Models | Provider discovery, Deep, Default and Fast model pickers, fallback, local background tasks and privacy locks by space and persona | Apple Intelligence setup and advanced provider details |
+| Runners | Automatic subagent tiers, per-harness overrides and resets, host-folder workspaces, capacity and live runner details | Provisioning, nodes, runtime, environment and cache |
 | Spaces | Create and open Spaces | Instructions and memory isolation |
 | Sign-in | Owner status, username, password setup, password change and confirmation | |
 | General | Menu bar, attention indicator, tabs, last window, Dock, login and follow-up prompts | Server profiles, pairing and runner contribution |
@@ -34,6 +34,14 @@ The Mac editor column identifies functionality that opens in an additional windo
 | Security | Approval authentication and individual scopes | System authentication and test prompt |
 | iPhone Companion | Status and device revocation | TLS listener, endpoints, pairing QR, URI, devices and restart |
 | Updates | Automatic checks, current version and last check | Check, release page, signed installation and restart |
+
+## Routing and privacy checks
+
+- In Runners, select Deep, Standard and Fast models independently for Claude Code, Codex and Antigravity. Parent model uses effort scaling. Turning routing off keeps the saved choices. Reset clears only the selected harness. Chat Auto remains independent.
+- In Workspace, switch from a custom threshold to Off, then Server default. The API distinguishes zero, explicit null and an omitted field. Changing concurrency alone must preserve the threshold.
+- In Memory, change source access and check that excluded folders or mailboxes survive. Local & Offline Models manages separate model restrictions on spaces and personas.
+- In Personas, change the model and check the available effort choices. A hidden persona stays available to an existing conversation. In Connectors, expand Tool policies and confirm a change to one tool.
+- The GPUI test for routing uses a simulated server. The Settings inventory checks pane names and order. Live provider catalogs, connected writes and Mac editor workflows require separate verification.
 
 ## Interaction differences and verification
 

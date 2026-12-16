@@ -70,15 +70,19 @@ fn filter_keywords_for(pane: &str) -> Option<&'static str> {
         "appearance" => {
             Some("theme dark light mode font text size palette colors harness activity")
         }
-        "memory" => Some("memories facts import export forget everything"),
+        "memory" => Some(
+            "memories recall sources local only cloud privacy excluded folders mailboxes facts import export forget everything",
+        ),
         "prompt-templates" => {
             Some("prompt templates slash commands macros snippets clipboard variables")
         }
-        "personas" => Some("personas models roles permissions capabilities"),
+        "personas" => Some(
+            "personas models roles permissions capabilities reasoning effort code mode svg image engine chat switcher follow-up prompts",
+        ),
         "secrets" => Some(
             "provider credentials api secrets keys tokens oauth anthropic openai google github ssh pat",
         ),
-        "connectors" => Some("mcp servers tools oauth integration"),
+        "connectors" => Some("mcp servers tools policies allow ask off oauth integration"),
         "calendar" => Some(
             "calendar reminders caldav eventkit apple sync icloud fastmail nextcloud events schedule",
         ),
@@ -91,10 +95,10 @@ fn filter_keywords_for(pane: &str) -> Option<&'static str> {
             "setup checklist encryption secrets_key image engine generation codex antigravity media providers music video omni tts voice speech lyria gemini compaction compact auto-compact rollover context window token cap threshold",
         ),
         "local-models" => Some(
-            "local offline ollama mlx lmstudio apple intelligence foundation models privacy lock",
+            "local offline ollama mlx lmstudio apple intelligence foundation models privacy lock deep default fast fallback background",
         ),
         "runners" => Some(
-            "runner backends microvm docker fake concurrency slots host folders environment test",
+            "automatic subagent model tier routing deep standard fast claude code codex antigravity parent effort runner backends microvm docker fake concurrency slots host folders environment test",
         ),
         "spaces" => Some("space memory isolation instructions"),
         "sign-in" => Some("password authentication login browser session"),

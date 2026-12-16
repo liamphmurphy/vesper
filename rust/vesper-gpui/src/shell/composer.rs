@@ -214,12 +214,17 @@ impl Workspace {
                 ),
                 Choice::Persona(None, String::new()),
             ));
-            people.extend(self.personas.iter().map(|p| {
-                (
-                    p.name.clone(),
-                    Choice::Persona(Some(p.id.clone()), p.name.clone()),
-                )
-            }));
+            people.extend(
+                self.personas
+                    .iter()
+                    .filter(|p| !self.hidden_personas.contains(&p.id))
+                    .map(|p| {
+                        (
+                            p.name.clone(),
+                            Choice::Persona(Some(p.id.clone()), p.name.clone()),
+                        )
+                    }),
+            );
         }
         let mut repos = vec![];
         if doc.existing.is_none() && (home || chat.is_some()) {

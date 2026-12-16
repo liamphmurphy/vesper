@@ -24,6 +24,13 @@ fn mailbox(a: &Value) -> Value {
 impl Workspace {
     pub(super) fn runner_settings(&self, page: &str, cx: &Cx) -> Div {
         let v = self.hub.data("Runner");
+        if !v.is_object() && page == "runners" {
+            return card().child(muted(if self.hub.pending.contains_key("Runner") {
+                "Loading runner settings…"
+            } else {
+                "Runner settings unavailable. Refresh to retry."
+            }));
+        }
         let mut d = stack().gap_3().child(
             card()
                 .child(row().child(label("Runner capacity").flex_1()).child(status(
@@ -41,73 +48,76 @@ impl Workspace {
                 ))),
         );
         if page == "workspace" {
-            let limit = n(v, "max_concurrent_subagents");
-            let rollover = n(v, "default_auto_rollover_tokens");
-            let routing = v["subagent_tier_routing"] == true;
-            let edit = link("limits", "Edit workspace limits", cx, move |s, w, cx| {
-                let fields = vec![
-                    item("Concurrent subagents", limit.to_string()),
-                    item("Rollover tokens · 0 for default", rollover.to_string()),
-                ];
-                s.form("Workspace limits", "Save", fields, w, cx, |s, f, w, cx| {
-                    let rollover = number(&f["Rollover tokens · 0 for default"], 0, 10_000_000)?;
-
-                    let body = json!({
-                        "max_concurrent_subagents":number(&f["Concurrent subagents"],1,128)?,
-                        "default_auto_rollover_tokens":rollover
-                    });
-                    s.hub_write(Method::PUT, "runner/settings".into(), Some(body), w, cx);
-                    Ok(())
-                })
-            })
-            .disabled(v.is_null());
+            let workspace = self.workspace_settings(cx);
+            return if v.is_object() {
+                workspace.child(d)
+            } else {
+                workspace
+            };
+        }
+        let busy = self.saving_setting("Runner");
+        if page == "runners" && v.is_object() {
+            let host = v["host_folder_workspaces"] == true;
+            let question = if host {
+                "Keep new checkouts on temporary run disks?"
+            } else {
+                "Keep new checkouts in the runner’s host folder?"
+            };
             let toggle = link(
-                "routing",
-                if routing {
-                    "Disable tier routing…"
-                } else {
-                    "Enable tier routing…"
-                },
+                "host-folders",
+                if host { "✓  On" } else { "Off" },
                 cx,
                 move |s, _, cx| {
                     s.ask(
-                        "Change tier routing for this workspace?".into(),
+                        question.into(),
                         Method::PUT,
                         "runner/settings".into(),
-                        Some(json!({
-                            "subagent_tier_routing":!routing
-                        })),
+                        Some(json!({"host_folder_workspaces": !host})),
                         cx,
-                    )
+                    );
                 },
             )
-            .disabled(v.is_null());
-            d = d.child(
-                card()
-                    .child(setting(
-                        "Subagents",
-                        format!(
-                            "{limit} concurrent   ·   Tier routing {}",
-                            if routing { "on" } else { "off" }
-                        ),
-                    ))
-                    .child(muted(format!(
-                        "Automatic rollover   ·   {} tokens",
-                        n(v, "effective_default_auto_rollover_tokens")
-                    )))
-                    .child(edit)
-                    .child(toggle),
-            )
-        } else {
-            for r in array(v, "runners") {
-                d = d.child(card().child(label(string(r, "name"))).child(muted(format!(
-                    "{}   ·   {} slots",
-                    field(r, "id"),
-                    n(r, "slots")
-                ))))
+            .accessibility_label("Host-folder workspaces")
+            .disabled(busy);
+            let info = setting(
+                "Host-folder workspaces",
+                "Keep checkouts in the runner’s host folder when available. Changes apply to new runs.",
+            );
+            d = d
+                .child(self.routing_card(cx))
+                .child(card().child(row().child(info).child(toggle)));
+        }
+        for r in array(v, "runners") {
+            let max = n(r, "max_concurrent");
+            let slots = r["slot_limit"].as_i64().unwrap_or(max).min(max);
+            let heartbeat = field(r, "heartbeat_at")
+                .parse::<jiff::Timestamp>()
+                .map(|ts| {
+                    ts.to_zoned(jiff::tz::TimeZone::system())
+                        .strftime("%-I:%M:%S %p")
+                        .to_string()
+                })
+                .unwrap_or_else(|_| "unavailable".to_owned());
+            let mut node = card()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(label(string(r, "id")))
+                        .child(chip(string(r, "backend"), BLUE))
+                        .child(muted(string(r, "version"))),
+                )
+                .child(muted(format!(
+                    "{} / {slots} running  ·  {max} maximum  ·  Heartbeat {heartbeat}",
+                    n(r, "running")
+                )));
+            if let Some(dir) = r["host_workspaces_dir"].as_str() {
+                node = node.child(muted(dir.to_owned()))
             }
-            if page == "runners" {
-                d = d.child(link("slots", "Set slot limit…", cx, |s, w, cx| {
+            d = d.child(node);
+        }
+        if page == "runners" {
+            d = d.child(
+                link("slots", "Set slot limit…", cx, |s, w, cx| {
                     s.form(
                         "Slot limit for all runners",
                         "Apply to all runners",
@@ -131,27 +141,26 @@ impl Workspace {
                             Ok(())
                         },
                     )
+                })
+                .disabled(busy),
+            )
+        } else if self.desktop.embedded {
+            d = d
+                .child(setting(
+                    "Local server",
+                    "Vesper starts and stops the server with this app.",
+                ))
+                .child(link("logs", "Open logs", cx, |_, _, cx| {
+                    crate::shell::host::send("logs", cx)
                 }))
-            } else {
-                if self.desktop.embedded {
-                    d = d
-                        .child(setting(
-                            "Local server",
-                            "Vesper starts and stops the server with this app.",
-                        ))
-                        .child(link("logs", "Open logs", cx, |_, _, cx| {
-                            crate::shell::host::send("logs", cx)
-                        }))
-                        .child(link("restart", "Restart local server", cx, |_, _, cx| {
-                            crate::shell::host::restart(cx)
-                        }));
-                } else {
-                    d = d.child(setting(
-                        "Server ownership",
-                        "This connection uses a separately managed server.",
-                    ));
-                }
-            }
+                .child(link("restart", "Restart local server", cx, |_, _, cx| {
+                    crate::shell::host::restart(cx)
+                }));
+        } else {
+            d = d.child(setting(
+                "Server ownership",
+                "This connection uses a separately managed server.",
+            ));
         }
         d
     }

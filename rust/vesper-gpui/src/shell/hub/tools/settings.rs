@@ -1,8 +1,12 @@
 use super::*;
 use crate::shell::style as hig;
+mod access;
 mod desktop;
+mod models;
+mod privacy;
 mod profile;
 mod resources;
+mod workspace;
 use vesper_client_shell::settings::route_resolver::{
     sh_set_route_matches_pane, sh_set_route_resolve,
 };
@@ -11,6 +15,7 @@ pub(super) struct Prefs {
     page: &'static str,
     destination: Option<String>,
     recording: Option<&'static str>,
+    expanded_connector: Option<String>,
     filter: Entity<InputState>,
     search: Entity<InputState>,
 }
@@ -49,6 +54,7 @@ impl Prefs {
             page: "you",
             destination: None,
             recording: None,
+            expanded_connector: None,
             filter: search("Search settings", w, cx),
             search: search("Filter list", w, cx),
         }
@@ -65,7 +71,10 @@ impl Prefs {
     pub(super) fn keys(&self) -> Keys {
         let paths: &[(&str, &str)] = match self.page {
             "you" => &[("Profile", "me")],
-            "memory" => &[("Memory", "memories?limit=100")],
+            "memory" => &[
+                ("Memory", "memories?limit=100"),
+                ("Recall sources", "search/source-settings"),
+            ],
             "prompt-templates" => &[("Templates", "prompt-templates")],
             "personas" => &[("Personas", "personas"), ("Models", "chat-models")],
             "secrets" => &[("Credentials", "secrets"), ("API secrets", "api-secrets")],
@@ -82,11 +91,21 @@ impl Prefs {
                 ("Repositories", "repositories"),
                 ("Policies", "repository-push-policies"),
             ],
-            "workspace" | "runners" | "power" => &[("Runner", "runner")],
+            "workspace" => &[
+                ("Runner", "runner"),
+                ("Models", "chat-models"),
+                ("Setup spaces", "chat-spaces"),
+                ("Credentials", "secrets"),
+                ("Image engine", "image-engine"),
+                ("Media providers", "media/providers"),
+            ],
+            "runners" => &[("Runner", "runner"), ("Models", "chat-models")],
+            "power" => &[("Runner", "runner")],
             "local-models" => &[
                 ("Providers", "local-models/providers"),
-                ("Models", "chat-models"),
                 ("Locks", "local-models/privacy-locks"),
+                ("Personas", "personas"),
+                ("Lock spaces", "chat-spaces"),
             ],
             "sign-in" => &[("Owner", "auth/status"), ("Profiles", "auth-profiles")],
             "backups" => &[("Backup encryption", "instance/backup-encryption")],
@@ -289,6 +308,12 @@ impl Workspace {
             d = d.child(editor);
         }
         d = d.child(self.native_settings(page, cx));
+        if page == "memory" {
+            d = d.child(self.recall_settings(cx))
+        }
+        if page == "local-models" {
+            d = d.child(self.privacy_locks(cx))
+        }
         if matches!(
             page,
             "memory" | "prompt-templates" | "personas" | "repositories" | "connectors" | "spaces"
@@ -537,4 +562,41 @@ impl Workspace {
         }
         d
     }
+}
+
+#[cfg(feature = "snapshots")]
+pub(super) fn settings_fixture(data: &mut HashMap<&'static str, Value>) {
+    data.insert("Runner",json!({
+        "online":true,"busy":2,"slots":6,"queued":1,"max_concurrent_subagents":4,
+        "subagent_tier_routing":true,"host_folder_workspaces":true,
+        "effective_default_auto_rollover_tokens":250000,
+        "subagent_tier_models":{"codex":{"deep":"gpt-6","fast":"mini"},"antigravity":{"standard":"retired"}},
+        "runners":[{"id":"Studio","backend":"microvm","max_concurrent":8,"slot_limit":6,"running":2,"heartbeat_at":"2026-12-16T15:20:00Z"}]
+    }));
+    data.insert("Models",json!([
+        {"harness":"claude-code","label":"Claude Code","available":true,"models":[{"id":"opus","label":"Opus"},{"id":"sonnet","label":"Sonnet"}]},
+        {"harness":"codex","label":"Codex","available":true,"models":[{"id":"gpt-6","label":"GPT-6","efforts":["medium","high"]},{"id":"mini","label":"GPT Mini"}]},
+        {"harness":"antigravity","label":"Antigravity","available":true,"models":[{"id":"gemini","label":"Gemini"}]}
+    ]));
+    data.insert("Connectors",json!({"connectors":[{"id":"drive","revision":2,"name":"Drive","status":"connected","kind":"remote_http","persona_ids":["a"],"tools":[
+        {"name":"list_documents","description":"Read documents","policy":"allow"},
+        {"name":"save_document","description":"Write documents","policy":"ask"}
+    ]}]}));
+    data.insert("Recall sources",json!({"sources":[
+        {"label":"Knowledge","source_kind":"page","enabled":true,"local_only":true,"docs":76,"excluded_folders":["Private/"]},
+        {"label":"Mail","source_kind":"mail","enabled":false,"local_only":true,"docs":0},
+        {"label":"Chats","source_kind":"chat","enabled":true,"local_only":false,"docs":21}
+    ]}));
+    data.insert("Image engine",json!({"engine":"auto","options":[{"engine":"codex","label":"Codex","available":true},{"engine":"gemini","label":"Gemini API","available":false}]}));
+    data.insert("Media providers",json!({"providers":[{"id":"studio","label":"Studio","enabled":true,"available":true,"capabilities":["tts","music"]}],"defaults":{"tts":"studio"}}));
+    let spaces =
+        json!({"spaces":[{"id":"v","name":"Vesper","repo_count":2},{"id":"w","name":"Personal"}]});
+    data.insert("Setup spaces", spaces.clone());
+    data.insert("Lock spaces", spaces);
+    data.insert("Credentials", json!({"secrets":[]}));
+    data.insert(
+        "Locks",
+        json!({"spaces":[{"id":"w","name":"Personal","local_only":true}],"personas":[]}),
+    );
+    data.insert("Providers",json!({"providers":[{"id":"p","name":"Studio","kind":"ollama","base_url":"http://localhost:11434","enabled":true,"last_status":"ok","default_model":"qwen","discovered_models":[{"id":"qwen"},{"id":"gemma"}]}]}));
 }
