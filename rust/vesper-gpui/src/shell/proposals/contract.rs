@@ -160,6 +160,7 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Decision {
     Approve,
+    AlwaysPush,
     Reject,
     Scope(&'static str),
     Batch,
@@ -350,12 +351,16 @@ impl Ticket {
                     return None;
                 }
             }
-            Push if v["state"] == "pending"
-                && (action == Reject || (positive && inspector::push_allowed(v))) =>
-            {
+            Push if v["state"] == "pending" => {
+                let decision = match action {
+                    Approve if inspector::push_allowed(v) => "push",
+                    AlwaysPush if push::can_remember(v) => "always",
+                    Reject => "deny",
+                    _ => return None,
+                };
                 (
                     format!("push-requests/{id}"),
-                    Some(json!({"decision":if positive{"push"}else{"deny"}})),
+                    Some(json!({"decision":decision})),
                 )
             }
             Goal if positive && v["chat_id"] == chat && v["status"] == "pending" => {

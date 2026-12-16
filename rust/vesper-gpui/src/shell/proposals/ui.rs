@@ -47,8 +47,9 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
             Persona => "Approve persona",
             _ => "Approve",
         },
+        AlwaysPush => "Always allow pushes to this repository",
         Reject => match t.kind {
-            Vm => "Deny",
+            Vm | Push => "Deny",
             Goal => "Dismiss",
             _ => "Reject",
         },
@@ -190,13 +191,7 @@ pub(super) fn summary(t: &Ticket) -> String {
                 draft["max_wall_clock_sec"]
             ))
         }
-        Push => parts.push(format!(
-            "{} · {} · {} · {}",
-            field(v, "repository"),
-            field(v, "branch"),
-            field(v, "title"),
-            field(v, "head_sha")
-        )),
+        Push => parts.push(field(v, "title").into()),
         _ => {
             for key in [
                 "name",
@@ -254,6 +249,7 @@ fn review_status(t: &Ticket, warn: bool) -> (u32, &'static str) {
 
 fn actions(t: &Ticket) -> Vec<Decision> {
     match t.kind {
+        Push => vec![Approve, AlwaysPush, Reject],
         Mining | Video => vec![],
         Audio => vec![Stop],
         Goal if t.data()["draft_contract"].is_null() => goal_actions(t.data()),
@@ -499,17 +495,7 @@ impl Workspace {
             }
         }
         if kind == Push {
-            let gate = &v["gate_report"];
-            panel = panel.child(format!(
-                "{} files · {} commits · {}",
-                array(v, "files").len(),
-                array(v, "commits").len(),
-                if gate.is_null() {
-                    "No gate report"
-                } else {
-                    field(gate, "status")
-                }
-            ));
+            panel = panel.child(push::details(v, &d.meta));
             if !inspector::push_allowed(v) {
                 panel = panel.child(
                     div()
@@ -770,6 +756,17 @@ impl Workspace {
                     .on_click(cx.listener(move |ws, _, w, cx| ws.hub_open(&href, w, cx))),
             );
         }
+        if kind == Push {
+            panel = panel.child(bar);
+            bar = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .border_t_1()
+                .border_color(rgb(style::LINE))
+                .pt_3();
+        }
         let mut choices = actions(&t)
             .into_iter()
             .map(|a| (t.clone(), a))
@@ -797,7 +794,9 @@ impl Workspace {
             if !possible && !(warn && action == Approve) {
                 continue;
             }
-            let text = if action == Approve && t.needs_secret() && editing.is_none() {
+            let text = if action == AlwaysPush {
+                "Always for this repo…".into()
+            } else if action == Approve && t.needs_secret() && editing.is_none() {
                 "Enter secret".into()
             } else {
                 label(&ticket, action)
@@ -809,6 +808,9 @@ impl Workspace {
                 button
                     .small()
                     .label(text)
+                    .when(kind == Push && action == Reject, |b| {
+                        b.ghost().text_color(rgb(style::RED))
+                    })
                     .when(
                         matches!(action, Approve | WorkflowChoice("approve") | Scope("once")),
                         |b| b.primary(),
@@ -816,7 +818,7 @@ impl Workspace {
                     .disabled(
                         locked
                             || !possible
-                            || (action == Approve
+                            || (matches!(action, Approve | AlwaysPush)
                                 && matches!(kind, Push | Goal | Connector | Gate)
                                 && !expanded),
                     )
