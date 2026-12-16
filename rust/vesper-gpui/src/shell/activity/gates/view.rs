@@ -121,6 +121,10 @@ impl<'a> Card<'a> {
         let button = row()
             .id(SharedString::from(key.clone()))
             .debug_selector(|| format!("gate-{name}"))
+            .role(Role::Button)
+            .aria_expanded(open)
+            .tab_index(0)
+            .focus(|v| v.border_2().border_color(rgb(BLUE)))
             .cursor_pointer()
             .px(px(15.))
             .hover(|s| s.bg(rgb(TEXT).opacity(0.05)))
@@ -185,6 +189,7 @@ impl<'a> Card<'a> {
             _ => Glyph::ShieldCheck,
         };
         let header = style::review_header(header, color)
+            .aria_label(format!("PR gates · {result}"))
             .when(!open, |v| v.rounded_b(px(13.)))
             .child(style::review_icon(glyph, color))
             .child(
@@ -291,6 +296,7 @@ impl<'a> Card<'a> {
             };
             panel = panel.child(
                 button
+                    .aria_label(format!("Quick checks · {group} passed"))
                     .h(px(36.))
                     .child(
                         row()
@@ -344,6 +350,7 @@ impl<'a> Card<'a> {
                     .child(div().truncate().child(name.to_owned()));
                 panel = panel.child(
                     button
+                        .aria_label(format!("{name} · {:?}", state.tone))
                         .h(px(if quick { 30. } else { 36. }))
                         .child(label)
                         .child(self.cell(
@@ -379,6 +386,7 @@ impl<'a> Card<'a> {
                 };
                 footer = footer.child(
                     button
+                        .aria_label(label.clone())
                         .flex_1()
                         .py(px(11.))
                         .child(icon(Glyph::CloudUpload, MUTED, 15.))

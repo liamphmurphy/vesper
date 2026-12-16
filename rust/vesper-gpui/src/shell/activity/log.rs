@@ -318,8 +318,14 @@ impl Workspace {
         };
         let key = log.key.clone();
         let still = self.hub.appearance.still || cx.reduce_motion();
+        let label = log.header();
         let mut head = div()
             .id(("work-header", log.row))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_expanded(open)
+            .tab_index(0)
+            .focus(|v| v.border_2().border_color(rgb(style::BLUE)))
             .debug_selector(|| format!("work-header-{}", log.row))
             .when(!log.calls.is_empty(), |d| {
                 let tip = steps::summary(log.calls);
@@ -373,7 +379,6 @@ impl Workspace {
                 icon(Glyph::CircleCheck, GREEN, 15.)
             });
         }
-        let label = log.header();
         let (title, info) = label.split_once(" · ").unwrap_or((&label, ""));
         head = head
             .child(
@@ -399,6 +404,7 @@ impl Workspace {
             ));
         let mut base = div()
             .w_full()
+            .when(!live, |v| v.mt_2())
             .mb_2()
             .text_color(rgb(MUTED))
             .text_size(px(13.));

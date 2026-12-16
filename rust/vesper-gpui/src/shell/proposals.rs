@@ -73,7 +73,6 @@ impl Cards {
     fn has_notice(&self) -> bool {
         self.error.is_some() || !self.failures.is_empty()
     }
-    #[cfg(target_os = "macos")]
     pub(super) fn needs_attention(&self) -> bool {
         self.busy
             || self.has_notice()

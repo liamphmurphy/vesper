@@ -269,6 +269,71 @@ fn divider() -> Div {
         .flex_shrink_0()
 }
 
+// A compact tab still distinguishes state by shape. The rail has room for
+// the corresponding word. Both expose the same accessible name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cue {
+    Unread,
+    Running,
+    Attention,
+    Draft,
+}
+
+impl Cue {
+    fn for_page(doc: &Document, active: bool, page: usize, cx: &App) -> Option<Self> {
+        match doc.activity(active).as_deref() {
+            Some("running") => Some(Self::Running),
+            Some("needsAttention") => Some(Self::Attention),
+            Some("unread") => Some(Self::Unread),
+            _ if !matches!(page, NOTE | SPACES)
+                && doc.route.is_none()
+                && !doc.editor.read(cx).value().is_empty() =>
+            {
+                Some(Self::Draft)
+            }
+            _ => None,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Running => "Running",
+            Self::Attention => "Needs you",
+            Self::Draft => "Draft",
+            Self::Unread => "Unread",
+        }
+    }
+    fn color(self) -> u32 {
+        match self {
+            Self::Running | Self::Unread => hig::BLUE,
+            Self::Attention => hig::ORANGE,
+            Self::Draft => MUTED,
+        }
+    }
+    fn mark(self, still: bool) -> AnyElement {
+        use gpui_kit_assets::IconName as Glyph;
+        let glyph = match self {
+            Self::Unread => {
+                return div()
+                    .flex_none()
+                    .rounded_full()
+                    .size(px(7.))
+                    .bg(rgb(self.color()))
+                    .into_any_element();
+            }
+            Self::Running if !still => {
+                return gpui_component::spinner::Spinner::new()
+                    .with_size(px(13.))
+                    .color(rgb(self.color()).into())
+                    .into_any_element();
+            }
+            Self::Running => Glyph::LoaderCircle,
+            Self::Attention => Glyph::CircleAlert,
+            Self::Draft => Glyph::SquarePen,
+        };
+        style::icon(glyph, self.color(), 14.).into_any_element()
+    }
+}
+
 impl Workspace {
     // Use the same compact decision for rendering and every toggle entry point.
     pub(super) fn sidebar_overlays(&self, width: f32) -> bool {
@@ -556,13 +621,9 @@ impl Workspace {
         let active = self.nav.active() == index;
         let title = self.document_title(index);
         let doc = &self.pages[page];
-        let activity = doc.activity(active);
-        let label = vesper_client_shell::nav::tab_list::sh_nav_tab_strip_tooltip(
-            title.clone(),
-            activity.clone(),
-            active,
-        );
-        let dot = activity.as_deref().and_then(session::activity_color);
+        let cue = Cue::for_page(doc, active, page, cx);
+        let label = cue.map_or_else(|| title.clone(), |c| format!("{title} — {}", c.label()));
+        let still = self.hub.appearance.still || cx.reduce_motion();
         let workspace = cx.weak_entity();
         let can_reopen = self.nav.can_reopen();
         let count = self.nav.len();
@@ -587,34 +648,27 @@ impl Workspace {
             .text_size(px(12.))
             .text_color(rgb(if active { TEXT } else { MUTED }))
             .when(active, |v| {
-                v.bg(rgb(hig::HOVER)).font_weight(FontWeight::MEDIUM)
+                v.bg(rgb(hig::SELECTED))
+                    .border_b_2()
+                    .border_color(rgb(hig::BLUE))
+                    .font_weight(FontWeight::SEMIBOLD)
             })
-            .hover(|v| v.bg(rgb(hig::HOVER)))
+            .when(!active, |v| v.hover(|v| v.bg(rgb(hig::HOVER))))
+            .focus(|v| v.border_2().border_color(rgb(hig::BLUE)))
             .cursor_pointer()
-            .child(
-                div()
-                    .relative()
-                    .child(if let Some(route) = self.pages[page].route {
-                        Icon::new(route.icon()).size(px(14.))
-                    } else {
-                        page_icon(if self.pages[page].space_id.is_some() {
-                            SPACES
-                        } else {
-                            page
-                        })
-                    })
-                    .when_some(dot, |v, color| {
-                        v.child(
-                            div()
-                                .absolute()
-                                .top(px(-2.))
-                                .right(px(-3.))
-                                .size(px(7.))
-                                .rounded_full()
-                                .bg(rgb(color)),
-                        )
-                    }),
-            )
+            .child(match cue {
+                Some(cue) => div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(14.))
+                    .child(cue.mark(still)),
+                None => div().child(if let Some(route) = doc.route {
+                    Icon::new(route.icon()).size(px(14.))
+                } else {
+                    page_icon(if doc.space_id.is_some() { SPACES } else { page })
+                }),
+            })
             .child({
                 let folder = if page == NOTE && self.client.is_some() {
                     self.note_folder()
@@ -654,6 +708,7 @@ impl Workspace {
                             .group_hover("tab", |v| v.opacity(1.))
                             .focus(|v| v.opacity(1.))
                     })
+                    .focus(|v| v.border_2().border_color(rgb(hig::BLUE)))
                     .hover(|v| v.bg(rgb(BORDER)))
                     .child(Icon::new(IconName::Close).size(px(12.)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -807,48 +862,34 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let title = self.pages[index].page.title.clone();
         let active = self.nav.current() == index;
-        let activity = self.pages[index].activity(active);
-        let light = activity
-            .as_deref()
-            .and_then(session::activity_color)
-            .map(|color| {
-                let dot = div().flex_none().size(px(7.)).rounded_full().bg(rgb(color));
-                if activity.as_deref() == Some("running")
-                    && !(self.hub.appearance.still || cx.reduce_motion())
-                {
-                    dot.with_animation(
-                        ("side-light", index),
-                        Animation::new(std::time::Duration::from_millis(1500)).repeat(),
-                        |d, t| d.opacity(0.65 + 0.35 * (t * std::f32::consts::TAU).cos()),
-                    )
-                    .into_any_element()
-                } else {
-                    dot.into_any_element()
-                }
-            });
-        let label = vesper_client_shell::nav::tab_list::sh_nav_tab_strip_tooltip(
-            title.clone(),
-            activity,
-            active,
-        );
+        let cue = Cue::for_page(&self.pages[index], active, index, cx);
+        let label = cue.map_or_else(|| title.clone(), |c| format!("{title} — {}", c.label()));
+        let subtitle = cue.filter(|c| *c != Cue::Unread);
+        let still = self.hub.appearance.still || cx.reduce_motion();
         div()
             .id(("side", index))
             .debug_selector(move || format!("side-{index}"))
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.clone())
+            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label.clone()).build(w, cx))
             .tab_index(0)
             .flex()
             .items_center()
-            .gap_2()
             .w_full()
-            .h(px(34.))
+            .h(px(if subtitle.is_some() { 48. } else { 34. }))
             .px(px(9.))
-            .gap(px(10.))
+            .gap(px(6.))
             .text_size(px(13.))
             .rounded(px(7.))
             .text_color(rgb(MUTED))
+            .when(cue == Some(Cue::Unread), |v| {
+                v.font_weight(FontWeight::SEMIBOLD).text_color(rgb(TEXT))
+            })
+            .focus(|v| v.border_2().border_color(rgb(hig::BLUE)))
             .when(active, |v| {
                 v.bg(rgb(hig::SELECTED))
+                    .border_l_2()
+                    .border_color(rgb(hig::BLUE))
                     .text_color(rgb(hig::BLUE))
                     .font_weight(FontWeight::SEMIBOLD)
             })
@@ -865,8 +906,27 @@ impl Workspace {
                 15.,
             ))
             .cursor_pointer()
-            .child(div().flex_1().truncate().child(title))
-            .children(light)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(title))
+                    .when_some(subtitle, |v, c| {
+                        v.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(px(12.))
+                                .text_color(rgb(c.color()))
+                                .child(c.mark(still))
+                                .child(c.label()),
+                        )
+                    }),
+            )
+            .when(cue == Some(Cue::Unread), |v| {
+                v.child(Cue::Unread.mark(still))
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 this.searching = false;
                 this.navigate_to(index, event.modifiers().secondary(cx), w, cx);
@@ -956,4 +1016,28 @@ impl Workspace {
         }
         dock_menu(enabled, items, cx)
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn navigation_cues_track_unread_drafts_and_pending_reviews(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(760.), px(720.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        view.update(cx, |ws, cx| {
+            let doc = &mut ws.pages[0];
+            doc.editor
+                .update(cx, |editor, cx| editor.set_value("Keep this", w, cx));
+            doc.unread = true;
+            assert_eq!(Cue::for_page(doc, false, 0, cx), Some(Cue::Unread));
+            assert_eq!(Cue::for_page(doc, true, 0, cx), Some(Cue::Draft));
+            doc.existing = Some("review".into());
+            doc.proposals.push_sample();
+            assert_eq!(Cue::for_page(doc, true, 0, cx), Some(Cue::Attention));
+            doc.running = true;
+            assert_eq!(Cue::for_page(doc, true, 0, cx), Some(Cue::Running));
+            assert_eq!(doc.editor.read(cx).value().as_ref(), "Keep this");
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
 }
