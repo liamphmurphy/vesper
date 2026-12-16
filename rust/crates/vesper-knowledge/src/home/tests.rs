@@ -20,6 +20,33 @@ fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<FixedOffset> {
 }
 
 #[test]
+fn pacific_home_uses_local_hour_date_and_daylight_saving_boundaries() {
+    let zone = chrono_tz::America::Los_Angeles;
+    let local = |month, day, hour, minute| {
+        Utc.with_ymd_and_hms(2026, month, day, hour, minute, 0)
+            .unwrap()
+            .with_timezone(&zone)
+    };
+    let greeting = |now| build_greeting("Liam Murphy", now, LENS_ALL, None, &Counts::default());
+    let morning = greeting(local(12, 16, 15, 23));
+    assert_eq!(morning.headline, "Good morning, Liam.");
+    assert_eq!(morning.date_kicker, "WEDNESDAY, 16 DECEMBER  ·  07:23");
+    let evening = greeting(local(12, 16, 1, 0));
+    assert_eq!(evening.headline, "Good evening, Liam.");
+    assert_eq!(evening.date_kicker, "TUESDAY, 15 DECEMBER  ·  17:00");
+    for (month, day, hours) in [(3, 8, 23), (11, 1, 25), (12, 16, 24)] {
+        let now = local(month, day, 15, 23);
+        let (start, end) = day_bounds(&now).unwrap();
+        assert_eq!(end - start, Duration::hours(hours));
+        assert_eq!(start.with_timezone(&zone).date_naive(), now.date_naive());
+        assert_eq!(
+            end.with_timezone(&zone).date_naive(),
+            now.date_naive().succ_opt().unwrap()
+        );
+    }
+}
+
+#[test]
 fn build_greeting_matches_lens_and_state() {
     let morning = at(2026, 12, 5, 9, 18);
     let next_ev = EventSummary {

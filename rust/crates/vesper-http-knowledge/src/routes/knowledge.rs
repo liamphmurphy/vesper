@@ -4631,12 +4631,38 @@ async fn get_home_summary(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let lens = q.get("lens").map(String::as_str).unwrap_or("");
-    let now: DateTime<FixedOffset> = Utc::now().into();
+    let now = Utc::now();
     let svc = home_service(&state);
-    let summary = svc
-        .summary(user.workspace_id, user.id, &user.name, lens, now)
+    // The server may be remote. Use the viewer's zone for the local day and
+    // event times, falling back to a fixed offset or UTC for older clients.
+    let summary = if let Some(zone) = q
+        .get("timezone")
+        .and_then(|s| s.parse::<chrono_tz::Tz>().ok())
+    {
+        svc.summary(
+            user.workspace_id,
+            user.id,
+            &user.name,
+            lens,
+            now.with_timezone(&zone),
+        )
         .await
-        .map_err(|e| map_err("home summary", e))?;
+    } else {
+        let offset = q
+            .get("offset_seconds")
+            .and_then(|s| s.parse().ok())
+            .and_then(FixedOffset::east_opt)
+            .unwrap_or_else(|| *now.fixed_offset().offset());
+        svc.summary(
+            user.workspace_id,
+            user.id,
+            &user.name,
+            lens,
+            now.with_timezone(&offset),
+        )
+        .await
+    }
+    .map_err(|e| map_err("home summary", e))?;
     Ok(json_response(StatusCode::OK, &summary))
 }
 

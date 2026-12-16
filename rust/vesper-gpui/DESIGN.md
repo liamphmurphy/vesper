@@ -5,6 +5,8 @@ The approved Home and Chat pair in **Vesper Human Interface Guidelines** sets th
 ## Building a surface
 
 - Start with the shared shell and compact chrome. Keep global search global. Keep split, keyboard, page search, inspector and back navigation available. Keep destinations reachable when labels collapse. Preserve each tab's draft and scroll position.
+- Keep Home, Chats, Spaces, Knowledge and Library in one horizontal icon row at every window height. Give each icon a tooltip, an accessible name and a clear selection state. Reserve the rest of the sidebar for the current view. Keep Appearance in Settings and leave the logo free of actions.
+- Use the device clock for the Home greeting, date and landscape. Send the system time zone and current offset with the Home request so the agenda follows the same local day, including daylight saving changes. Mark reporting periods that use UTC explicitly.
 - Resolve roles through `src/shell/palette.rs` and use the controls in `style.rs` and `hub.rs`. Dusk is the reference. Respect light mode, high contrast, text scale, reduced motion and saved choices. Keep artwork colors, user documents and palette samples literal. Repaint cached illustrations on palette changes.
 - At default scale, use 12–13 pt metadata, 14–15 pt reading copy and 16 pt section headings. Use the larger Home greeting once. Separate sections with space and quiet rules. Give attention and selection a text or shape cue. Keep focus visible.
 - Lead Home with the composer. Place decisions and the agenda next to sourced trends and recent work when space permits. Stack them at narrow widths. Expressive artwork belongs on Home or in persona activity. Keep reading and work areas quiet.

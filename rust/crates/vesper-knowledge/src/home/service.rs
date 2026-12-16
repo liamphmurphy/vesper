@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, FixedOffset, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Duration, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -638,14 +638,17 @@ impl Service {
 
     /// Builds the full instant-paint `/api/v1/home/summary` payload from local
     /// Postgres. `now` is the person's local time.
-    pub async fn summary(
+    pub async fn summary<Z: TimeZone>(
         &self,
         ws: Uuid,
         user_id: Uuid,
         user_name: &str,
         lens: &str,
-        now: DateTime<FixedOffset>,
-    ) -> Result<Summary, AppError> {
+        now: DateTime<Z>,
+    ) -> Result<Summary, AppError>
+    where
+        Z::Offset: std::fmt::Display,
+    {
         let lens = normalize_lens(lens);
         let mut out = Summary {
             lens: lens.to_string(),
@@ -664,13 +667,8 @@ impl Service {
             home_apps: vec![],
         };
 
-        let offset = *now.offset();
-        let day_start = offset
-            .from_local_datetime(&now.date_naive().and_time(chrono::NaiveTime::MIN))
-            .single()
-            .unwrap_or(now)
-            .with_timezone(&Utc);
-        let day_end = day_start + Duration::hours(24);
+        let (day_start, day_end) = day_bounds(&now)
+            .ok_or_else(|| AppError::invalid("timezone", "cannot resolve local day"))?;
         let now_utc = now.with_timezone(&Utc);
 
         let chats_fut = self.load_chats(ws, user_id);
@@ -1175,13 +1173,33 @@ fn apply_calendar_section(
     };
 }
 
-pub fn build_greeting(
+// Resolve both midnights independently. Some local days are 23 or 25 hours,
+// and a clock jump at midnight can make the first local minute nonexistent.
+pub(super) fn day_bounds<Z: TimeZone>(now: &DateTime<Z>) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let zone = now.timezone();
+    let start = |date: chrono::NaiveDate| {
+        let midnight = date.and_time(chrono::NaiveTime::MIN);
+        (0..=1440).find_map(|minute| {
+            let time = midnight.checked_add_signed(Duration::minutes(minute))?;
+            zone.from_local_datetime(&time)
+                .earliest()
+                .map(|t| t.to_utc())
+        })
+    };
+    let today = now.date_naive();
+    Some((start(today)?, start(today.succ_opt()?)?))
+}
+
+pub fn build_greeting<Z: TimeZone>(
     user_name: &str,
-    now: DateTime<FixedOffset>,
+    now: DateTime<Z>,
     lens: &str,
     next_event: Option<&EventSummary>,
     counts: &Counts,
-) -> Greeting {
+) -> Greeting
+where
+    Z::Offset: std::fmt::Display,
+{
     let first_name = first_word(user_name);
     let mut salutation = match now.hour() {
         12..=16 => "Good afternoon",
@@ -1205,7 +1223,7 @@ pub fn build_greeting(
     }
     let start_hm = |ev: &EventSummary| {
         ev.start_at
-            .with_timezone(now.offset())
+            .with_timezone(&now.timezone())
             .format("%H:%M")
             .to_string()
     };

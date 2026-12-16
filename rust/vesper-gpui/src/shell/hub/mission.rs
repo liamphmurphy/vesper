@@ -6,7 +6,7 @@ mod data;
 mod tray;
 type Item = ShWsMissionQueueRow;
 const LANES: [(&str, &str); 5] = [
-    ("all", "All that needs you"),
+    ("all", "All requests"),
     ("unblock", "Unblock agents"),
     ("review", "Reviews"),
     ("mail", "Mail triage"),
@@ -140,14 +140,15 @@ impl Workspace {
             })
             .unwrap_or_default();
         stack()
-            .child(muted("QUEUE").mb_1())
+            .child(sidebar_group("QUEUE").mt_1())
             .children(LANES.iter().enumerate().map(|(i, (_, name))| {
                 Button::new(("lane", i))
                     .small()
                     .ghost()
                     .w_full()
-                    .h(px(31.))
-                    .px_1()
+                    .h(px(33.))
+                    .px_2()
+                    .rounded(px(7.))
                     .accessibility_label(*name)
                     .when(m.lane == i && m.inbox.is_none() && !m.rules, |b| {
                         b.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))
@@ -155,16 +156,23 @@ impl Workspace {
                     .child(
                         row()
                             .flex_1()
-                            .gap_1()
-                            .child(div().size(px(6.)).rounded_full().bg(rgb([
-                                BLUE,
-                                hig::ORANGE,
-                                BLUE,
-                                hig::GREEN,
-                                MUTED,
-                            ][i])))
-                            .child(div().flex_1().truncate().text_size(px(12.)).child(*name))
-                            .child(muted(counts[i].to_string())),
+                            .child(hig::icon(
+                                [
+                                    Glyph::Inbox,
+                                    Glyph::CircleAlert,
+                                    Glyph::GitPullRequest,
+                                    Glyph::Mail,
+                                    Glyph::Clock,
+                                ][i],
+                                [BLUE, hig::ORANGE, BLUE, hig::GREEN, MUTED][i],
+                                15.,
+                            ))
+                            .child(div().flex_1().truncate().text_size(px(13.)).child(*name))
+                            .when(counts[i] > 0, |v| {
+                                v.child(
+                                    muted(counts[i].to_string()).font_weight(FontWeight::SEMIBOLD),
+                                )
+                            }),
                     )
                     .on_click(cx.listener(move |s, _, w, cx| s.choose_lane(i, None, w, cx)))
             }))
@@ -176,7 +184,7 @@ impl Workspace {
                         cx.notify()
                     })),
             )
-            .child(muted("INBOX").mt_5())
+            .child(sidebar_group("INBOX"))
             .children(
                 [(true, "Needs you"), (false, "Updates")]
                     .into_iter()
@@ -187,7 +195,7 @@ impl Workspace {
                     }),
             )
             .when(m.lane == 3, |v| {
-                v.child(muted("MAIL").mt_5()).children(
+                v.child(sidebar_group("MAIL")).children(
                     [
                         ("all", "All"),
                         ("moved", "Moved"),

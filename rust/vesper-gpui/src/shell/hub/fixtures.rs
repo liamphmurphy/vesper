@@ -50,10 +50,13 @@ impl Workspace {
                 self.rebuild_mission(cx)
             }
             Route::Home => {
+                if std::env::var_os("VESPER_GPUI_DAY").is_some() {
+                    self.account.name = "Liam Murphy".into();
+                }
                 self.hub.data.insert(
                     "Home",
                     if std::env::var_os("VESPER_GPUI_DAY").is_some(){
-                       json!({"greeting":{"headline":"Good morning, Liam.","date_kicker":"Tuesday, December 15"},
+                       json!({
                            "waiting_items":[{"title":"Run Linux trace","subtitle":"Judy · Vesper / desktop","kind":"approval","href":"/mission"},{"title":"Move design review","subtitle":"Maya · 10:30 – 11:30 AM","kind":"event","href":"/calendar"}],
                            "today_events":[{"title":"Design review","location":"Maya Chen · 30 min","start_at":"2026-12-15T18:30:00Z"},{"title":"Beta planning","location":"Engineering · 45 min","start_at":"2026-12-15T21:00:00Z"}],
                            "cards":[{"title":"Cold launch · macOS","source_label":"Performance · 7 days","metric_value":"1.20 s","metric_delta":"↓ 40%","sparkline":[2.0,1.88,1.6,1.75,1.43,1.33,1.20],"href":"/reports"}],

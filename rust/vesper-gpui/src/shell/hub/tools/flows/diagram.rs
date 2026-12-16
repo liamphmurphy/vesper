@@ -56,6 +56,47 @@ impl Workspace {
             height = height.max(y + 124.);
             points.insert(node.id.clone(), (x, y));
         }
+        let mut navigator = row();
+        if editable && !document.nodes.is_empty() {
+            let index = document.nodes.iter().position(|n| n.id == selected);
+            navigator = navigator.child(muted(match index {
+                Some(i) => format!("Step {} of {}", i + 1, document.nodes.len()),
+                None => format!("{} steps", document.nodes.len()),
+            }));
+            for (name, icon, at) in [
+                (
+                    "Previous step",
+                    Glyph::ChevronLeft,
+                    index.and_then(|i| i.checked_sub(1)),
+                ),
+                (
+                    "Next step",
+                    Glyph::ChevronRight,
+                    Some(index.map_or(0, |i| i + 1)),
+                ),
+            ] {
+                let target = at
+                    .and_then(|i| document.nodes.get(i))
+                    .map(|n| (n.id.clone(), points[&n.id]));
+                navigator = navigator.child(
+                    tool(name, hig::icon(icon, MUTED, 15.))
+                        .debug_selector(move || name.to_owned())
+                        .disabled(target.is_none())
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            if let Some((id, (x, y))) = &target {
+                                let flow = &mut ws.hub.tools.flow;
+                                flow.node = id.clone();
+                                let size = flow.graph_scroll.bounds().size;
+                                flow.graph_scroll.set_offset(point(
+                                    size.width * 0.5 - px(*x + 88.),
+                                    size.height * 0.5 - px(*y + 36.),
+                                ));
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+        }
         let mut paths = vec![];
         let mut labels = vec![];
         for edge in document.edges {
@@ -139,6 +180,11 @@ impl Workspace {
                 .child(label(node.title.clone()).truncate())
                 .child(muted(node.subtitle).truncate())
                 .id(("node", i))
+                .debug_selector(move || format!("workflow-step-{i}"))
+                .tab_index(0)
+                .role(Role::Button)
+                .aria_label(node.title.clone())
+                .focus(|d| d.border_color(rgb(BLUE)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.hub.tools.flow.node = id.clone();
@@ -172,42 +218,76 @@ impl Workspace {
             .bg(rgb(hig::SUNKEN))
             .child(diagram)
             .when(editable, |d| {
-                d.on_drop(cx.listener(move |s, drag: &MoveNode, w, cx| {
-                    if drag.workflow != key || s.hub.busy {
-                        return;
-                    }
-                    let Some(flow) = s
-                        .hub
-                        .rows("Automation", "workflows")
-                        .iter()
-                        .find(|v| v["id"] == key)
-                    else {
-                        return;
-                    };
-                    let original = flow["draft"].clone();
-                    let mut g = original.clone();
-                    if let Some(node) = g["nodes"]
-                        .as_array_mut()
-                        .and_then(|nodes| nodes.iter_mut().find(|v| v["id"] == drag.id))
-                    {
-                        let p = w.mouse_position() - origin.get() - drag.offset;
-                        node["x"] = json!((f64::from(p.x) - 16. + minx).max(0.));
-                        node["y"] = json!((f64::from(p.y) - 32. + miny).max(0.));
-                        s.hub.tools.flow.node = drag.id.clone();
-                        if let Err(e) = s.save_graph(&key, &original, g, w, cx) {
-                            s.hub.notice = Some(e)
+                d.track_scroll(&self.hub.tools.flow.graph_scroll)
+                    .on_drop(cx.listener(move |s, drag: &MoveNode, w, cx| {
+                        if drag.workflow != key || s.hub.busy {
+                            return;
                         }
-                    }
-                }))
+                        let Some(flow) = s
+                            .hub
+                            .rows("Automation", "workflows")
+                            .iter()
+                            .find(|v| v["id"] == key)
+                        else {
+                            return;
+                        };
+                        let original = flow["draft"].clone();
+                        let mut g = original.clone();
+                        if let Some(node) = g["nodes"]
+                            .as_array_mut()
+                            .and_then(|nodes| nodes.iter_mut().find(|v| v["id"] == drag.id))
+                        {
+                            let p = w.mouse_position() - origin.get() - drag.offset;
+                            node["x"] = json!((f64::from(p.x) - 16. + minx).max(0.));
+                            node["y"] = json!((f64::from(p.y) - 32. + miny).max(0.));
+                            s.hub.tools.flow.node = drag.id.clone();
+                            if let Err(e) = s.save_graph(&key, &original, g, w, cx) {
+                                s.hub.notice = Some(e)
+                            }
+                        }
+                    }))
             });
         stack()
             .flex_shrink_0()
             .gap_1()
             .child(frame)
             .when(editable, |d| {
-                d.child(muted(
-                    "Select a step to edit connections. Drag a step to save its position.",
-                ))
+                d.child(
+                    row()
+                        .flex_wrap()
+                        .child(muted("Select a step to edit. Drag to reposition.").flex_1())
+                        .child(navigator),
+                )
             })
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn step_navigation_reveals_the_last_step_in_a_narrow_editor(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let window = cx.open_window(size(px(760.), px(760.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |ws, cx| {
+            ws.show_route(Route::Workflows, w, cx);
+            ws.tool_fixture(Route::Workflows, 0, cx);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = gpui::VisualTestContext::from_window(window.into(), cx);
+    ui.run_until_parked();
+    for _ in 0..2 {
+        let next = ui.debug_bounds("Next step").unwrap();
+        ui.simulate_click(next.center(), Default::default());
+        ui.run_until_parked();
+    }
+    let end = ui.debug_bounds("workflow-step-3").unwrap();
+    ui.read(|cx| {
+        let flow = &view.as_ref().unwrap().read(cx).hub.tools.flow;
+        assert_eq!(flow.node, "post");
+        let frame = flow.graph_scroll.bounds();
+        assert!(end.right() <= frame.right() && end.left() >= frame.left());
+    });
 }

@@ -154,46 +154,31 @@ impl Workspace {
         results
     }
 
-    pub(super) fn sidebar(
-        &self,
-        width: f32,
-        height: Pixels,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let conversation = !self.searching
-            && matches!(self.area, Area::Chats | Area::Spaces)
-            && height >= px(700.);
-        let expanded = conversation
-            || (!self.searching
-                && self.area == Area::Home
-                && self.route() == Some(Route::Home)
-                && !self.in_app());
+    pub(super) fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let buttons = SECTIONS
             .into_iter()
             .map(|(area, label, icon)| {
                 let selected = !self.searching && self.area == area;
-                let selected =
-                    selected && !(area == Area::Home && self.route() != Some(Route::Home));
+                let selected = selected
+                    && (area != Area::Home
+                        || (self.route() == Some(Route::Home) && !self.in_app()));
                 Button::new(label)
                     .ghost()
                     .small()
-                    .when(!expanded, |v| v.w(px(32.)).h(px(30.)))
-                    .when(expanded, |v| {
-                        v.w_full()
-                            .justify_start()
-                            .h(px(33.))
-                            .gap_2()
-                            .text_color(rgb(MUTED))
-                    })
+                    .debug_selector(move || format!("section-{label}"))
+                    .w(px(32.))
+                    .h(px(30.))
+                    .rounded(px(7.))
                     .icon(style::icon(
                         icon,
                         if selected { style::BLUE } else { MUTED },
                         17.,
                     ))
-                    .when(expanded, |v| {
-                        v.child(div().flex_1().min_w_0().text_size(px(13.)).child(label))
+                    .accessibility_label(if selected {
+                        format!("{label}, selected")
+                    } else {
+                        label.to_owned()
                     })
-                    .accessibility_label(label)
                     .tooltip(label)
                     .when(selected, |v| {
                         v.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
@@ -265,7 +250,7 @@ impl Workspace {
                             .items_center()
                             .gap_1()
                             .px_2()
-                            .mt(px(22.))
+                            .mt(px(if prior.is_none() { 10. } else { 16. }))
                             .mb_1()
                             .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -317,11 +302,6 @@ impl Workspace {
                             .text_size(px(16.))
                             .font_weight(FontWeight::BOLD)
                             .child("Vesper"),
-                    )
-                    .child(
-                        tool("Appearance", hig::icon(Glyph::SunMoon, MUTED, 15.)).on_click(
-                            cx.listener(|s, _, w, cx| s.hub_open("/settings/appearance", w, cx)),
-                        ),
                     ),
             )
             .child(
@@ -330,24 +310,10 @@ impl Workspace {
                     .flex_none()
                     .justify_between()
                     .items_center()
-                    .when(expanded, |v| v.flex_col().gap(px(2.)))
-                    .children(buttons)
-                    .when(conversation, |v| {
-                        v.child(
-                            hub::side_item("go-mission", "Mission Control", false)
-                                .icon(hig::icon(Glyph::Inbox, MUTED, 17.))
-                                .on_click(
-                                    cx.listener(|s, _, w, cx| s.show_route(Route::Mission, w, cx)),
-                                ),
-                        )
-                        .child(
-                            hub::side_item("today", "Calendar", false)
-                                .icon(hig::icon(Glyph::Calendar, MUTED, 17.))
-                                .on_click(
-                                    cx.listener(|s, _, w, cx| s.hub_open("/calendar", w, cx)),
-                                ),
-                        )
-                    }),
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(rgb(hig::LINE))
+                    .children(buttons),
             );
         if !self.searching && matches!(self.area, Area::Home | Area::Library) {
             return sidebar
@@ -370,7 +336,25 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(title)
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .when(chats, |v| {
+                        v.child(
+                            tool("Mission Control", hig::icon(Glyph::Inbox, MUTED, 16.))
+                                .w(px(28.))
+                                .h(px(28.))
+                                .on_click(
+                                    cx.listener(|s, _, w, cx| s.show_route(Route::Mission, w, cx)),
+                                ),
+                        )
+                        .child(
+                            tool("Calendar", hig::icon(Glyph::Calendar, MUTED, 16.))
+                                .w(px(28.))
+                                .h(px(28.))
+                                .on_click(
+                                    cx.listener(|s, _, w, cx| s.hub_open("/calendar", w, cx)),
+                                ),
+                        )
+                    })
                     .when(history, |v| {
                         v.child(
                             tool("New chat", Icon::new(Glyph::SquarePen).size(px(16.)))
@@ -382,17 +366,20 @@ impl Workspace {
                         )
                     })
                     .when(spaces, |v| {
-                        v.child(tool("New space", IconName::Plus).on_click(cx.listener(
-                            |this, _, w, cx| {
-                                if this.client.is_some() {
-                                    this.create_space(w, cx);
-                                } else {
-                                    this.account.showing = true;
-                                    this.account.url.update(cx, |s, cx| s.focus(w, cx));
-                                    cx.notify();
-                                }
-                            },
-                        )))
+                        v.child(
+                            tool("New space", hig::icon(Glyph::Plus, hig::BLUE, 17.))
+                                .w(px(30.))
+                                .h(px(28.))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    if this.client.is_some() {
+                                        this.create_space(w, cx);
+                                    } else {
+                                        this.account.showing = true;
+                                        this.account.url.update(cx, |s, cx| s.focus(w, cx));
+                                        cx.notify();
+                                    }
+                                })),
+                        )
                     }),
             )
             .child(
@@ -430,7 +417,13 @@ impl Workspace {
                             )
                             .h(px(32.))
                             .text_size(px(13.))
-                            .aria_label("Find a page"),
+                            .aria_label(if history {
+                                "Search chats"
+                            } else if spaces {
+                                "Search spaces"
+                            } else {
+                                "Find a page"
+                            }),
                     ),
             )
             .child(
@@ -452,15 +445,14 @@ impl Workspace {
                     })
                     .when(spaces, |v| {
                         v.child(
-                            Button::new("all-spaces")
-                                .justify_start()
-                                .small()
-                                .ghost()
-                                .icon(gpui_component::Icon::new(Glyph::LayoutGrid))
-                                .label("All spaces")
-                                .on_click(
-                                    cx.listener(|this, _, w, cx| this.show_spaces(None, w, cx)),
-                                ),
+                            hub::side_item(
+                                "all-spaces",
+                                "All spaces",
+                                self.nav.current() == SPACES && self.space_view.id.is_none(),
+                            )
+                            .mt_1()
+                            .icon(hig::icon(Glyph::LayoutGrid, MUTED, 15.))
+                            .on_click(cx.listener(|this, _, w, cx| this.show_spaces(None, w, cx))),
                         )
                         .child(section("Your spaces"))
                         .children(self.spaces.iter().enumerate().map(|(i, space)| {
@@ -476,12 +468,20 @@ impl Workspace {
                                         && !self.is_inline_draft(*index)
                                 })
                                 .count();
+                            let active = self.nav.current() == SPACES
+                                && self.space_view.id.as_ref() == Some(&id);
                             div()
                                 .id(("space", i))
                                 .flex()
                                 .cursor_pointer()
                                 .rounded_md()
-                                .hover(|v| v.bg(rgb(BORDER)))
+                                .when(active, |v| {
+                                    v.bg(rgb(hig::SELECTED))
+                                        .text_color(rgb(hig::BLUE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .when(!active, |v| v.hover(|v| v.bg(rgb(hig::HOVER))))
+                                .text_size(px(13.))
                                 .gap_2()
                                 .items_center()
                                 .px_1()
@@ -513,7 +513,16 @@ impl Workspace {
                             div()
                                 .mt_3()
                                 .text_color(rgb(MUTED))
-                                .child("No matching pages"),
+                                .text_size(px(13.))
+                                .child(
+                                    if self.searching || !self.search.read(cx).value().is_empty() {
+                                        "No matches"
+                                    } else if chats {
+                                        "No recent chats"
+                                    } else {
+                                        "No saved pages"
+                                    },
+                                ),
                         )
                     })
                     .children(entries)
@@ -794,4 +803,33 @@ fn chats_returns_to_the_users_personal_draft(cx: &mut TestAppContext) {
         });
         gpui_component::Root::new(ws,w,cx)
     });
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn primary_sections_stay_in_one_row_when_switching_areas(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let handle = cx.open_window(size(px(1280.), px(900.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    let selectors = [
+        "section-Home",
+        "section-Chats",
+        "section-Spaces",
+        "section-Knowledge",
+        "section-Library",
+    ];
+    for dest in selectors {
+        ui.run_until_parked();
+        let buttons = selectors.map(|id| ui.debug_bounds(id).unwrap());
+        for pair in buttons.windows(2) {
+            assert_eq!(pair[0].origin.y, pair[1].origin.y);
+            assert!(pair[0].right() <= pair[1].left());
+        }
+        let target = ui.debug_bounds(dest).unwrap();
+        ui.simulate_click(target.center(), Default::default());
+    }
+    ui.run_until_parked();
 }

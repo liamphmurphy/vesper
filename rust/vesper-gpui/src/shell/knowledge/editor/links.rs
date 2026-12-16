@@ -45,7 +45,11 @@ fn decorations(links: &[Link], selection: &Range<usize>) -> Vec<TextDecoration> 
         spans.push(TextDecoration::new(
             link.bytes.clone(),
             HighlightStyle {
-                background_color: Some(rgba(LINK_CHIP).into()),
+                background_color: Some(
+                    crate::shell::palette::rgb(crate::shell::style::BLUE)
+                        .opacity(0.14)
+                        .into(),
+                ),
                 ..Default::default()
             },
         ));
@@ -64,15 +68,13 @@ fn decorations(links: &[Link], selection: &Range<usize>) -> Vec<TextDecoration> 
     spans
 }
 
-const LINK_CHIP: u32 = 0x57adff24;
-
 impl Workspace {
     pub(in crate::shell::knowledge) fn sync_note_links(&mut self, cx: &mut Context<Self>) {
         self.knowledge.edit.links.links = scan(&self.knowledge.editor.read(cx).value());
         self.update_link_brackets(cx);
     }
 
-    pub(in crate::shell::knowledge) fn update_link_brackets(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn update_link_brackets(&mut self, cx: &mut Context<Self>) {
         let k = &mut self.knowledge;
         let selection = k.editor.read(cx).selected_range();
         let spans = decorations(&k.edit.links.links, &selection);

@@ -1,6 +1,32 @@
 use super::*;
 use vesper_client_shell::workspace::reports::*;
 
+fn event_time(v: &Value, zone: &jiff::tz::TimeZone) -> (String, String) {
+    let local = |k| {
+        field(v, k)
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .map(|t| t.to_zoned(zone.clone()))
+    };
+    let Some(start) = local("start_at") else {
+        return (field(v, "start_at").into(), String::new());
+    };
+    let date = start.strftime("%a, %b %-d").to_string();
+    if v["all_day"] == true {
+        return (date, "All day".into());
+    }
+    let mut time = start.strftime("%-I:%M %p").to_string();
+    if let Some(end) = local("end_at") {
+        let fmt = if end.date() == start.date() {
+            "%-I:%M %p"
+        } else {
+            "%b %-d, %-I:%M %p"
+        };
+        time.push_str(&format!(" – {}", end.strftime(fmt)));
+    }
+    (date, time)
+}
+
 fn money(v: &Value) -> String {
     format!("${:.2}", n(v, "cost_micros") as f64 / 1e6)
 }
@@ -72,16 +98,16 @@ impl Workspace {
                 tab(("period", i), *name, self.hub.tools.pages.period == i).on_click(cx.listener(
                     move |s, _, w, cx| {
                         s.hub.tools.pages.period = i;
+                        s.hub.tools.pages.spend_day = None;
                         s.choose_tool(Route::Page(Reports), w, cx)
                     },
                 )),
             )
         }
-        let mut d =
-            stack()
-                .gap_3()
-                .child(top)
-                .child(self.page_tabs(Reports, &["Costs", "Highlights"], cx));
+        let mut d = stack()
+            .gap_3()
+            .child(top.child(self.tool_actions(Route::Page(Reports), cx)))
+            .child(self.page_tabs(Reports, &["Costs", "Highlights"], cx));
         if self.section(Reports) == 1 {
             let buckets = self.hub.rows("Highlights", "buckets");
             for b in buckets {
@@ -190,12 +216,18 @@ impl Workspace {
     pub(super) fn schedules(&self, cx: &Cx) -> Div {
         let p = Scheduled;
         let mut d = stack().gap_3().child(
-            row().child(heading("Scheduled tasks")).child(
-                link("new-task", "+ New task", cx, |s, w, cx| {
-                    s.task_form(Value::Null, w, cx)
+            row()
+                .child(if self.selected(p).is_empty() {
+                    self.page_heading(p, cx)
+                } else {
+                    heading("Scheduled tasks")
                 })
-                .primary(),
-            ),
+                .child(
+                    link("new-task", "+ New task", cx, |s, w, cx| {
+                        s.task_form(Value::Null, w, cx)
+                    })
+                    .primary(),
+                ),
         );
         if self.selected(p).is_empty() {
             return d
@@ -355,17 +387,22 @@ impl Workspace {
         let reminder = section == 1;
         let mut d = stack()
             .gap_3()
-            .child(row().child(heading("Calendar")).when(section < 2, |r| {
-                r.child(
-                    link(
-                        "new",
-                        if reminder { "+ Reminder" } else { "+ Event" },
-                        cx,
-                        move |s, w, cx| s.event_form(Value::Null, reminder, w, cx),
-                    )
-                    .primary(),
-                )
-            }))
+            .child(
+                row()
+                    .child(heading("Calendar"))
+                    .when(section < 2, |r| {
+                        r.child(
+                            link(
+                                "new",
+                                if reminder { "+ Reminder" } else { "+ Event" },
+                                cx,
+                                move |s, w, cx| s.event_form(Value::Null, reminder, w, cx),
+                            )
+                            .primary(),
+                        )
+                    })
+                    .child(self.tool_actions(Route::Page(Calendar), cx)),
+            )
             .child(self.page_tabs(Calendar, &["Agenda", "Reminders", "Proposals"], cx));
         let (key, list) = [
             ("Events", "events"),
@@ -374,7 +411,22 @@ impl Workspace {
         ][section];
         let entries = self.hub.rows(key, list);
         if entries.is_empty() {
-            return d.child(muted("Nothing scheduled here."));
+            if self.hub.data(key).is_null() {
+                return d;
+            }
+            return d.child(
+                card()
+                    .items_center()
+                    .py_5()
+                    .child(hig::tile(Glyph::Calendar, BLUE, 36.))
+                    .child(label(
+                        [
+                            "No events scheduled",
+                            "No reminders",
+                            "No proposals to review",
+                        ][section],
+                    )),
+            );
         }
         for (i, v) in entries.iter().enumerate() {
             let id = string(v, "id");
@@ -387,18 +439,55 @@ impl Workspace {
             } else {
                 crate::shell::palette::SERIES[i % 4]
             };
-            let mut c = card().child(
+            let (date, time) = if section == 0 {
+                event_time(v, &jiff::tz::TimeZone::system())
+            } else {
+                (String::new(), String::new())
+            };
+            let meta = if reminder {
+                [string(v, "list_name"), when(v, "due_at")]
+            } else {
+                [string(v, "location"), string(v, "calendar_name")]
+            }
+            .into_iter()
+            .filter(|t| !t.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let mut info = stack()
+                .gap_1()
+                .flex_1()
+                .child(label(title(v)).text_size(px(15.)))
+                .when(!meta.is_empty(), |v| v.child(muted(meta)));
+            if reminder && v["completed"] == true {
+                info = info.child(status("completed"));
+            } else if reminder && v["overdue"] == true {
+                info = info.child(chip("Overdue", RED));
+            }
+            let mut c = card().gap_3().child(
                 row()
-                    .child(hig::tile(
-                        if reminder {
-                            Glyph::CircleCheck
-                        } else {
-                            Glyph::Calendar
-                        },
-                        tone,
-                        32.,
-                    ))
-                    .child(label(title(v)).flex_1()),
+                    .flex_wrap()
+                    .gap_3()
+                    .when(section == 0, |r| {
+                        r.child(
+                            stack()
+                                .gap_1()
+                                .w(px(168.))
+                                .child(label(date))
+                                .child(muted(time)),
+                        )
+                    })
+                    .when(section != 0, |r| {
+                        r.child(hig::tile(
+                            if reminder {
+                                Glyph::CircleCheck
+                            } else {
+                                Glyph::Calendar
+                            },
+                            tone,
+                            32.,
+                        ))
+                    })
+                    .child(info.pl_3().border_l(px(3.)).border_color(rgb(tone))),
             );
             if section == 2 {
                 let mut actions = row();
@@ -439,19 +528,7 @@ impl Workspace {
                             )
                         },
                     ));
-                    c = c.child(muted(format!(
-                        "{}   {}",
-                        field(v, "list_name"),
-                        when(v, "due_at")
-                    )))
                 } else {
-                    c = c.child(muted(format!(
-                        "{} – {}    ·    {}   {}",
-                        when(v, "start_at"),
-                        when(v, "end_at"),
-                        field(v, "location"),
-                        field(v, "calendar_name")
-                    )));
                     let name = title(v);
                     actions = actions.child(link(
                         ("meeting", i),
@@ -461,8 +538,14 @@ impl Workspace {
                     ))
                 }
                 c = c
-                    .child(lines_view(string(v, "notes")))
-                    .child(actions.child(clear(("remove", i), path, v, cx)))
+                    .when(!field(v, "notes").trim().is_empty(), |c| {
+                        c.child(lines_view(string(v, "notes")))
+                    })
+                    .child(
+                        actions
+                            .child(div().flex_1())
+                            .child(clear(("remove", i), path, v, cx)),
+                    )
             }
             d = d.child(c)
         }
@@ -555,7 +638,7 @@ impl Workspace {
                 },
             )))
         }
-        let mut block = card().gap_2().child(top);
+        let block = card().gap_2().child(top);
         let Ok(days) = serde_json::from_value(data["days"].clone()) else {
             return block.child(muted("Daily costs unavailable."));
         };
@@ -566,27 +649,57 @@ impl Workspace {
             .map(|b| b.total_micros.0)
             .max()
             .unwrap_or(0);
-        if max == 0 {
+        if max <= 0 {
             return block.child(muted("No spend recorded in this range."));
         }
         let max = sh_ws_reports_axis_max(max).max(max);
         let colors = crate::shell::palette::SERIES;
+        let selected = stacked
+            .bars
+            .iter()
+            .position(|b| Some(&b.date) == self.hub.tools.pages.spend_day.as_ref())
+            .unwrap_or(stacked.bars.len() - 1);
+        let day = &stacked.bars[selected];
+        let mut axis = stack().h(px(192.)).justify_between().flex_none();
         let mut bars = div()
+            .relative()
+            .mt(px(8.))
+            .flex_none()
             .w_full()
             .h(px(176.))
             .flex()
             .items_end()
-            .gap(px(2.))
-            .border_b_1()
-            .border_color(rgb(BORDER));
+            .gap(px(if stacked.bars.len() > 30 { 1. } else { 2. }));
+        for tick in (0..=4).rev() {
+            axis = axis.child(
+                muted(sh_ws_reports_usd(
+                    (max as f64 * tick as f64 / 4.).round() as i64
+                ))
+                .line_height(px(16.))
+                .text_right(),
+            );
+            bars = bars.child(
+                div()
+                    .absolute()
+                    .bottom(px(44. * tick as f32))
+                    .w_full()
+                    .h(px(1.))
+                    .bg(rgb(hig::LINE)),
+            );
+        }
         for (i, b) in stacked.bars.iter().enumerate() {
-            let mut column = stack().flex_1().h_full().justify_end().min_w_0();
+            let mut column = stack()
+                .flex_1()
+                .h_full()
+                .justify_end()
+                .min_w_0()
+                .when(selected == i, |v| v.bg(rgb(hig::SELECTED)).rounded_t_md());
             for (j, seg) in b.segments.iter().enumerate() {
                 if seg.cost_micros.0 > 0 {
                     column = column.child(
                         div()
                             .w_full()
-                            .h(px(174. * seg.cost_micros.0 as f32 / max as f32))
+                            .h(px(176. * seg.cost_micros.0 as f32 / max as f32))
                             .bg(rgb(colors[j % colors.len()])),
                     )
                 }
@@ -597,32 +710,135 @@ impl Workspace {
                 b.runs.0,
                 sh_ws_reports_usd(b.total_micros.0)
             );
-            bars = bars.child(column.id(("cost-day", i)).tooltip(move |w, cx| {
-                gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
-            }));
+            let date = b.date.clone();
+            bars = bars.child(
+                column
+                    .id(("cost-day", i))
+                    .debug_selector(move || format!("cost-day-{i}"))
+                    .cursor_pointer()
+                    .hover(|v| v.bg(rgb(hig::HOVER)))
+                    .aria_label(tip.clone())
+                    .role(Role::Button)
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.hub.tools.pages.spend_day = Some(date.clone());
+                        cx.notify();
+                    }))
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    }),
+            );
         }
+        let mut controls = row().flex_wrap().gap_1();
+        for (id, glyph, pos) in [
+            ("Previous day", Glyph::ChevronLeft, selected.checked_sub(1)),
+            ("Next day", Glyph::ChevronRight, Some(selected + 1)),
+        ] {
+            let date = pos
+                .and_then(|i| stacked.bars.get(i))
+                .map(|b| b.date.clone());
+            controls = controls.child(
+                tool(id, hig::icon(glyph, MUTED, 14.))
+                    .w(px(26.))
+                    .h(px(26.))
+                    .disabled(date.is_none())
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.hub.tools.pages.spend_day = date.clone();
+                        cx.notify();
+                    })),
+            );
+        }
+        controls = controls
+            .child(label(sh_ws_reports_format_utc_short_day(day.date.clone())))
+            .child(muted(format!("UTC  ·  {} runs", day.runs.0)))
+            .child(div().flex_1())
+            .child(label(sh_ws_reports_usd(day.total_micros.0)).text_size(px(16.)));
         let names = array(data, "agents")
             .iter()
             .map(|v| (string(v, "key"), string(v, "label")))
             .collect::<HashMap<_, _>>();
         let mut legend = row().flex_wrap();
-        for (i, key) in stacked.keys.iter().enumerate() {
-            legend = legend.child(chip(
-                sh_ws_reports_series_label(key.clone(), group.into(), names.clone()),
-                colors[i % colors.len()],
-            ))
-        }
-        block = block.child(muted(sh_ws_reports_usd(max))).child(bars);
-        if let (Some(first), Some(last)) = (stacked.bars.first(), stacked.bars.last()) {
-            block = block.child(
+        for (i, seg) in day.segments.iter().enumerate() {
+            let name = sh_ws_reports_series_label(seg.key.clone(), group.into(), names.clone());
+            legend = legend.child(
                 row()
-                    .justify_between()
-                    .child(muted(sh_ws_reports_format_utc_short_day(
-                        first.date.clone(),
-                    )))
-                    .child(muted(sh_ws_reports_format_utc_short_day(last.date.clone()))),
-            )
+                    .gap_1()
+                    .child(
+                        div()
+                            .size(px(9.))
+                            .rounded(px(2.))
+                            .bg(rgb(colors[i % colors.len()])),
+                    )
+                    .child(muted(name).truncate())
+                    .child(label(sh_ws_reports_usd(seg.cost_micros.0)).text_size(px(12.))),
+            );
         }
-        block.child(legend)
+        let mut dates = row().gap_0();
+        let stride = stacked
+            .bars
+            .len()
+            .div_ceil(if self.pane_width < 700. { 4 } else { 7 });
+        for chunk in stacked.bars.chunks(stride) {
+            dates = dates.child(
+                muted(sh_ws_reports_format_utc_short_day(chunk[0].date.clone()))
+                    .w(relative(chunk.len() as f32 / stacked.bars.len() as f32))
+                    .when(stride == 1, |d| d.text_center())
+                    .when(stride > 1 && chunk.len() < stride, |d| d.text_right())
+                    .whitespace_nowrap(),
+            );
+        }
+        block
+            .child(
+                row()
+                    .items_start()
+                    .gap_3()
+                    .pt_2()
+                    .child(axis)
+                    .child(stack().flex_1().gap_2().child(bars).child(dates)),
+            )
+            .child(controls)
+            .child(legend)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn calendar_time_keeps_local_day_and_overnight_end() {
+        let zone = jiff::tz::TimeZone::get("America/Los_Angeles").unwrap();
+        let mut event = json!({"start_at":"2026-12-17T07:30:00Z","end_at":"2026-12-17T08:30:00Z"});
+        let (date, time) = event_time(&event, &zone);
+        assert_eq!(date, "Wed, Dec 16");
+        assert_eq!(time, "11:30 PM – Dec 17, 12:30 AM");
+        event["all_day"] = json!(true);
+        assert_eq!(event_time(&event, &zone).1, "All day");
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn spend_chart_selects_the_clicked_day(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(825.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |ws, cx| {
+            ws.show_route(Route::Page(Reports), w, cx);
+            ws.page_fixture(Reports);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let bar = ui.debug_bounds("cost-day-2").unwrap();
+    assert_eq!(bar.size.height, px(176.));
+    ui.simulate_click(bar.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        assert_eq!(
+            view.unwrap().read(cx).hub.tools.pages.spend_day.as_deref(),
+            Some("2026-12-11")
+        )
+    });
 }

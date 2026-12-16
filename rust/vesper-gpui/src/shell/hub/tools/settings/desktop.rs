@@ -367,12 +367,17 @@ impl Workspace {
             };
             let dark = crate::shell::palette::tokens(&sample, true);
             let light = crate::shell::palette::tokens(&sample, false);
+            let mode = if crate::shell::palette::dark() {
+                &dark
+            } else {
+                &light
+            };
             let swatches = [
                 &dark["bg"],
                 &light["bg"],
-                &dark["accent"],
-                &dark["state-done"],
-                &dark["state-human"],
+                &mode["accent"],
+                &mode["state-done"],
+                &mode["state-human"],
             ];
             let strip = row()
                 .w_full()
@@ -392,8 +397,8 @@ impl Workspace {
             colors = colors.child(
                 Button::new(("palette", i))
                     .ghost()
-                    .w(px(167.))
-                    .h(px(70.))
+                    .w(px(178.))
+                    .h(px(96.))
                     .rounded(px(10.))
                     .border_1()
                     .border_color(rgb(if active { BLUE } else { BORDER }))
@@ -403,13 +408,23 @@ impl Workspace {
                     } else {
                         name.clone()
                     })
-                    .tooltip(hint)
+                    .tooltip(hint.clone())
                     .child(
-                        stack().w_full().gap_2().child(strip).child(
-                            row()
-                                .child(label(name).text_size(px(13.)).flex_1().truncate())
-                                .when(active, |r| r.child(hig::icon(Glyph::Check, BLUE, 15.))),
-                        ),
+                        stack()
+                            .w_full()
+                            .gap_1()
+                            .child(strip)
+                            .child(
+                                row()
+                                    .child(label(name).text_size(px(13.)).flex_1().truncate())
+                                    .when(active, |r| r.child(hig::icon(Glyph::Check, BLUE, 15.))),
+                            )
+                            .child(
+                                muted(hint)
+                                    .whitespace_normal()
+                                    .line_height(px(15.))
+                                    .line_clamp(2),
+                            ),
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.change_appearance(json!({"appearance":{"palette":id}}), w, cx)
