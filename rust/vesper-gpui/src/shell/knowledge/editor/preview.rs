@@ -360,6 +360,14 @@ impl Workspace {
 }
 
 impl Workspace {
+    #[cfg(feature = "snapshots")]
+    pub(in crate::shell) fn linked_loaded(&self) -> bool {
+        self.knowledge
+            .edit
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.linked.loaded())
+    }
     pub(in crate::shell) fn has_preview(&self, results: &rich::linked::Results) -> bool {
         self.knowledge
             .edit

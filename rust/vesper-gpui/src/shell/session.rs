@@ -177,6 +177,11 @@ impl Workspace {
             Some("--destinations") => self.destination_check(window, cx),
             Some("--engineering") => self.engineering_check(window, cx),
             Some("--pages") => self.hub_check(window, cx),
+            #[cfg(target_os = "macos")]
+            Some(mode @ ("--saved-preview" | "--reopen-preview")) => {
+                self.preview_check(mode == "--reopen-preview", window, cx)
+            }
+            Some("--linked-data") => self.linked_check(window, cx),
             Some("--multi") => self.multi_check(window, cx),
             Some("--spaces") => self.spaces_check(window, cx),
             Some("--interrupt") => self.interrupt_check(window, cx),

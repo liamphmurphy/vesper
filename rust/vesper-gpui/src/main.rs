@@ -28,6 +28,9 @@ fn main() {
                 | "--spaces"
                 | "--auth-check"
                 | "--web-check"
+                | "--linked-data"
+                | "--saved-preview"
+                | "--reopen-preview"
                 | "--scroll-bench"
                 | "--knowledge"
                 | "--relaunch"
@@ -92,6 +95,7 @@ fn main() {
         #[cfg(feature = "snapshots")]
         let (width, height) = match reference.as_deref() {
             Some("1440") => (1440., 900.),
+            Some("study") => (1280., 825.),
             Some("1280") => (1280., 720.),
             Some("tall") => (1280., 1080.),
             Some("860") => (860., 720.),
@@ -104,7 +108,7 @@ fn main() {
                 (if width == 760. { width } else { 1280. }, 720.)
             }
             None => (width, height),
-            _ => panic!("Use tall, 1280, 860 or 760 for VESPER_GPUI_REFERENCE"),
+            _ => panic!("Use study, tall, 1440, 1280, 860 or 760 for VESPER_GPUI_REFERENCE"),
         };
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let frame = if persistent {
@@ -175,7 +179,9 @@ fn main() {
                     capture(
                         window,
                         path,
-                        if std::env::var_os("VESPER_GPUI_MOCK").is_some() {
+                        if std::env::var_os("VESPER_GPUI_MOCK").is_some()
+                            || std::env::var_os("VESPER_GPUI_CARD").is_some()
+                        {
                             40
                         } else {
                             8

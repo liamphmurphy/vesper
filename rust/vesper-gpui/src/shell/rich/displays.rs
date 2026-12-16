@@ -82,6 +82,51 @@ impl Table {
     }
 }
 
+// Leave CSV and sorting values intact. Only shorten machine precision noise
+// when the rounded value is within two floating point steps of the original.
+fn display_cell(raw: &str, numeric: bool) -> String {
+    if numeric
+        && raw.len() >= 16
+        && raw.contains('.')
+        && let Ok(n) = raw.parse::<f64>()
+        && n.is_finite()
+    {
+        let rounded = format!("{n:.12}");
+        if let Ok(r) = rounded.parse::<f64>()
+            && n.to_bits().abs_diff(r.to_bits()) <= 2
+        {
+            return rounded
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string();
+        }
+    }
+    if raw.len() >= 20
+        && raw.as_bytes().get(10) == Some(&b'T')
+        && let Ok(at) = raw.parse::<jiff::Timestamp>()
+    {
+        return at
+            .to_zoned(jiff::tz::TimeZone::system())
+            .strftime("%b %d, %Y · %H:%M")
+            .to_string();
+    }
+    raw.to_owned()
+}
+
+#[cfg(test)]
+#[test]
+fn machine_precision_is_not_display_precision() {
+    assert_eq!(display_cell("1.2000000000000002", true), "1.2");
+    assert_eq!(
+        display_cell("0.0000000000000002", true),
+        "0.0000000000000002"
+    );
+    assert_eq!(
+        display_cell("1.2000000000000002", false),
+        "1.2000000000000002"
+    );
+}
+
 fn cell(
     value: &data::RbDataTableCellValue,
     col: &data::RbDataTableColumn,
@@ -213,17 +258,16 @@ pub(super) fn table(base: Div, t: &Table, state: &Entity<State>, s: &State) -> D
                     div()
                         .flex()
                         .children(t.rows[i].iter().enumerate().map(|(j, v)| {
+                            let numeric = t
+                                .numbers
+                                .get(i)
+                                .and_then(|r| r.get(j))
+                                .is_some_and(Option::is_some);
                             column()
-                                .when(
-                                    t.numbers
-                                        .get(i)
-                                        .and_then(|r| r.get(j))
-                                        .is_some_and(Option::is_some),
-                                    |col| col.text_right(),
-                                )
+                                .when(numeric, |col| col.text_right())
                                 .border_t_1()
                                 .border_color(rgb(BORDER))
-                                .child(v.clone())
+                                .child(display_cell(v, numeric))
                         }))
                 })),
         )

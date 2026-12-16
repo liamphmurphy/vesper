@@ -130,7 +130,13 @@ fn table(source: &str, v: Value, q: &Query) -> Option<card::Card> {
         }
         let kind = string(&chart["chart_type"]).replace('_', "-");
         let title = string(&chart["title"]);
-        let mut spec = json!({"type":kind,"title":title,"subtitle":format!("{} · {}",string(&chart["sheet_name"]),string(&chart["range_a1"])),"categories":v["categories"],"series":v["series"]});
+        let mut spec = json!({
+            "type": kind,
+            "title": title,
+            "subtitle": format!("{} · {}", string(&chart["sheet_name"]), string(&chart["range_a1"])),
+            "categories": v["categories"],
+            "series": v["series"]
+        });
         if kind == "waterfall" {
             spec["items"] = Value::Array(
                 v["waterfall"]
@@ -174,8 +180,18 @@ fn table(source: &str, v: Value, q: &Query) -> Option<card::Card> {
     if headers.is_empty() || headers.len().saturating_mul(grid.len()) > 50000 {
         return None;
     }
+    // Range responses include the first row as well as inferred column
+    // labels. Preserve numeric first rows and single-cell references.
+    let heading = grid.len() > 1
+        && grid[0].as_array().is_some_and(|row| {
+            row.len() == headers.len()
+                && row
+                    .iter()
+                    .zip(&headers)
+                    .all(|(c, h)| c["value"].is_string() && !h.is_empty() && c["display"] == *h)
+        });
     let mut rows = Vec::new();
-    for r in grid {
+    for r in &grid[usize::from(heading)..] {
         let row = r.as_array()?;
         if row.len() != headers.len() {
             return None;
@@ -215,6 +231,15 @@ type Key = (String, String);
 #[derive(Clone, Default)]
 pub(in crate::shell) struct Results(Arc<Mutex<HashMap<Key, Status>>>);
 impl Results {
+    #[cfg(feature = "snapshots")]
+    pub(in crate::shell) fn loaded(&self) -> bool {
+        let cache = self.0.lock().unwrap();
+        assert!(
+            !cache.values().any(|v| matches!(v, Status::Failed)),
+            "Linked query failed"
+        );
+        cache.values().any(|v| matches!(v, Status::Loaded(..)))
+    }
     fn fetch(
         &self,
         key: Key,

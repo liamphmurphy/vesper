@@ -189,7 +189,7 @@ pub(super) fn render(
         .w_full()
         .text_xs()
         .text_color(rgb(MUTED));
-    let count = n.min(6);
+    let count = n.min(7);
     for j in 0..count {
         let i = j * (n - 1) / (count - 1).max(1);
         let label_width = 1. / count as f32;

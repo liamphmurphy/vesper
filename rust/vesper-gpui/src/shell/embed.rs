@@ -244,6 +244,11 @@ fn isolated(source: &str) -> String {
 pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -> Div {
     let state = w.use_state(cx, |w, cx| {
         let html = isolated(source);
+        #[cfg(feature="snapshots")]
+        let html = if matches!(std::env::args().nth(3).as_deref(),Some("--saved-preview"|"--reopen-preview")) {
+            cx.set_global(PreviewProbe(cx.weak_entity()));
+            html.replace("<iframe",r#"<script>onmessage=e=>{if(e.data==='fixture-ready')document.title=e.data}</script><iframe"#)
+        } else { html };
         InlinePreview {
             app: Embed::build(w, cx, html.clone(), true),
             large: false,
@@ -406,5 +411,83 @@ impl RenderOnce for Attachment {
             ),
             Some(Ok(html)) => inline(&html, self.hidden, w, cx),
         }
+    }
+}
+
+#[cfg(feature = "snapshots")]
+struct PreviewProbe(WeakEntity<InlinePreview>);
+#[cfg(feature = "snapshots")]
+impl Global for PreviewProbe {}
+
+#[cfg(feature = "snapshots")]
+impl Workspace {
+    pub(super) fn preview_check(&self, reopen: bool, w: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |this, cx| {
+            let mut sent = reopen;
+            for _ in 0..300 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let done = this
+                    .update_in(cx, |view, w, cx| {
+                        let i = if reopen { 3 } else { 0 };
+                        if view.pages.len() <= i {
+                            return false;
+                        }
+                        if view.nav.current() != i {
+                            view.navigate(i, w, cx);
+                            return false;
+                        }
+                        let d = &view.pages[i];
+                        let Some(session) = d.session.as_ref() else {
+                            return false;
+                        };
+                        assert_eq!(session.error, None);
+                        if !session.ready() {
+                            return false;
+                        }
+                        if !sent {
+                            d.editor.update(cx, |s, cx| {
+                                s.set_value("GPUI saved preview fixture", w, cx)
+                            });
+                            view.send(w, cx);
+                            sent = true;
+                            return false;
+                        }
+                        let Some(reply) = d.page.messages.get(1) else {
+                            return false;
+                        };
+                        assert!(
+                            reply.body.starts_with("```app\nlibrary:"),
+                            "Expected saved app reference"
+                        );
+                        let Some(state) =
+                            cx.try_global::<PreviewProbe>().and_then(|p| p.0.upgrade())
+                        else {
+                            return false;
+                        };
+                        let Some(app) = &state.read(cx).app else {
+                            return false;
+                        };
+                        // SAFETY: WebKit is retained by the attached view on the main thread.
+                        if !unsafe { app.web.title() }
+                            .is_some_and(|s| s.to_string() == "fixture-ready")
+                            || app.web.isHiddenOrHasHiddenAncestor()
+                            || app.web.visibleRect().size.height < 40.
+                        {
+                            return false;
+                        }
+                        println!("Saved app loaded in Chat and ran its script (reopened={reopen})");
+                        cx.quit();
+                        true
+                    })
+                    .unwrap();
+                if done {
+                    return;
+                }
+            }
+            panic!("No visible saved app (reopened={reopen})");
+        })
+        .detach();
     }
 }
