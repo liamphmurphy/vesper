@@ -283,6 +283,20 @@ impl Workspace {
             _ => &[("Title for output", "title")],
         };
         let mut config = node["config"].take();
+        let branch = ty == "branch";
+        if branch {
+            fields.push(item(
+                "Case sensitive",
+                if config["case_sensitive"] == true {
+                    "Yes"
+                } else {
+                    "No"
+                },
+            ));
+            if let Some(map) = config.as_object_mut() {
+                map.remove("case_sensitive");
+            }
+        }
         for &(name, k) in options {
             fields.push(if k == "prompt" {
                 area(name, field(&config, k))
@@ -320,6 +334,9 @@ impl Workspace {
                     if !v[name].is_empty() {
                         config[k] = json!(v[name])
                     }
+                }
+                if branch {
+                    config["case_sensitive"] = json!(v["Case sensitive"] == "Yes")
                 }
                 let mut node = node.clone();
                 node["title"] = json!(required(&v["Title"])?);

@@ -231,7 +231,16 @@ impl Workspace {
                 })
                 .collect(),
         )
-        .line("Accent override · #RRGGBB", "", w, cx);
+        .line("Accent override · #RRGGBB", "", w, cx)
+        .pick(
+            "Presentation",
+            &["Show", "Hide"],
+            if slide["hidden"] == true {
+                "Hide"
+            } else {
+                "Show"
+            },
+        );
         self.show_sheet(
             sh.action("Preview", move |s, f, _, cx| {
                 let mut doc = original.clone();
@@ -244,6 +253,7 @@ impl Workspace {
                     *page = json!(sl::schema::relayout(&slide, layout));
                 }
                 page["notes"] = json!(f[0]);
+                page["hidden"] = json!(f[4] == "Hide");
                 if let Some(theme) = themes.get(&f[2]) {
                     doc["theme"] = json!(theme)
                 }

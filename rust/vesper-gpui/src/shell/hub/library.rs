@@ -15,6 +15,8 @@ pub(super) use study::card_source;
 mod files;
 pub(super) use files::open_reader;
 #[cfg(target_os = "macos")]
+pub(in crate::shell) use files::reader_mode;
+#[cfg(target_os = "macos")]
 pub(super) use files::{reader_at, reader_process};
 mod fridge;
 pub(super) const KINDS: [(&str, &str); 9] = [
@@ -45,6 +47,11 @@ pub(super) struct Library {
     pub(super) generation: u64,
     pub(super) moment: fridge::Moment,
     filter: Entity<InputState>,
+    cues: Entity<InputState>,
+    filtered_position: ScrollHandle,
+    pub(super) cards: Entity<InputState>,
+    pub(super) card_query: String,
+    card_search: Option<Task<()>>,
     name: Entity<InputState>,
     pub(super) kind: &'static str,
     pub(super) projects: bool,
@@ -66,6 +73,30 @@ pub(super) struct Library {
 }
 impl Library {
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
+        let cues = input("Search transcript cues", w, cx);
+        let cards = input(
+            "Search cards by question, answer, deck, tag or source",
+            w,
+            cx,
+        );
+        cx.subscribe(&cues, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
+        cx.subscribe_in(&cards, w, |s, input, event: &InputEvent, w, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            s.hub.library.card_query = input.read(cx).value().trim().to_owned();
+            s.hub.pending.remove("Deck cards");
+            s.hub.data.remove("Deck cards");
+            s.hub.library.card_search = Some(cx.spawn_in(w, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(240))
+                    .await;
+                let _ = this.update_in(cx, |s, w, cx| s.search_deck(w, cx));
+            }));
+            cx.notify()
+        })
+        .detach();
         let filter = input("Filter library", w, cx);
         cx.subscribe_in(&filter, w, |s, _, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
@@ -79,6 +110,11 @@ impl Library {
             visible: vec![],
             generation: 0,
             filter,
+            cues,
+            filtered_position: ScrollHandle::new(),
+            cards,
+            card_query: String::new(),
+            card_search: None,
             moment: fridge::Moment::new(w, cx),
             name: input("Title", w, cx),
             kind: "image",

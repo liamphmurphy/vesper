@@ -19,7 +19,7 @@ if [[ $(xcrun --sdk macosx --show-sdk-version | cut -d. -f1) -ge 26 ]]; then
     cp "$(swift build --package-path ../../macos -c "$config" --show-bin-path)/VesperRecorder" "$recorder"
     helper="$bundle/Contents/MacOS/VesperDictation"
     xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx26.0" \
-        src/shell/voice/Dictation.swift src/shell/voice/LiveSpeechRecognizer.swift \
+        src/shell/voice/Dictation.swift ../../macos/Sources/VesperRecorder/LiveSpeechRecognizer.swift \
         -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$bundle/Contents/Info.plist" \
         -o "$helper"
 fi

@@ -226,6 +226,7 @@ enum TabAction {
     Close,
     Others,
     Right,
+    Move,
     Duplicate,
     Reopen,
 }
@@ -404,9 +405,9 @@ impl Workspace {
                 }
                 return;
             }
-            NewWindow => return self.new_window(cx),
+            NewWindow => return self.new_window(None,w,cx),
             CloseWindow => {
-                if self.flush_desktop(cx)
+                if self.recording_safe_to_close(cx) && self.flush_desktop(cx)
                     && (cx.windows().len() > 1 || !host::request_close("last-window", cx))
                 {
                     w.remove_window()
@@ -427,7 +428,7 @@ impl Workspace {
                 return;
             }
             Quit => {
-                if !host::request_close("quit", cx) {
+                if self.recording_safe_to_close(cx) && self.flush_desktop(cx) && !host::request_close("quit", cx) {
                     cx.quit();
                 }
                 return;
@@ -511,7 +512,7 @@ impl Workspace {
         page
     }
 
-    fn close(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         let page = self.pages.len();
         self.nav
             .close(index, || Self::new_chat(&mut self.pages, w, cx));
@@ -540,6 +541,7 @@ impl Workspace {
                     }
                 }
             }
+            TabAction::Move => return self.new_window(Some(index), w, cx),
             TabAction::Duplicate => self.nav.open(self.nav.page(index)),
             TabAction::Reopen => self.nav.reopen(),
         }
@@ -683,6 +685,7 @@ impl Workspace {
                     ("Close Other Tabs", Others, count < 2),
                     ("Close Tabs to the Right", Right, index + 1 == count),
                     ("Duplicate Tab", Duplicate, false),
+                    ("Move Tab to New Window", Move, false),
                     ("Reopen Closed Tab", Reopen, !can_reopen),
                 ] {
                     let workspace = workspace.clone();

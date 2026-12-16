@@ -71,7 +71,11 @@ def course(client, cap):
 
 
 def retention(client):
-    card = client.api("retention/cards", {"front": "Question", "back": "Answer", "deck": "Study"})
+    card = client.api("retention/cards", {"front": "Question", "back": "Answer", "deck": "Study",
+                                           "tags": ["Sapphire"], "source_title": "Copper notebook"})
+    for query in ("sapphire", "copper"):
+        assert client.api("retention/cards?deck=Study&q=" + query)["cards"][0]["id"] == card["id"]
+    assert not client.api("retention/cards?deck=Study&q=unknown")["cards"]
     queue = client.api("retention/queue?deck=Study")
     entry = queue["due"][0]
     assert entry["card"]["id"] == card["id"]
@@ -102,7 +106,79 @@ def meeting(client):
     for sync, expected in [(False, 0), (True, 1), (True, 0)]:
         result = client.api(root + "/fuse-export", {"folder": "Meetings", "sync_reminders": sync})
         assert len(result["reminders_created"]) == expected
-    print("Transcript search, rename, recall and idempotent reminder sync passed")
+    assert result["path"].startswith("Meetings/")
+    page = "knowledge/pages/" + result["page_id"]
+    send(client, "PUT", page, {"body_md": "Reviewed by hand"})
+    assert client.request(root + "/fuse-export", {"folder": "Meetings"})[0] == 409
+    assert client.api(page)["body_md"] == "Reviewed by hand"
+    other = client.api("recordings", {"title": "Planning", "status": "transcribing"})["id"]
+    target = "recordings/" + other
+    send(client, "PATCH", target, {"status": "ready", "duration_ms": 900, "action_items": [
+        {"id": "one", "text": "Review copper figures", "done": False},
+        {"id": "two", "text": "Done already", "done": True},
+    ]})
+    result = client.api(target + "/fuse-export", {"folder": "Projects/Meetings", "sync_reminders": True})
+    assert result["path"].startswith("Projects/Meetings/")
+    assert len(result["reminders_created"]) == 1
+    client.api("calendar/reminders", {"title": "Review copper figures", "list_name": "Meetings",
+                                     "notes": f"Planning\n[Meeting {other}/one]"})
+    assert len(client.api(f"calendar/reminders?q={other}&limit=200")["reminders"]) == 1
+    old = result["path"]
+    moved = "knowledge/pages/" + result["page_id"]
+    send(client, "PUT", moved, {"path": "Projects/Reviewed/Planning"})
+    replacement = client.api("knowledge/pages", {"path": old, "title": "Replacement", "body_md": "Keep this"})
+    assert client.request(target + "/fuse-export", {"target_path": old})[0] == 409
+    assert client.api("knowledge/pages/" + replacement["id"])["body_md"] == "Keep this"
+    assert client.api(moved)["path"] == "Projects/Reviewed/Planning"
+    print("Transcript search, recall, export conflicts and reminder deduplication passed")
+
+
+def inherited_http(client):
+    workspace = client.api("http/workspaces", {"name": "Local fixture"})["workspace"]["id"]
+    path = "http/workspaces/" + workspace
+    client.api(path + "/folders", {
+        "name": "Nested",
+        "default_auth": {"type": "apikey", "api_key_name": "example", "api_key_in": "query",
+                         "api_key_value": "{{placeholder}}"},
+    })
+    folder = client.api(path)["folders"][0]
+    folder["name"] = "Renamed"
+    folder["default_headers"] = [{"key": "Accept", "value": "application/json", "enabled": True}]
+    send(client, "PUT", "http/folders/" + folder["id"], folder)
+    saved = client.api(path)["folders"][0]
+    assert saved["name"] == "Renamed" and saved["default_auth"]["api_key_in"] == "query"
+    token_url = "https://example.invalid/token"
+    folder["default_auth"] = {"type": "oauth2", "oauth2": {
+        "token_url": token_url, "client_id": "sample", "client_secret": "{{placeholder}}", "scope": "read",
+    }}
+    send(client, "PUT", "http/folders/" + folder["id"], folder)
+    assert client.api(path)["folders"][0]["default_auth"]["oauth2"]["token_url"] == token_url
+    client.api(path + "/environments", {
+        "name": "Local", "variables": [{"key": "var", "secret_handle": "sample", "enabled": True, "value": ""}],
+    })
+    environment = client.api(path)["environments"][0]
+    environment["variables"][0]["secret_handle"] = "other"
+    send(client, "PUT", "http/environments/" + environment["id"], environment)
+    assert client.api(path)["environments"][0]["variables"][0]["secret_handle"] == "other"
+    print("Inherited HTTP authentication and variable rebinding passed")
+
+
+def eval_case(client):
+    case = {
+        "name": "Imported", "prompt": "Evaluate", "system_prompt": "Follow constraints",
+        "source_chat_id": "f6277b7c-bb6b-4c9e-a07f-aa9bbc078933", "source_message_seq": 18,
+        "assertions": [{"kind": "contains", "value": "yes"}, {"kind": "min_length", "min": 3}],
+    }
+    suite = client.api("evals/suites", {"name": "Demo", "cases": [case]})
+    path = "evals/suites/" + suite["id"]
+    sample = client.api(path)["cases"][0]
+    sample["system_prompt"] = "New instruction"
+    sample["assertions"][0]["kind"] = "exact"
+    send(client, "PATCH", path, {"name": suite["name"], "description": "", "cases": [sample]})
+    saved = client.api(path)["cases"][0]
+    for key in ("id", "source_chat_id", "source_message_seq", "system_prompt", "assertions"):
+        assert saved[key] == sample[key]
+    print("Evaluation case provenance and multiple assertions passed")
 
 
 def vault(client):
@@ -129,6 +205,8 @@ if __name__ == "__main__":
     with demo.server() as client:
         retention(client)
         meeting(client)
+        inherited_http(client)
+        eval_case(client)
         vault(client)
         course(client, 1.25)
         course(client, None)

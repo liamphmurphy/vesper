@@ -191,7 +191,16 @@ impl Workspace {
             }
         })
         .detach();
-        w.on_window_should_close(cx, |_, cx| {
+        let workspace = cx.weak_entity();
+        w.on_window_should_close(cx, move |_, cx| {
+            if workspace
+                .update(cx, |s, cx| {
+                    s.recording_safe_to_close(cx) && s.flush_desktop(cx)
+                })
+                .is_ok_and(|safe| !safe)
+            {
+                return false;
+            }
             if cx.windows().len() > 1 {
                 return true;
             }

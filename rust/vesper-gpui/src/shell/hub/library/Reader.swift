@@ -3,9 +3,72 @@
 import AppKit
 import AVKit
 import PDFKit
+import MapKit
 
 @main @MainActor
-final class LibraryReader: NSObject, NSWindowDelegate {
+final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
+    private struct Geography: Decodable {
+        struct Pin: Decodable { let lat, lon: Double; let label: String; let detail: String? }
+        struct Route: Decodable { let points: [[Double]]; let color: UInt32 }
+        let pins: [Pin]
+        let routes: [Route]
+        let start: Double
+    }
+    private var colors: [ObjectIdentifier: NSColor] = [:]
+    func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+        guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
+        let renderer = MKPolylineRenderer(polyline: line)
+        renderer.lineWidth = 4
+        renderer.strokeColor = colors[ObjectIdentifier(line)] ?? .systemPurple
+        return renderer
+    }
+
+    private func presentMap(_ bytes: Data) throws {
+        let data = try JSONDecoder().decode(Geography.self, from: bytes)
+        let map = MKMapView(frame: window.contentView!.bounds)
+        map.delegate = self
+        map.showsCompass = true
+        map.showsScale = true
+        map.showsZoomControls = true
+        // Match the offline plot's longitude seam, including short Pacific routes.
+        var rect = MKMapRect.null
+        func projected(_ coordinate: CLLocationCoordinate2D) -> MKMapPoint {
+            var point = MKMapPoint(coordinate)
+            if coordinate.longitude < data.start { point.x += MKMapSize.world.width }
+            rect = rect.union(MKMapRect(x: point.x, y: point.y, width: 1, height: 1))
+            return point
+        }
+        for (index, pin) in data.pins.enumerated() {
+            let mark = MKPointAnnotation()
+            mark.coordinate = CLLocationCoordinate2D(latitude: pin.lat, longitude: pin.lon)
+            guard CLLocationCoordinate2DIsValid(mark.coordinate) else { continue }
+            mark.title = "\(index + 1) · \(pin.label)"
+            mark.subtitle = pin.detail
+            map.addAnnotation(mark)
+            _ = projected(mark.coordinate)
+        }
+        for route in data.routes {
+            let points = route.points.compactMap { pair -> MKMapPoint? in
+                guard pair.count == 2 else { return nil }
+                let c = CLLocationCoordinate2D(latitude: pair[0], longitude: pair[1])
+                return CLLocationCoordinate2DIsValid(c) ? projected(c) : nil
+            }
+            guard points.count > 1 else { continue }
+            let line = MKPolyline(points: points, count: points.count)
+            let color = route.color
+            colors[ObjectIdentifier(line)] = NSColor(srgbRed: CGFloat((color >> 16) & 255)/255,
+                green: CGFloat((color >> 8) & 255)/255, blue: CGFloat(color & 255)/255, alpha: 1)
+            map.addOverlay(line)
+        }
+        if !rect.isNull {
+            map.setVisibleMapRect(rect.insetBy(dx: -300, dy: -300),
+                edgePadding: NSEdgeInsets(top: 68, left: 48, bottom: 48, right: 48), animated: false)
+        }
+        window.contentView = map
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+    }
+
     private let pdf = PDFView()
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 680),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -88,51 +151,102 @@ final class LibraryReader: NSObject, NSWindowDelegate {
         guard let consumer = CGDataConsumer(data: bytes),
               let context = CGContext(consumer: consumer, mediaBox: &page, nil)
         else { throw CocoaError(.fileWriteUnknown) }
-        let path = CGPath(rect: page.insetBy(dx: 48, dy: 54), transform: nil)
+        struct PrintJob: Decodable {
+            let markdown, style: String
+            let metadata: Bool
+            let images: [String: Data]
+        }
+        let job = try? JSONDecoder().decode(PrintJob.self, from: data)
+        let contentBox = page.insetBy(dx: 48, dy: 54)
+        var height = contentBox.height
+        var started = false
+        func begin() {
+            if !started { context.beginPDFPage(nil); started = true }
+        }
+        func end() {
+            if started { context.endPDFPage(); started = false }
+            height = contentBox.height
+        }
         let document = NSMutableAttributedString(string: title + "\n\n", attributes: [
             .font: NSFont.boldSystemFont(ofSize: 22), .foregroundColor: NSColor.black])
+        if job?.metadata == true {
+            document.append(NSAttributedString(string: "Vesper · " + Date().formatted() + "\n\n",
+                attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.darkGray]))
+        }
         func flush() throws {
             let setter = CTFramesetterCreateWithAttributedString(document)
             var start = 0
             while start < document.length {
+                let rect = CGRect(x: contentBox.minX, y: contentBox.minY, width: contentBox.width, height: height)
+                let path = CGPath(rect: rect, transform: nil)
                 let frame = CTFramesetterCreateFrame(setter, CFRange(location: start, length: 0), path, nil)
                 let count = CTFrameGetVisibleStringRange(frame).length
+                if count == 0 && started { end(); continue }
                 guard count > 0 else { throw CocoaError(.fileWriteUnknown) }
-                context.beginPDFPage(nil)
+                begin()
                 context.textMatrix = .identity
                 CTFrameDraw(frame, context)
-                context.endPDFPage()
                 start += count
+                if start < document.length { end() }
+                else {
+                    let used = CTFramesetterSuggestFrameSizeWithConstraints(setter,
+                        CFRange(location: start - count, length: count), nil,
+                        CGSize(width: rect.width, height: .greatestFiniteMagnitude), nil)
+                    height = max(0, height - ceil(used.height) - 8)
+                    if height < 32 { end() }
+                }
             }
             document.mutableString.setString("")
         }
         var code = false
-        for line in String(decoding: data, as: UTF8.self).components(separatedBy: "\n") {
+        let source = job?.markdown ?? String(decoding: data, as: UTF8.self)
+        for line in source.components(separatedBy: "\n") {
             let raw = line.trimmingCharacters(in: .whitespaces)
             if raw.hasPrefix("```") { code.toggle(); continue }
             if !code && (raw == "<!-- pagebreak -->" || raw == "\u{c}") {
                 try flush()
+                end()
                 continue
             }
-            let literal = code || raw.hasPrefix("|")
+            if !code, let bytes = job?.images[raw], let image = NSBitmapImageRep(data: bytes)?.cgImage {
+                try flush()
+                let scale = min(contentBox.width / CGFloat(image.width), (contentBox.height - 16) / CGFloat(image.height), 1)
+                let size = CGSize(width: CGFloat(image.width)*scale, height: CGFloat(image.height)*scale)
+                if size.height > height { end() }
+                begin()
+                height -= size.height
+                context.draw(image, in: CGRect(origin: CGPoint(x: contentBox.midX - size.width/2, y: contentBox.minY + height), size: size))
+                height -= 12
+                if height < 32 { end() }
+                continue
+            }
+            let table = !code && raw.hasPrefix("|") && raw.hasSuffix("|")
+            if table && raw.allSatisfy({ "|-: ".contains($0) }) { continue }
+            let literal = code || table
             let level = line.prefix(while: { $0 == "#" }).count
             let heading = !literal && (1...6).contains(level) && line.dropFirst(level).first == " "
             let content = heading ? String(line.dropFirst(level + 1)) : line
-            let safe = literal ? line : content.replacingOccurrences(of: "![", with: "📎 [")
+            let safe = table ? raw.dropFirst().dropLast().split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\t") : literal ? line : content.replacingOccurrences(of: "![", with: "📎 [")
             let style = NSMutableParagraphStyle()
+            if table {
+                let count = max(1, safe.components(separatedBy: "\t").count)
+                style.tabStops = []
+                style.defaultTabInterval = contentBox.width / CGFloat(count)
+            }
             style.paragraphSpacing = literal ? 2 : 5
             style.lineBreakMode = literal ? .byCharWrapping : .byWordWrapping
             let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
             let parsed = literal ? nil : try? AttributedString(markdown: safe, options: options)
             let value = NSMutableAttributedString(attributedString: NSAttributedString(parsed ?? AttributedString(safe)))
             value.append(NSAttributedString(string: "\n"))
-            let font = heading ? NSFont.boldSystemFont(ofSize: CGFloat(20 - level)) : NSFont.systemFont(ofSize: 12)
+            let font = heading ? NSFont.boldSystemFont(ofSize: CGFloat(20 - level)) : NSFont.systemFont(ofSize: job?.style == "Large" ? 16 : job?.style == "Compact" ? 10 : 12)
             let face = literal ? NSFont.monospacedSystemFont(ofSize: 10, weight: .regular) : font
             value.addAttributes([.font: face, .foregroundColor: NSColor.black, .paragraphStyle: style],
                                 range: NSRange(location: 0, length: value.length))
             document.append(value)
         }
         try flush()
+        end()
         context.closePDF()
         return bytes as Data
     }
@@ -141,6 +255,7 @@ final class LibraryReader: NSObject, NSWindowDelegate {
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.title = name
+        if CommandLine.arguments.dropFirst(2).first == "--map" { try presentMap(data); return }
         let printing = CommandLine.arguments.dropFirst(2).first == "--print-preview"
         let bytes = printing ? try Self.printDocument(data, title: name) : data
         if bytes.starts(with: Data("%PDF-".utf8)), let document = PDFDocument(data: bytes) {

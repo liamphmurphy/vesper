@@ -1,6 +1,8 @@
 use super::*;
 
 pub(super) struct Playback {
+    transition: String,
+    duration: u64,
     start: String,
     current: String,
     trail: Vec<String>,
@@ -25,7 +27,7 @@ impl Workspace {
         };
         let prev = d.canvas.playback.as_ref();
         let Some(first) = ds::ds_prototype_start_screen(
-            d.source.clone(),
+            d.json.to_string(),
             None,
             Some(string(&d.json["pages"][d.index], "id")),
         ) else {
@@ -52,7 +54,7 @@ impl Workspace {
                 id.to_string()
             }
         };
-        let Some(screen) = ds::ds_prototype_screens(d.source.clone())
+        let Some(screen) = ds::ds_prototype_screens(d.json.to_string())
             .into_iter()
             .find(|x| x.id == current)
         else {
@@ -82,7 +84,7 @@ impl Workspace {
         let Some(image) = artwork::preview(Designs, &solo, index, &d.images) else {
             return;
         };
-        let links: Vec<Value> = ds::ds_prototype_hotspots_of(d.source.clone(), current.clone())
+        let links: Vec<Value> = ds::ds_prototype_hotspots_of(d.json.to_string(), current.clone())
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
@@ -98,7 +100,19 @@ impl Workspace {
             })
             .collect();
         let token = Rc::new(());
+        let previous = prev
+            .and_then(|p| ds::ds_prototype_hotspots_of(d.json.to_string(), p.current.clone()).ok())
+            .and_then(|links| serde_json::from_str::<Vec<Value>>(&links).ok())
+            .unwrap_or_default();
+        let via = previous
+            .iter()
+            .find(|x| x["to"] == current && target == current);
         d.canvas.playback = Some(Playback {
+            transition: via.map(|x| string(x, "transition")).unwrap_or_default(),
+            duration: via
+                .and_then(|x| x["duration_ms"].as_u64())
+                .unwrap_or(300)
+                .clamp(50, 2000),
             start,
             current,
             trail,
@@ -204,6 +218,26 @@ impl Playback {
                         }
                     })),
             )
-            .child(scene)
+            .child(if matches!(self.transition.as_str(), "" | "instant") {
+                scene.into_any_element()
+            } else {
+                let motion = self.transition.clone();
+                scene
+                    .with_animation(
+                        SharedString::from(format!("transition-{:p}", Rc::as_ptr(&self.token))),
+                        Animation::new(std::time::Duration::from_millis(self.duration)),
+                        move |el, t| {
+                            let distance = 48. * (1. - t);
+                            match motion.as_str() {
+                                "slide-left" => el.left(px(distance)),
+                                "slide-right" => el.left(px(-distance)),
+                                "slide-up" => el.top(px(distance)),
+                                "slide-down" => el.top(px(-distance)),
+                                _ => el.opacity(t),
+                            }
+                        },
+                    )
+                    .into_any_element()
+            })
     }
 }

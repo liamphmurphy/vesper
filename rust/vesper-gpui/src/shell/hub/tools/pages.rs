@@ -58,11 +58,14 @@ pub(super) struct State {
     review_start: Option<(String, std::time::Instant)>,
     deck: String,
     browse_cards: bool,
+    recovered: HashMap<(Destination, String), Value>,
+    incoming: HashMap<(Destination, String), Value>,
     canvas_drafts: HashMap<(Destination, String), documents::DocumentView>,
     document: Option<documents::DocumentView>,
     pub(super) present: bool,
     console: Option<console::Console>,
     capture: bool,
+    caption: String,
     recent_voices: Option<(String, Vec<Value>)>,
     confirm_discard: bool,
     pending_audio: Option<recorder::Recording>,
@@ -279,9 +282,15 @@ impl Workspace {
                     format!("retention/queue?deck={deck}&limit=100"),
                 ));
                 if self.hub.tools.pages.browse_cards {
+                    let query = url::form_urlencoded::byte_serialize(
+                        self.hub.library.card_query.as_bytes(),
+                    )
+                    .collect::<String>();
                     keys.push((
                         "Deck cards",
-                        format!("retention/cards?include_suspended=true&limit=200&deck={deck}"),
+                        format!(
+                            "retention/cards?include_suspended=true&limit=500&deck={deck}&q={query}"
+                        ),
                     ))
                 }
             }
@@ -299,6 +308,7 @@ impl Workspace {
                 Learn => keys.push(("Course", format!("learn/courses/{id}"))),
                 Http => {
                     keys.push(("Collection", format!("http/workspaces/{id}")));
+                    keys.push(("API secrets", "api-secrets".into()));
                     keys.push(("History", format!("http/workspaces/{id}/executions")));
                 }
                 Desktops => keys.push(("Desktop", format!("desktops/{id}"))),

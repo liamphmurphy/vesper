@@ -222,6 +222,7 @@ pub struct Workspace {
     palette: Option<toolbar::palette::Palette>,
     searching: bool,
     search: Entity<InputState>,
+    excerpt: Option<(usize, String, String, Point<Pixels>)>,
     matches: search::Search,
 }
 
@@ -307,6 +308,7 @@ impl Workspace {
             compact: true,
             focus,
             search,
+            excerpt: None,
             matches: Default::default(),
             inspector: false,
             model_picker: None,

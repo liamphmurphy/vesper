@@ -40,6 +40,24 @@ fn reader_kind(it: &Value) -> &'static str {
         "video"
     }
 }
+fn cue_url(source: &Value) -> Option<url::Url> {
+    let sec = source["locator"]["start_sec"].as_f64()?;
+    let mut url = url::Url::parse(field(source, "source_url")).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let pairs: Vec<_> = url
+        .query_pairs()
+        .filter(|(k, _)| k != "t" && k != "start")
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    url.query_pairs_mut()
+        .clear()
+        .extend_pairs(pairs)
+        .append_pair("t", &format!("{}s", sec as u64));
+    Some(url)
+}
+
 impl Workspace {
     pub(in crate::shell::hub) fn open_library_item(
         &mut self,
@@ -69,6 +87,11 @@ impl Workspace {
             l.preview = "Loading preview…".into()
         }
         l.detail = Some(it);
+        l.filtered_position = ScrollHandle::new();
+        self.hub
+            .library
+            .cues
+            .update(cx, |v, cx| v.set_value("", w, cx));
         for k in ["Reader", "Highlights", "Reader position"] {
             self.hub.pending.remove(k);
             self.hub.failed.retain(|name| *name != k);
@@ -256,11 +279,26 @@ impl Workspace {
                 })),
             )
         }
-        let paragraphs=chunks.into_iter().enumerate().skip(start).map(|(i,(stamp,quote,locator))|{
+        let mut query = String::new();
+        if reader_kind(it) == "video" {
+            let cues = &self.hub.library.cues;
+            query = cues.read(cx).value().trim().to_lowercase();
+            let count = chunks
+                .iter()
+                .filter(|(_, t, _)| t.to_lowercase().contains(&query))
+                .count();
+            body = body.child(
+                row()
+                    .child(Input::new(cues).aria_label("Search transcript"))
+                    .child(muted(format!("{count} of {}", chunks.len()))),
+            );
+        }
+        let paragraphs=chunks.into_iter().enumerate().skip(if query.is_empty(){start}else{0}).filter(|(_,(_,t,_))|t.to_lowercase().contains(&query)).map(|(i,(stamp,quote,locator))|{
             let value=json!({
                 "source_kind":reader_kind(it),"source_id":id,"source_title":title(it),
                 "source_url":field(it,"url"),"quote":quote,"note":"","color":"yellow","locator":locator
             });
+            let seek=cue_url(&value);
             let card_data=value.clone();
             let passage=value.clone();
             let more=button(("passage",i),"Passage…").on_click(cx.listener(move |s,_,w,cx|s.reader_passage(passage.clone(),i,total,w,cx)));
@@ -268,7 +306,9 @@ impl Workspace {
             let highlight=button(("highlight",i),"Highlight").on_click(cx.listener(move|s,_,w,cx|{
                 s.hub_write(Method::POST,"reader/annotations".into(),Some(value.clone()),w,cx)
             }));
-            row().items_start().when(!stamp.is_empty(),|v|v.child(muted(stamp)))
+            row().items_start().when(!stamp.is_empty(),|v|if let Some(url)=seek {
+                v.child(button(("play-cue",i),stamp).on_click(move|_,_,cx|cx.open_url(url.as_str())))
+            }else{v.child(muted(stamp))})
                 .child(div().flex_1().child(quote)).child(more).child(highlight).child(button(("study",i),"Flashcard…").on_click(cx.listener(move|s,_,w,cx|s.study_card(card_data.clone(),w,cx))))
         });
         body.child(label("Reader")).children(paragraphs)
@@ -556,6 +596,9 @@ impl Workspace {
                         }
                     }),
                     |d, handle| {
+                        if kind == "link" && !l.cues.read(cx).value().trim().is_empty() {
+                            return d.track_scroll(&l.filtered_position);
+                        }
                         let d = d.track_scroll(handle);
                         if kind != "link" || l.study_target.is_some() {
                             return d;
@@ -586,19 +629,7 @@ impl Workspace {
         let mut sh = Sheet::new("Reading passage", field(&source, "source_title"))
             .passage(string(&source, "quote"), w, cx)
             .area("Note or question", "", w, cx);
-        if let Some(sec) = source["locator"]["start_sec"].as_f64()
-            && let Ok(mut url) = url::Url::parse(field(&source, "source_url"))
-            && matches!(url.scheme(), "https" | "http")
-        {
-            let pairs: Vec<_> = url
-                .query_pairs()
-                .filter(|(k, _)| k != "t" && k != "start")
-                .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                .collect();
-            url.query_pairs_mut()
-                .clear()
-                .extend_pairs(pairs)
-                .append_pair("t", &format!("{}s", sec as u64));
+        if let Some(url) = cue_url(&source) {
             sh = sh.action("Play from here", move |s, _, _, cx| {
                 cx.open_url(url.as_str());
                 s.close_sheet(cx);
@@ -630,6 +661,9 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        if !self.hub.library.cues.read(cx).value().is_empty() {
+            return;
+        }
         let base = self.hub.data("Reader position")["position"]["paragraph"]
             .as_u64()
             .unwrap_or_default();
@@ -645,4 +679,15 @@ impl Workspace {
             });
         }));
     }
+}
+
+#[core::prelude::v1::test]
+fn cue_keeps_the_video_and_replaces_stale_start_time() {
+    let mut item = json!({"source_url":"https://example.com/watch?v=123&t=2s&start=1","locator":{"start_sec":54.5}});
+    assert_eq!(
+        cue_url(&item).unwrap().as_str(),
+        "https://example.com/watch?v=123&t=54s"
+    );
+    item["source_url"] = json!("file:///invalid");
+    assert!(cue_url(&item).is_none());
 }

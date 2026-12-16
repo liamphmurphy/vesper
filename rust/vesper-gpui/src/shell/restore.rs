@@ -27,7 +27,7 @@ pub(super) struct Desktop {
     windows: std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<u32>>>,
     pub(super) store: Option<Store>,
     pub(super) login: Option<Login>,
-    scope: Option<String>,
+    pub(super) scope: Option<String>,
     pub(super) warning: Option<&'static str>,
     pub(super) offline: bool,
     pub(super) expired: bool,
@@ -67,6 +67,8 @@ struct Snapshot {
     destinations: (String, bool, String),
     #[serde(default)]
     reader_offsets: std::collections::BTreeMap<String, i32>,
+    #[serde(default)]
+    creative: Vec<Value>,
     #[serde(default)]
     quiz_receipts: Vec<((String, u64), String)>,
 }
@@ -242,6 +244,7 @@ impl Workspace {
                 .collect(),
             destinations: self.hub.preferences(),
             reader_offsets: self.hub.reading_positions(),
+            creative: self.creative_drafts(),
             quiz_receipts: self
                 .hub
                 .quiz_receipts
@@ -319,7 +322,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(store) = &self.desktop.store else {
+        let Some(store) = self.desktop.store.clone() else {
             return false;
         };
         self.desktop.scope = None;
@@ -327,6 +330,7 @@ impl Workspace {
         self.desktop.dismissed_receipts.clear();
         self.desktop.hash = None;
         let scope = window_scope(scope, self.desktop.slot);
+        self.restore_take(&scope, w, cx);
         let data = match store.read(&scope) {
             Ok(data) => data,
             Err(e) => {
@@ -419,6 +423,7 @@ impl Workspace {
         }
         self.hub.restore_preferences(saved.destinations);
         self.hub.restore_reading_positions(saved.reader_offsets);
+        self.restore_creative(saved.creative);
         self.hub.quiz_receipts = saved.quiz_receipts.into_iter().collect();
         self.area = saved.area;
         self.sidebar_open = saved.sidebar;
@@ -464,6 +469,7 @@ impl Workspace {
     }
 
     pub(super) fn forget_login(&mut self, cx: &mut Context<Self>) {
+        self.excerpt = None;
         self.desktop.sign_out = false;
         if !self.flush_desktop(cx) {
             cx.notify();
@@ -779,7 +785,110 @@ fn window_scope(scope: String, slot: u32) -> String {
     }
 }
 impl Workspace {
-    pub(super) fn new_window(&self, cx: &mut Context<Self>) {
+    // Transfer only stable identifiers and user input. A session belongs to its
+    // window, so subscribe to the same conversation without submitting a turn.
+    fn receive_tab(
+        &mut self,
+        source: &Self,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let page = source.nav.page(index);
+        let d = &source.pages[page];
+        if let Some(route) = d.route {
+            let i = self.route_index(route, w, cx);
+            self.nav.open(i);
+        } else if page == NOTE {
+            if let Some(id) = source.movable_note(index)? {
+                self.open_linked_note(id, None, true, w, cx);
+                return Ok(());
+            }
+            self.nav.open(NOTE);
+        } else if page == SPACES {
+            self.nav.open(SPACES);
+        } else {
+            if d.deleted
+                || d.pasting != 0
+                || d.editing
+                || (d.existing.is_none() && d.session.as_ref().is_some_and(|s| s.busy))
+            {
+                return Err(
+                    "Finish the edit or wait for the conversation to start before moving this tab.",
+                );
+            }
+            let i = if let Some(i) = self
+                .pages
+                .iter()
+                .position(|p| d.existing.is_some() && p.existing == d.existing)
+            {
+                let old = &self.pages[i];
+                if !old.editor.read(cx).value().is_empty()
+                    || !old.options.files.is_empty()
+                    || !old.options.context_refs.is_empty()
+                {
+                    return Err(
+                        "The other window has a draft in this chat. Both drafts were kept.",
+                    );
+                }
+                i
+            } else {
+                self.pages
+                    .push(Document::new(Page::chat(&d.page.title), false, w, cx));
+                self.pages.len() - 1
+            };
+            let target = &mut self.pages[i];
+            target.existing = d.existing.clone();
+            target.space_id = d.space_id.clone();
+            target.archived = d.archived;
+            target.saved = d.saved;
+            target.options = d.options.clone();
+            target.options.voice = false;
+            target.persona = d.persona.clone();
+            if !d.scroll.at_end() {
+                let top = d
+                    .scroll
+                    .state
+                    .logical_scroll_top()
+                    .item_ix
+                    .saturating_sub(usize::from(d.more));
+                target.jump = d.items.get(top).map(|m| m.id.clone());
+            }
+            let loaded = target.session.is_some();
+            if !loaded {
+                self.attach_chat(i, w, cx)
+            }
+            let text = d.editor.read(cx).value().to_string();
+            self.pages[i]
+                .editor
+                .update(cx, |s, cx| s.set_value(text, w, cx));
+            self.nav.open(i);
+            if loaded {
+                self.reveal_match(i, w, cx)
+            }
+        }
+        self.focus_document(w, cx);
+        if !self.flush_desktop(cx) {
+            return Err("Couldn’t save the other window. The original tab is still open.");
+        }
+        Ok(())
+    }
+    pub(super) fn new_window(
+        &self,
+        index: Option<usize>,
+        source_window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let transfer = index.map(|i| {
+            (
+                i,
+                self.nav.note_slot(i),
+                self.nav.page(i),
+                self.desktop.scope.clone(),
+            )
+        });
+        let (send, receive) = async_channel::bounded(1);
+
         let windows = self.desktop.windows.clone();
         let slot = (1..).find(|n| !windows.borrow().contains(n)).unwrap();
         windows.borrow_mut().insert(slot);
@@ -819,13 +928,84 @@ impl Workspace {
                     }
                     ws
                 });
+                let _ = send.try_send(view.clone());
                 cx.new(|cx| gpui_component::Root::new(view, w, cx))
             },
         );
-        cx.spawn(async move |_, _| {
-            if result.await.is_err() {
+        cx.spawn_in(source_window, async move |this, cx| {
+            let Ok(handle) = result.await else {
                 windows.borrow_mut().remove(&slot);
+                let _ = this.update_in(cx, |s, _, cx| {
+                    s.desktop.warning = Some("Could not open a new window.");
+                    cx.notify()
+                });
+                return;
+            };
+            let Some((index, key, page, scope)) = transfer else {
+                return;
+            };
+            let Ok(dest) = receive.recv().await else {
+                return;
+            };
+            let expected = scope
+                .as_deref()
+                .map(|v| window_scope(v.rsplit_once("\0window-").map_or(v, |x| x.0).into(), slot));
+            for _ in 0..150 {
+                let done = this.update_in(cx, |s, w, cx| {
+                    if s.desktop.scope != scope
+                        || index >= s.nav.len()
+                        || s.nav.note_slot(index) != key
+                        || s.nav.page(index) != page
+                    {
+                        return true;
+                    }
+                    let result = handle.update(cx, |_, w, cx| {
+                        dest.update(cx, |target, cx| {
+                            if target.desktop.scope != expected
+                                || target.client.is_some() != s.client.is_some()
+                            {
+                                return None;
+                            }
+                            Some(target.receive_tab(s, index, w, cx))
+                        })
+                    });
+                    match result {
+                        Ok(None) => return false,
+                        Ok(Some(Ok(()))) => {
+                            if !matches!(page, NOTE | SPACES) && s.pages[page].route.is_none() {
+                                let d = &mut s.pages[page];
+                                d.editor.update(cx, |e, cx| e.set_value("", w, cx));
+                                d.options.files.clear();
+                                d.options.context_refs.clear();
+                            }
+                            s.close(index, w, cx);
+                            s.focus_document(w, cx);
+                            if !s.flush_desktop(cx) {
+                                s.desktop.warning =
+                                    Some("Couldn’t save this window after moving the tab.")
+                            }
+                        }
+                        Ok(Some(Err(e))) => s.desktop.warning = Some(e),
+                        Err(_) => {
+                            s.desktop.warning =
+                                Some("Window closed. The original tab is still open.")
+                        }
+                    }
+                    cx.notify();
+                    true
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
             }
+            let _ = this.update_in(cx, |s, _, cx| {
+                s.desktop.warning =
+                    Some("New window didn’t connect. The original tab is still open.");
+                cx.notify()
+            });
         })
         .detach();
     }
@@ -897,4 +1077,67 @@ fn pasted_images_are_scoped_to_the_encrypted_draft_and_retired_on_removal(cx: &m
         std::fs::remove_dir_all(path).unwrap();
         gpui_component::Root::new(ws, w, cx)
     });
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn move_tab_preserves_input_and_rejects_duplicate_drafts(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(960.), px(720.)), |w, cx| {
+        let src = cx.new(|cx| Workspace::new(w, cx));
+        let dst = cx.new(|cx| Workspace::new(w, cx));
+        src.update(cx, |s, cx| {
+            s.nav.select(0);
+            s.pages[0].existing = Some("live-chat".into());
+            s.pages[0]
+                .editor
+                .update(cx, |e, cx| e.set_value("first line\nsecond line", w, cx));
+        });
+        dst.update(cx, |s, cx| {
+            src.update(cx, |source, cx| {
+                s.receive_tab(source, 0, w, cx).unwrap();
+                let i = s.nav.current();
+                assert_eq!(s.pages[i].existing.as_deref(), Some("live-chat"));
+                assert_eq!(
+                    s.pages[i].editor.read(cx).value().as_ref(),
+                    "first line\nsecond line"
+                );
+                assert!(s.receive_tab(source, 0, w, cx).is_err());
+                assert_eq!(s.nav.current(), i);
+            });
+        });
+        gpui_component::Root::new(dst, w, cx)
+    });
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn move_tab_clears_source_only_after_destination_is_ready(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut src = None;
+    let handle = cx.open_window(size(px(960.), px(720.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        src = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let src = src.unwrap();
+    handle
+        .update(cx, |_, w, cx| {
+            src.update(cx, |s, cx| {
+                s.nav.select(0);
+                s.pages[0]
+                    .editor
+                    .update(cx, |e, cx| e.set_value("transfer me", w, cx));
+                s.new_window(Some(0), w, cx);
+                assert_eq!(s.pages[0].editor.read(cx).value().as_ref(), "transfer me");
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+        .update(cx, |_, _, cx| {
+            assert_eq!(cx.windows().len(), 2);
+            assert!(src.read(cx).pages[0].editor.read(cx).value().is_empty());
+        })
+        .unwrap();
 }

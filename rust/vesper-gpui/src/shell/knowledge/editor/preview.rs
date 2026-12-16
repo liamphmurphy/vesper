@@ -134,11 +134,23 @@ impl Preview {
 }
 
 pub(super) enum Destination {
+    Message(String, String),
     Wiki(syntax::WikiTarget),
     External,
 }
 
 pub(super) fn destination(url: &str) -> Option<Destination> {
+    if let Some((chat, message)) = url
+        .strip_prefix("/chat/")
+        .and_then(|v| v.split_once("#message-"))
+        && [chat, message].iter().all(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Some(Destination::Message(chat.into(), message.into()));
+    }
     if let Some(raw) = url.strip_prefix("wikilink:") {
         return syntax::parse_wiki_target(&format!("[[{}]]", percent_decode(raw)?))
             .map(Destination::Wiki);
@@ -286,6 +298,13 @@ impl Workspace {
             gpui_component::tooltip::Tooltip::new(label).build(window, cx)
         })
         .on_link_click(move |url, _, w, cx| match destination(url) {
+            Some(Destination::Message(chat, message)) => {
+                let _ = links.update(cx, |this, cx| {
+                    if this.knowledge.generation == generation {
+                        this.open_palette_message(chat, message, w, cx)
+                    }
+                });
+            }
             Some(Destination::External) => cx.open_url(url),
             Some(Destination::Wiki(target)) => {
                 let _ = links.update(cx, |this, cx| {

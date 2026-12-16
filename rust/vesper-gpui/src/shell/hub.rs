@@ -14,6 +14,8 @@ mod custom;
 mod fixtures;
 mod home;
 mod library;
+#[cfg(target_os = "macos")]
+pub(super) use library::reader_mode;
 mod mission;
 mod pdf;
 mod tools;

@@ -3772,13 +3772,15 @@ async fn fuse_export_recording(
     let user = acting_user(&ext)?;
     let rec_id = parse_uuid_param(&id, "id")?;
     let b: FuseExportBody = read_optional_json(body, MAX_JSON_BODY).await?;
-    let target = if b.target_path.trim().is_empty() {
-        b.folder.trim()
-    } else {
-        b.target_path.trim()
-    };
     let res = recordings_service(&state)?
-        .fuse_and_export_to_knowledge(user.workspace_id, user.id, rec_id, target, b.sync_reminders)
+        .fuse_and_export_to_knowledge(
+            user.workspace_id,
+            user.id,
+            rec_id,
+            &b.target_path,
+            &b.folder,
+            b.sync_reminders,
+        )
         .await?;
     Ok(json_no_store(
         StatusCode::OK,

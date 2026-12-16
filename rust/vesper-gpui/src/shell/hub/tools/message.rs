@@ -29,6 +29,36 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        self.selected_message_actions(i, n, None, w, cx)
+    }
+    fn prepare_excerpt(
+        &mut self,
+        i: usize,
+        selected: bool,
+        text: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Result<(), String> {
+        let d = &self.pages[i];
+        let draft = d.editor.read(cx).value().to_string();
+        if !selected || draft.is_empty() || d.editing || d.pasting > 0 {
+            return self.prepare_prompt(i, text, w, cx);
+        }
+        d.editor.update(cx, |e, cx| {
+            e.set_value(format!("{draft}\n\n{text}"), w, cx);
+            e.focus(w, cx)
+        });
+        self.close_sheet(cx);
+        Ok(())
+    }
+    pub(in crate::shell) fn selected_message_actions(
+        &mut self,
+        i: usize,
+        n: usize,
+        excerpt: Option<String>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let d = &self.pages[i];
         let (Some(chat), Some(m)) = (d.existing.clone(), d.items.get(n)) else {
             return;
@@ -36,7 +66,9 @@ impl Workspace {
         let id = m.id.clone();
         let persona = d.persona.clone().or_else(|| d.options.persona.clone());
         let space = d.space_id.clone();
-        let text = m.body_md.clone();
+        let speaker = d.page.messages.get(n).map(|m| m.author.clone());
+        let selected = excerpt.is_some();
+        let text = excerpt.unwrap_or_else(|| m.body_md.clone());
         let source = format!("/chat/{chat}#message-{id}");
         let clip = source.clone();
         let anchor = id.clone();
@@ -44,8 +76,8 @@ impl Workspace {
         let template_persona = persona.clone();
         let template_space = space.clone();
         let mut sh=Sheet::new("Message actions","Select a sentence to use just that text. Drafts wait for you to send.").passage(text.clone(),w,cx)
-            .action("Quote",move|s,f,w,cx|s.prepare_prompt(i,format!("{}\n[Source]({source})\n",cc_chat_selection_quote_prompt(required(&f[0])?.into(),None,None)),w,cx))
-            .action("Explain",move|s,f,w,cx|s.prepare_prompt(i,cc_chat_selection_explain_prompt(required(&f[0])?.into()),w,cx))
+            .action("Quote",move|s,f,w,cx|s.prepare_excerpt(i,selected,format!("{}\n[Source]({source})\n",cc_chat_selection_quote_prompt(required(&f[0])?.into(),speaker.clone(),None)),w,cx))
+            .action("Explain",move|s,f,w,cx|s.prepare_excerpt(i,selected,cc_chat_selection_explain_prompt(required(&f[0])?.into()),w,cx))
             .action("Thread…",move |s,f,w,cx|{
                 let chat=thread.clone();let anchor=anchor.clone();
                 let sh=Sheet::new("New thread","Attached to this message").area("Question",cc_chat_selection_thread_prefill(required(&f[0])?.into()),w,cx)

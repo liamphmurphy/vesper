@@ -3,6 +3,7 @@
 import AppKit
 import AVFoundation
 import Speech
+import VesperClient
 import ScreenCaptureKit
 
 // The stream delivers only audio. Keep all file access on the sample queue.
@@ -84,6 +85,37 @@ struct Recorder {
     static func main() async throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        if CommandLine.arguments.contains("--models") {
+            let ready = CoreMLSpeakerModelStore.areAllModelsInstalled()
+            let alert = NSAlert()
+            alert.messageText = ready ? "Speaker models installed" : "Separate speakers on this Mac"
+            alert.informativeText = "WeSpeaker and Pyannote run locally. Download about 32 MB from Hugging Face. Without models, Vesper labels microphone and system audio separately."
+            alert.addButton(withTitle: ready ? "Done" : "Download models")
+            if !ready { alert.addButton(withTitle: "Cancel") }
+            app.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn, !ready else { return }
+            let progress = NSPanel(contentRect: NSRect(x:0,y:0,width:390,height:80),styleMask:[.titled],backing:.buffered,defer:false)
+            let bar = NSProgressIndicator(frame:NSRect(x:20,y:26,width:350,height:20))
+            bar.isIndeterminate = false
+            bar.maxValue = 1
+            progress.contentView?.addSubview(bar)
+            progress.title = "Preparing speaker models"
+            progress.center()
+            progress.makeKeyAndOrderFront(nil)
+            do {
+                _ = try await CoreMLSpeakerModelStore.downloadAllModels { value, detail in
+                    Task { @MainActor in bar.doubleValue = value; progress.title = detail }
+                }
+                progress.orderOut(nil)
+                let done = NSAlert()
+                done.messageText = "Speaker models ready"
+                done.runModal()
+            } catch {
+                progress.orderOut(nil)
+                NSAlert(error:error).runModal()
+            }
+            return
+        }
         let owner = getppid()
         app.activate(ignoringOtherApps: true)
         guard owner > 1 else { return }
@@ -127,17 +159,31 @@ struct Recorder {
         notes.isAutomaticSpellingCorrectionEnabled = false
         notes.isContinuousSpellCheckingEnabled = false
         scroll.documentView = notes
-        let stack = NSStackView(views: [meter, scroll])
+        let speech = LiveSpeechRecognizer()
+        let caption = NSTextField(wrappingLabelWithString: "Preparing on-device captions…")
+        caption.preferredMaxLayoutWidth = 310
+        caption.maximumNumberOfLines = 3
+        let stack = NSStackView(views: [meter, caption, scroll])
         stack.orientation = .vertical
-        stack.frame = NSRect(x: 0, y: 0, width: 310, height: 132)
+        stack.frame = NSRect(x: 0, y: 0, width: 310, height: 201)
         panel.accessoryView = stack
         audio.isMeteringEnabled = true
         panel.addButton(withTitle: "Finish")
         panel.addButton(withTitle: "Discard")
+        var lastCaption = ""
         let timer = Timer(timeInterval: 0.2, repeats: true) { _ in
             MainActor.assumeIsolated {
                 if getppid() != owner { audio.stop(); app.abortModal() }
                 if !audio.isRecording { system.pause() }
+                let words = String(speech.transcript.suffix(260))
+                if words != lastCaption {
+                    lastCaption = words
+                    caption.stringValue = String(words.suffix(110))
+                    // Only the local GPUI process receives caption updates.
+                    if let bytes = try? JSONEncoder().encode(words) {
+                        FileHandle.standardError.write(Data("CAPTION ".utf8) + bytes + Data([10]))
+                    }
+                } else if let problem = speech.problem { caption.stringValue = problem.message }
                 audio.updateMeters()
                 meter.doubleValue = max(0, 60 + Double(audio.averagePower(forChannel: 0)))
                 let elapsed = Int(audio.currentTime)
@@ -145,13 +191,18 @@ struct Recorder {
             }
         }
         RunLoop.main.add(timer, forMode: .modalPanel)
-        guard getppid() == owner, audio.record(forDuration: 3600) else {
+        guard getppid() == owner, audio.record() else {
             _ = await system.stop()
             return
         }
         if combined { system.begin() }
         app.activate(ignoringOtherApps: true)
+        let live = Task { @MainActor in
+            if await speech.prepare(), !Task.isCancelled, audio.isRecording { speech.start() }
+        }
         let response = panel.runModal()
+        live.cancel()
+        speech.stop()
         timer.invalidate()
         audio.stop()
         let hasSystem = await system.stop()
@@ -170,7 +221,18 @@ struct Recorder {
         }
         var turns = await transcribe(url, speaker: "Microphone", duration: ms)
         if combined {
-            turns += await transcribe(remote, speaker: "System", duration: ms)
+            let systemTurns = await transcribe(remote, speaker: "System", duration: ms)
+            let bleed = PeBleedSuppressor(remoteActiveRmsThreshold:0.015,remoteActivityWindowMs:450,bleedRatioThreshold:0.65,bargeInMicRmsThreshold:0.14,transcriptOverlapLagMs:3500,transcriptOverlapLeadMs:2500)
+            var next = 0
+            turns.removeAll { mic in
+                while next < systemTurns.count && systemTurns[next].start_ms <= mic.end_ms + 2500 {
+                    let s = systemTurns[next]
+                    bleed.recordRemoteFinal(text:s.text,startMs:Int64(s.start_ms),endMs:Int64(s.end_ms))
+                    next += 1
+                }
+                return bleed.shouldSuppressMicFinal(text:mic.text,startMs:Int64(mic.start_ms),endMs:Int64(mic.end_ms))
+            }
+            turns += systemTurns
             turns.sort { $0.start_ms < $1.start_ms }
         }
         var clusters = [LocalCluster]()

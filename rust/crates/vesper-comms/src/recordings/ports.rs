@@ -17,7 +17,7 @@ pub const KIND_CALENDAR: &str = "calendar";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WikiSaveMode {
     Create,
-    Replace,
+    Replace { page: Uuid, base: Uuid },
 }
 
 /// Input to [`WikiExporter::save_as_user`].
@@ -34,6 +34,7 @@ pub struct WikiSave {
 #[derive(Debug, Clone)]
 pub struct WikiSaveResult {
     pub note_id: Uuid,
+    pub version_id: Option<Uuid>,
     pub path: Option<String>,
     pub created: bool,
 }
@@ -99,6 +100,14 @@ pub struct CreateReminderInput {
 /// Port for the calendar service's reminder listing and creation
 /// (implemented by `calendar::Service`).
 pub trait ReminderSyncer: Send + Sync {
+    fn create_once<'a>(
+        &'a self,
+        ws: Uuid,
+        user: Uuid,
+        input: CreateReminderInput,
+    ) -> BoxFuture<'a, Result<Option<Reminder>, AppError>> {
+        Box::pin(async move { self.create_reminder(ws, user, input).await.map(Some) })
+    }
     fn list_reminders<'a>(
         &'a self,
         ws: Uuid,

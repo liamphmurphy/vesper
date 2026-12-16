@@ -13,8 +13,8 @@ use vesper_core::error::AppError;
 use vesper_db::models::{MeetingRecording, Reminder};
 
 use super::ports::{
-    CreateReminderInput, KIND_CALENDAR, KIND_MAIL, KIND_PAGE, KIND_RECORDING, ReminderFilter,
-    SemanticMatch, SemanticSearchQuery, WikiSave, WikiSaveMode,
+    CreateReminderInput, KIND_CALENDAR, KIND_MAIL, KIND_PAGE, KIND_RECORDING, SemanticMatch,
+    SemanticSearchQuery, WikiSave,
 };
 use super::service::{
     ActionItem, CopilotHint, MeetingAttendee, RECORDING_COLUMNS, Recording, Service, build_snippet,
@@ -552,6 +552,7 @@ impl Service {
         user: Uuid,
         recording_id: Uuid,
         target_path: &str,
+        folder: &str,
         sync_reminders: bool,
     ) -> Result<FuseExportResult, AppError> {
         let wiki = self
@@ -564,7 +565,9 @@ impl Service {
         let date_prefix = rec.started_at.format("%Y-%m-%d");
         let default_page_name = format!("{date_prefix} {}", sanitize_note_segment(&rec.title));
 
-        let path = if !clean_target.is_empty() && clean_target.contains('/') {
+        let path = if clean_target.is_empty() && !folder.trim().trim_matches('/').is_empty() {
+            format!("{}/{default_page_name}", folder.trim().trim_matches('/'))
+        } else if !clean_target.is_empty() && clean_target.contains('/') {
             clean_target.to_owned()
         } else if !clean_target.is_empty() {
             format!("{clean_target}/{default_page_name}")
@@ -583,11 +586,7 @@ impl Service {
                     path: path.clone(),
                     title: Some(rec.title.clone()),
                     body: md,
-                    mode: if path == rec.knowledge_page_path {
-                        WikiSaveMode::Replace
-                    } else {
-                        WikiSaveMode::Create
-                    },
+                    mode: self.export_mode(&rec, &path).await?,
                     note: "Fused export from Meeting Co-Pilot".to_owned(),
                 },
             )
@@ -602,7 +601,7 @@ impl Service {
 
         let sql = format!(
             "UPDATE meeting_recordings
-             SET knowledge_page_path = $4,
+             SET knowledge_page_path = $4, exported_page_id=$5, exported_version_id=$6,
                  updated_at = now()
              WHERE id = $1 AND workspace_id = $2 AND user_id = $3
              RETURNING {RECORDING_COLUMNS}"
@@ -613,6 +612,8 @@ impl Service {
                 .bind(ws)
                 .bind(user)
                 .bind(&saved_path)
+                .bind(res.note_id)
+                .bind(res.version_id)
                 .fetch_one(&self.pool)
                 .await
                 .map_err(AppError::internal)?,
@@ -717,22 +718,6 @@ impl Service {
         if items.is_empty() {
             return Ok(Vec::new());
         }
-        let existing = cal
-            .list_reminders(
-                ws,
-                user,
-                ReminderFilter {
-                    completed: Some(false),
-                    list_name: "Meetings".to_owned(),
-                    limit: 200,
-                },
-            )
-            .await?;
-        let mut existing_titles: HashSet<String> = existing
-            .iter()
-            .map(|r| normalize_action_key(&r.title))
-            .collect();
-
         let mut created = Vec::new();
         for item in items {
             if item.done {
@@ -742,16 +727,13 @@ impl Service {
             if title.is_empty() {
                 continue;
             }
-            let key = normalize_action_key(title);
-            if !existing_titles.insert(key) {
-                continue;
-            }
             let mut notes = format!("From meeting: {}", rec.title);
             if !item.owner.trim().is_empty() {
                 let _ = write!(notes, " (owner: {})", item.owner.trim());
             }
+            let _ = write!(notes, "\n[Meeting {}/{}]", rec.id, item.id);
             let rem = cal
-                .create_reminder(
+                .create_once(
                     ws,
                     user,
                     CreateReminderInput {
@@ -762,7 +744,9 @@ impl Service {
                     },
                 )
                 .await?;
-            created.push(rem);
+            if let Some(rem) = rem {
+                created.push(rem)
+            }
         }
         Ok(created)
     }
@@ -1256,6 +1240,7 @@ mod tests {
             Box::pin(async move {
                 Ok(WikiSaveResult {
                     note_id: Uuid::now_v7(),
+                    version_id: Some(Uuid::now_v7()),
                     path: Some(path),
                     created: true,
                 })
@@ -1710,7 +1695,7 @@ mod tests {
 
         // Fuse and export to Knowledge.
         let fused = svc
-            .fuse_and_export_to_knowledge(ws, user_id, rec.id, "", true)
+            .fuse_and_export_to_knowledge(ws, user_id, rec.id, "", "", true)
             .await
             .expect("fuse");
         assert!(fused.created);

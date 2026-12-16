@@ -201,6 +201,15 @@ pub(in crate::shell::hub) fn reader_at(
     print: bool,
     ms: i64,
 ) -> Result<(), &'static str> {
+    reader_mode(bytes, name, print.then_some("--print-preview"), ms)
+}
+#[cfg(target_os = "macos")]
+pub(in crate::shell) fn reader_mode(
+    bytes: Vec<u8>,
+    name: String,
+    mode: Option<&str>,
+    ms: i64,
+) -> Result<(), &'static str> {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -210,7 +219,7 @@ pub(in crate::shell::hub) fn reader_at(
         .with_file_name("VesperReader");
     let mut child = Command::new(path)
         .arg(name)
-        .args(print.then_some("--print-preview"))
+        .args(mode)
         .env_clear()
         .env("VESPER_SEEK_MS", ms.to_string())
         .stdin(Stdio::piped())

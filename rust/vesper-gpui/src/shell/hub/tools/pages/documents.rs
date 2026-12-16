@@ -5,6 +5,7 @@ use std::sync::Arc;
 use vesper_client_scenes::{designs as ds, slides as sl};
 mod artwork;
 mod author;
+mod layout;
 mod manipulation;
 mod mockup;
 mod prototype;
@@ -166,8 +167,32 @@ fn append_page(p: Destination, doc: &mut Value) -> Result<usize, String> {
     pages.push(page);
     Ok(pages.len() - 1)
 }
+fn visible_slide(body: &Value, index: usize, reverse: bool) -> Option<usize> {
+    let slides = array(body, "slides");
+    let visible = |i: &usize| slides[*i]["hidden"] != true;
+    if reverse {
+        (0..slides.len().min(index.saturating_add(1)))
+            .rev()
+            .find(visible)
+    } else {
+        (index..slides.len()).find(visible)
+    }
+}
 impl DocumentView {
     fn show(&mut self, p: Destination, index: usize) {
+        let index = if p == Slides && self.presenting {
+            let next = visible_slide(&self.json, index, index < self.index || index == usize::MAX);
+            let Some(i) = next
+                .or_else(|| visible_slide(&self.json, self.index, true))
+                .or_else(|| visible_slide(&self.json, 0, false))
+            else {
+                self.image = None;
+                return;
+            };
+            i
+        } else {
+            index
+        };
         if index != self.index {
             self.canvas.selected = None;
         }
@@ -289,14 +314,10 @@ impl Workspace {
             .as_ref()
             .filter(|d| d.id == id && d.kind == p);
         let index = old.map_or(0, |d| d.index);
-        if old.is_some_and(|d| !d.canvas.undo.is_empty() && d.seq != seq) {
-            self.hub.notice =
-                Some("A newer version is available. Undo local moves before reloading it.".into());
-            return;
-        }
         if old.is_some_and(|d| d.seq == seq) {
             return;
         }
+        let staged = old.filter(|d| !d.canvas.undo.is_empty()).map(draft_json);
         let source = string(v, "body");
         let json = if matches!(p, Slides | Designs) {
             serde_json::from_str(&source).unwrap_or_default()
@@ -315,7 +336,23 @@ impl Workspace {
             canvas: manipulation::CanvasState::default(),
             presenting: old.map_or(self.hub.tools.pages.present, |d| d.presenting),
         };
-        d.show(p, index);
+        let key = (p, d.id.clone());
+        let pages = &mut self.hub.tools.pages;
+        if let Some(saved) = staged.or_else(|| pages.recovered.remove(&key)) {
+            if saved["body"] != d.json && n(&saved, "seq") != seq {
+                pages
+                    .incoming
+                    .insert(key.clone(), json!({"seq":seq,"body":d.json}));
+                d.seq = n(&saved, "seq");
+            }
+            if saved["body"] != d.json {
+                d.index = n(&saved, "index") as usize;
+                d.stage_structure(saved["body"].clone());
+                d.presenting = false;
+            }
+        }
+        d.show(p, d.index);
+        let seq = d.seq;
         let keys: Vec<_> = d.json["assets"]
             .as_object()
             .into_iter()
@@ -710,6 +747,35 @@ impl Workspace {
         if valid(field(v, "chat_id")) {
             actions = actions.child(chat(string(v, "chat_id"), cx))
         }
+        if let Some(remote) = self.hub.tools.pages.incoming.get(&(p, id.to_string())) {
+            let local = doc.json.clone();
+            let incoming = remote.clone();
+            let key = (p, id.to_string());
+            return d.child(actions).child(card().child(label("Newer version available · local draft protected"))
+                .child(link("resolve-draft","Compare versions…",cx,move|s,w,cx|{
+                    let mut sh=Sheet::new("Resolve conflicting edits","Copy changes between versions before choosing. Keeping the draft stages it for an explicit save.")
+                        .area("Latest version",serde_json::to_string_pretty(&incoming["body"]).unwrap(),w,cx)
+                        .area("My draft",serde_json::to_string_pretty(&local).unwrap(),w,cx)
+                        .action("Save draft copy…",move|s,f,w,cx|{
+                            let body=editable_body(p,&f[1])?;
+                            s.export_artwork(if p==Slides{"Slides draft.json"}else{"Design draft.json"}.into(),body.into_bytes(),w,cx);
+                            Ok(())
+                        });
+                    for keep in [true,false]{
+                        let incoming=incoming.clone();let key=key.clone();
+                        sh=sh.action(if keep{"Keep edited draft"}else{"Discard draft and reload"},move|s,f,_,cx|{
+                            let pages=&mut s.hub.tools.pages;
+                            if pages.incoming.get(&key)!=Some(&incoming){return Err("Compare again with the latest version.".into())}
+                            let d=pages.document.as_mut().filter(|d| d.id==key.1&&d.kind==p).ok_or("Document changed")?;
+                            let body=if keep{Some(read_json(&editable_body(p,&f[1])?)?)}else{None};
+                            d.seq=n(&incoming,"seq");d.json=incoming["body"].clone();d.source=d.json.to_string();d.canvas=Default::default();
+                            if let Some(body)=body{d.stage_structure(body)}else{d.show(p,d.index)}
+                            pages.incoming.remove(&key);s.close_sheet(cx);Ok(())
+                        })
+                    }
+                    s.show_sheet(sh,w,cx)
+                })));
+        }
         if p == Canvases && matches!(field(v, "kind"), "deck" | "design") {
             let kind = if v["kind"] == "deck" { Slides } else { Designs };
             let key = id.to_owned();
@@ -739,20 +805,29 @@ impl Workspace {
             }
         }
         if !doc.presenting && p == Slides {
-            actions = actions.child(link(
-                "slide-format",
-                "Notes & layout…",
-                cx,
-                Self::slide_format,
-            ))
+            actions = actions
+                .child(link(
+                    "arrange",
+                    "Insert & arrange…",
+                    cx,
+                    Self::arrange_slide,
+                ))
+                .child(link(
+                    "slide-format",
+                    "Notes & layout…",
+                    cx,
+                    Self::slide_format,
+                ))
         }
         if !doc.presenting && p == Designs {
-            actions = actions.child(link(
-                "layer-organizer",
-                "Organize…",
-                cx,
-                Self::organize_design,
-            ))
+            actions = actions
+                .child(link("wire", "Interactions…", cx, Self::prototype_links))
+                .child(link(
+                    "layer-organizer",
+                    "Organize…",
+                    cx,
+                    Self::organize_design,
+                ))
         }
         if !doc.presenting && !doc.canvas.undo.is_empty() {
             return d
@@ -838,16 +913,27 @@ impl Workspace {
         let pages = array(&doc.json, page_key(p));
         let idx = doc.index.min(pages.len().saturating_sub(1));
         let mut bar = row().flex_wrap();
-        for (i, _) in pages.iter().enumerate() {
+        for (i, page) in pages.iter().enumerate() {
+            let hidden = p == Slides && page["hidden"] == true;
+            if hidden && doc.presenting {
+                continue;
+            }
             bar = bar.child(
-                tab(("panel", i), (i + 1).to_string(), i == idx).on_click(cx.listener(
-                    move |s, _, _, cx| {
-                        if let Some(d) = &mut s.hub.tools.pages.document {
-                            d.show(p, i)
-                        }
-                        cx.notify()
+                tab(
+                    ("panel", i),
+                    if hidden {
+                        format!("{} · hidden", i + 1)
+                    } else {
+                        (i + 1).to_string()
                     },
-                )),
+                    i == idx,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if let Some(d) = &mut s.hub.tools.pages.document {
+                        d.show(p, i)
+                    }
+                    cx.notify()
+                })),
             )
         }
         if !doc.presenting {
@@ -894,6 +980,9 @@ impl Workspace {
                 if let Some(d) = &mut s.hub.tools.pages.document {
                     w.focus(&s.focus, cx);
                     d.presenting ^= true;
+                    if p == Slides {
+                        d.show(p, d.index)
+                    }
                     d.canvas.playback = None;
                     if d.presenting && p == Designs {
                         s.prototype_go("restart", cx)
@@ -908,6 +997,11 @@ impl Workspace {
         }
         d = d.child(actions).child(bar);
         let h = ((width - 48.) * 0.5625).clamp(200., if doc.presenting { 690. } else { 440. });
+        if p == Slides && doc.presenting && visible_slide(&doc.json, 0, false).is_none() {
+            return d.child(muted(
+                "Every slide is hidden. Exit presentation to show a slide.",
+            ));
+        }
         if let Some(image) = &doc.image {
             if doc.presenting {
                 d = d.child(hig::preview(image.clone(), h).bg(rgb(hig::SUNKEN)))
@@ -1178,4 +1272,51 @@ mod tests {
         assert_eq!(data["base_seq"], 4);
         assert_eq!(data["base_version"], 4);
     }
+}
+
+fn draft_json(d: &DocumentView) -> Value {
+    json!({"kind":d.kind,"id":d.id,"seq":d.seq,"body":d.json,"index":d.index})
+}
+impl Workspace {
+    pub(in crate::shell) fn creative_drafts(&self) -> Vec<Value> {
+        let p = &self.hub.tools.pages;
+        p.recovered
+            .values()
+            .cloned()
+            .chain(
+                p.canvas_drafts
+                    .values()
+                    .chain(p.document.iter())
+                    .filter(|d| !d.canvas.undo.is_empty())
+                    .map(draft_json),
+            )
+            .collect()
+    }
+    pub(in crate::shell) fn restore_creative(&mut self, values: Vec<Value>) {
+        for v in values {
+            if let Ok(kind @ (Slides | Designs)) =
+                serde_json::from_value::<Destination>(v["kind"].clone())
+                && valid(field(&v, "id"))
+                && editable_body(kind, &v["body"].to_string()).is_ok()
+            {
+                self.hub
+                    .tools
+                    .pages
+                    .recovered
+                    .insert((kind, string(&v, "id")), v);
+            }
+        }
+    }
+}
+#[core::prelude::v1::test]
+fn presentation_skips_private_slides() {
+    let v = json!({"slides":[{"hidden":true},{},{"hidden":true},{},{"hidden":true}]});
+    assert_eq!(visible_slide(&v, 0, false), Some(1));
+    assert_eq!(visible_slide(&v, 2, false), Some(3));
+    assert_eq!(visible_slide(&v, 2, true), Some(1));
+    assert_eq!(visible_slide(&v, usize::MAX, true), Some(3));
+    assert_eq!(
+        visible_slide(&json!({"slides":[{"hidden":true}]}), 0, false),
+        None
+    );
 }
