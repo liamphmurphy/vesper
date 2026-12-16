@@ -20,7 +20,7 @@
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
   body.still *, body.still *::before, body.still *::after { transition: none !important; animation: none !important; }
 
-  .app { display: grid; grid-template-rows: 52px 1fr; height: 100vh; }
+  .app { display: grid; grid-template-rows: 52px 1fr; height: 100vh; height: 100dvh; }
   .chrome {
     display: flex; align-items: center; gap: 10px; padding: 0 14px;
     background: var(--bg-panel); border-bottom: 1px solid var(--border-subtle);
@@ -46,6 +46,7 @@
   }
   .rail a:hover { background: var(--hover); text-decoration: none; }
   .rail a.active { background: var(--selected); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+  .rail a.active .n, .navstates .active .what { color: var(--text-secondary); }
   .rail .n { font-size: 11px; color: var(--text-tertiary); width: 20px; }
   main { overflow: auto; }
   .doc { max-width: 920px; margin: 0 auto; padding: 28px 36px 96px; }
@@ -68,7 +69,7 @@
   .pill.accent { color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, transparent); }
   .pill.muted { color: var(--text-tertiary); background: var(--surface-raised); }
   .tag { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 5px; vertical-align: middle; margin-left: 6px; }
-  .tag.code { color: var(--state-done); background: color-mix(in srgb, var(--state-done) 12%, transparent); }
+  .tag.code { color: var(--state-done); background: color-mix(in srgb, var(--state-done) 7%, transparent); }
   .tag.prop { color: var(--state-human); background: color-mix(in srgb, var(--state-human) 12%, transparent); }
   .tag.moved { color: var(--text-tertiary); background: var(--surface-raised); }
 
@@ -98,8 +99,8 @@
   .sw .name { font-size: 12px; font-weight: 600; }
   .sw .use { font-size: 11.5px; color: var(--text-tertiary); margin: 2px 0 6px; min-height: 2.6em; }
   .sw .hex { font-size: 11px; color: var(--text-secondary); display: flex; justify-content: space-between; }
-  .sw .cr { margin-top: 6px; font-size: 11px; font-weight: 600; display: inline-flex; gap: 4px; align-items: center; padding: 1px 6px; border-radius: 5px; }
-  .cr.ok { color: var(--state-done); background: color-mix(in srgb, var(--state-done) 12%, transparent); }
+  .sw .cr { margin-top: 6px; font-size: 11px; font-weight: 600; cursor: pointer; display: list-item; padding: 1px 6px; border-radius: 5px; }
+  .cr.ok { color: var(--state-done); background: color-mix(in srgb, var(--state-done) 7%, transparent); }
   .cr.raise { color: var(--state-human); background: color-mix(in srgb, var(--state-human) 12%, transparent); }
 
   .type-row { display: grid; grid-template-columns: 160px 1fr; gap: 16px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--border-subtle); }
@@ -171,33 +172,25 @@
   .settings .row.off .t, .settings .row.off .v { color: var(--text-tertiary); }
   .settings .why { font-size: 12px; }
 
-  .approval { border-radius: 13px; border: 1px solid var(--border); background: var(--surface); overflow: hidden; }
-  .approval .hd { display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--surface-raised); border-bottom: 1px solid var(--border-subtle); }
-
-
-  .approval .hd .when { margin-left: auto; font-size: 12px; color: var(--text-tertiary); }
   .approval dl { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; margin: 0; padding: 14px 16px; font-size: 13px; }
   .approval dt { color: var(--text-tertiary); }
   .approval dd { margin: 0; color: var(--text); }
-  .approval .actions { display: flex; gap: 8px; padding: 12px 16px 14px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap; align-items: center; }
+  .approval .actions { display: flex; gap: 8px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap; align-items: center; }
   .btn { border: 1px solid var(--border); background: var(--surface); padding: 6px 12px; border-radius: 7px; font-size: 13px; font-weight: 600; color: var(--text); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
   .btn.ghost { border-color: transparent; background: transparent; color: var(--text-secondary); font-weight: 500; }
   .btn.danger { border-color: transparent; background: transparent; color: var(--state-blocked); }
   .btn:disabled { opacity: .5; cursor: default; }
-  .approval .result { margin-left: auto; font-size: 12.5px; color: var(--text-secondary); }
-
-  .rich { border-radius: 13px; border: 1px solid var(--border-subtle); background: var(--surface); overflow: hidden; }
-  .rich .hd { display: flex; align-items: baseline; gap: 8px; padding: 12px 14px 4px; }
+  .approval .result { font-size: 12.5px; color: var(--text-secondary); }
 
   .rich .hd .unit { font-size: 12px; color: var(--text-tertiary); }
-  .rich .hd .readout { margin-left: auto; font-size: 12px; color: var(--text-secondary); min-width: 150px; text-align: right; }
-  .rich svg { display: block; width: 100%; height: 120px; }
-  .rich .bar { fill: var(--viz-1); cursor: pointer; }
+  .rich .hd .readout { font-variant-numeric: tabular-nums; margin-left: auto; font-size: 12px; color: var(--text-secondary); min-width: 150px; text-align: right; }
+  .rich svg { display: block; width: 100%; height: auto; min-height: 110px; }
+  .rich .bar { fill: var(--viz-1); cursor: crosshair; }
   .rich .bar:hover, .rich .bar:focus { fill: var(--brand-violet); stroke: var(--text); stroke-width: 1; }
   .rich .axis { stroke: var(--border); }
   .rich .lbl { fill: var(--text-tertiary); font-size: 10px; }
-  .rich .ft { display: flex; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--border-subtle); align-items: center; }
+  .rich .ft { display: flex; gap: 4px; border-top: 1px solid var(--border-subtle); align-items: center; }
   .rich .ft .src { margin-left: auto; font-size: 12px; color: var(--text-tertiary); }
 
   .states { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
@@ -260,17 +253,17 @@
   .chrome input { border: 0; background: transparent; color: var(--text); font: inherit; width: 148px; }
   .chrome input::placeholder { color: var(--text-tertiary); }
   .chrome .seg, .chrome .title { flex: none; }
-  .app { height: 100dvh; }
+
   .body, main, .doc, .spec { min-width: 0; }
   .doc { overflow-wrap: anywhere; }
   h2 { scroll-margin: 18px; }
   .sw .hex { gap: 4px; }
   .sw .hex .mono { font-size: 11px; }
-  .sw .cr { cursor: pointer; display: list-item; }
+
   .sw .cr:hover, .btn:hover:enabled:not(.primary) { background: var(--hover); }
   .check label { cursor: pointer; }
   .toolrow label { flex-wrap: wrap; }
-  .approval, .rich { border: 1px solid var(--border); border-radius: 14px; }
+  .approval, .rich { border: 1px solid var(--border); border-radius: 14px; background: var(--surface); overflow: hidden; }
   .approval { --tone: var(--state-human); border-color: color-mix(in srgb, var(--tone) 45%, transparent); }
   .rich { --tone: var(--accent); }
   .approval .hd, .rich .hd {
@@ -283,9 +276,6 @@
   .hd .pill { margin-left: auto; border-radius: 99px; padding: 4px 9px; }
   .hd b { font-size: 15px; font-weight: 600; }
   .approval .actions, .rich .ft { padding: 12px 15px; flex-wrap: wrap; }
-  .approval .actions .result { margin: 0; }
-  .rich .readout { font-variant-numeric: tabular-nums; }
-  .rich svg { height: auto; min-height: 110px; }
   .rich table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
   .rich th, .rich td { padding: 5px 15px; border-top: 1px solid var(--border-subtle); }
   .rich th:first-child, .rich td:first-child { text-align: left; }
@@ -327,7 +317,7 @@
 </head>
 <body data-mode="dark" data-platform="mac">
 <div class="app">
-  <header class="chrome" aria-label="Window chrome, 52 pt">
+  <header class="chrome" aria-label="Guide controls">
     <span class="title">Vesper</span>
     <span class="crumb">Designs / Human Interface Guidelines</span>
     <label class="search"><input type="search" id="find" placeholder="Find a section" aria-label="Find a section" list="headings"><datalist id="headings"></datalist><kbd>⌘K</kbd></label>
@@ -391,8 +381,8 @@
         </div>
 
         <h2 id="color"><span class="n">02</span>Color roles</h2>
-        <p>Every painted color comes from a role. Dusk is the reference palette; the roles below are its dark and light values. Text and semantic inks are raised to at least 4.5∶1 against the three backgrounds at paint time, data series to 3∶1. <span class="tag code">from code</span></p>
-        <div class="callout caution"><div class="i" style="background:color-mix(in srgb,var(--state-human) 20%,transparent);color:var(--state-human)">!</div><p><strong>Use <code>accent</code> for focus and action.</strong> Violet is the Dusk value. Resolve roles again when the user changes appearance, custom colors or contrast, including cached charts, illustrations and syntax highlighting. Expand a ratio to inspect all three backgrounds.</p></div>
+        <p>Every painted color comes from a role. The roles below show both appearances of the Dusk reference palette. Text and semantic inks are raised to at least 4.5∶1 against the three backgrounds at paint time, data series to 3∶1. <span class="tag code">from code</span></p>
+        <div class="callout caution"><div class="i" style="background:color-mix(in srgb,var(--state-human) 6%,transparent);color:var(--state-human)">!</div><p><strong>Use <code>accent</code> for focus and action.</strong> Violet is the Dusk value. Resolve roles again when the user changes appearance, custom colors or contrast, including cached charts, illustrations and syntax highlighting. Expand a ratio to inspect all three backgrounds.</p></div>
         <div id="swatches"></div>
 
         <h2 id="type"><span class="n">03</span>Type</h2>
@@ -490,7 +480,7 @@
         </div>
 
         <h2 id="lists"><span class="n">08</span>Lists &amp; tables</h2>
-        <p>Title at reading size, metadata at 12–13, a status pill with glyph and word, one trailing action. Hover uses <code>hover</code>; selection uses <code>selected</code>. Separate rows with <code>border-subtle</code>. Tables keep headings, units, sort order and missing values explicit.</p>
+        <p>Use reading size for titles and 12–13 pt for metadata. Pair a status glyph with a word and keep one trailing action. Use <code>hover</code> for pointer feedback and <code>selected</code> for selection. Separate rows with <code>border-subtle</code>. Tables keep headings, units, sort order and missing values explicit.</p>
         <div class="card list" style="padding:4px">
           <div class="row"><div><div class="t">Protect meeting exports and drafts</div><div class="m">PR #1078 · merged 2 h ago · 14 files</div></div><span class="pill done">✓ Done</span><span class="chev">›</span></div>
           <div class="row"><div><div class="t">Refuse contained turns whose harness has no login</div><div class="m">PR #1077 · gates passed · awaiting your review</div></div><span class="pill human">● Needs you</span><span class="chev">›</span></div>
@@ -501,12 +491,12 @@
         <p>A setting shows its current value inline. When it is unavailable it says why, in place. Keep labels and validation next to fields. Preserve edits after errors. A separate editor can handle deeper changes.</p>
         <div class="card settings" style="padding:4px">
           <div class="row"><div><div class="t">Palette</div><div class="d">18 presets and Custom. Compared before selection.</div></div><div class="v"><span style="display:inline-flex;gap:3px"><i style="width:10px;height:10px;border-radius:3px;background:var(--bg);border:1px solid var(--border)"></i><i style="width:10px;height:10px;border-radius:3px;background:var(--accent)"></i><i style="width:10px;height:10px;border-radius:3px;background:var(--state-done)"></i></span>Dusk ›</div></div>
-          <div class="row"><div><div class="t">Reduce motion</div><div class="d">Follows the system setting unless overridden.</div></div><div class="v">System · On ›</div></div>
-          <div class="row off"><div><div class="t">Push to GitHub</div><div class="d">Unavailable in this chat: no credential can push. <a class="why" href="#approvals">Request a push instead</a></div></div><div class="v">Off</div></div>
+          <div class="row"><div><div class="t">Reduce motion</div><div class="d">Follows the system setting unless overridden.</div></div><div class="v">System default ›</div></div>
+          <div class="row off"><div><div class="t">Push to GitHub</div><div class="d">This chat has no push credential. <a class="why" href="#approvals">Request a push instead</a></div></div><div class="v">Off</div></div>
         </div>
 
         <h2 id="approvals"><span class="n">10</span>Approvals &amp; dialogs</h2>
-        <p>Before a confirmation, show who is asking, what runs, on which target, at what scope, for how long and with what consequence. One-time and standing grants look different. Dialogs name the target, offer cancellation and restore focus on dismissal. Destructive actions use <code>state-blocked</code> and say what they destroy. Try a simulated decision below. No branch or permissions will change.</p>
+        <p>Before a confirmation, show who is asking, what runs, on which target, at what scope, for how long and with what consequence. Distinguish one-time and standing grants by scope and duration. Dialogs name the target, offer cancellation and restore focus on dismissal. Destructive actions use <code>state-blocked</code> and say what they destroy. Try a simulated decision below. No branch or permissions will change.</p>
         <div class="approval" id="approval">
           <div class="hd"><span class="tile" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12m0 0c7 0 12-1 12-6"/></svg></span>
           <div><b>Judy wants to push a branch</b><div class="mono">feat/hig-restructure · contained</div></div><span id="decision" class="pill human">Needs you</span></div>
@@ -557,7 +547,7 @@
               <div class="composer">Ask, plan or hand something off…</div>
               <div class="fblk"><b>Decisions · 2</b>Push feat/hig · Accept HIG v1 suggestion</div>
               <div class="fblk"><b>Agenda</b>Standup 09:30 · Review PR #1077</div>
-              <div class="fblk"><b>Trends</b>Context per turn ↓ 18% this week · source: telemetry</div>
+              <div class="fblk"><b>Trends</b>Context per turn ↓ 18% this week · source · telemetry</div>
               <div class="fblk"><b>Recent</b>Qt Home mockup · Golden spine flake</div>
             </div>
           </div>
@@ -579,7 +569,7 @@
             <div class="fbody" style="min-height:300px">
               <div class="msg"><span class="av"></span><div class="mtext"><div class="meta">Judy · 14:02 · contained · 38k / 200k</div><div class="ans">Context usage fell 18% this week. Turn four used the most tokens.</div><div style="margin-top:4px"><span class="worklog">▸ 6 steps · 3 files read</span></div></div></div>
               <div class="fblk"><b>Context used per turn · k tokens</b><div style="display:flex;gap:3px;align-items:flex-end;height:26px"><i style="flex:1;height:40%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:70%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:55%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:90%;background:var(--viz-1);border-radius:2px"></i><i style="flex:1;height:60%;background:var(--viz-1);border-radius:2px"></i></div>Data · Expand · Export</div>
-              <div class="fblk" style="border-color:var(--border)"><b>Judy wants to push a branch</b>scope: this branch · once / always · <span style="color:var(--accent)">Allow once</span> · Deny</div>
+              <div class="fblk" style="border-color:var(--border)"><b>Judy wants to push a branch</b>this branch once · always for this repo · <span style="color:var(--accent)">Allow once</span> · Deny</div>
               <div class="composer anchor">Reply to Judy…</div>
             </div>
           </div>
@@ -595,11 +585,11 @@
           </div>
         </div>
 
-        <h2 id="platforms"><span class="n">15</span>Platforms <span class="tag prop">proposed</span></h2>
+        <h2 id="platforms"><span class="n">15</span>Platforms</h2>
         <p>Vesper owns its content and its design language. The host owns the window frame, system dialogs and conventions people already know. Respect the host for genuine host actions and don't imitate it elsewhere.</p>
         <div class="plat">
           <div class="card"><h4>macOS <span class="pill muted">GPUI</span></h4><ul><li>Host owns traffic lights, the menu bar, native sheets for files and printing, Keychain and notification prompts.</li><li>Vesper owns the 52 pt chrome below the title bar, the rail, inspector, command palette and every in-content control.</li><li>Points, SF typefaces, the system appearance by default, the user's palette on top.</li></ul></div>
-          <div class="card"><h4>Linux <span class="pill muted">Qt 6 · proposed</span></h4><ul><li>Host owns the window decorations, the system color scheme signal and the file portal.</li><li>Vesper owns everything inside the frame. Map the same roles to Breeze and keep the shared layout.</li><li>Logical pixels, the system UI font, Breeze Dark or Light following the desktop. See the Qt Home mockup page for the reference study.</li></ul></div>
+          <div class="card"><h4>Linux <span class="tag prop">Qt 6 · proposed</span></h4><ul><li>Host owns the window decorations, the system color scheme signal and the file portal.</li><li>Vesper owns everything inside the frame. Map the same roles to Breeze and keep the shared layout.</li><li>Logical pixels, the system UI font, Breeze Dark or Light following the desktop. See the Qt Home mockup page for the reference study.</li></ul></div>
         </div>
 
         <h2 id="review"><span class="n">16</span>Reviewing a change</h2>
@@ -617,7 +607,7 @@
         <p><a href="vesper://page/01a27d9f-d66c-75f7-832a-d3ba8440cddf">Roadmap / Vesper v1.0 GPUI design language and release tracker</a></p><ul class="rules moved">
           <li><strong>The two release gates</strong> and the "blocks release regardless of priority" rule. Still true, still binding, and owned by the release tracker where the blockers are actually named.</li>
           <li><strong>"Use SwiftUI to recover lost information"</strong> and the SwiftUI and GPUI baselines. Migration-era guidance with an expiry date.</li>
-          <li><strong>The implementation log, V and S IDs, and evidence links.</strong> The HIG says what good looks like. The tracker says whether we got there.</li>
+          <li><strong>The implementation log, V and S IDs, and evidence links.</strong> Keep build-specific observations and verification status in the tracker.</li>
         </ul>
         <footer>Dusk values verified against <code>rust/vesper-gpui/src/shell/palette.rs</code> and <code>style.rs</code>. Items marked proposed have no code behind them yet. Names, requests and numbers are examples. The controls on this page only affect the examples.</footer>
       </div>
@@ -695,31 +685,89 @@
   // [source, painted] pairs verified by desktop_guidelines_match_dusk in palette.rs.
   const dusk = JSON.parse(document.getElementById('dusk').textContent);
   const ROLES = [
-    { g:'Backgrounds', items:[
-      ['bg','Window and reading background','bg'],['bg-sidebar','The rail','bg'],['bg-panel','Chrome and inspector','bg'],
-      ['surface','Cards, rows, results','bg'],['surface-raised','Raised controls, callouts, hover targets','bg'],['surface-sunken','Inputs, search, wells','bg'] ]},
-    { g:'Lines and interaction', items:[
-      ['border','Edges of raised surfaces','line'],['border-subtle','Separators between rows','line'],['hover','Pointer hover on rows','line'],['selected','Selected row or tab; active with an accent bar','line'] ]},
-    { g:'Text', items:[
-      ['text','Reading copy and titles','ink'],['text-secondary','Supporting copy, values','ink'],['text-tertiary','Metadata, placeholders, kickers','ink'] ]},
-    { g:'Semantic inks', items:[
-      ['accent','Focus, action, primary buttons, links, active selection bar','ink'],['state-done','Success, passed, merged','ink'],['state-human','Needs you, attention, waiting on a person','ink'],
-      ['state-blocked','Failure, blocked, destructive actions','ink'],['brand-violet','Persona identity, scenes, code keys','ink'] ]},
-    { g:'Tints', items:[
-      ['positive','Background wash behind a success message (surface mixed with state-done at 12%)','tint'],['negative','Wash behind a failure (surface + state-blocked, 12%)','tint'],['caution','Wash behind attention (surface + state-human, 12%)','tint'] ]},
-    { g:'Data series', items:[
-      ['viz-1','Series 1 · from accent','viz'],['viz-2','Series 2 · from state-done','viz'],['viz-3','Series 3 · from state-human','viz'],['viz-4','Series 4 · from brand-violet','viz'],
-      ['viz-5','Series 5 · from state-blocked','viz'],['viz-6','Series 6 · inherited from the base preset','inherit'],['viz-7','Series 7','viz'],['viz-8','Series 8 · inherited from the base preset','inherit'] ]}
+    {
+      g: 'Backgrounds',
+      items: [
+        ['bg', 'Window and reading background', 'bg'],
+        ['bg-sidebar', 'The rail', 'bg'],
+        ['bg-panel', 'Chrome and inspector', 'bg'],
+        ['surface', 'Cards, rows, results', 'bg'],
+        ['surface-raised', 'Raised controls, callouts, hover targets', 'bg'],
+        ['surface-sunken', 'Inputs, search, wells', 'bg'],
+      ],
+    },
+    {
+      g: 'Lines and interaction',
+      items: [
+        ['border', 'Edges of raised surfaces', 'line'],
+        ['border-subtle', 'Separators between rows', 'line'],
+        ['hover', 'Pointer hover on rows', 'line'],
+        ['selected', 'Selected row or tab; active with an accent bar', 'line'],
+      ],
+    },
+    {
+      g: 'Text',
+      items: [
+        ['text', 'Reading copy and titles', 'ink'],
+        ['text-secondary', 'Supporting copy, values', 'ink'],
+        ['text-tertiary', 'Metadata, placeholders, kickers', 'ink'],
+      ],
+    },
+    {
+      g: 'Semantic inks',
+      items: [
+        ['accent', 'Focus, action, primary buttons, links, active selection bar', 'ink'],
+        ['state-done', 'Success, passed, merged', 'ink'],
+        ['state-human', 'Needs you, attention, waiting on a person', 'ink'],
+        ['state-blocked', 'Failure, blocked, destructive actions', 'ink'],
+        ['brand-violet', 'Persona identity, scenes, code keys', 'ink'],
+      ],
+    },
+    {
+      g: 'Tints',
+      items: [
+        [
+          'positive',
+          'Background wash behind a success message (surface mixed with state-done at 12%)',
+          'tint',
+        ],
+        ['negative', 'Wash behind a failure (surface + state-blocked, 12%)', 'tint'],
+        ['caution', 'Wash behind attention (surface + state-human, 12%)', 'tint'],
+      ],
+    },
+    {
+      g: 'Data series',
+      items: [
+        ['viz-1', 'Series 1 · from accent', 'viz'],
+        ['viz-2', 'Series 2 · from state-done', 'viz'],
+        ['viz-3', 'Series 3 · from state-human', 'viz'],
+        ['viz-4', 'Series 4 · from brand-violet', 'viz'],
+        ['viz-5', 'Series 5 · from state-blocked', 'viz'],
+        ['viz-6', 'Series 6 · inherited from the base preset', 'inherit'],
+        ['viz-7', 'Series 7', 'viz'],
+        ['viz-8', 'Series 8 · inherited from the base preset', 'inherit'],
+      ],
+    },
   ];
-  const hex2rgb = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
-  const lum = h => { const [r,g,b] = hex2rgb(h).map(v => { v /= 255; return v <= .04045 ? v/12.92 : Math.pow((v+.055)/1.055, 2.4); }); return .2126*r + .7152*g + .0722*b; };
-  const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); return (Math.max(l1,l2) + .05) / (Math.min(l1,l2) + .05); };
+  const hex2rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const lum = (h) => {
+    const [r, g, b] = hex2rgb(h).map((v) => {
+      v /= 255;
+      return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => {
+    const l1 = lum(a),
+      l2 = lum(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
 
   function apply(dark) {
     const palette = dark ? dusk.dark : dusk.light;
     const root = document.documentElement.style;
     root.colorScheme = dark ? 'dark' : 'light';
-    for (const [role, [,painted]] of Object.entries(palette)) root.setProperty('--' + role, painted);
+    for (const [role, [, painted]] of Object.entries(palette)) root.setProperty('--' + role, painted);
     document.body.dataset.mode = dark ? 'dark' : 'light';
     document.getElementById('mode-dark').setAttribute('aria-pressed', String(dark));
     document.getElementById('mode-light').setAttribute('aria-pressed', String(!dark));
@@ -731,28 +779,32 @@
     const el = document.getElementById('swatches');
     el.innerHTML = '';
     for (const group of ROLES) {
-      const g = document.createElement('div'); g.className = 'swgroup';
+      const g = document.createElement('div');
+      g.className = 'swgroup';
       g.innerHTML = '<h3>' + group.g + ' <span>' + group.items.length + ' roles</span></h3>';
-      const grid = document.createElement('div'); grid.className = 'swatches';
+      const grid = document.createElement('div');
+      grid.className = 'swatches';
       for (const [name, use, kind] of group.items) {
-        const sw = document.createElement('div'); sw.className = 'sw';
+        const sw = document.createElement('div');
+        sw.className = 'sw';
         const [raw, color] = palette[name];
         const ink = kind === 'ink';
         const test = ink || kind === 'viz' || kind === 'inherit';
         const chip = test
-          ? `<div class="chip"><span class="sample" style="color:${color}">${ink ? 'Aa' : '▇'}</span></div>`
+          ? `<div class="chip"><span class="sample" aria-hidden="true" style="color:${color}">${ink ? 'Aa' : '▇'}</span></div>`
           : `<div class="chip" style="background:${color}"></div>`;
         let contrast = '';
         if (test) {
-          const ratios = c => backgrounds.map(bg => ratio(c, palette[bg][1]));
+          const ratios = (c) => backgrounds.map((bg) => ratio(c, palette[bg][1]));
           const floor = ink ? 4.5 : 3;
           const minimum = Math.min(...ratios(raw));
           const values = ratios(color);
           const raised = minimum < floor;
-          const result = raised ? `↑ ${minimum.toFixed(2)}∶1 · raised at paint to ${Math.min(...values).toFixed(2)}∶1`
-                                : `✓ ${minimum.toFixed(2)}∶1 · ≥ ${floor}`;
+          const result = raised
+            ? `↑ ${minimum.toFixed(2)}∶1 · raised at paint to ${Math.min(...values).toFixed(2)}∶1`
+            : `✓ ${minimum.toFixed(2)}∶1 · ≥ ${floor}`;
           contrast = `<details><summary class="cr ${raised ? 'raise' : 'ok'}">${result}</summary>
-            ${backgrounds.map((bg,i) => `<div class="hex">${bg} <span>${values[i].toFixed(2)}∶1</span></div>`).join('')}
+            ${backgrounds.map((bg, i) => `<div class="hex">${bg} <span>${values[i].toFixed(2)}∶1</span></div>`).join('')}
             <div class="hex">Paint <span>${color}</span></div></details>`;
         }
         sw.innerHTML = `${chip}<div class="meta"><div class="name mono">${name}</div>
@@ -761,96 +813,145 @@
           <div class="hex"><span>dark</span><span>light</span></div>${contrast}</div>`;
         grid.appendChild(sw);
       }
-      g.appendChild(grid); el.appendChild(g);
+      g.appendChild(grid);
+      el.appendChild(g);
     }
   }
 
   document.getElementById('mode-dark').addEventListener('click', () => apply(true));
   document.getElementById('mode-light').addEventListener('click', () => apply(false));
-  const setPlat = p => { document.body.dataset.platform = p; document.querySelector('kbd').textContent = p === 'mac' ? '⌘K' : 'Ctrl K'; document.getElementById('plat-mac').setAttribute('aria-pressed', String(p === 'mac')); document.getElementById('plat-linux').setAttribute('aria-pressed', String(p === 'linux')); };
+  const setPlat = (p) => {
+    document.body.dataset.platform = p;
+    document.querySelector('kbd').textContent = p === 'mac' ? '⌘K' : 'Ctrl K';
+    document.getElementById('plat-mac').setAttribute('aria-pressed', String(p === 'mac'));
+    document.getElementById('plat-linux').setAttribute('aria-pressed', String(p === 'linux'));
+  };
   document.getElementById('plat-mac').addEventListener('click', () => setPlat('mac'));
   document.getElementById('plat-linux').addEventListener('click', () => setPlat('linux'));
 
-  const zoom = document.getElementById('zoom'), zoomv = document.getElementById('zoomv');
-  zoom.addEventListener('input', () => { document.documentElement.style.setProperty('--zoom', zoom.value / 100); zoomv.textContent = zoom.value + '%'; });
+  const zoom = document.getElementById('zoom'),
+    zoomv = document.getElementById('zoomv');
+  zoom.addEventListener('input', () => {
+    document.documentElement.style.setProperty('--zoom', zoom.value / 100);
+    zoomv.textContent = zoom.value + '%';
+  });
 
   const still = document.getElementById('still');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const applyStill = () => document.body.classList.toggle('still', still.checked);
-  const followSystem = () => { still.checked = reduced.matches; applyStill(); };
+  const followSystem = () => {
+    still.checked = reduced.matches;
+    applyStill();
+  };
   followSystem();
   reduced.addEventListener('change', followSystem);
   still.addEventListener('change', () => {
     reduced.removeEventListener('change', followSystem);
     applyStill();
   });
-  document.getElementById('toggle-rail').addEventListener('click', event => {
+  document.getElementById('toggle-rail').addEventListener('click', (event) => {
     const closed = document.getElementById('slide-demo').classList.toggle('closed');
     event.currentTarget.setAttribute('aria-expanded', String(!closed));
   });
 
   const scale = document.getElementById('scale');
-  for (const s of [4, 8, 12, 16, 24, 32]) { const d = document.createElement('div'); d.className = 'step'; d.innerHTML = '<div class="box" style="width:' + s + 'px;height:' + s + 'px"></div>' + s; scale.appendChild(d); }
+  for (const s of [4, 8, 12, 16, 24, 32]) {
+    const d = document.createElement('div');
+    d.className = 'step';
+    d.innerHTML = '<div class="box" style="width:' + s + 'px;height:' + s + 'px"></div>' + s;
+    scale.appendChild(d);
+  }
 
   const result = document.getElementById('approval-result');
   const decision = document.getElementById('decision');
   const buttons = document.querySelectorAll('#approval [data-choice]');
-  buttons.forEach(button => button.addEventListener('click', () => {
-    const when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const choice = button.dataset.choice;
-    const denied = choice === 'Denied';
-    const scope = choice.includes('repository') ? 'liamphmurphy/vesper' : 'feat/hig-restructure';
-    decision.className = denied ? 'pill blocked' : 'pill done';
-    decision.textContent = denied ? '× Denied' : '✓ Allowed';
-    document.getElementById('approval').style.setProperty('--tone', denied ? 'var(--state-blocked)' : 'var(--state-done)');
-    result.textContent = `${choice} · ${when} · ${scope} `;
-    buttons.forEach(x => x.disabled = true);
-    const reset = document.createElement('button');
-    reset.className = 'btn ghost';
-    reset.textContent = 'Reset';
-    reset.id = 'reset';
-    result.append(reset);
-    reset.focus({preventScroll:true});
-    reset.onclick = () => {
-      document.getElementById('approval').style.removeProperty('--tone');
-      decision.className = 'pill human';
-      decision.textContent = 'Needs you';
-      buttons.forEach(x => x.disabled = false);
-      result.textContent = 'Awaiting your decision';
-      button.focus({preventScroll:true});
-    };
-  }));
+  buttons.forEach((button) =>
+    button.addEventListener('click', () => {
+      const when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const choice = button.dataset.choice;
+      const denied = choice === 'Denied';
+      const scope = choice.includes('repository') ? 'liamphmurphy/vesper' : 'feat/hig-restructure';
+      decision.className = denied ? 'pill blocked' : 'pill done';
+      decision.textContent = denied ? '× Denied' : '✓ Allowed';
+      document
+        .getElementById('approval')
+        .style.setProperty('--tone', denied ? 'var(--state-blocked)' : 'var(--state-done)');
+      result.textContent = `${choice} · ${when} · ${scope} `;
+      buttons.forEach((x) => (x.disabled = true));
+      const reset = document.createElement('button');
+      reset.className = 'btn ghost';
+      reset.textContent = 'Reset';
+      reset.id = 'reset';
+      result.append(reset);
+      reset.focus({ preventScroll: true });
+      reset.onclick = () => {
+        document.getElementById('approval').style.removeProperty('--tone');
+        decision.className = 'pill human';
+        decision.textContent = 'Needs you';
+        buttons.forEach((x) => (x.disabled = false));
+        result.textContent = 'Awaiting your decision';
+        button.focus({ preventScroll: true });
+      };
+    }),
+  );
 
   const data = [31, 54, 42, 68, 47, 38];
-  const svg = document.querySelector('#rich svg'); const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.querySelector('#rich svg');
+  const ns = 'http://www.w3.org/2000/svg';
   const readout = document.getElementById('readout');
-  const W = 600, H = 120, pad = 28, bw = (W - pad * 2) / data.length;
+  const W = 600,
+    H = 120,
+    pad = 28,
+    bw = (W - pad * 2) / data.length;
   const max = Math.max(...data);
-  const axis = document.createElementNS(ns, 'line'); axis.setAttribute('x1', pad); axis.setAttribute('x2', W - pad); axis.setAttribute('y1', H - 18); axis.setAttribute('y2', H - 18); axis.setAttribute('class', 'axis'); svg.appendChild(axis);
+  const axis = document.createElementNS(ns, 'line');
+  axis.setAttribute('x1', pad);
+  axis.setAttribute('x2', W - pad);
+  axis.setAttribute('y1', H - 18);
+  axis.setAttribute('y2', H - 18);
+  axis.setAttribute('class', 'axis');
+  svg.appendChild(axis);
   data.forEach((v, i) => {
     const h = (v / max) * (H - 40);
     const r = document.createElementNS(ns, 'rect');
-    r.setAttribute('x', pad + i * bw + 10); r.setAttribute('y', H - 18 - h); r.setAttribute('width', bw - 20); r.setAttribute('height', h); r.setAttribute('rx', 3); r.setAttribute('class', 'bar'); r.setAttribute('tabindex', '0');
-    r.setAttribute('role', 'img'); r.setAttribute('aria-label', 'Turn ' + (i + 1) + ': ' + v + 'k tokens');
-    r.dataset.value = 'Turn ' + (i + 1) + ' · ' + v + 'k tokens · ' + Math.round(v / 200 * 100) + '% of window';
-    const show = () => readout.textContent = r.dataset.value;
+    r.setAttribute('x', pad + i * bw + 10);
+    r.setAttribute('y', H - 18 - h);
+    r.setAttribute('width', bw - 20);
+    r.setAttribute('height', h);
+    r.setAttribute('rx', 3);
+    r.setAttribute('class', 'bar');
+    r.setAttribute('tabindex', '0');
+    r.setAttribute('role', 'img');
+    r.setAttribute('aria-label', 'Turn ' + (i + 1) + ': ' + v + 'k tokens');
+    r.dataset.value =
+      'Turn ' + (i + 1) + ' · ' + v + 'k tokens · ' + Math.round((v / 200) * 100) + '% of window';
+    const show = () => (readout.textContent = r.dataset.value);
     const hide = () => {
       const active = svg.querySelector('.bar:hover') || svg.querySelector('.bar:focus');
       if (active) readout.textContent = active.dataset.value;
       else readout.textContent = 'Hover or tab to a bar';
     };
-    r.addEventListener('mouseenter', show); r.addEventListener('focus', show); r.addEventListener('mouseleave', hide); r.addEventListener('blur', hide);
+    r.addEventListener('mouseenter', show);
+    r.addEventListener('focus', show);
+    r.addEventListener('mouseleave', hide);
+    r.addEventListener('blur', hide);
     svg.appendChild(r);
-    const l = document.createElementNS(ns, 'text'); l.setAttribute('x', pad + i * bw + bw / 2); l.setAttribute('y', H - 5); l.setAttribute('text-anchor', 'middle'); l.setAttribute('class', 'lbl'); l.textContent = 'T' + (i + 1); svg.appendChild(l);
+    const l = document.createElementNS(ns, 'text');
+    l.setAttribute('x', pad + i * bw + bw / 2);
+    l.setAttribute('y', H - 5);
+    l.setAttribute('text-anchor', 'middle');
+    l.setAttribute('class', 'lbl');
+    l.textContent = 'T' + (i + 1);
+    svg.appendChild(l);
   });
 
   const values = document.getElementById('values');
-  const rows = data.map((v,i) => [i+1, v*1000, Math.round(v / 200 * 100) + '%']);
+  const rows = data.map((v, i) => [i + 1, v * 1000, Math.round((v / 200) * 100) + '%']);
   for (const valuesRow of rows) {
     const row = values.tBodies[0].insertRow();
     for (const value of valuesRow) row.insertCell().textContent = value;
   }
-  document.getElementById('data').onclick = event => {
+  document.getElementById('data').onclick = (event) => {
     values.hidden = !values.hidden;
     event.currentTarget.setAttribute('aria-expanded', String(!values.hidden));
     event.currentTarget.textContent = values.hidden ? 'Data' : 'Hide data';
@@ -858,7 +959,7 @@
   document.getElementById('export').onclick = () => {
     const link = document.createElement('a');
     link.download = 'context-per-turn.csv';
-    const csv = ['Turn,Tokens,Context used', ...rows.map(row => row.join(','))].join('\r\n');
+    const csv = ['Turn,Tokens,Context used', ...rows.map((row) => row.join(','))].join('\r\n');
     link.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
     link.click();
   };
@@ -875,14 +976,14 @@
   dialog.onclose = () => {
     dialog.before(chart);
     expand.textContent = 'Expand';
-    expand.focus({preventScroll:true});
+    expand.focus({ preventScroll: true });
   };
 
   // Exercise local recovery without changing a real agenda, draft or account.
   for (const [id, message] of [
     ['retry', '✓ Agenda restored · Standup at 09:30'],
     ['empty', 'Mission Control · All decisions reviewed'],
-    ['discard', 'Draft discarded']
+    ['discard', 'Draft discarded'],
   ]) {
     const button = document.getElementById(id);
     const status = button.closest('.state').querySelector('.t');
@@ -890,7 +991,7 @@
     const initial = status.textContent;
     const previousColor = status.style.color;
     const label = button.textContent;
-    status.setAttribute('role','status');
+    status.setAttribute('role', 'status');
     button.onclick = () => {
       description.hidden = !description.hidden;
       status.textContent = description.hidden ? message : initial;
@@ -900,22 +1001,26 @@
   }
 
   const links = Array.from(document.querySelectorAll('.rail a'));
-  const sections = links.map(a => document.querySelector(a.hash));
+  const sections = links.map((a) => document.querySelector(a.hash));
   const main = document.querySelector('main');
   const rail = document.querySelector('.rail');
   const find = document.getElementById('find');
-  const names = links.map(a => a.lastChild.textContent.trim());
-  names.forEach(name => document.getElementById('headings').append(new Option(name, name)));
+  const names = links.map((a) => a.lastChild.textContent.trim());
+  names.forEach((name) => document.getElementById('headings').append(new Option(name, name)));
   const locate = () => {
     const term = find.value.toLowerCase().trim();
-    const index = names.findIndex(name => name.toLowerCase().includes(term));
+    const index = names.findIndex((name) => name.toLowerCase().includes(term));
     if (!term || index < 0) return;
     links[index].click();
     find.value = '';
   };
-  find.oninput = () => { if (names.includes(find.value)) locate(); };
-  find.onkeydown = event => { if (event.key === 'Enter') locate(); };
-  document.addEventListener('keydown', event => {
+  find.oninput = () => {
+    if (names.includes(find.value)) locate();
+  };
+  find.onkeydown = (event) => {
+    if (event.key === 'Enter') locate();
+  };
+  document.addEventListener('keydown', (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !dialog.open) {
       event.preventDefault();
       (find.offsetWidth ? find : rail.querySelector('.active')).focus();
@@ -924,27 +1029,32 @@
   function trackSection() {
     const bottom = main.scrollTop + main.clientHeight >= main.scrollHeight - 1;
     const edge = main.getBoundingClientRect().top + 28;
-    const index = bottom ? sections.length - 1 : Math.max(0,sections.findLastIndex(s => s.getBoundingClientRect().top <= edge));
+    const index = bottom
+      ? sections.length - 1
+      : Math.max(
+          0,
+          sections.findLastIndex((s) => s.getBoundingClientRect().top <= edge),
+        );
     if (links[index].hasAttribute('aria-current')) return;
-    links.forEach((link,i) => {
+    links.forEach((link, i) => {
       link.classList.toggle('active', i === index);
-      if (i === index) link.setAttribute('aria-current','location');
+      if (i === index) link.setAttribute('aria-current', 'location');
       else link.removeAttribute('aria-current');
     });
     const active = links[index];
     const rect = active.getBoundingClientRect();
     const box = rail.getBoundingClientRect();
     if (rect.top < box.top || rect.bottom > box.bottom || rect.left < box.left || rect.right > box.right) {
-      active.scrollIntoView({block:'nearest',inline:'nearest'});
+      active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
   }
   main.onscroll = trackSection;
   window.addEventListener('resize', trackSection);
-  links.forEach((link,i) => {
+  links.forEach((link, i) => {
     sections[i].tabIndex = -1;
-    link.onclick = event => {
+    link.onclick = (event) => {
       event.preventDefault();
-      sections[i].focus({preventScroll:true});
+      sections[i].focus({ preventScroll: true });
       sections[i].scrollIntoView({ behavior: still.checked ? 'instant' : 'smooth', block: 'start' });
     };
   });

@@ -4,6 +4,38 @@ const { pathToFileURL } = require('node:url');
 const { join } = require('node:path');
 const { chromium } = require('playwright');
 
+// Composite translucent chips over their actual ancestors before testing the
+// foreground. The raw role can pass on a plain surface and fail on a tint.
+function lowContrastLabels() {
+  const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  function paint(css) {
+    ctx.fillStyle = css;
+    ctx.fillRect(0, 0, 1, 1);
+  }
+  function luminance() {
+    const [r, g, b] = Array.from(ctx.getImageData(0, 0, 1, 1).data, (c) => c / 255).map((c) =>
+      c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4,
+    );
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  const failures = [];
+  for (const el of document.querySelectorAll(
+    '.pill, .tag, .rail .n, .navstates .what, .callout .i, .sw .sample, .cr',
+  )) {
+    if (!el.clientHeight) continue;
+    const layers = [];
+    for (let node = el; node; node = node.parentElement)
+      layers.unshift(getComputedStyle(node).backgroundColor);
+    layers.forEach(paint);
+    const bg = luminance();
+    paint(getComputedStyle(el).color);
+    const fg = luminance();
+    const ratio = (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05);
+    if (ratio < (el.textContent === '▇' ? 3 : 4.5)) failures.push([el.textContent, ratio]);
+  }
+  return failures;
+}
+
 async function check(browser) {
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   page.setDefaultTimeout(5000);
@@ -27,8 +59,15 @@ async function check(browser) {
     assert.equal(await link.getAttribute('href'), await page.evaluate(() => '#' + document.activeElement.id));
   }
   assert.equal(await page.locator('.navstates .row').count(), 6);
+  assert.equal(await page.locator('.principle').count(), 6);
+  assert.equal(await page.locator('.state').count(), 4);
+  assert.equal(await page.locator('.check input').count(), 5);
+  await page.keyboard.press('Control+k');
+  await byId('find').fill('Color roles');
+  assert(await byId('color').evaluate((el) => el === document.activeElement));
   for (const mode of ['light', 'dark']) {
     await byId('mode-' + mode).click();
+    assert.deepEqual(await page.evaluate(lowContrastLabels), []);
     assert.equal(await page.locator('.sw').count(), 29);
     assert.equal(await page.locator('.sw details').count(), 16);
     assert.equal(await page.locator('.sw .mono').count(), 87);
