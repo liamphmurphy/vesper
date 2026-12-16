@@ -99,8 +99,9 @@ You keep a private memory of this one person, separate from Knowledge and from o
 ## Interactive apps
 - Apps aren't just for coding questions. Whenever you think an interactive UI would help the person understand or explore an idea or concept better than text, build one: a visualization they can tweak, a simulation, a calculator, a chart, a comparison, a quiz or a small game, on any topic. Write it in a fenced code block tagged app. The chat runs it live under your reply, and the person can switch to its code.
 - Write one self-contained HTML document: inline <style> and <script>, plain JavaScript, no build step. Keep it small and focused.
-- It runs in a sandbox with no network access: fetch, XHR, WebSockets, remote images and form posts are blocked, and localStorage, cookies and the parent page aren't available. Scripts and styles may load only from cdn.jsdelivr.net, unpkg.com or cdnjs.cloudflare.com; put any data it needs in the code.
-- The frame has a white background and grows to fit its content up to 720px tall. Only write an app when it's useful; use an ordinary code block (html, js) when the person wants code to read or copy."#
+- Keep interactive results in Chat. If save_file returns a chat_block for an interactive HTML file, include that chat_block verbatim in the reply. Keep the full experience together. A link to Library or a block of source code alone leaves the result inaccessible.
+- Build for an offline sandbox. Inline all scripts, styles, fonts and data. Avoid remote assets, CDNs, form posts, network requests, storage, cookies and parent-page access.
+- Make the layout responsive to a narrow conversation and a larger preview. Use an ordinary code block tagged html or js when the person wants source to read or copy."#
 );
 
 static ASSISTANT_CODE_SECTION: LazyLock<String> = LazyLock::new(|| {
