@@ -14,6 +14,7 @@ use vesper_client_knowledge::editor::{
 
 mod grid;
 mod inline;
+mod links;
 mod pdf;
 mod preview;
 mod suggest;
@@ -38,6 +39,7 @@ pub(in crate::shell) struct Edit {
     selection_observer: Option<Subscription>,
     preview: Option<preview::Preview>,
     pictures: inline::Pictures,
+    links: links::Links,
 }
 
 impl Edit {
@@ -51,6 +53,7 @@ impl Edit {
             selection_observer: None,
             preview: None,
             pictures: Default::default(),
+            links: Default::default(),
         }
     }
 }
@@ -103,6 +106,7 @@ impl Workspace {
         note.edit.preview = None;
         note.edit.suggestions = Default::default();
         note.edit.pictures = Default::default();
+        note.edit.links = Default::default();
         note.editor.update(cx, |state, cx| {
             state.set_searchable(true, cx);
             state.close_search(cx);
@@ -110,6 +114,7 @@ impl Workspace {
         // Arrow and pointer movement can change the trigger without a Change.
         note.edit.selection_observer =
             Some(cx.observe_in(&note.editor, w, |this, editor, w, cx| {
+                this.update_link_brackets(cx);
                 let state = editor.read(cx);
                 if !state.focus_handle(cx).is_focused(w) {
                     this.dismiss_note_menu(cx);
@@ -137,6 +142,7 @@ impl Workspace {
             self.knowledge.edit.grid = None;
         }
         self.sync_note_media(cx);
+        self.sync_note_links(cx);
         self.refresh_note_preview(cx);
         self.update_note_menu(w, cx);
         cx.notify();
