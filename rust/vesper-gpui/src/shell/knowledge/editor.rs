@@ -14,6 +14,7 @@ use vesper_client_knowledge::editor::{
 
 mod grid;
 mod inline;
+mod links;
 mod pdf;
 mod preview;
 mod suggest;
@@ -38,6 +39,7 @@ pub(in crate::shell) struct Edit {
     selection_observer: Option<Subscription>,
     preview: Option<preview::Preview>,
     pictures: inline::Pictures,
+    links: Option<gpui_component::input::TextDecorationCollection>,
 }
 
 impl Edit {
@@ -51,6 +53,7 @@ impl Edit {
             selection_observer: None,
             preview: None,
             pictures: Default::default(),
+            links: None,
         }
     }
 }
@@ -103,6 +106,7 @@ impl Workspace {
         note.edit.preview = None;
         note.edit.suggestions = Default::default();
         note.edit.pictures = Default::default();
+        note.edit.links = None;
         note.editor.update(cx, |state, cx| {
             state.set_searchable(true, cx);
             state.close_search(cx);
@@ -121,7 +125,9 @@ impl Workspace {
                 {
                     this.update_note_menu(w, cx);
                 }
+                this.update_link_markers(w, cx);
             }));
+        self.update_link_markers(w, cx);
         cx.notify();
     }
 
@@ -137,6 +143,7 @@ impl Workspace {
             self.knowledge.edit.grid = None;
         }
         self.sync_note_media(cx);
+        self.update_link_markers(w, cx);
         self.refresh_note_preview(cx);
         self.update_note_menu(w, cx);
         cx.notify();

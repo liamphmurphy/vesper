@@ -156,3 +156,39 @@ fn paste_uses_library_embeds_and_wraps_selected_prose() {
     assert_eq!(wrapped.text, format!("[🙂]({link})"));
     assert!(paste_note_link("plain", Utf16Range::default(), "https://example.org").is_none());
 }
+
+#[test]
+fn wiki_link_brackets_hide_until_the_caret_touches_the_link() {
+    let text = "🦀 see [[Work/Roadmap|Plan]] and ![[cat.png]] then [[Inbox]]";
+    let plan = text.find("[[Work").unwrap()..text.find(" and").unwrap();
+    let inbox = text.rfind("[[Inbox").unwrap()..text.len();
+    // Unfocused: every link hides its brackets; embeds are left to inline media.
+    assert_eq!(
+        links::concealed_links(text, None),
+        vec![plan.clone(), inbox.clone()]
+    );
+    // A caret inside, or on either edge of, a link reveals only that link.
+    for at in [plan.start, plan.start + 4, plan.end] {
+        assert_eq!(
+            links::concealed_links(text, Some(at..at)),
+            vec![inbox.clone()]
+        );
+    }
+    let away = text.find("then").unwrap();
+    assert_eq!(links::concealed_links(text, Some(away..away)).len(), 2);
+    // A selection spanning both links reveals both.
+    assert!(links::concealed_links(text, Some(plan.start + 3..inbox.start + 3)).is_empty());
+}
+
+#[test]
+fn hidden_brackets_are_transparent_and_the_link_keeps_a_chip() {
+    let text = "a [[Note]] b";
+    let decorations = links::link_decorations(text, None);
+    let ranges: Vec<_> = decorations.iter().map(|d| &text[d.range.clone()]).collect();
+    assert_eq!(ranges, ["[[", "Note", "]]"]);
+    assert_eq!(decorations[0].style.color, Some(gpui::transparent_black()));
+    assert_eq!(decorations[1].style.color, None);
+    assert!(decorations.iter().all(|d| d.style.background_color.is_some()));
+    // Unclosed or empty brackets are not links and stay visible.
+    assert!(links::link_decorations("[[Note and [[]]", None).is_empty());
+}
