@@ -340,6 +340,7 @@ impl Workspace {
         controls(cx);
         Theme::update(cx, |t| t.font_size = font);
         w.set_rem_size(font);
+        self.update_link_brackets(cx);
     }
 }
 

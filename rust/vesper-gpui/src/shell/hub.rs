@@ -204,6 +204,14 @@ fn muted(s: impl Into<SharedString>) -> Div {
 fn label(s: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(s.into())
 }
+fn sidebar_group(text: impl Into<SharedString>) -> Div {
+    muted(text)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .px_2()
+        .mt_3()
+        .mb_1()
+}
 fn card() -> Div {
     stack()
         .gap_2()
@@ -234,6 +242,7 @@ pub(super) fn side_item(
                 .text_color(rgb(BLUE))
                 .font_weight(FontWeight::SEMIBOLD)
         })
+        .tooltip(text.clone())
         .accessibility_label(text.clone())
         .child(div().flex_1().min_w_0().truncate().child(text))
 }
@@ -315,12 +324,7 @@ impl Workspace {
                 if let Some(slug) = self.hub.home.app.clone() {
                     self.fetch_hub("App", format!("custom-apps/{slug}"), w, cx);
                 }
-                self.fetch_hub(
-                    "Home",
-                    format!("home/summary?lens={}", self.hub.home.lens),
-                    w,
-                    cx,
-                );
+                self.refresh_home_summary(w, cx);
                 &[
                     ("Apps", "custom-apps"),
                     ("Personas", "personas"),
@@ -627,6 +631,9 @@ impl Workspace {
                 v.child(
                     label(if self.in_app() {
                         self.app_name()
+                    } else if matches!(r, Route::Page(Destination::Calendar | Destination::Reports))
+                    {
+                        "Browse".into()
                     } else {
                         r.name().to_owned()
                     })
@@ -726,15 +733,13 @@ impl Workspace {
                     .px_4()
                     .py_1()
                     .bg(rgb(SURFACE))
-                    .child(hig::icon(
-                        if self.hub.busy {
-                            Glyph::Clock
-                        } else {
-                            Glyph::CircleAlert
-                        },
-                        if self.hub.busy { BLUE } else { hig::ORANGE },
-                        15.,
-                    ))
+                    .child(match (self.hub.busy, text.as_str()) {
+                        (true, _) => hig::icon(Glyph::Clock, BLUE, 15.),
+                        (_, "Saved" | "Connection test completed") => {
+                            hig::icon(Glyph::CircleCheck, GREEN, 15.)
+                        }
+                        _ => hig::icon(Glyph::CircleAlert, hig::ORANGE, 15.),
+                    })
                     .child(muted(text).flex_1())
                     .child(
                         button("hub-reload", "Refresh").on_click(cx.listener(|s, _, w, cx| {
@@ -744,10 +749,12 @@ impl Workspace {
                         })),
                     )
                     .child(
-                        button("dismiss-hub", "×").on_click(cx.listener(|s, _, _, cx| {
-                            s.hub.notice = None;
-                            cx.notify()
-                        })),
+                        tool("Dismiss notice", hig::icon(Glyph::X, MUTED, 15.)).on_click(
+                            cx.listener(|s, _, _, cx| {
+                                s.hub.notice = None;
+                                cx.notify()
+                            }),
+                        ),
                     ),
             );
         }

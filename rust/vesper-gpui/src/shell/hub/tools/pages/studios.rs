@@ -101,7 +101,7 @@ impl Workspace {
             return d
                 .child(
                     row()
-                        .child(heading("HTTP Client"))
+                        .child(self.page_heading(Http, cx))
                         .child(link("new", "+ Workspace", cx, Self::collection_form).primary()),
                 )
                 .child(self.index_cards(Http, cx));
@@ -240,7 +240,7 @@ impl Workspace {
             return d
                 .child(
                     row()
-                        .child(heading("Desktops"))
+                        .child(self.page_heading(Desktops, cx))
                         .when(crate::shell::host::managed(), |r| {
                             r.child(link(
                                 "virtual-machines",

@@ -1,5 +1,6 @@
 use super::*;
 use crate::shell::style as hig;
+mod clock;
 mod sky;
 use vesper_client_shell::workspace::home::*;
 pub(super) struct Home {
@@ -9,6 +10,7 @@ pub(super) struct Home {
     pub(super) inspector: apps::Inspector,
     pub(super) calendar: bool,
     reveal_tools: bool,
+    clock: Option<gpui::Task<()>>,
 }
 impl Home {
     pub(super) fn new() -> Self {
@@ -19,6 +21,7 @@ impl Home {
             inspector: Default::default(),
             calendar: false,
             reveal_tools: false,
+            clock: None,
         }
     }
 }
@@ -61,7 +64,7 @@ impl Workspace {
                     .on_click(cx.listener(|s, _, w, cx| s.hub_open("/calendar", w, cx))),
             )
             .when(!self.spaces.is_empty(), |v| {
-                v.child(muted("SPACES").mt_4().mb_1())
+                v.child(sidebar_group("SPACES"))
             })
             .children(self.spaces.iter().enumerate().map(|(i, space)| {
                 let id = space.id.clone();
@@ -71,7 +74,7 @@ impl Workspace {
                         cx.listener(move |s, _, w, cx| s.show_spaces(Some(id.clone()), w, cx)),
                     )
             }))
-            .child(muted("TOOLS").mt_4().mb_1())
+            .child(sidebar_group("TOOLS"))
             .child(
                 side_item("mail", "Mail Butler", false)
                     .icon(Icon::new(Glyph::Mail))
@@ -79,7 +82,7 @@ impl Workspace {
             )
             .child(
                 side_item("workflow-runs", "Workflows", false)
-                    .icon(Icon::new(Glyph::Layers))
+                    .icon(Icon::new(Glyph::Workflow))
                     .on_click(cx.listener(|s, _, w, cx| s.hub_open("/workflows", w, cx))),
             )
             .when(
@@ -134,7 +137,7 @@ impl Workspace {
             .child(self.destination_links(None, cx));
         let apps = self.hub.rows("Apps", "apps");
         if !apps.is_empty() {
-            nav = nav.child(muted("APPS").mt_4().mb_1())
+            nav = nav.child(sidebar_group("APPS"))
         }
         nav = nav.children(apps.iter().enumerate().map(|(i, app)| {
             let slug = string(app, "slug");
@@ -291,22 +294,24 @@ impl Workspace {
             let id = string(c, "id");
             let mut tile = card()
                 .gap_1()
-                .child(row().child(muted(string(c, "source_label")).flex_1()).when(
-                    c["dismissible"] == true && valid(&id),
-                    |v| {
-                        v.child(button(("dismiss-card", i), "Dismiss").on_click(cx.listener(
-                            move |s, _, w, cx| {
-                                s.hub_write(
-                                    Method::POST,
-                                    format!("home/cards/{id}/dismiss"),
-                                    None,
-                                    w,
-                                    cx,
-                                )
-                            },
-                        )))
-                    },
-                ))
+                .child(
+                    row()
+                        .px_3()
+                        .child(muted(string(c, "source_label")).flex_1())
+                        .when(c["dismissible"] == true && valid(&id), |v| {
+                            v.child(button(("dismiss-card", i), "Dismiss").on_click(cx.listener(
+                                move |s, _, w, cx| {
+                                    s.hub_write(
+                                        Method::POST,
+                                        format!("home/cards/{id}/dismiss"),
+                                        None,
+                                        w,
+                                        cx,
+                                    )
+                                },
+                            )))
+                        }),
+                )
                 .child(self.home_link(
                     ("card", i),
                     string(c, "title"),
@@ -340,7 +345,7 @@ impl Workspace {
                 .filter(|x| x.is_finite())
                 .collect::<Vec<_>>();
             if points.len() > 1 {
-                tile = tile.child(rich::sparkline(i, string(c, "title"), &points));
+                tile = tile.child(rich::sparkline(i, string(c, "title"), &points).px_3());
             }
             if !field(c, "href").is_empty() {
                 let href = string(c, "href");
@@ -384,7 +389,7 @@ impl Workspace {
         let summary = self.hub.data("Home");
         let counts = &summary["counts"];
         let home = &self.hub.home;
-        let g = &summary["greeting"];
+        let now = clock::now();
         let container = stack().flex_1();
         let mut content = stack()
             .gap(px(26.))
@@ -394,43 +399,17 @@ impl Workspace {
             .pt(px(34.))
             .pb_5();
         {
-            let kicker = field(g, "date_kicker");
-            let headline = field(g, "headline");
-            let now = jiff::Zoned::now();
-            let greeting = if headline.is_empty() {
-                let period = match now.hour() {
-                    5..=11 => "morning",
-                    12..=16 => "afternoon",
-                    _ => "evening",
-                };
-                let name = self
-                    .account
-                    .name
-                    .split_whitespace()
-                    .next()
-                    .map(|n| format!(", {n}"))
-                    .unwrap_or_default();
-                format!("Good {period}{name}.")
-            } else {
-                headline.to_owned()
-            };
+            let (greeting, detail) = clock::welcome(&now, &self.account.name, home.lens, summary);
             let top = stack()
                 .gap_2()
-                .child(
-                    muted(if kicker.is_empty() {
-                        now.strftime("%A, %B %-d").to_string()
-                    } else {
-                        kicker.to_owned()
-                    })
-                    .text_size(px(13.)),
-                )
+                .child(muted(now.strftime("%A, %B %-d").to_string()).text_size(px(13.)))
                 .child(
                     label(greeting)
                         .font_weight(FontWeight::BOLD)
                         .text_size(px(if width < 600. { 26. } else { 34. })),
                 )
-                .when(!field(g, "tail").is_empty(), |v| {
-                    v.child(muted(string(g, "tail")).text_size(px(14.)))
+                .when(!detail.is_empty(), |v| {
+                    v.child(muted(detail).text_size(px(14.)).max_w(px(520.)))
                 });
             content = content.child(top).child(self.home_prompt(cx));
             let runs = array(summary, "active_runs");
@@ -462,6 +441,8 @@ impl Workspace {
                 n(counts, "mail_followups"),
             );
             let items = array(summary, "waiting_items");
+            // The server sends only the first eight requests.
+            let waiting_count = n(counts, "total_waiting").max(items.len() as i64);
             let mut filters = row().flex_wrap().gap_1();
             for lens in ["all", "personal", "engineering"] {
                 filters = filters.child(
@@ -482,14 +463,17 @@ impl Workspace {
                     .flex_wrap()
                     .child(
                         button("home-mission", "Needs you")
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .px_0()
                             .tooltip("Open Mission Control")
                             .on_click(
                                 cx.listener(|ws, _, w, cx| ws.show_route(Route::Mission, w, cx)),
                             ),
                     )
-                    .when(!items.is_empty(), |v| {
+                    .when(waiting_count > 0, |v| {
                         v.child(
-                            muted(items.len().to_string())
+                            muted(waiting_count.to_string())
                                 .px_1()
                                 .rounded(px(4.))
                                 .bg(rgb(hig::CAUTION))
@@ -500,44 +484,66 @@ impl Workspace {
                     .child(filters),
             );
             if summary.is_null() {
-                waiting = waiting.child(muted("Loading your day…"));
-            } else if items.is_empty() || !glance.is_clear {
-                waiting = waiting.child(self.home_link(
-                    "queue-link",
-                    glance.title,
-                    glance.detail,
-                    "/mission".into(),
-                    cx,
-                ));
-            }
-            for (i, item) in array(summary, "waiting_items").iter().enumerate() {
-                let link = self.home_link(
-                    ("waiting", i),
-                    string(item, "title"),
-                    string(item, "subtitle"),
-                    string(item, "href"),
-                    cx,
+                if !self.hub.failed.contains(&"Home") && self.client.is_some() {
+                    waiting = waiting.child(muted("Loading your day…"));
+                }
+            } else if items.is_empty() {
+                let (icon, tone) = if glance.is_clear {
+                    (Glyph::CircleCheck, GREEN)
+                } else {
+                    (Glyph::Inbox, hig::ORANGE)
+                };
+                waiting = waiting.child(
+                    row().child(hig::tile(icon, tone, 32.)).child(
+                        self.home_link(
+                            "queue-link",
+                            glance.title,
+                            glance.detail,
+                            "/mission".into(),
+                            cx,
+                        )
+                        .flex_1(),
+                    ),
                 );
-                let kind = field(item, "kind");
-                let (glyph, color) = match kind {
+            }
+            let mut queue = stack()
+                .bg(rgb(SURFACE))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .rounded(px(12.));
+            for (i, item) in items.iter().enumerate() {
+                let (glyph, color) = match field(item, "kind") {
                     "approval" => (Glyph::Activity, BLUE),
-                    "reminder" | "event" => (Glyph::Calendar, hig::ORANGE),
+                    "push_request" => (Glyph::GitPullRequest, BLUE),
+                    "reminder" | "event" | "calendar_proposal" => (Glyph::Calendar, hig::ORANGE),
+                    "knowledge_review" => (Glyph::BookOpen, BLUE),
                     _ => (Glyph::Inbox, hig::VIOLET),
                 };
-                let link = row()
+                let href = string(item, "href");
+                let mut link = row()
                     .w_full()
-                    .bg(rgb(SURFACE))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .rounded(px(11.))
-                    .pl_3()
+                    .gap_1()
+                    .px_3()
+                    .py_1()
+                    .when(i > 0, |v| v.border_t_1().border_color(rgb(hig::LINE)))
                     .child(hig::tile(glyph, color, 32.))
-                    .child(link.flex_1());
+                    .child(
+                        self.home_link(
+                            ("waiting", i),
+                            string(item, "title"),
+                            string(item, "subtitle"),
+                            href.clone(),
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    );
                 let id = string(item, "target_id");
                 if item["action_kind"] == "complete_reminder" && valid(&id) {
-                    waiting = waiting.child(row().child(link.flex_1()).child(
-                        button(("done-waiting", i), "Done").on_click(cx.listener(
-                            move |ws, _, w, cx| {
+                    link = link.child(
+                        button(("done-waiting", i), "Done")
+                            .text_color(rgb(GREEN))
+                            .on_click(cx.listener(move |ws, _, w, cx| {
                                 ws.hub_write(
                                     Method::PATCH,
                                     format!("calendar/reminders/{id}"),
@@ -545,22 +551,47 @@ impl Workspace {
                                     w,
                                     cx,
                                 )
-                            },
-                        )),
-                    ));
-                } else {
-                    waiting = waiting.child(link)
+                            })),
+                    );
+                } else if !href.is_empty() {
+                    let action = match field(item, "action_label") {
+                        "" => "Review",
+                        name => name,
+                    };
+                    link = link.child(
+                        button(("open-waiting", i), action.to_owned())
+                            .text_size(px(12.))
+                            .text_color(rgb(BLUE))
+                            .bg(rgb(hig::SELECTED))
+                            .on_click(cx.listener(move |s, _, w, cx| s.hub_open(&href, w, cx))),
+                    );
                 }
+                queue = queue.child(link);
+            }
+            if !items.is_empty() {
+                waiting = waiting.child(queue);
+            }
+            if waiting_count > items.len() as i64 {
+                waiting = waiting.child(
+                    row().child(
+                        button(
+                            "all-waiting",
+                            format!("View all {waiting_count} in Mission Control"),
+                        )
+                        .text_color(rgb(BLUE))
+                        .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::Mission, w, cx))),
+                    ),
+                );
             }
             let mut today = stack().gap_3().child(
                 row()
                     .flex_wrap()
                     .child(label("Today").text_size(px(16.)))
-                    .child(muted(format!(
-                        "{} events · {} reminders",
-                        array(summary, "today_events").len(),
-                        array(summary, "today_reminders").len()
-                    ))),
+                    .child(div().flex_1())
+                    .child(
+                        tool("Open calendar", hig::icon(Glyph::Calendar, MUTED, 16.))
+                            .on_click(cx.listener(|s, _, w, cx| s.hub_open("/calendar", w, cx))),
+                    ),
             );
             if array(summary, "today_events").is_empty()
                 && array(summary, "today_reminders").is_empty()
@@ -574,7 +605,7 @@ impl Workspace {
                     field(e, "start_at")
                         .parse::<jiff::Timestamp>()
                         .map(|t| {
-                            t.to_zoned(jiff::tz::TimeZone::system())
+                            t.to_zoned(now.time_zone().clone())
                                 .strftime("%-I:%M %p")
                                 .to_string()
                         })
@@ -594,6 +625,7 @@ impl Workspace {
                         .child(
                             stack()
                                 .flex_1()
+                                .min_w_0()
                                 .pl_3()
                                 .border_l(px(3.))
                                 .border_color(rgb([BLUE, GREEN, hig::PINK, hig::ORANGE][i % 4]))
@@ -715,7 +747,7 @@ impl Workspace {
                         .relative()
                         .flex()
                         .justify_center()
-                        .child(sky::view(width))
+                        .child(sky::view(width, now.hour()))
                         .child(content),
                 ),
         )

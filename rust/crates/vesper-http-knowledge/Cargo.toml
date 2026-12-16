@@ -21,6 +21,7 @@ vesper-knowledge.workspace = true
 vesper-search.workspace = true
 axum.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 serde.workspace = true

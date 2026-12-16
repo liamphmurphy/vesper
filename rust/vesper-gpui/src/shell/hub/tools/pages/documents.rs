@@ -372,7 +372,7 @@ impl Workspace {
         let id = self.selected(p);
         if id.is_empty() {
             let root = p.index().1;
-            let mut top = row().flex_wrap().child(heading(p.name()));
+            let mut top = row().flex_wrap().child(self.page_heading(p, cx));
             if matches!(p, Slides | Designs) {
                 top = top.child(
                     link(

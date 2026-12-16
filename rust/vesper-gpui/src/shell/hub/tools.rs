@@ -75,8 +75,9 @@ fn status(v: &str) -> Div {
         v.replace('_', " "),
         match v {
             "failed" | "error" | "failure" | "rejected" => RED,
-            "ready" | "done" | "passed" | "success" | "succeeded" | "completed" | "open" => GREEN,
-            "waiting" | "pending" | "draft" => GOLD,
+            "ready" | "done" | "passing" | "enabled" | "passed" | "success" | "succeeded"
+            | "completed" | "open" => GREEN,
+            "waiting" | "pending" | "draft" | "paused" => GOLD,
             _ => BLUE,
         },
     )
@@ -104,7 +105,9 @@ fn link(
 }
 fn tab(id: impl Into<ElementId>, title: impl Into<SharedString>, active: bool) -> Button {
     button(id, title).when(active, |b| {
-        b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+        b.bg(rgb(hig::SELECTED))
+            .text_color(rgb(hig::BLUE))
+            .font_weight(FontWeight::SEMIBOLD)
     })
 }
 fn lines(v: &Value, k: &str) -> Vec<String> {
@@ -416,11 +419,7 @@ impl Workspace {
         self.choose_tool(r, w, cx)
     }
     pub(super) fn tool_side(&self, r: Route, cx: &mut Cx) -> Div {
-        let mut d = stack().gap_1().child(
-            side_item("back-home", "Home", false)
-                .icon(Icon::new(Glyph::House))
-                .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::Home, w, cx))),
-        );
+        let mut d = stack().gap_1();
         if let Route::Page(p) = r {
             return d.child(self.page_side(p, cx));
         }
@@ -440,38 +439,44 @@ impl Workspace {
             _ => self.war_side(cx),
         })
     }
-    pub(super) fn tool_screen(&self, r: Route, width: f32, cx: &mut Cx) -> Div {
-        if let Some(f) = &self.hub.tools.form {
-            return self.form_view(f, cx).flex_1();
-        }
+    fn tool_actions(&self, r: Route, cx: &Cx) -> Div {
         let loading = self
             .tool_keys(r)
             .iter()
             .any(|(k, _)| self.hub.pending.contains_key(k) && !self.hub.data.contains_key(k));
-        let title = row()
-            .px_5()
-            .h(px(46.))
-            .flex_none()
-            .text_size(px(13.))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .child(Icon::new(r.icon()).size(px(16.)).text_color(rgb(BLUE)))
-            .child(label(r.name()).text_color(rgb(BLUE)))
-            .child(div().flex_1())
-            .when(loading, |v| v.child(muted("Loading…")))
-            .child(
-                link("tool-refresh", "Refresh", cx, |s, w, cx| {
-                    s.refresh_hub(w, cx)
-                })
-                .icon(Icon::new(Glyph::RefreshCw)),
-            );
-        stack().flex_1().child(title).child(match r {
-            Route::Page(p) => self.page_screen(p, width, cx),
-            Route::Workflows => self.flow_screen(width, cx),
-            Route::Reviews => self.pr_screen(cx),
-            Route::War => self.war_screen(width, cx),
-            _ => self.settings_screen(width, cx),
-        })
+        row().when(loading, |v| v.child(muted("Loading…"))).child(
+            tool("Refresh", hig::icon(Glyph::RefreshCw, MUTED, 15.))
+                .on_click(cx.listener(|s, _, w, cx| s.refresh_hub(w, cx))),
+        )
+    }
+    pub(super) fn tool_screen(&self, r: Route, width: f32, cx: &mut Cx) -> Div {
+        if let Some(f) = &self.hub.tools.form {
+            return self.form_view(f, cx).flex_1();
+        }
+        stack()
+            .flex_1()
+            .when(!matches!(r, Route::Settings | Route::Page(_)), |v| {
+                v.child(
+                    row()
+                        .px_5()
+                        .h(px(46.))
+                        .flex_none()
+                        .text_size(px(13.))
+                        .border_b_1()
+                        .border_color(rgb(BORDER))
+                        .child(hig::icon(r.icon(), BLUE, 16.))
+                        .child(label(r.name()))
+                        .child(div().flex_1())
+                        .child(self.tool_actions(r, cx)),
+                )
+            })
+            .child(match r {
+                Route::Page(p) => self.page_screen(p, width, cx),
+                Route::Workflows => self.flow_screen(width, cx),
+                Route::Reviews => self.pr_screen(cx),
+                Route::War => self.war_screen(width, cx),
+                _ => self.settings_screen(width, cx),
+            })
     }
 }
 

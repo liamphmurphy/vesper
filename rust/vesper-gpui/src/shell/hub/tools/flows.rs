@@ -7,6 +7,7 @@ pub(super) struct Flow {
     workflow: Option<String>,
     pub(super) run: Option<String>,
     pub(super) node: String,
+    graph_scroll: ScrollHandle,
     history: bool,
     section: usize,
     launch: bool,

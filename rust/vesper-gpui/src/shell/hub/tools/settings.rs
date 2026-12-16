@@ -242,16 +242,18 @@ impl Workspace {
                 continue;
             }
             if q.is_empty() && !group.is_empty() {
-                d = d.child(muted(group.to_uppercase()).mt_3())
+                d = d.child(sidebar_group(group.to_uppercase()))
             }
             count += 1;
             d = d.child(
                 side_item(
                     key,
-                    if key == "secrets" {
-                        "Credentials"
-                    } else {
-                        name
+                    match key {
+                        "secrets" => "Credentials",
+                        "connectors" => "Connectors",
+                        "calendar" => "Calendar",
+                        "local-models" => "Local models",
+                        _ => name,
                     },
                     p.page == key,
                 )
@@ -260,6 +262,7 @@ impl Workspace {
                     if p.page == key { BLUE } else { MUTED },
                     15.,
                 ))
+                .accessibility_label(name)
                 .tooltip(name)
                 .on_click(cx.listener(move |s, _, w, cx| s.settings_page(key, w, cx))),
             )
@@ -279,7 +282,8 @@ impl Workspace {
         let mut d = stack().w_full().max_w(px(790.)).gap_4().child(
             row()
                 .child(hig::tile(pane_icon(page), BLUE, 34.))
-                .child(heading(name)),
+                .child(heading(name))
+                .child(self.tool_actions(Route::Settings, cx)),
         );
         if let Some(editor) = self.settings_editor(page, cx) {
             d = d.child(editor);

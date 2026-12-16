@@ -38,15 +38,12 @@ fn chevron(open: bool) -> Div {
 }
 
 fn tone_color(tone: Tone) -> u32 {
-    match (tone, rgb(BG).r > 0.5) {
-        (Tone::Passed, true) => 0x09774f,
-        (Tone::Failed, true) => 0xc22b31,
-        (Tone::Warning, true) => 0x985600,
-        (Tone::Passed, false) => GREEN,
-        (Tone::Failed, false) => RED,
-        (Tone::Warning, false) => ORANGE,
-        (Tone::Running, _) => BLUE,
-        (Tone::Pending, _) => MUTED,
+    match tone {
+        Tone::Passed => GREEN,
+        Tone::Failed => RED,
+        Tone::Warning => ORANGE,
+        Tone::Running => BLUE,
+        Tone::Pending => MUTED,
     }
 }
 

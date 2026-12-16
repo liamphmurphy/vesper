@@ -16,7 +16,7 @@ type Cx<'a> = Context<'a, Workspace>;
 const ACCENT: u32 = hig::BLUE;
 const DIM: u32 = hig::SOFT;
 const GREEN: u32 = hig::GREEN;
-const RED: u32 = 0xf48a87;
+const RED: u32 = hig::RED;
 const LINE: u32 = hig::LINE;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

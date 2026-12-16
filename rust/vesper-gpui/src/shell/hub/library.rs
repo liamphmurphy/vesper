@@ -288,8 +288,13 @@ impl Workspace {
                         |(projects, title)| {
                             button(title, title)
                                 .flex_1()
-                                .text_size(px(11.))
-                                .when(l.projects == projects, |b| b.bg(rgb(BORDER)))
+                                .text_size(px(12.))
+                                .px_1()
+                                .when(l.projects == projects, |b| {
+                                    b.bg(rgb(hig::SELECTED))
+                                        .text_color(rgb(BLUE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                })
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     s.library_choose(
                                         if projects { "all" } else { "image" },
@@ -311,9 +316,30 @@ impl Workspace {
                     })
                     .iter()
                     .map(|&(k, name)| {
-                        side_item(k, name, l.kind == k).on_click(cx.listener(move |s, _, w, cx| {
-                            s.library_choose(k, s.hub.library.projects, w, cx)
-                        }))
+                        let glyph = match k {
+                            "image" => Glyph::Images,
+                            "video" => Glyph::Video,
+                            "audio" => Glyph::AudioWaveform,
+                            "file" => Glyph::Folder,
+                            "export" => Glyph::Download,
+                            "diagram" => Glyph::Workflow,
+                            "link" => Glyph::Link,
+                            "moment" => Glyph::Bookmark,
+                            "adr" => Glyph::CircleCheck,
+                            "report" => Glyph::Activity,
+                            "design" | "mockup" => Glyph::PenTool,
+                            "note" => Glyph::SquarePen,
+                            _ => Glyph::FileText,
+                        };
+                        side_item(k, name, l.kind == k)
+                            .icon(hig::icon(
+                                glyph,
+                                if l.kind == k { BLUE } else { MUTED },
+                                15.,
+                            ))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.library_choose(k, s.hub.library.projects, w, cx)
+                            }))
                     }),
                 ),
             )

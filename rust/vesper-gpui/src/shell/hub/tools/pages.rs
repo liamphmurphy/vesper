@@ -47,6 +47,7 @@ pub(super) struct State {
     section: HashMap<Destination, usize>,
     period: usize,
     by_model: bool,
+    spend_day: Option<String>,
     feedback: Option<(Destination, Value)>,
     reveal: bool,
     document: Option<documents::DocumentView>,
@@ -334,15 +335,11 @@ impl Workspace {
                 continue;
             }
             if matches!(p, Scheduled | Artifacts | Evals) {
-                nav = nav.child(
-                    muted(match p {
-                        Scheduled => "PERSONAL",
-                        Artifacts => "DOCUMENTS",
-                        _ => "DEVELOPER",
-                    })
-                    .mt_3()
-                    .mb_1(),
-                )
+                nav = nav.child(sidebar_group(match p {
+                    Scheduled => "PERSONAL",
+                    Artifacts => "DOCUMENTS",
+                    _ => "DEVELOPER",
+                }))
             }
             nav = nav.child(
                 side_item(p.name(), p.name(), Some(p) == selected)
@@ -364,37 +361,43 @@ impl Workspace {
     }
     pub(super) fn page_side(&self, p: Destination, cx: &Cx) -> Div {
         let mut nav = stack().gap_1();
-        if !matches!(p, Reports | Calendar) {
+        if matches!(p, Reports | Calendar) {
+            return self.destination_links(Some(p), cx);
+        }
+        nav = nav.child(
+            side_item(
+                "all",
+                match p {
+                    Learn => "Modules",
+                    Recorder => "New recording",
+                    Scheduled => "All tasks",
+                    Http => "Workspaces",
+                    Evals => "Suites",
+                    Desktops => "Fleet",
+                    Slides => "All decks",
+                    Designs => "All designs",
+                    Artifacts => "All artifacts",
+                    Canvases => "All canvases",
+                    _ => p.name(),
+                },
+                self.selected(p).is_empty(),
+            )
+            .icon(hig::icon(p.icon(), BLUE, 15.))
+            .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx))),
+        );
+        for (i, v) in self
+            .entries(p)
+            .iter()
+            .filter(|v| self.visible_entry(p, v))
+            .enumerate()
+            .take(100)
+        {
+            let id = string(v, "id");
             nav = nav.child(
-                side_item(
-                    "all",
-                    match p {
-                        Learn => "Modules",
-                        Recorder => "New recording",
-                        Scheduled => "All tasks",
-                        Http => "Workspaces",
-                        Evals => "Suites",
-                        Desktops => "Fleet",
-                        _ => p.name(),
-                    },
-                    self.selected(p).is_empty(),
-                )
-                .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx))),
-            );
-            for (i, v) in self
-                .entries(p)
-                .iter()
-                .filter(|v| self.visible_entry(p, v))
-                .enumerate()
-                .take(100)
-            {
-                let id = string(v, "id");
-                nav = nav.child(
-                    side_item(("entry", i), title(v), id == self.selected(p))
-                        .tooltip(title(v))
-                        .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, &id, w, cx))),
-                )
-            }
+                side_item(("entry", i), title(v), id == self.selected(p))
+                    .tooltip(title(v))
+                    .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, &id, w, cx))),
+            )
         }
         nav
     }
@@ -481,13 +484,20 @@ impl Workspace {
                 )))
             }
             if p == Scheduled {
-                c = c.child(muted(format!(
-                    "{}   ·   {} {}   ·   Next {}",
-                    field(v, "frequency"),
-                    field(v, "at_time"),
-                    field(v, "timezone"),
-                    when(v, "next_run_at")
-                )))
+                let mut info = vec![
+                    string(v, "frequency"),
+                    format!("{} {}", field(v, "at_time"), field(v, "timezone"))
+                        .trim()
+                        .to_owned(),
+                ];
+                let next = when(v, "next_run_at");
+                if !next.is_empty() && v["enabled"] == true {
+                    info.push(format!("Next {next}"));
+                }
+                info.retain(|s| !s.is_empty());
+                if !info.is_empty() {
+                    c = c.child(muted(info.join("  ·  ")));
+                }
             }
             if v["updated_at"].is_string() {
                 c = c.child(muted(when(v, "updated_at")))
@@ -505,15 +515,33 @@ impl Workspace {
         }
         d
     }
+    fn page_heading(&self, p: Destination, cx: &Cx) -> Div {
+        let title = if p == Scheduled {
+            "Scheduled tasks"
+        } else {
+            p.name()
+        };
+        row()
+            .flex_1()
+            .child(heading(title))
+            .child(self.tool_actions(Route::Page(p), cx))
+    }
     pub(super) fn page_screen(&self, p: Destination, width: f32, cx: &Cx) -> Div {
         let mut d = stack().gap_3().w_full().max_w(px(1080.));
         if !self.selected(p).is_empty() {
-            d = d.child(row().child(link(
-                "back-index",
-                format!("‹ {}", p.name()),
-                cx,
-                move |s, w, cx| s.open_page(p, "", w, cx),
-            )))
+            d = d.child(
+                row()
+                    .child(link(
+                        "back-index",
+                        format!("‹ {}", p.name()),
+                        cx,
+                        move |s, w, cx| s.open_page(p, "", w, cx),
+                    ))
+                    .child(div().flex_1())
+                    .child(self.tool_actions(Route::Page(p), cx)),
+            )
+        } else if p == Recorder {
+            d = d.child(self.page_heading(p, cx).flex_none().w_full());
         }
         let content = match p {
             Scheduled => self.schedules(cx),

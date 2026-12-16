@@ -6,14 +6,7 @@ use std::{cell::RefCell, fmt::Write as _, sync::Arc};
 type Layer = ((u64, i8), Arc<RenderImage>);
 thread_local! {static SKY:RefCell<Option<Layer>>=const{RefCell::new(None)};}
 
-pub(super) fn view(width: f32) -> Div {
-    let hour = jiff::Zoned::now().hour();
-    #[cfg(feature = "snapshots")]
-    let hour = if std::env::var_os("VESPER_GPUI_DAY").is_some() {
-        8
-    } else {
-        hour
-    };
+pub(super) fn view(width: f32, hour: i8) -> Div {
     let phase = match hour {
         5..=9 => 0,
         10..=16 => 1,

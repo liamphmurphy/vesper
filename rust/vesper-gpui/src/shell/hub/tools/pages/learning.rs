@@ -3,7 +3,7 @@ impl Workspace {
     pub(super) fn learn_page(&self, cx: &Cx) -> Div {
         let id = self.selected(Learn);
         if id.is_empty() {
-            let top = row().flex_wrap().child(heading("Learn")).child(
+            let top = row().flex_wrap().child(self.page_heading(Learn,cx)).child(
                 link("new-course", "+ New module", cx, |s, w, cx| {
                     s.form(
                         "New module",
@@ -296,7 +296,7 @@ impl Workspace {
         if id.is_empty() {
             d = d
                 .child(
-                    row().child(heading("Eval Studio")).child(
+                    row().child(self.page_heading(Evals, cx)).child(
                         link("new", "+ New suite", cx, |s, w, cx| {
                             s.eval_form(Value::Null, w, cx)
                         })
@@ -304,7 +304,9 @@ impl Workspace {
                     ),
                 )
                 .child(self.index_cards(Evals, cx))
-                .child(label("Starter suites"));
+                .when(!self.hub.rows("Suites", "presets").is_empty(), |v| {
+                    v.child(label("Starter suites"))
+                });
             for (i, v) in self.hub.rows("Suites", "presets").iter().enumerate() {
                 let body = json!({"name":title(v),"preset":v["id"]});
                 d = d.child(
