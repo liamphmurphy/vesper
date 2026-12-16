@@ -49,3 +49,64 @@ fn unclosed_empty_code_and_embeds_keep_their_brackets() {
         assert_eq!(hidden(&text, 0..0), Vec::<&str>::new(), "{text}");
     }
 }
+
+// The caret observer reapplies the brackets on every editor notify, and the
+// collection notifies on every set, so an unconditional set never settled and
+// hung the app on any note with a link.
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn caret_observer_settles_on_a_note_with_links(cx: &mut gpui::TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(800.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let notifies = Rc::new(Cell::new(0));
+    handle
+        .update(cx, |_, w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.reset_note_editor(w, cx);
+                let count = notifies.clone();
+                cx.observe(&ws.knowledge.editor, move |_, _, _| {
+                    count.set(count.get() + 1);
+                    assert!(count.get() < 100, "the note editor keeps re-notifying");
+                })
+                .detach();
+                ws.knowledge
+                    .editor
+                    .update(cx, |s, cx| s.set_value("See [[One]] and [[Two]].", w, cx));
+                ws.sync_note_links(cx);
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    notifies.set(0);
+    // What a caret move or a page load does to the observer.
+    handle
+        .update(cx, |_, _, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.knowledge.editor.update(cx, |_, cx| cx.notify())
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        notifies.get(),
+        1,
+        "a caret check with no change sets nothing"
+    );
+    let hidden = ws.read_with(cx, |ws, cx| {
+        ws.knowledge
+            .edit
+            .links
+            .hidden
+            .as_ref()
+            .unwrap()
+            .get_ranges(cx)
+    });
+    assert_eq!(hidden.len(), 6, "two chips, each with two faded brackets");
+}
