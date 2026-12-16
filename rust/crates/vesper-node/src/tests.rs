@@ -2994,6 +2994,67 @@ async fn contained_turn_refuses_without_kernel_support() {
     assert!(!marker.exists(), "command ran without a sandbox");
 }
 
+/// A contained turn whose harness has no login it can use there is refused
+/// before the harness starts: agy without one sat in a browser sign-in
+/// for a minute and failed with "authentication failed or timed out".
+#[tokio::test]
+async fn contained_turn_without_a_login_fails_fast() {
+    let _env_guard = ENV_TEST_RWLOCK.write().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let person = tmp.path().join("person");
+    std::fs::create_dir_all(&person).expect("person home");
+    let marker = tmp.path().join("ran");
+    let fake_agy = tmp.path().join("agy");
+    std::fs::write(
+        &fake_agy,
+        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    )
+    .expect("write fake agy");
+    std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod fake agy");
+    let old_home = std::env::var_os("HOME");
+    crate::contained::TEST_SKIP_SUPPORT_CHECK.store(true, Ordering::SeqCst);
+    // SAFETY: serialized across env-mutating tests in this binary via ENV_TEST_RWLOCK.
+    unsafe {
+        std::env::set_var("HOME", &person);
+    }
+    let mut cfg = ProcessTurnExecutorConfig::from_env(tmp.path().join("data"))
+        .with_sandbox_mode(NodeSandboxMode::Process);
+    cfg.binary_overrides.insert("agy".into(), fake_agy);
+    let exec = ProcessTurnExecutor::new(cfg, None);
+    let (_steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let res = exec
+        .execute_turn(TurnExecutionContext {
+            lease_id: "lease-contained-2".into(),
+            spec: PreparedTurnSpec {
+                turn_id: "turn-contained-2".into(),
+                run_id: "run-contained-2".into(),
+                backend: "antigravity".into(),
+                prompt: "x".into(),
+                isolation: "contained".into(),
+                mcp_url: Some("http://127.0.0.1:8124/mcp".into()),
+                ..PreparedTurnSpec::default()
+            },
+            cancel: CancellationToken::new(),
+            steer_rx,
+            event_tx,
+        })
+        .await;
+    unsafe {
+        match old_home {
+            Some(h) => std::env::set_var("HOME", h),
+            None => std::env::remove_var("HOME"),
+        }
+    }
+    crate::contained::TEST_SKIP_SUPPORT_CHECK.store(false, Ordering::SeqCst);
+    match res {
+        Err(NodeError::Auth(why)) => assert!(why.contains("Antigravity"), "{why}"),
+        other => panic!("expected a login refusal, got {other:?}"),
+    }
+    assert!(!marker.exists(), "agy ran without a login");
+}
+
 /// The policy handed to the helper: this run's workspace and cache are
 /// writable, the node data dir as a whole is not granted, the network is
 /// the turn's proxy plus Vesper's MCP port, and the child gets the proxy

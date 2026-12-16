@@ -409,6 +409,46 @@ async fn keychain_login_keeps_newer_or_existing_logins() {
     assert!(!hh.dir.join(".claude/.credentials.json").exists());
 }
 
+/// A harness with no login in the run's home or env is refused up front,
+/// instead of sitting in a sign-in nobody can finish.
+#[test]
+fn missing_login_names_harnesses_without_a_usable_login() {
+    use std::collections::BTreeMap;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let none = BTreeMap::new();
+    let env = |k: &str, v: &str| BTreeMap::from([(k.to_owned(), v.to_owned())]);
+
+    let why = missing_login(HarnessKind::Antigravity, home, &none, true).unwrap();
+    assert!(why.contains("Keychain") && why.contains("microVM"), "{why}");
+    let why = missing_login(HarnessKind::ClaudeCode, home, &none, true).unwrap();
+    assert!(why.contains("Claude Code"), "{why}");
+    let why = missing_login(HarnessKind::Codex, home, &none, false).unwrap();
+    assert!(why.contains("~/.codex/auth.json"), "{why}");
+    assert!(missing_login(HarnessKind::Local, home, &none, true).is_none());
+
+    // An API key (not a blank one) is a login.
+    let key = env("GEMINI_API_KEY", "k");
+    assert!(missing_login(HarnessKind::Antigravity, home, &key, true).is_none());
+    let blank = env("ANTHROPIC_API_KEY", " ");
+    assert!(missing_login(HarnessKind::ClaudeCode, home, &blank, true).is_some());
+
+    // Login files; Antigravity's file counts on Linux only.
+    for rel in [
+        ".claude/.credentials.json",
+        ".codex/auth.json",
+        ".gemini/antigravity-cli/oauth_creds.bin",
+    ] {
+        let p = home.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"{}").unwrap();
+    }
+    assert!(missing_login(HarnessKind::ClaudeCode, home, &none, true).is_none());
+    assert!(missing_login(HarnessKind::Codex, home, &none, true).is_none());
+    assert!(missing_login(HarnessKind::Antigravity, home, &none, false).is_none());
+    assert!(missing_login(HarnessKind::Antigravity, home, &none, true).is_some());
+}
+
 #[test]
 fn secrets_under_toolchain_dirs_are_guarded() {
     let home = Path::new("/home/u");

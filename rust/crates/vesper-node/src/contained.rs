@@ -503,6 +503,79 @@ impl LoginKeychain {
     }
 }
 
+/// Why `harness` can't sign in inside a contained run whose home is `home`
+/// and whose environment is `env`, or `None` when it has a login there (a
+/// login file, or an API key or provider setting in the environment).
+/// Without one the harness falls into an interactive sign-in nobody can
+/// finish, and only gives up after a timeout.
+pub fn missing_login(
+    harness: HarnessKind,
+    home: &Path,
+    env: &std::collections::BTreeMap<String, String>,
+    macos: bool,
+) -> Option<String> {
+    let (name, files, keys): (&str, &[&str], &[&str]) = match harness {
+        HarnessKind::ClaudeCode => (
+            "Claude Code",
+            &[".claude/.credentials.json"],
+            &[
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX",
+                "CLAUDE_CODE_USE_FOUNDRY",
+            ],
+        ),
+        HarnessKind::Codex => (
+            "Codex",
+            &[".codex/auth.json"],
+            &["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"],
+        ),
+        // On macOS Antigravity reads its login from the Keychain only.
+        HarnessKind::Antigravity => (
+            "Antigravity",
+            if macos {
+                &[]
+            } else {
+                &[".gemini/antigravity-cli/oauth_creds.bin"]
+            },
+            &[
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "GOOGLE_GENAI_USE_VERTEXAI",
+            ],
+        ),
+        HarnessKind::Local => return None,
+    };
+    let has_key = keys
+        .iter()
+        .any(|k| env.get(*k).is_some_and(|v| !v.trim().is_empty()));
+    let has_file = files.iter().any(|rel| {
+        std::fs::symlink_metadata(home.join(rel)).is_ok_and(|m| m.file_type().is_file())
+    });
+    if has_key || has_file {
+        return None;
+    }
+    Some(match (harness, macos) {
+        (HarnessKind::Antigravity, true) => "Antigravity keeps its login in the macOS Keychain, \
+             which a contained turn can't reach. Run this chat on the microVM or the \
+             unsandboxed host backend, or give Vesper a Gemini API key."
+            .to_owned(),
+        (HarnessKind::ClaudeCode, true) => "Claude Code has no login a contained turn can use: \
+             none in ~/.claude/.credentials.json or the macOS Keychain. Sign in with `claude` \
+             on this Mac, or give Vesper an Anthropic API key."
+            .to_owned(),
+        _ => format!(
+            "{name} has no login a contained turn can use: none in ~/{}. Sign in with \
+             {name} on this machine, or give Vesper an API key for it.",
+            files.first().copied().unwrap_or_default()
+        ),
+    })
+}
+
 fn create_private_dir(dir: &Path) -> Result<(), NodeError> {
     use std::os::unix::fs::DirBuilderExt as _;
     std::fs::DirBuilder::new()

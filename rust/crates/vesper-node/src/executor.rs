@@ -754,6 +754,16 @@ impl ProcessTurnExecutor {
                     redactor = redactor.file_content(&c);
                 }
             }
+            if let Some(kind) = harness_kind
+                && let Some(why) = crate::contained::missing_login(
+                    kind,
+                    &hh.dir,
+                    &crate::sandbox::sandbox_child_env(&launch_env),
+                    cfg!(target_os = "macos"),
+                )
+            {
+                return Err(NodeError::Auth(why));
+            }
             launch_env.extend(crate::contained::home_env(person_home.as_deref(), &hh.dir));
             harness_home = Some(hh);
             // A private tmp inside the run's cache (macOS shares /tmp).
