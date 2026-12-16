@@ -724,6 +724,11 @@ impl ProcessTurnExecutor {
         let mut net = ContainedNet::default();
         let mut session = None;
         let mut harness_home = None;
+        let login_keychain = crate::contained::LoginKeychain::system();
+        let harness_kind = effective_custom
+            .is_none()
+            .then(|| resolve_harness_kind(&spec.backend))
+            .flatten();
         if mode == NodeSandboxMode::Contained {
             contained_preflight().await?;
             let mcp = spec
@@ -737,10 +742,28 @@ impl ProcessTurnExecutor {
             // (written back after the turn); their harness config stays
             // out of reach.
             let person_home = person_home();
-            let hh = crate::contained::HarnessHome::prepare(
+            let mut hh = crate::contained::HarnessHome::prepare(
                 cache_dir.join("home"),
                 person_home.as_deref(),
             )?;
+            // macOS logins live in the Keychain, which the sandbox can't
+            // reach: this turn's harness gets a copy of its own as a file.
+            if let (Some(keychain), Some(kind)) = (&login_keychain, harness_kind) {
+                hh.seed_from_keychain(keychain, kind).await?;
+                for c in hh.keychain_contents() {
+                    redactor = redactor.file_content(&c);
+                }
+            }
+            if let Some(kind) = harness_kind
+                && let Some(why) = crate::contained::missing_login(
+                    kind,
+                    &hh.dir,
+                    &crate::sandbox::sandbox_child_env(&launch_env),
+                    cfg!(target_os = "macos"),
+                )
+            {
+                return Err(NodeError::Auth(why));
+            }
             launch_env.extend(crate::contained::home_env(person_home.as_deref(), &hh.dir));
             harness_home = Some(hh);
             // A private tmp inside the run's cache (macOS shares /tmp).
@@ -1044,6 +1067,12 @@ impl ProcessTurnExecutor {
             let synced = hh.sync_back();
             if !synced.is_empty() {
                 tracing::info!(run_id = %spec.run_id, ?synced, "contained turn: refreshed harness logins written back");
+            }
+            if let Some(keychain) = &login_keychain {
+                let synced = hh.sync_back_keychain(keychain).await;
+                if !synced.is_empty() {
+                    tracing::info!(run_id = %spec.run_id, ?synced, "contained turn: refreshed Keychain logins written back");
+                }
             }
         }
         // Refused hosts are logged for now (follow-up: surface them to the

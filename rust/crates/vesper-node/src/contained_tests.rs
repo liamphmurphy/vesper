@@ -270,6 +270,185 @@ fn harness_home_seeds_logins_only_and_syncs_back_safely() {
     );
 }
 
+/// A stand-in for `security(1)`: items are `<service>.acct` and
+/// `<service>.secret` under `store`, and every argv goes to `store/argv.log`.
+fn fake_security(dir: &Path) -> (LoginKeychain, PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let store = dir.join("keychain");
+    std::fs::create_dir_all(&store).unwrap();
+    let bin = dir.join("security");
+    let script = r#"#!/bin/sh
+S='STORE'
+echo "$*" >> "$S/argv.log"
+if [ "$1" = -i ]; then
+  read -r line
+  acct=$(printf '%s' "$line" | sed -n 's/.* -a "\([^"]*\)" -s "\([^"]*\)" -X \([0-9a-f]*\)$/\1/p')
+  svc=$(printf '%s' "$line" | sed -n 's/.* -a "\([^"]*\)" -s "\([^"]*\)" -X \([0-9a-f]*\)$/\2/p')
+  hex=$(printf '%s' "$line" | sed -n 's/.* -a "\([^"]*\)" -s "\([^"]*\)" -X \([0-9a-f]*\)$/\3/p')
+  [ -n "$svc" ] || exit 0
+  printf '%s' "$acct" > "$S/$svc.acct"
+  printf '%s' "$hex" | awk '{ h = "0123456789abcdef"; for (i = 1; i < length($0); i += 2) printf "%c", (index(h, substr($0, i, 1)) - 1) * 16 + index(h, substr($0, i + 1, 1)) - 1 }' > "$S/$svc.secret"
+  exit 0
+fi
+[ "$1" = find-generic-password ] && [ "$2" = -s ] || exit 2
+svc="$3"
+[ -f "$S/$svc.acct" ] || exit 44
+if [ "$#" = 3 ]; then
+  printf 'class: "genp"\n    "acct"<blob>="%s"\n    "svce"<blob>="%s"\n' "$(cat "$S/$svc.acct")" "$svc"
+  exit 0
+fi
+[ "$5" = "$(cat "$S/$svc.acct")" ] && [ "$6" = -w ] || exit 44
+cat "$S/$svc.secret"; echo
+"#
+    .replace("STORE", &store.to_string_lossy());
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (LoginKeychain::with_bin(bin), store)
+}
+
+fn put_item(store: &Path, service: &str, account: &str, secret: &[u8]) {
+    std::fs::write(store.join(format!("{service}.acct")), account).unwrap();
+    std::fs::write(store.join(format!("{service}.secret")), secret).unwrap();
+}
+
+/// macOS keeps Claude Code's login in the Keychain: a contained Claude
+/// turn gets it as the file Claude falls back to, a refreshed token goes
+/// back to the item, and the secret never rides on argv.
+#[tokio::test]
+async fn keychain_login_seeds_claude_and_syncs_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (keychain, store) = fake_security(tmp.path());
+    let svc = "Claude Code-credentials";
+    put_item(&store, svc, "liam", br#"{"claudeAiOauth":{"t":"old"}}"#);
+
+    // Other harnesses don't get Claude's login.
+    let run_home = tmp.path().join("run/home");
+    let mut hh = HarnessHome::prepare(run_home.clone(), None).unwrap();
+    hh.seed_from_keychain(&keychain, HarnessKind::Codex)
+        .await
+        .unwrap();
+    assert!(!run_home.join(".claude/.credentials.json").exists());
+
+    hh.seed_from_keychain(&keychain, HarnessKind::ClaudeCode)
+        .await
+        .unwrap();
+    let copy = run_home.join(".claude/.credentials.json");
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        br#"{"claudeAiOauth":{"t":"old"}}"#
+    );
+    use std::os::unix::fs::PermissionsExt as _;
+    assert_eq!(
+        std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        hh.keychain_contents().collect::<Vec<_>>(),
+        vec![r#"{"claudeAiOauth":{"t":"old"}}"#.to_owned()]
+    );
+
+    // Unchanged: nothing written. Refreshed: written back.
+    assert!(hh.sync_back_keychain(&keychain).await.is_empty());
+    std::fs::write(&copy, br#"{"claudeAiOauth":{"t":"new"}}"#).unwrap();
+    assert_eq!(hh.sync_back_keychain(&keychain).await, vec![svc]);
+    assert_eq!(
+        std::fs::read(store.join(format!("{svc}.secret"))).unwrap(),
+        br#"{"claudeAiOauth":{"t":"new"}}"#
+    );
+    assert_eq!(
+        std::fs::read_to_string(store.join(format!("{svc}.acct"))).unwrap(),
+        "liam"
+    );
+    let argv = std::fs::read_to_string(store.join("argv.log")).unwrap();
+    assert!(!argv.contains("\"t\""), "secret on argv:\n{argv}");
+}
+
+/// The person's own newer login wins, a garbled copy never goes back, and
+/// a login file already copied from `$HOME` isn't replaced.
+#[tokio::test]
+async fn keychain_login_keeps_newer_or_existing_logins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (keychain, store) = fake_security(tmp.path());
+    let svc = "Claude Code-credentials";
+    put_item(&store, svc, "liam", br#"{"t":"old"}"#);
+
+    let run_home = tmp.path().join("run/home");
+    let mut hh = HarnessHome::prepare(run_home.clone(), None).unwrap();
+    hh.seed_from_keychain(&keychain, HarnessKind::ClaudeCode)
+        .await
+        .unwrap();
+    let copy = run_home.join(".claude/.credentials.json");
+    std::fs::write(&copy, b"not json").unwrap();
+    assert!(hh.sync_back_keychain(&keychain).await.is_empty());
+    std::fs::write(&copy, br#"{"t":"turn"}"#).unwrap();
+    put_item(&store, svc, "liam", br#"{"t":"person"}"#);
+    assert!(hh.sync_back_keychain(&keychain).await.is_empty());
+    assert_eq!(
+        std::fs::read(store.join(format!("{svc}.secret"))).unwrap(),
+        br#"{"t":"person"}"#
+    );
+
+    // A login file from $HOME stays; a non-JSON item isn't copied.
+    let person = tmp.path().join("person");
+    std::fs::create_dir_all(person.join(".claude")).unwrap();
+    std::fs::write(person.join(".claude/.credentials.json"), br#"{"f":1}"#).unwrap();
+    let mut hh = HarnessHome::prepare(tmp.path().join("run2/home"), Some(&person)).unwrap();
+    hh.seed_from_keychain(&keychain, HarnessKind::ClaudeCode)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(hh.dir.join(".claude/.credentials.json")).unwrap(),
+        br#"{"f":1}"#
+    );
+    assert_eq!(hh.keychain_contents().count(), 0);
+    put_item(&store, svc, "liam", b"opaque");
+    let mut hh = HarnessHome::prepare(tmp.path().join("run3/home"), None).unwrap();
+    hh.seed_from_keychain(&keychain, HarnessKind::ClaudeCode)
+        .await
+        .unwrap();
+    assert!(!hh.dir.join(".claude/.credentials.json").exists());
+}
+
+/// A harness with no login in the run's home or env is refused up front,
+/// instead of sitting in a sign-in nobody can finish.
+#[test]
+fn missing_login_names_harnesses_without_a_usable_login() {
+    use std::collections::BTreeMap;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let none = BTreeMap::new();
+    let env = |k: &str, v: &str| BTreeMap::from([(k.to_owned(), v.to_owned())]);
+
+    let why = missing_login(HarnessKind::Antigravity, home, &none, true).unwrap();
+    assert!(why.contains("Keychain") && why.contains("microVM"), "{why}");
+    let why = missing_login(HarnessKind::ClaudeCode, home, &none, true).unwrap();
+    assert!(why.contains("Claude Code"), "{why}");
+    let why = missing_login(HarnessKind::Codex, home, &none, false).unwrap();
+    assert!(why.contains("~/.codex/auth.json"), "{why}");
+    assert!(missing_login(HarnessKind::Local, home, &none, true).is_none());
+
+    // An API key (not a blank one) is a login.
+    let key = env("GEMINI_API_KEY", "k");
+    assert!(missing_login(HarnessKind::Antigravity, home, &key, true).is_none());
+    let blank = env("ANTHROPIC_API_KEY", " ");
+    assert!(missing_login(HarnessKind::ClaudeCode, home, &blank, true).is_some());
+
+    // Login files; Antigravity's file counts on Linux only.
+    for rel in [
+        ".claude/.credentials.json",
+        ".codex/auth.json",
+        ".gemini/antigravity-cli/oauth_creds.bin",
+    ] {
+        let p = home.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"{}").unwrap();
+    }
+    assert!(missing_login(HarnessKind::ClaudeCode, home, &none, true).is_none());
+    assert!(missing_login(HarnessKind::Codex, home, &none, true).is_none());
+    assert!(missing_login(HarnessKind::Antigravity, home, &none, false).is_none());
+    assert!(missing_login(HarnessKind::Antigravity, home, &none, true).is_some());
+}
+
 #[test]
 fn secrets_under_toolchain_dirs_are_guarded() {
     let home = Path::new("/home/u");

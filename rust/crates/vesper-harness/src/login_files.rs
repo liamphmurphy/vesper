@@ -27,12 +27,15 @@ pub const HARNESS_LOGIN_FILES: &[&str] = &[
 /// Harness login files under `$HOME` that a contained (sandboxed host) run
 /// gets a copy of in its own home, and that are synced back after the turn.
 /// Only the logins themselves: never harness config (hooks, MCP servers,
-/// settings), which unsandboxed runs read.
+/// settings), which unsandboxed runs read. On macOS, Claude Code and
+/// Antigravity keep their logins in the Keychain instead (see the node's
+/// `contained::KEYCHAIN_LOGINS`).
 pub const HOME_LOGIN_FILES: &[&str] = &[
     ".claude/.credentials.json",
     ".codex/auth.json",
     ".gemini/oauth_creds.json",
     ".gemini/google_accounts.json",
+    ".gemini/antigravity-cli/oauth_creds.bin",
 ];
 
 /// A POSIX extended regular expression matching a repository-relative path
@@ -195,6 +198,22 @@ mod tests {
     fn every_harness_login_file_matches() {
         for path in HARNESS_LOGIN_FILES {
             assert!(is_login_file(path), "{path}");
+        }
+    }
+
+    /// A contained run on a host gets each harness's own login file, or
+    /// that harness has no login there (Antigravity on Linux once did).
+    #[test]
+    fn home_logins_cover_every_harness_login_file() {
+        for path in HOME_LOGIN_FILES {
+            assert!(is_login_file(path), "{path}");
+        }
+        for path in HARNESS_LOGIN_FILES.iter().filter(|p| {
+            [".claude/", ".codex/", ".gemini/"]
+                .iter()
+                .any(|d| p.starts_with(d))
+        }) {
+            assert!(HOME_LOGIN_FILES.contains(path), "{path} is not seeded");
         }
     }
 

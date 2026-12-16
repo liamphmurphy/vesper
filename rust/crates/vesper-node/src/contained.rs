@@ -19,6 +19,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use vesper_harness::agentdef::HarnessKind;
 
 use crate::NodeError;
 
@@ -251,12 +252,34 @@ pub fn extra_secret_paths(home: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
+/// A harness login the macOS Keychain holds instead of a file. The node
+/// (outside the sandbox) copies it into a contained run's home as the file
+/// the harness falls back to when the Keychain is out of reach, which the
+/// sandbox keeps it. Antigravity isn't here: on macOS it reads its login
+/// only from the Keychain, never from a file.
+pub struct KeychainLogin {
+    pub harness: HarnessKind,
+    /// The file under the run's home.
+    pub rel: &'static str,
+    /// The Keychain item's service (`svce`).
+    pub service: &'static str,
+}
+
+pub const KEYCHAIN_LOGINS: &[KeychainLogin] = &[KeychainLogin {
+    harness: HarnessKind::ClaudeCode,
+    rel: ".claude/.credentials.json",
+    service: "Claude Code-credentials",
+}];
+
 /// A contained run's own `$HOME` (`<run cache>/home`), seeded with the
 /// person's harness login files for one turn.
 pub struct HarnessHome {
     pub dir: PathBuf,
     /// (the person's file, the run's copy, the content copied in).
     seeded: Vec<(PathBuf, PathBuf, Vec<u8>)>,
+    /// Logins copied from the Keychain: (service, account, the run's copy,
+    /// the content copied in).
+    keychain_seeded: Vec<(&'static str, String, PathBuf, Vec<u8>)>,
 }
 
 impl HarnessHome {
@@ -283,7 +306,76 @@ impl HarnessHome {
                 seeded.push((src, dst, content));
             }
         }
-        Ok(Self { dir, seeded })
+        Ok(Self {
+            dir,
+            seeded,
+            keychain_seeded: Vec::new(),
+        })
+    }
+
+    /// Copies `harness`'s Keychain login into the run's home, unless a login
+    /// file was already copied there. Only a JSON object is copied: an item
+    /// in any other shape isn't the file the harness reads.
+    pub async fn seed_from_keychain(
+        &mut self,
+        keychain: &LoginKeychain,
+        harness: HarnessKind,
+    ) -> Result<(), NodeError> {
+        for login in KEYCHAIN_LOGINS.iter().filter(|l| l.harness == harness) {
+            let dst = self.dir.join(login.rel);
+            if std::fs::symlink_metadata(&dst).is_ok() {
+                continue;
+            }
+            let Some((account, content)) = keychain.read(login.service).await else {
+                continue;
+            };
+            if !is_json_object(&content) {
+                continue;
+            }
+            if let Some(parent) = dst.parent() {
+                create_private_dir(parent)?;
+            }
+            write_private_file(&dst, &content)?;
+            self.keychain_seeded
+                .push((login.service, account, dst, content));
+        }
+        Ok(())
+    }
+
+    /// The Keychain logins copied in, for the turn's redactor.
+    pub fn keychain_contents(&self) -> impl Iterator<Item = String> + '_ {
+        self.keychain_seeded
+            .iter()
+            .map(|(_, _, _, c)| String::from_utf8_lossy(c).into_owned())
+    }
+
+    /// Writes refreshed Keychain logins back, on the rules of
+    /// [`Self::sync_back`]: only a JSON object, and only while the item
+    /// still holds what was copied in. Returns the services written.
+    pub async fn sync_back_keychain(&self, keychain: &LoginKeychain) -> Vec<&'static str> {
+        let mut written = Vec::new();
+        for (service, account, dst, original) in &self.keychain_seeded {
+            let Ok(meta) = std::fs::symlink_metadata(dst) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let Ok(now) = std::fs::read(dst) else {
+                continue;
+            };
+            if &now == original || !is_json_object(&now) {
+                continue;
+            }
+            match keychain.read(service).await {
+                Some((a, current)) if &a == account && &current == original => {}
+                _ => continue,
+            }
+            if keychain.write(service, account, &now).await {
+                written.push(*service);
+            }
+        }
+        written
     }
 
     /// Writes back login files the turn refreshed: only when the copy is
@@ -301,9 +393,7 @@ impl HarnessHome {
             let Ok(now) = std::fs::read(dst) else {
                 continue;
             };
-            if &now == original
-                || !serde_json::from_slice::<serde_json::Value>(&now).is_ok_and(|v| v.is_object())
-            {
+            if &now == original || !is_json_object(&now) {
                 continue;
             }
             if std::fs::read(src).ok().as_ref() != Some(original) {
@@ -319,6 +409,171 @@ impl HarnessHome {
         }
         written
     }
+}
+
+fn is_json_object(content: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(content).is_ok_and(|v| v.is_object())
+}
+
+/// How long one `security` call may take: a locked Keychain can hold it
+/// on an unlock prompt.
+const KEYCHAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Reads and writes [`KEYCHAIN_LOGINS`] items through `security(1)`, the
+/// tool the harnesses themselves use, so the items' access lists let it in
+/// without a prompt. Secrets go over pipes, never argv.
+pub struct LoginKeychain {
+    bin: PathBuf,
+}
+
+impl LoginKeychain {
+    /// The login Keychain on macOS; `None` elsewhere.
+    pub fn system() -> Option<Self> {
+        cfg!(target_os = "macos").then(|| Self::with_bin("/usr/bin/security"))
+    }
+
+    /// A `security` at `bin` (tests).
+    pub fn with_bin(bin: impl Into<PathBuf>) -> Self {
+        Self { bin: bin.into() }
+    }
+
+    /// The generic password for `service`: (account, secret).
+    pub async fn read(&self, service: &str) -> Option<(String, Vec<u8>)> {
+        let attrs = self
+            .output(&["find-generic-password", "-s", service], None)
+            .await?;
+        let account = String::from_utf8_lossy(&attrs).lines().find_map(|l| {
+            let v = l.trim().strip_prefix("\"acct\"<blob>=\"")?;
+            Some(v.strip_suffix('"')?.to_owned())
+        })?;
+        let mut secret = self
+            .output(
+                &["find-generic-password", "-s", service, "-a", &account, "-w"],
+                None,
+            )
+            .await?;
+        if secret.last() == Some(&b'\n') {
+            secret.pop();
+        }
+        Some((account, secret))
+    }
+
+    /// Updates `service`'s item for `account` to `content`; true once a
+    /// read-back returns it.
+    pub async fn write(&self, service: &str, account: &str, content: &[u8]) -> bool {
+        let quotable = |s: &str| !s.contains(['"', '\\', '\n', '\r']);
+        if !quotable(service) || !quotable(account) {
+            return false;
+        }
+        // `-i` takes the command on stdin, keeping the secret out of argv.
+        let line = format!(
+            "add-generic-password -U -a \"{account}\" -s \"{service}\" -X {}\n",
+            hex::encode(content)
+        );
+        if self.output(&["-i"], Some(line.as_bytes())).await.is_none() {
+            return false;
+        }
+        self.read(service)
+            .await
+            .is_some_and(|(a, now)| a == account && now == content)
+    }
+
+    async fn output(&self, args: &[&str], stdin: Option<&[u8]>) -> Option<Vec<u8>> {
+        use tokio::io::AsyncWriteExt as _;
+        let mut child = tokio::process::Command::new(&self.bin)
+            .args(args)
+            .stdin(if stdin.is_some() {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .ok()?;
+        let run = async {
+            if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
+                pipe.write_all(input).await.ok()?;
+            }
+            child.wait_with_output().await.ok()
+        };
+        let out = tokio::time::timeout(KEYCHAIN_TIMEOUT, run).await.ok()??;
+        out.status.success().then_some(out.stdout)
+    }
+}
+
+/// Why `harness` can't sign in inside a contained run whose home is `home`
+/// and whose environment is `env`, or `None` when it has a login there (a
+/// login file, or an API key or provider setting in the environment).
+/// Without one the harness falls into an interactive sign-in nobody can
+/// finish, and only gives up after a timeout.
+pub fn missing_login(
+    harness: HarnessKind,
+    home: &Path,
+    env: &std::collections::BTreeMap<String, String>,
+    macos: bool,
+) -> Option<String> {
+    let (name, files, keys): (&str, &[&str], &[&str]) = match harness {
+        HarnessKind::ClaudeCode => (
+            "Claude Code",
+            &[".claude/.credentials.json"],
+            &[
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX",
+                "CLAUDE_CODE_USE_FOUNDRY",
+            ],
+        ),
+        HarnessKind::Codex => (
+            "Codex",
+            &[".codex/auth.json"],
+            &["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"],
+        ),
+        // On macOS Antigravity reads its login from the Keychain only.
+        HarnessKind::Antigravity => (
+            "Antigravity",
+            if macos {
+                &[]
+            } else {
+                &[".gemini/antigravity-cli/oauth_creds.bin"]
+            },
+            &[
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "GOOGLE_GENAI_USE_VERTEXAI",
+            ],
+        ),
+        HarnessKind::Local => return None,
+    };
+    let has_key = keys
+        .iter()
+        .any(|k| env.get(*k).is_some_and(|v| !v.trim().is_empty()));
+    let has_file = files.iter().any(|rel| {
+        std::fs::symlink_metadata(home.join(rel)).is_ok_and(|m| m.file_type().is_file())
+    });
+    if has_key || has_file {
+        return None;
+    }
+    Some(match (harness, macos) {
+        (HarnessKind::Antigravity, true) => "Antigravity keeps its login in the macOS Keychain, \
+             which a contained turn can't reach. Run this chat on the microVM or the \
+             unsandboxed host backend, or give Vesper a Gemini API key."
+            .to_owned(),
+        (HarnessKind::ClaudeCode, true) => "Claude Code has no login a contained turn can use: \
+             none in ~/.claude/.credentials.json or the macOS Keychain. Sign in with `claude` \
+             on this Mac, or give Vesper an Anthropic API key."
+            .to_owned(),
+        _ => format!(
+            "{name} has no login a contained turn can use: none in ~/{}. Sign in with \
+             {name} on this machine, or give Vesper an API key for it.",
+            files.first().copied().unwrap_or_default()
+        ),
+    })
 }
 
 fn create_private_dir(dir: &Path) -> Result<(), NodeError> {
