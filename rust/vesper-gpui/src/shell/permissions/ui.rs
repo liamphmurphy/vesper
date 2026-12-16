@@ -321,21 +321,19 @@ impl Workspace {
                             .min_w(px(100.))
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(title)
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .child(card.summary(&d.speaker(self.account.demo))),
+                            ),
                     )
                     .child(hig::review_status(status, color));
                 let body = div()
                     .p(px(15.))
                     .border_t_1()
                     .border_color(rgb(hig::LINE))
-                    .child(
-                        div()
-                            .id(format!("{key}-summary"))
-                            .overflow_x_scroll()
-                            .text_color(rgb(TEXT))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(card.summary(&d.speaker(self.account.demo))),
-                    )
                     .child(
                         div()
                             .text_color(rgb(MUTED))
@@ -369,7 +367,8 @@ impl Workspace {
                                 .p_2()
                                 .bg(rgb(BG))
                                 .rounded_md()
-                                .overflow_x_scroll()
+                                .max_h(px(100.))
+                                .overflow_scroll()
                                 .font_family("Menlo")
                                 .text_size(px(12.))
                                 .child(card.context()),
