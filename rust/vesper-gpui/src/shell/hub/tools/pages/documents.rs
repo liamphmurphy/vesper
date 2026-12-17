@@ -14,7 +14,6 @@ mod studio;
 #[cfg(all(test, feature = "snapshots"))]
 mod studio_tests;
 
-pub(super) const STUDIO_RAIL_W: f32 = 204.;
 pub(super) const STUDIO_INSPECTOR_W: f32 = 312.;
 
 pub(in crate::shell) struct DocumentView {
@@ -1098,7 +1097,7 @@ impl Workspace {
             cx,
             Self::toggle_doc_inspector,
         ));
-        let compact = width < 900.;
+        let compact = width < 760.;
         if let Some(remote) = self.hub.tools.pages.incoming.get(&(p, id.to_string())) {
             let local = doc.json.clone();
             let incoming = remote.clone();
@@ -1425,12 +1424,10 @@ impl Workspace {
                 return pres;
             }
 
-            // Full 3-Pane Interactive Studio (Left Rail | Center Pan/Zoom Canvas | Right Inspector).
+            // Full-bleed Studio (Main Left Sidebar owns Slides/Layers | Center Pan/Zoom Canvas | Right Inspector).
             let show_inspector =
                 !compact || self.doc_inspector_open || doc.canvas.compact_inspector;
-            let show_rail = !compact || (!show_inspector && doc.canvas.compact_rail);
             let canvas_w = (width
-                - if show_rail { STUDIO_RAIL_W } else { 0. }
                 - if show_inspector {
                     STUDIO_INSPECTOR_W
                 } else {
@@ -1438,7 +1435,7 @@ impl Workspace {
                 })
             .max(220.);
             let toolbar_h = if compact {
-                144.
+                120.
             } else if p == Slides && doc.canvas.show_shapes_menu {
                 122.
             } else {
@@ -1462,7 +1459,6 @@ impl Workspace {
                         .min_h_0()
                         .min_w_0()
                         .overflow_hidden()
-                        .when(show_rail, |v| v.child(self.studio_left_pane(doc, cx)))
                         .child(self.manipulate_canvas(doc, canvas_w, canvas_h, cx))
                         .when(show_inspector, |v| {
                             v.child(self.studio_right_inspector(doc, cx))
@@ -1562,7 +1558,86 @@ impl Workspace {
             .data
             .insert(if p == Slides { "Canvas" } else { "Design" }, v);
         self.set_page_id(p, "fixture");
-        let data = sample(p);
+        let data = if p == Designs
+            && std::env::var("VESPER_GPUI_DETAIL").as_deref() == Ok("mockups")
+        {
+            serde_json::from_str(
+                r##"{
+                "schema": 1,
+                "assets": {},
+                "mode": "dark",
+                "links": [],
+                "token_sets": {},
+                "pages": [{
+                    "id": "p_spaces",
+                    "name": "Spaces",
+                    "children": [
+                        {
+                            "id": "f_all",
+                            "type": "frame",
+                            "name": "01 All spaces",
+                            "x": 0, "y": 0, "w": 520, "h": 340,
+                            "fill": "#14131d",
+                            "radius": 12,
+                            "stroke": "#2e2d40",
+                            "strokeWidth": 1,
+                            "children": [
+                                {"id": "t_1", "type": "text", "name": "Heading", "x": 32, "y": 28, "w": 280, "h": 36, "paragraphs": [{"runs": [{"text": "Across spaces", "color": "#f0eff7", "bold": true, "size": 24}]}]},
+                                {"id": "c_1", "type": "shape", "shape": "rect", "name": "Card", "x": 32, "y": 84, "w": 456, "h": 92, "fill": "#1c1b29", "radius": 8, "stroke": "#313046", "strokeWidth": 1},
+                                {"id": "c_2", "type": "shape", "shape": "rect", "name": "Row", "x": 32, "y": 196, "w": 456, "h": 96, "fill": "#1c1b29", "radius": 8, "stroke": "#313046", "strokeWidth": 1}
+                            ]
+                        },
+                        {
+                            "id": "f_detail",
+                            "type": "frame",
+                            "name": "02 Vesper space",
+                            "x": 580, "y": 0, "w": 520, "h": 340,
+                            "fill": "#14131d",
+                            "radius": 12,
+                            "stroke": "#2e2d40",
+                            "strokeWidth": 1,
+                            "children": [
+                                {"id": "t_2", "type": "text", "name": "Title", "x": 32, "y": 28, "w": 280, "h": 36, "paragraphs": [{"runs": [{"text": "Vesper", "color": "#f0eff7", "bold": true, "size": 24}]}]},
+                                {"id": "c_3", "type": "shape", "shape": "rect", "name": "Waiting", "x": 32, "y": 84, "w": 456, "h": 92, "fill": "#1c1b29", "radius": 8, "stroke": "#7155cf", "strokeWidth": 1},
+                                {"id": "c_4", "type": "shape", "shape": "rect", "name": "Composer", "x": 32, "y": 252, "w": 456, "h": 56, "fill": "#1c1b29", "radius": 8, "stroke": "#313046", "strokeWidth": 1}
+                            ]
+                        },
+                        {
+                            "id": "f_tasks",
+                            "type": "frame",
+                            "name": "03 Tasks",
+                            "x": 0, "y": 400, "w": 520, "h": 340,
+                            "fill": "#14131d",
+                            "radius": 12,
+                            "stroke": "#2e2d40",
+                            "strokeWidth": 1,
+                            "children": [
+                                {"id": "t_3", "type": "text", "name": "Tasks title", "x": 32, "y": 28, "w": 280, "h": 36, "paragraphs": [{"runs": [{"text": "Open tasks", "color": "#f0eff7", "bold": true, "size": 24}]}]},
+                                {"id": "c_5", "type": "shape", "shape": "rect", "name": "Task row", "x": 32, "y": 84, "w": 456, "h": 212, "fill": "#1c1b29", "radius": 8, "stroke": "#313046", "strokeWidth": 1}
+                            ]
+                        },
+                        {
+                            "id": "f_chats",
+                            "type": "frame",
+                            "name": "04 Chats",
+                            "x": 580, "y": 400, "w": 520, "h": 340,
+                            "fill": "#14131d",
+                            "radius": 12,
+                            "stroke": "#2e2d40",
+                            "strokeWidth": 1,
+                            "children": [
+                                {"id": "t_4", "type": "text", "name": "Chats title", "x": 32, "y": 28, "w": 280, "h": 36, "paragraphs": [{"runs": [{"text": "Field notes", "color": "#f0eff7", "bold": true, "size": 24}]}]},
+                                {"id": "c_6", "type": "shape", "shape": "rect", "name": "Empty card", "x": 32, "y": 84, "w": 456, "h": 212, "fill": "#1c1b29", "radius": 8, "stroke": "#313046", "strokeWidth": 1}
+                            ]
+                        }
+                    ]
+                }]
+            }"##,
+            )
+            .unwrap()
+        } else {
+            sample(p)
+        };
         let mut doc = DocumentView {
             kind: p,
             id: "fixture".into(),

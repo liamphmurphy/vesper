@@ -442,8 +442,26 @@ fn studio_fills_viewport_centers_unclipped_artboard_and_keeps_inspector_tabs_on_
             f32::from(studio.size.height)
         );
 
-        // Artboard fits strictly inside layer-stage with balanced margins (no clipping).
+        // HIG single-sidebar compliance: Slides/Layers take over the main left sidebar
+        // instead of adding a duplicate second left bar next to it.
+        let nav_sel = if kind == HubDest::Slides {
+            "slide-thumb-strip"
+        } else {
+            "design-layer-tree"
+        };
+        let nav = ui.debug_bounds(nav_sel).expect("studio nav in sidebar");
+        assert!(
+            f32::from(nav.origin.x) < 40. && f32::from(nav.origin.x + nav.size.width) <= 230.,
+            "{kind:?} nav must live inside the main left sidebar, got {nav:?}"
+        );
+
+        // Artboard fits strictly inside layer-stage with balanced margins (no clipping),
+        // and layer-stage starts directly adjacent to the main left sidebar.
         let stage = ui.debug_bounds("layer-stage").expect("layer-stage");
+        assert!(
+            f32::from(stage.origin.x) < 250.,
+            "{kind:?} stage should sit directly beside the main sidebar (no duplicate left bar), got {stage:?}"
+        );
         let art = ui.debug_bounds("studio-artboard").expect("studio-artboard");
         assert!(
             art.origin.x >= stage.origin.x + px(16.)
@@ -456,13 +474,32 @@ fn studio_fills_viewport_centers_unclipped_artboard_and_keeps_inspector_tabs_on_
             "{kind:?} artboard vertically clipped: art={art:?}, stage={stage:?}"
         );
 
-        // Designs artboard aspect ratio must match the actual layout box (wide text banner, not 640x420 letterbox).
+        // Designs artboard aspect ratio must match the actual layout box (wide text banner, not 640x420 letterbox),
+        // and all 11 icon tool buttons must render in the toolbar.
         if kind == HubDest::Designs {
             let ratio = f32::from(art.size.width) / f32::from(art.size.height).max(1.);
             assert!(
                 ratio > 3.5,
                 "Designs artboard aspect ratio was distorted/letterboxed: {ratio:.2} (art={art:?})"
             );
+            for tool_sel in [
+                "studio-tool-select",
+                "studio-tool-hand",
+                "studio-tool-frame",
+                "studio-tool-rect",
+                "studio-tool-ellipse",
+                "studio-tool-line",
+                "studio-tool-pen",
+                "studio-tool-text",
+                "studio-tool-sticky",
+                "studio-tool-section",
+                "studio-tool-connector",
+            ] {
+                assert!(
+                    ui.debug_bounds(tool_sel).is_some(),
+                    "missing Design tool icon button {tool_sel}"
+                );
+            }
         }
 
         // All inspector tabs stay on a single horizontal row (no wrapped Chat tab).
@@ -495,4 +532,36 @@ fn studio_fills_viewport_centers_unclipped_artboard_and_keeps_inspector_tabs_on_
             );
         }
     }
+}
+
+#[core::prelude::v1::test]
+fn designs_canvas_preview_keeps_transparent_gaps_between_frames() {
+    let doc = json!({
+        "schema": 1,
+        "assets": {},
+        "mode": "dark",
+        "links": [],
+        "token_sets": {},
+        "pages": [{
+            "id": "p1",
+            "name": "Mockups",
+            "children": [
+                {"id": "f1", "type": "frame", "name": "Left", "x": 0, "y": 0, "w": 200, "h": 200, "fill": "#14131d", "children": []},
+                {"id": "f2", "type": "frame", "name": "Right", "x": 300, "y": 0, "w": 200, "h": 200, "fill": "#14131d", "children": []}
+            ]
+        }]
+    });
+    let pixels = artwork::preview(Designs, &doc, 0, &Artwork::new()).expect("preview");
+    // Center pixel lies inside the 100px gap between Left (0..200) and Right (300..500).
+    let gap_pixel = pixels.get_pixel(pixels.width() / 2, pixels.height() / 2).0;
+    assert_eq!(
+        gap_pixel[3], 0,
+        "gap between Design frames must be transparent, not white: {gap_pixel:?}"
+    );
+    // Pixel inside Left frame must remain opaque.
+    let frame_pixel = pixels.get_pixel(pixels.width() / 8, pixels.height() / 2).0;
+    assert_eq!(
+        frame_pixel[3], 255,
+        "Design frame fill must be opaque: {frame_pixel:?}"
+    );
 }

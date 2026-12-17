@@ -734,6 +734,24 @@ impl Workspace {
         } else {
             Route::Home
         };
+        if matches!(r, Route::Page(Destination::Slides | Destination::Designs))
+            && let Some(studio_nav) = self.studio_sidebar(cx)
+        {
+            return stack().gap_1().flex_1().min_h_0().child(studio_nav).when(
+                self.client.is_none(),
+                |v| {
+                    v.child(
+                        button("hub-connect", "Connect to Vesper").on_click(cx.listener(
+                            |ws, _, w, cx| {
+                                ws.account.showing = true;
+                                ws.account.url.update(cx, |s, cx| s.focus(w, cx));
+                                cx.notify()
+                            },
+                        )),
+                    )
+                },
+            );
+        }
         let base = stack()
             .gap_1()
             .flex_1()
