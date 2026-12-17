@@ -444,18 +444,74 @@ impl Workspace {
                     ),
             );
         }
+        let is_assistant = meta["role"] == "assistant";
+        let turn_key = meta["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| n.to_string(), str::to_owned);
+        let details_open = is_assistant && d.open_turn_details.contains(&turn_key);
+        let details_label = if details_open {
+            "Hide turn details"
+        } else {
+            "Turn details"
+        };
         row.children(self.message_cards(i, meta["id"].as_str().unwrap_or_default(), cx))
             .child(self.research_controls(i, n, cx))
             .children(self.result_action(i, n, cx))
             .child(
                 actions
                     .child(self.media_actions(i, n, cx))
+                    .when(is_assistant, |v| {
+                        v.child(
+                            Button::new(("turn-details", n))
+                                .small()
+                                .ghost()
+                                .icon(Glyph::Info)
+                                .tooltip(details_label)
+                                .accessibility_label(details_label)
+                                .when(details_open, |b| b.text_color(rgb(hig::BLUE)))
+                                .debug_selector(move || format!("turn-details-btn-{n}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let open = &mut this.pages[i].open_turn_details;
+                                    if !open.remove(&turn_key) {
+                                        open.insert(turn_key.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when(m.author == "You", |v| {
                         v.opacity(0.)
                             .group_hover("chat-message", |v| v.opacity(1.))
                             .in_focus(|v| v.opacity(1.))
                     }),
             )
+            .when(details_open, |v| {
+                v.child(
+                    div()
+                        .debug_selector(move || format!("turn-details-panel-{n}"))
+                        .w_full()
+                        .max_w(px(self.hub.appearance.column()))
+                        .pl(px(self.hub.appearance.diameter() + 10.))
+                        .pt_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(rgb(SURFACE))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(row::turn_summary(meta))
+                                .child(row::turn_details(meta)),
+                        ),
+                )
+            })
             .child(self.reply_controls(i, n, cx))
     }
     pub(super) fn edit_last(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -544,3 +600,7 @@ impl Workspace {
         bar
     }
 }
+
+#[cfg(test)]
+#[path = "transcript_tests.rs"]
+mod tests;

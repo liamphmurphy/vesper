@@ -1,44 +1,7 @@
 use super::*;
 use crate::shell::style as hig;
 
-#[derive(IntoElement)]
-struct TurnDetails(usize, String);
-impl RenderOnce for TurnDetails {
-    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let open = w.use_keyed_state(("turn-details", self.0), cx, |_, _| false);
-        let shown = *open.read(cx);
-        div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .items_start()
-            .child(
-                Button::new(("turn-info", self.0))
-                    .ghost()
-                    .small()
-                    .label(if shown {
-                        "Hide details"
-                    } else {
-                        "Turn details"
-                    })
-                    .accessibility_label(self.1.clone())
-                    .on_click(move |_, w, cx| {
-                        open.update(cx, |v, _| *v = !*v);
-                        w.refresh();
-                    }),
-            )
-            .when(shown, |v| {
-                v.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .font_weight(FontWeight::NORMAL)
-                        .child(self.1),
-                )
-            })
-    }
-}
-fn turn_summary(meta: &Value) -> String {
+pub(super) fn turn_summary(meta: &Value) -> String {
     let environment = [
         &meta["execution_backend"],
         &meta["execution"]["backend"],
@@ -69,7 +32,7 @@ fn reply_summary_requires_turn_specific_usage() {
     );
 }
 
-fn turn_details(meta: &Value) -> String {
+pub(super) fn turn_details(meta: &Value) -> String {
     let mut facts = Vec::new();
     for key in ["harness", "model", "effort", "git_branch", "git_commit_sha"] {
         if let Some(value) = meta[key].as_str().filter(|s| !s.is_empty()) {
@@ -138,26 +101,6 @@ pub(super) fn message(
                 )
             },
         );
-    let name = name
-        .when(streaming && meta["execution_backend"].is_string(), |v| {
-            v.child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(rgb(MUTED))
-                    .child(turn_summary(meta)),
-            )
-        })
-        .when(!streaming && meta["role"] == "assistant", |v| {
-            v.child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(rgb(MUTED))
-                    .child(turn_summary(meta)),
-            )
-            .child(TurnDetails(id, turn_details(meta)))
-        });
     let text = div()
         .debug_selector(|| format!("body-{id}"))
         .child(rich::message_body(id, body, live));
