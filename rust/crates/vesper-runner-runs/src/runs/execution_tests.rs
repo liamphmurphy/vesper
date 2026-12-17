@@ -2121,3 +2121,184 @@ async fn contained_proposals_and_the_host_privilege_drop() {
         pending_before
     );
 }
+
+#[tokio::test]
+async fn edit_steer_interrupt_and_restart_preserve_host_without_escalating_automated_turns() {
+    let Some(e) = env().await else { return };
+    e.enroll("studio", &["host"]).await;
+    let sp = e.space("host", false, Some("studio")).await;
+    let chat = e.chat(Some(sp.id), "initial host prompt").await;
+    let (run1, spec1) = e.current_spec(chat.id).await;
+    assert_eq!(run_isolation(&spec1), BACKEND_HOST);
+    assert_eq!(run_host_node(&spec1), Some("studio"));
+
+    // 1. Edit & resend keeps the chat on host instead of bouncing to microVM.
+    e.release(chat.id).await;
+    e.svc
+        .edit_last_chat_message(
+            e.ws,
+            e.user,
+            chat.id,
+            "edited host prompt",
+            crate::runs::chat_edit::ChatEditOptions::default(),
+        )
+        .await
+        .unwrap();
+    let (after_edit_run, after_edit_spec) = e.current_spec(chat.id).await;
+    assert_eq!(after_edit_run, run1);
+    assert_eq!(run_isolation(&after_edit_spec), BACKEND_HOST);
+    assert_eq!(run_host_node(&after_edit_spec), Some("studio"));
+
+    // 2. Interrupting a running host turn and resuming keeps it on host.
+    sqlx::query(
+        "UPDATE run_turns SET status = 'running', process_started_at = now() \
+         WHERE run_id = $1 AND status = 'pending'",
+    )
+    .bind(run1)
+    .execute(e.pool())
+    .await
+    .unwrap();
+    q::set_run_state(e.pool(), run1, "running", None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    e.post(chat.id, "interrupt while running", true).await;
+    assert!(e.get(chat.id).await.interrupt_message_id.is_some());
+    qc::finish_unfinished_chat_turns(e.pool(), run1)
+        .await
+        .unwrap();
+    q::set_run_state(e.pool(), run1, "waiting", Some("human_reply"), None)
+        .await
+        .unwrap()
+        .unwrap();
+    qc::set_chat_run_state(e.pool(), chat.id, Some(run1), "idle")
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = e.pool().begin().await.unwrap();
+    e.svc
+        .resume_interrupted_chat(&mut tx, chat.id, run1, None, 0)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (after_interrupt_run, after_interrupt_spec) = e.current_spec(chat.id).await;
+    assert_eq!(after_interrupt_run, run1);
+    assert_eq!(run_isolation(&after_interrupt_spec), BACKEND_HOST);
+
+    // 3. Fallback steer-to-interrupt and resume-pending-steer both keep host.
+    let (st1, msg1) = e
+        .svc
+        .steer_chat(e.ws, e.user, chat.id, "fallback steer on host")
+        .await
+        .unwrap();
+    let mut conn = e.pool().acquire().await.unwrap();
+    e.svc
+        .fallback_chat_steer_to_interrupt(&mut conn, chat.id, run1, st1.id, msg1.id, 0)
+        .await
+        .unwrap();
+    let (after_fallback_run, after_fallback_spec) = e.current_spec(chat.id).await;
+    assert_eq!(after_fallback_run, run1);
+    assert_eq!(run_isolation(&after_fallback_spec), BACKEND_HOST);
+
+    let (_st2, _msg2) = e
+        .svc
+        .steer_chat(e.ws, e.user, chat.id, "queued followup on host")
+        .await
+        .unwrap();
+    e.release(chat.id).await;
+    e.svc
+        .resume_pending_chat_steer(&mut conn, chat.id, run1, 0)
+        .await
+        .unwrap();
+    let (after_resume_steer_run, after_resume_steer_spec) = e.current_spec(chat.id).await;
+    assert_eq!(after_resume_steer_run, run1);
+    assert_eq!(run_isolation(&after_resume_steer_spec), BACKEND_HOST);
+
+    // 4. Restarting a host segment stays on host.
+    let host_turn = q::list_turns(e.pool(), run1).await.unwrap().pop().unwrap();
+    let mut tx = e.pool().begin().await.unwrap();
+    let run_row = q::lock_run(&mut *tx, run1).await.unwrap().unwrap();
+    let chat_row = qc::lock_chat_session_by_id(&mut *tx, chat.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        e.svc
+            .restart_chat_segment(&mut tx, chat_row, &run_row, &host_turn)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    let (restarted_host_run, restarted_host_spec) = e.current_spec(chat.id).await;
+    assert_ne!(restarted_host_run, run1);
+    assert_eq!(run_isolation(&restarted_host_spec), BACKEND_HOST);
+    assert_eq!(run_host_node(&restarted_host_spec), Some("studio"));
+
+    // 5. Restarting an automated microVM segment in the same host space does
+    // NOT escalate to host.
+    e.release(chat.id).await;
+    e.post(chat.id, "automated ping", false).await;
+    let (auto_run, auto_spec) = e.current_spec(chat.id).await;
+    assert_eq!(run_isolation(&auto_spec), BACKEND_MICROVM);
+    let auto_turn = q::list_turns(e.pool(), auto_run)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut tx = e.pool().begin().await.unwrap();
+    let run_row = q::lock_run(&mut *tx, auto_run).await.unwrap().unwrap();
+    let chat_row = qc::lock_chat_session_by_id(&mut *tx, chat.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        e.svc
+            .restart_chat_segment(&mut tx, chat_row, &run_row, &auto_turn)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    let (restarted_auto_run, restarted_auto_spec) = e.current_spec(chat.id).await;
+    assert_ne!(restarted_auto_run, auto_run);
+    assert_eq!(run_isolation(&restarted_auto_spec), BACKEND_MICROVM);
+
+    // 6. Steering a coordinator child thread never escalates it to host.
+    let child = e
+        .svc
+        .start_chat(
+            e.ws,
+            e.user,
+            ChatInput {
+                title: "Child".into(),
+                space_id: Some(sp.id),
+                message: Some(ChatMessageInput {
+                    body: "initial automated task".into(),
+                    ..ChatMessageInput::default()
+                }),
+                ..ChatInput::default()
+            },
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE chat_sessions SET parent_coordinator_chat_id = $2 WHERE id = $1")
+        .bind(child.id)
+        .bind(chat.id)
+        .execute(e.pool())
+        .await
+        .unwrap();
+    let (child_run, child_spec) = e.current_spec(child.id).await;
+    assert_eq!(run_isolation(&child_spec), BACKEND_MICROVM);
+    let (_cs, _cm) = e
+        .svc
+        .steer_chat(e.ws, e.user, child.id, "coordinator steer")
+        .await
+        .unwrap();
+    e.release(child.id).await;
+    e.svc
+        .resume_pending_chat_steer(&mut conn, child.id, child_run, 0)
+        .await
+        .unwrap();
+    let (after_child_run, after_child_spec) = e.current_spec(child.id).await;
+    assert_eq!(after_child_run, child_run);
+    assert_eq!(run_isolation(&after_child_spec), BACKEND_MICROVM);
+}
