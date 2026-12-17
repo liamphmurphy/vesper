@@ -98,32 +98,145 @@ fn local(v: &Value, k: &str) -> String {
         .unwrap_or_default()
 }
 impl Workspace {
+    fn report_range(&self) -> (String, String) {
+        let state = &self.hub.tools.pages;
+        if let Some(custom) = &state.custom_dates {
+            return custom.clone();
+        }
+        let dates = sh_ws_reports_preset_range(
+            [7, 30, 90][state.period.min(2)],
+            jiff::Timestamp::now().as_second() as f64,
+        );
+        (dates.from, dates.to)
+    }
+    fn select_dates(&mut self, w: &mut Window, cx: &mut Cx) {
+        let (from, to) = self.report_range();
+        let sh = Sheet::new(
+            "Custom dates",
+            "Include both dates. Reporting days use UTC.",
+        )
+        .line("From · YYYY-MM-DD", &from, w, cx)
+        .line("To · YYYY-MM-DD", &to, w, cx)
+        .action("Apply dates", |s, fields, w, cx| {
+            let from = fields[0].trim().to_owned();
+            let to = fields[1].trim().to_owned();
+            if let Some(error) = sh_ws_reports_range_error(from.clone(), to.clone()) {
+                return Err(error);
+            }
+            s.hub.tools.pages.custom_dates = Some((from, to));
+            s.hub.tools.pages.spend_day = None;
+            s.close_sheet(cx);
+            s.refresh_tool(Route::Page(Reports), w, cx);
+            Ok(())
+        });
+        self.show_sheet(sh, w, cx)
+    }
+    fn inspect_costs(&mut self, day: Option<String>, w: &mut Window, cx: &mut Cx) {
+        let (from, to) = day
+            .clone()
+            .map(|d| (d.clone(), d))
+            .unwrap_or_else(|| self.report_range());
+        let partial = day.is_none();
+        let caption = day
+            .map(|d| format!("Runs · {d} UTC"))
+            .unwrap_or_else(|| "Unpriced runs".into());
+
+        self.show_sheet(Sheet::new(&caption, "Loading run costs…"), w, cx);
+        self.sheet_request(
+            Method::GET,
+            format!("/api/v1/costs?from={from}&to={to}&include_runs=true"),
+            None,
+            w,
+            cx,
+            move |s, result, w, cx| {
+                let rows = array(&result, "runs")
+                    .iter()
+                    .filter(|row| !partial || n(row, "unpriced_runs") > 0)
+                    .map(|r| {
+                        format!(
+                            "{}   ·   {}   ·   {} tokens   ·   {}\n{}",
+                            field(r, "label"),
+                            field(r, "detail"),
+                            n(r, "tokens"),
+                            sh_ws_reports_spend_label(n(r, "cost_micros"), n(r, "unpriced_runs")),
+                            field(r, "key")
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                s.result_sheet(
+                    &caption,
+                    if rows.is_empty() {
+                        "No run breakdown available.".to_owned()
+                    } else {
+                        rows.join("\n\n")
+                    }
+                    .as_str(),
+                    w,
+                    cx,
+                )
+            },
+        );
+    }
     pub(super) fn report_keys(&self) -> Keys {
-        let days = [7, 30, 90][self.hub.tools.pages.period.min(2)];
-        let dates = sh_ws_reports_preset_range(days, jiff::Timestamp::now().as_second() as f64);
-        let bounds = format!("from={}&to={}", dates.from, dates.to);
+        let (from, to) = self.report_range();
+        let bounds = format!("from={from}&to={to}");
         vec![
             ("Costs", format!("costs?{bounds}")),
             ("Highlights", format!("highlights?{bounds}")),
         ]
     }
     pub(super) fn report_page(&self, cx: &Cx) -> Div {
-        let mut top = row().flex_wrap().child(heading("Reports"));
+        let (from, to) = self.report_range();
+        let custom = self.hub.tools.pages.custom_dates.is_some();
+        let mut top = row().flex_wrap().child(
+            stack()
+                .flex_1()
+                .min_w(px(164.))
+                .gap_2()
+                .child(title_text(if self.section(Reports) == 1 {
+                    "Highlights"
+                } else {
+                    "Costs"
+                }))
+                .child(meta(format!("{from} – {to}   ·   UTC"))),
+        );
         for (i, name) in ["7 days", "30 days", "90 days"].iter().enumerate() {
             top = top.child(
-                tab(("period", i), *name, self.hub.tools.pages.period == i).on_click(cx.listener(
-                    move |s, _, w, cx| {
-                        s.hub.tools.pages.period = i;
-                        s.hub.tools.pages.spend_day = None;
-                        s.choose_tool(Route::Page(Reports), w, cx)
-                    },
-                )),
+                tab(
+                    ("period", i),
+                    *name,
+                    !custom && self.hub.tools.pages.period == i,
+                )
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.hub.tools.pages.period = i;
+                    s.hub.tools.pages.custom_dates = None;
+                    s.hub.tools.pages.spend_day = None;
+                    s.choose_tool(Route::Page(Reports), w, cx)
+                })),
             )
         }
         let mut d = stack()
             .gap_3()
-            .child(top.child(self.tool_actions(Route::Page(Reports), cx)))
-            .child(self.page_tabs(Reports, &["Costs", "Highlights"], cx));
+            .child(
+                top.child(
+                    link(
+                        "report-custom",
+                        if custom {
+                            "Custom   ·   Dates…"
+                        } else {
+                            "Custom…"
+                        },
+                        cx,
+                        Self::select_dates,
+                    )
+                    .when(custom, |b| b.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))),
+                )
+                .child(self.tool_actions(Route::Page(Reports), cx)),
+            )
+            .child(rule())
+            .when(!self.sidebar_open, |d| {
+                d.child(self.page_tabs(Reports, &["Costs", "Highlights"], cx))
+            });
         if self.section(Reports) == 1 {
             let state = &self.hub.tools.pages;
             let all = self.hub.rows("Highlights", "buckets");
@@ -242,41 +355,39 @@ impl Workspace {
         let total = &data["total"];
         let mut stats = row().flex_wrap();
         let missing = n(data, "unpriced_runs");
-        for (k, val, subtitle) in [
+        for (name, value) in [
             (
-                "Total spend",
+                "Priced spend · USD",
                 sh_ws_reports_spend_label(n(total, "cost_micros"), missing),
-                format!("{} runs", n(total, "runs")),
             ),
-            (
-                "Tokens",
-                sh_ws_reports_compact_count(n(total, "tokens")),
-                if missing > 0 {
-                    format!("{missing} unpriced")
-                } else {
-                    "All priced".into()
-                },
-            ),
+            ("Runs", n(total, "runs").to_string()),
+            ("Tokens", sh_ws_reports_compact_count(n(total, "tokens"))),
         ] {
             stats = stats.child(
-                card()
+                stack()
                     .flex_1()
-                    .child(
-                        row()
-                            .child(hig::icon(
-                                if k == "Tokens" {
-                                    Glyph::Cpu
-                                } else {
-                                    Glyph::Activity
-                                },
-                                BLUE,
-                                16.,
-                            ))
-                            .child(muted(k)),
-                    )
-                    .child(label(val).text_size(px(26.)))
-                    .child(muted(subtitle)),
+                    .min_w(px(122.))
+                    .gap_2()
+                    .child(meta(name))
+                    .child(label(value).text_size(rems(1.5))),
             );
+        }
+        if missing > 0 {
+            stats = stats.child(
+                stack()
+                    .gap_1()
+                    .child(
+                        meta(format!("⚠  {missing} runs have missing or partial prices"))
+                            .text_color(rgb(GOLD)),
+                    )
+                    .child(meta("Spend is a lower bound."))
+                    .child(
+                        link("inspect-unpriced", "Inspect  ›", cx, |s, w, cx| {
+                            s.inspect_costs(None, w, cx)
+                        })
+                        .text_color(rgb(BLUE)),
+                    ),
+            )
         }
         d = d.child(stats).child(self.daily_spend(data, cx));
         for (key, name) in [
@@ -1178,7 +1289,7 @@ impl Workspace {
                 },
             )))
         }
-        let block = card().gap_2().child(top);
+        let block = stack().gap_4().p_5().child(top);
         let Ok(days) = serde_json::from_value(data["days"].clone()) else {
             return block.child(muted("Daily costs unavailable."));
         };
@@ -1189,10 +1300,10 @@ impl Workspace {
             .map(|b| b.total_micros.0)
             .max()
             .unwrap_or(0);
-        if max <= 0 {
+        if stacked.bars.is_empty() || max <= 0 && n(data, "unpriced_runs") == 0 {
             return block.child(muted("No spend recorded in this range."));
         }
-        let max = sh_ws_reports_axis_max(max).max(max);
+        let max = sh_ws_reports_axis_max(max.max(1)).max(max).max(1);
         let colors = crate::shell::palette::SERIES;
         let selected = stacked
             .bars
@@ -1209,7 +1320,15 @@ impl Workspace {
             .h(px(176.))
             .flex()
             .items_end()
-            .gap(px(if stacked.bars.len() > 30 { 1. } else { 2. }));
+            .gap(px(if stacked.bars.len() > 90 {
+                0.
+            } else if stacked.bars.len() > 30 {
+                1.
+            } else if stacked.bars.len() > 14 {
+                2.
+            } else {
+                8.
+            }));
         for tick in (0..=4).rev() {
             axis = axis.child(
                 muted(sh_ws_reports_usd(
@@ -1296,7 +1415,7 @@ impl Workspace {
             .iter()
             .map(|v| (string(v, "key"), string(v, "label")))
             .collect::<HashMap<_, _>>();
-        let mut legend = row().flex_wrap();
+        let mut legend = stack().gap_3();
         for (i, seg) in day.segments.iter().enumerate() {
             let name = sh_ws_reports_series_label(seg.key.clone(), group.into(), names.clone());
             legend = legend.child(
@@ -1308,8 +1427,8 @@ impl Workspace {
                             .rounded(px(2.))
                             .bg(rgb(colors[i % colors.len()])),
                     )
-                    .child(muted(name).truncate())
-                    .child(label(sh_ws_reports_usd(seg.cost_micros.0)).text_size(px(12.))),
+                    .child(meta(name).flex_1().truncate())
+                    .child(label(sh_ws_reports_usd(seg.cost_micros.0)).text_size(rems(0.875))),
             );
         }
         let mut dates = row().gap_0();
@@ -1326,7 +1445,22 @@ impl Workspace {
                     .whitespace_nowrap(),
             );
         }
-        block
+        let date = day.date.clone();
+        let detail = inspector()
+            .child(controls)
+            .child(rule())
+            .child(legend)
+            .child(
+                link(
+                    "inspect-spend-day",
+                    format!("View all {} runs  ›", day.runs.0),
+                    cx,
+                    move |s, w, cx| s.inspect_costs(Some(date.clone()), w, cx),
+                )
+                .text_color(rgb(BLUE))
+                .disabled(day.runs.0 == 0),
+            );
+        let chart = block
             .child(
                 row()
                     .items_start()
@@ -1335,8 +1469,16 @@ impl Workspace {
                     .child(axis)
                     .child(stack().flex_1().gap_2().child(bars).child(dates)),
             )
-            .child(controls)
-            .child(legend)
+            .child(meta("Daily cost in USD   ·   UTC"));
+        panel().overflow_hidden().child(if self.roomy(cx) {
+            row()
+                .items_start()
+                .gap_0()
+                .child(chart.flex_1())
+                .child(detail.w(px(320.)).flex_none())
+        } else {
+            stack().child(chart).child(detail)
+        })
     }
 }
 

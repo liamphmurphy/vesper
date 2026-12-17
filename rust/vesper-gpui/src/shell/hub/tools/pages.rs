@@ -59,6 +59,7 @@ pub(in crate::shell) struct State {
     baseline: Option<(String, String)>,
     eval_case: Option<String>,
     period: usize,
+    custom_dates: Option<(String, String)>,
     task_space: String,
     report_persona: String,
     report_effort: String,
@@ -497,6 +498,9 @@ impl Workspace {
     fn destination_links(&self, selected: Destination, cx: &Cx) -> Div {
         let mut nav = stack();
         for (group, p) in visible_destination_links() {
+            if selected == Reports && p == Reports {
+                continue;
+            }
             if let Some(title) = group {
                 nav = nav.child(sidebar_group(title));
             }
@@ -535,7 +539,21 @@ impl Workspace {
         if p == Scheduled {
             return self.schedule_side(cx);
         }
-        if matches!(p, Reports | Calendar) {
+        if p == Reports {
+            let mut d = stack().gap_1().child(sidebar_group("Reports"));
+            for (i, label) in ["Costs", "Highlights"].into_iter().enumerate() {
+                d = d.child(
+                    side_item(("report-view", i), label, self.section(p) == i)
+                        .icon(hig::icon(Glyph::Activity, MUTED, 16.))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.hub.tools.pages.section.insert(Reports, i);
+                            cx.notify()
+                        })),
+                );
+            }
+            return d.child(self.destination_links(p, cx));
+        }
+        if p == Calendar {
             return self.destination_links(p, cx);
         }
         nav = nav.child(
