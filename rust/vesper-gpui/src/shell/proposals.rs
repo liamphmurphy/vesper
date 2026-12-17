@@ -331,7 +331,7 @@ impl Workspace {
         p.queued.clear();
         for kind in ALL.into_iter().filter(|k| kinds.contains(k)) {
             let epoch = self.pages[i].proposals.epoch.clone();
-            self.request(
+            self.request_background(
                 Method::GET,
                 kind.list(&chat),
                 None,
@@ -351,8 +351,10 @@ impl Workspace {
                         d.activity.update_gate_reports(rows, &d.scroll, cx);
                         d.pushes = rows.clone();
                         d.scroll.invalidate();
+                        cx.notify();
                     }
                     if p.receive(kind, res.ok()) {
+                        cx.notify();
                         if kind == Kind::Vm {
                             p.hide_receipts(&ws.desktop.dismissed_receipts);
                         }
