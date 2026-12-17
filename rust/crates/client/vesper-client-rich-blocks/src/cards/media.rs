@@ -19,6 +19,7 @@ pub struct RbGalleryItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RbGallerySpec {
+    pub subtitle: Option<String>,
     pub title: Option<String>,
     pub items: Vec<RbGalleryItem>,
 }
@@ -26,6 +27,8 @@ pub struct RbGallerySpec {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RbProductItem {
     pub name: String,
+    pub brand: Option<String>,
+    pub msrp: Option<String>,
     pub url: Option<String>,
     pub image: Option<String>,
     pub price: Option<String>,
@@ -37,6 +40,7 @@ pub struct RbProductItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RbProductSpec {
+    pub subtitle: Option<String>,
     pub title: Option<String>,
     pub items: Vec<RbProductItem>,
 }
@@ -85,6 +89,7 @@ pub fn parse_rb_gallery(source: String) -> Option<RbGallerySpec> {
         return None;
     }
     Some(RbGallerySpec {
+        subtitle: clean_text(obj.get("subtitle").and_then(Value::as_str), 160),
         title: clean_text(obj.get("title").and_then(Value::as_str), 120),
         items,
     })
@@ -114,6 +119,8 @@ pub fn parse_rb_product(source: String) -> Option<RbProductSpec> {
             .unwrap_or_default();
         items.push(RbProductItem {
             name,
+            brand: clean_text(entry.get("brand").and_then(Value::as_str), 80),
+            msrp: clean_text(entry.get("msrp").and_then(Value::as_str), 40),
             url: safe_http_url(entry.get("url").and_then(Value::as_str)),
             image: safe_http_url(entry.get("image").and_then(Value::as_str)),
             price: clean_text(entry.get("price").and_then(Value::as_str), 40),
@@ -130,6 +137,7 @@ pub fn parse_rb_product(source: String) -> Option<RbProductSpec> {
         return None;
     }
     Some(RbProductSpec {
+        subtitle: clean_text(obj.get("subtitle").and_then(Value::as_str), 160),
         title: clean_text(obj.get("title").and_then(Value::as_str), 120),
         items,
     })
@@ -179,9 +187,12 @@ mod tests {
     fn parses_product_and_caps_specs_and_items() {
         let json = r#"{
           "title": "Top Docks",
+          "subtitle": "December 2026",
           "items": [
             {
               "name": "CalDigit TS4",
+              "brand": "CalDigit",
+              "msrp": "$449",
               "url": "https://shop.example/ts4",
               "image": "https://cdn.example/ts4.jpg",
               "price": "$399",
@@ -201,6 +212,10 @@ mod tests {
         let spec = parse_rb_product(json.into()).unwrap();
         assert_eq!(spec.title.as_deref(), Some("Top Docks"));
         assert_eq!(spec.items.len(), 2);
+        assert_eq!(spec.subtitle.as_deref(), Some("December 2026"));
+        assert_eq!(spec.items[0].brand.as_deref(), Some("CalDigit"));
+        assert_eq!(spec.items[0].msrp.as_deref(), Some("$449"));
+        assert_eq!(spec.items[1].msrp, None);
         assert_eq!(spec.items[0].name, "CalDigit TS4");
         assert_eq!(spec.items[0].description.as_deref(), Some("Great dock"));
         assert_eq!(spec.items[0].specs, vec!["18 ports", "98W charging"]);

@@ -18,6 +18,7 @@ pub(super) fn linked(title: String, source: String, table: displays::Table) -> C
 enum Content {
     Illustration(illustration::Drawing),
     Diagram(visual::Diagram),
+    Compare(comparisons::RbCompareSpec),
     Timeline(comparisons::RbTimelineSpec),
     Scene(Box<tabletop::RbScene>),
     Handout(Box<tabletop::RbHandout>),
@@ -52,7 +53,11 @@ enum Content {
     Palette(planning::RbPalette),
     Diff(comparisons::RbDiffSpec),
     Table(displays::Table),
-    Tree(displays::Tree),
+    Tree(comparisons::RbTreeSpec),
+    Json(data::RbJsonTreeSpec),
+    Http(data::RbHttpSpec),
+    Kv(data::RbKvSpec),
+    DataTable(data::RbDataTableSpec),
     Gallery(cards::RbGallerySpec),
     Products(cards::RbProductSpec),
     Pictures(comparisons::RbCompareImagesSpec),
@@ -87,31 +92,11 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
         "gauge" => planning::parse_rb_gauge(raw()).map(Gauge),
         "palette" => planning::parse_rb_palette(raw()).map(Palette),
         "diff" => comparisons::parse_rb_diff(raw(), info).map(Diff),
-        "datatable" => data::parse_rb_data_table(raw()).map(|v| Table(displays::datatable(v))),
-        "kv" => data::parse_rb_kv(raw()).map(|v| {
-            Table(displays::Table::new(
-                v.title,
-                v.subtitle,
-                &["Key", "Value"],
-                v.items
-                    .into_iter()
-                    .map(|i| {
-                        vec![
-                            match i.section {
-                                Some(s) => format!("{s} · {}", i.key),
-                                None => i.key,
-                            },
-                            i.value,
-                        ]
-                    })
-                    .collect(),
-            ))
-        }),
-        "json-tree" => {
-            data::parse_rb_json_tree(raw(), info).map(|v| Tree(displays::json(v.title, v.tree)))
-        }
-        "tree" => comparisons::parse_rb_tree(raw(), info).map(|v| Tree(displays::files(v))),
-        "compare" => comparisons::parse_rb_compare(raw()).map(|v| Table(displays::compare(v))),
+        "datatable" => data::parse_rb_data_table(raw()).map(DataTable),
+        "kv" => data::parse_rb_kv(raw()).map(Kv),
+        "json-tree" => data::parse_rb_json_tree(raw(), info).map(Json),
+        "tree" => comparisons::parse_rb_tree(raw(), info).map(Tree),
+        "compare" => comparisons::parse_rb_compare(raw()).map(Compare),
         "timeline" => comparisons::parse_rb_timeline(raw()).map(Timeline),
         "graph" => graphs::parse_rb_graph(raw())
             .map(visual::graph)
@@ -135,32 +120,7 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
             .map(Gallery)
             .ok_or_else(invalid),
         "compare-images" => comparisons::parse_rb_compare_images(raw()).map(Pictures),
-        "http" => data::parse_rb_http(raw()).map(|v| {
-            let title = Some(format!(
-                "{} {} {}",
-                v.method,
-                v.url,
-                v.status.map(|s| s.to_string()).unwrap_or_default()
-            ));
-            if let Some(tree) = v.json_body {
-                Tree(displays::json(title, tree))
-            } else {
-                let mut rows: Vec<_> = v
-                    .headers
-                    .into_iter()
-                    .map(|h| vec![h.name, h.value])
-                    .collect();
-                if let Some(body) = v.text_body {
-                    rows.push(vec!["Body".into(), body]);
-                }
-                Table(displays::Table::new(
-                    title,
-                    v.title,
-                    &["Field", "Value"],
-                    rows,
-                ))
-            }
-        }),
+        "http" => data::parse_rb_http(raw()).map(Http),
         "run" => engineering::parse_rb_run(raw()).map(|v| Run(Box::new(v))),
         "logs" => engineering::parse_rb_logs(raw()).map(|v| Logs(Box::new(v))),
         "changeset" => engineering::parse_rb_changeset(raw()).map(|v| Changeset(Box::new(v))),
@@ -203,159 +163,200 @@ impl RenderOnce for View {
         let reply = self.1.as_ref();
         let state = window.use_state(cx, |_, _| controls::State::default());
         let s = state.read(cx).clone();
-        let chart = if let Ok(Chart(v, _)) = &card.content {
-            Some(v)
-        } else {
-            None
-        };
-        let plot = match &card.content {
-            Ok(Diagram(g)) => g.plot_spec.as_deref(),
-            _ => None,
-        };
-        let has_data = chart.is_some() || plot.is_some();
-        let mut header = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_wrap()
-            .child(
-                div()
-                    .min_w_0()
-                    .debug_selector(|| "result-title".into())
-                    .when(has_data, |v| v.w_full().flex_none())
-                    .when(!has_data, |v| v.flex_1().truncate())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        chart
-                            .and_then(|c| c.title.clone())
-                            .or_else(|| plot.and_then(|p| p.title.clone()))
-                            .unwrap_or_else(|| card.kind.replace('-', " ").to_uppercase()),
-                    ),
-            )
-            .when(has_data && !s.source, |h| {
-                h.child(
-                    controls::chip(
-                        "mode",
-                        if s.expanded == Some(true) {
-                            if plot.is_some() { "Plot" } else { "Chart" }
-                        } else {
-                            "Data"
-                        },
-                        false,
-                        &state,
-                        |s| s.expanded = Some(!s.expanded.unwrap_or(false)),
-                    )
-                    .debug_selector(|| "result-mode".into()),
+        let header = || {
+            let chart = if let Ok(Chart(v, _)) = &card.content {
+                Some(v)
+            } else {
+                None
+            };
+            let plot = match &card.content {
+                Ok(Diagram(g)) => g.plot_spec.as_deref(),
+                _ => None,
+            };
+            let has_data = chart.is_some() || plot.is_some();
+            let mut header = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .min_w_0()
+                        .debug_selector(|| "result-title".into())
+                        .when(has_data, |v| v.w_full().flex_none())
+                        .when(!has_data, |v| v.flex_1().truncate())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(
+                            chart
+                                .and_then(|c| c.title.clone())
+                                .or_else(|| plot.and_then(|p| p.title.clone()))
+                                .unwrap_or_else(|| card.kind.replace('-', " ").to_uppercase()),
+                        ),
                 )
-                .when(s.expanded != Some(true), |h| {
+                .when(has_data && !s.source, |h| {
                     h.child(
                         controls::chip(
-                            "expand-chart",
-                            if s.large { "Fit" } else { "Enlarge" },
+                            "mode",
+                            if s.expanded == Some(true) {
+                                if plot.is_some() { "Plot" } else { "Chart" }
+                            } else {
+                                "Data"
+                            },
                             false,
                             &state,
-                            |s| s.large = !s.large,
+                            |s| s.expanded = Some(!s.expanded.unwrap_or(false)),
                         )
-                        .debug_selector(|| "result-resize".into()),
+                        .debug_selector(|| "result-mode".into()),
                     )
+                    .when(s.expanded != Some(true), |h| {
+                        h.child(
+                            controls::chip(
+                                "expand-chart",
+                                if s.large { "Fit" } else { "Enlarge" },
+                                false,
+                                &state,
+                                |s| s.large = !s.large,
+                            )
+                            .debug_selector(|| "result-resize".into()),
+                        )
+                    })
                 })
-            })
-            .child(controls::chip("source", "Source", s.source, &state, |s| {
-                s.source = !s.source
-            }))
-            .child(copy("copy-source", "Copy source", card.source.clone()));
-        if let Ok(Chart(_, Some(graph))) = &card.content
-            && !s.source
-            && s.expanded != Some(true)
-        {
-            header = header.child(inspection::copy_plot(graph, &state, &s));
-        }
-        if chart.is_some() && !s.source {
-            for graphic in [false, true] {
-                let card = self.0.clone();
-                let label = if graphic { "SVG" } else { "CSV" };
-                header = header.child(
-                    Button::new(label)
-                        .small()
-                        .ghost()
-                        .label(label)
-                        .accessibility_label(if graphic {
-                            "Export labeled chart as SVG"
-                        } else {
-                            "Export chart data as CSV"
-                        })
-                        .tooltip(if graphic {
-                            "Save graphic with values"
-                        } else {
-                            "Save all data"
-                        })
-                        .on_click(move |_, w, cx| {
-                            let Ok(Chart(v, diagram)) = &card.content else {
-                                return;
-                            };
-                            let Some(owner) =
-                                w.root::<gpui_component::Root>().flatten().and_then(|root| {
-                                    root.read(cx).view().clone().downcast::<Workspace>().ok()
-                                })
-                            else {
-                                return;
-                            };
-                            let data = displays::chart_export(v, diagram.as_ref(), graphic);
-                            let filename = format!("Chart.{}", label.to_lowercase());
-                            owner.update(cx, |ws, cx| {
-                                ws.export_artwork(filename, data.into_bytes(), w, cx)
-                            });
-                        }),
-                );
+                .child(controls::chip("source", "Source", s.source, &state, |s| {
+                    s.source = !s.source
+                }))
+                .child(copy("copy-source", "Copy source", card.source.clone()));
+            if let Ok(Chart(_, Some(graph))) = &card.content
+                && !s.source
+                && s.expanded != Some(true)
+            {
+                header = header.child(inspection::copy_plot(graph, &state, &s));
             }
-        }
-        let base = panel().child(header);
-        let content = if s.source {
-            return base.child(nested(controls::fenced(&card.source, None)));
-        } else {
-            match &card.content {
-                Ok(value) => value,
-                Err(e) => {
-                    return base
-                        .child(muted(e.to_string()))
-                        .child(nested(controls::fenced(&card.source, None)));
+            if chart.is_some() && !s.source {
+                for graphic in [false, true] {
+                    let card = self.0.clone();
+                    let label = if graphic { "SVG" } else { "CSV" };
+                    header = header.child(
+                        Button::new(label)
+                            .small()
+                            .ghost()
+                            .label(label)
+                            .accessibility_label(if graphic {
+                                "Export labeled chart as SVG"
+                            } else {
+                                "Export chart data as CSV"
+                            })
+                            .tooltip(if graphic {
+                                "Save graphic with values"
+                            } else {
+                                "Save all data"
+                            })
+                            .on_click(move |_, w, cx| {
+                                let Ok(Chart(v, diagram)) = &card.content else {
+                                    return;
+                                };
+                                let Some(owner) =
+                                    w.root::<gpui_component::Root>().flatten().and_then(|root| {
+                                        root.read(cx).view().clone().downcast::<Workspace>().ok()
+                                    })
+                                else {
+                                    return;
+                                };
+                                let data = displays::chart_export(v, diagram.as_ref(), graphic);
+                                let filename = format!("Chart.{}", label.to_lowercase());
+                                owner.update(cx, |ws, cx| {
+                                    ws.export_artwork(filename, data.into_bytes(), w, cx)
+                                });
+                            }),
+                    );
                 }
             }
+            header
         };
-        match content {
+        let content = match &card.content {
+            Ok(value) => value,
+            Err(e) => {
+                return panel()
+                    .child(header())
+                    .child(muted(e.to_string()))
+                    .child(nested(controls::fenced(&card.source, None)));
+            }
+        };
+        let redesigned = matches!(
+            card.kind.as_str(),
+            "product"
+                | "gallery"
+                | "recommend"
+                | "map"
+                | "itinerary"
+                | "week"
+                | "compare"
+                | "palette"
+                | "decision"
+                | "gauge"
+                | "handout"
+                | "statblock"
+                | "initiative"
+                | "scene"
+                | "recipe"
+                | "workout"
+                | "quiz"
+                | "ask"
+                | "graph"
+                | "timeline"
+                | "diff"
+                | "http"
+                | "json-tree"
+                | "kv"
+                | "datatable"
+                | "tree"
+                | "code-group"
+                | "cron"
+                | "workflow-run"
+                | "research-plan"
+        );
+        let (width, measure) = frame::measure(window, cx);
+        // Keep keyed children (timers, combat and form drafts) alive while reading source.
+        let base = if redesigned {
+            frame::base(width, matches!(content, Products(_)))
+                .group("rich-card")
+                .child(measure)
+        } else if s.source {
+            return panel()
+                .child(header())
+                .child(nested(controls::fenced(&card.source, None)));
+        } else {
+            panel().child(header())
+        };
+        let view = match content {
             Illustration(v) => v.view(base, &state, &s, window, cx),
             Diagram(v) => v.explore(base, &state, &s, window, cx),
-            Timeline(v) => visual::timeline(base, v),
-            Scene(v) => story::scene(base, v),
-            Handout(v) => story::handout(base, v),
-            Initiative(v) => story::initiative(base, v, &state, &s),
-            Statblock(v) => story::statblock(base, v),
-            Itinerary(v) => plans::itinerary(base, v, &state, &s),
-            Workout(v) => plans::workout(base, v, &state, &s),
-            Recipe(v) => plans::recipe(base, v, &state, &s),
-            Week(v) => plans::week(base, v),
+            Timeline(v) => visual::timeline(base, v, &state, &s),
+            Compare(v) => planning_cards::compare(base, v, &state, &s, window, cx),
+            Scene(v) => story::scene(base, v, &state, &s),
+            Handout(v) => story::handout(base, v, &state, &s, window, cx),
+            Initiative(v) => story::initiative(base, v, &state, &s, window, cx),
+            Statblock(v) => story::statblock(base, v, &state, &s, window, cx),
+            Itinerary(v) => visual::itinerary(base, v, &state, &s, window, cx),
+            Workout(v) => everyday::workout(base, v, &state, &s, window, cx),
+            Recipe(v) => everyday::recipe(base, v, &state, &s, window, cx),
+            Week(v) => planning_cards::week(base, v, &state, &s, reply, window, cx),
             Briefing(v) => briefing::view(base, v, &state, reply, window, cx),
             Annotate(v) => plans::annotate(base, v, &state, &s, reply, cx),
             Positions(v) => plans::positions(base, v),
-            Decision(v) => plans::decision(base, v),
+            Decision(v) => planning_cards::decision(base, v, &state, &s, reply, window, cx),
             Estimate(v) => plans::estimate(base, v),
             Flame(v) => special::flame(base, v, &state, &s),
-            Cron(v) => special::cron(base, v),
+            Cron(v) => actions::cron(base, v, &state, &s),
             CodeTour(v) => special::tour(base, v, &state, &s),
             Logs(v) => special::logs(base, v, &state, &s),
             Stacktrace(v) => special::stacktrace(base, v, &state, &s),
             Changeset(v) => special::changeset(base, v),
             Run(v) => special::run(base, v, &state, &s),
             Choices(v) => controls::choices(base, v, reply, reply.and_then(|r| r.next_user(cx))),
-            Recommend(v) => controls::recommend(base, v, reply, cx),
+            Recommend(v) => media_cards::recommend(base, v, &state, reply, window, cx, width),
             Ask(v) => {
                 if let Some(submitted) = v.submitted_answers(reply.and_then(|r| r.next_user(cx))) {
-                    base.children(v.title.clone())
-                        .children(v.fields.iter().map(|f| {
-                            div()
-                                .child(muted(f.label.clone()))
-                                .child(submitted[&f.id].clone())
-                        }))
+                    controls::submitted_ask(base, v, &submitted)
                 } else {
                     controls::ask(base, v, &state, &s, window, cx, reply)
                 }
@@ -379,50 +380,30 @@ impl RenderOnce for View {
                 &s,
             )
             .children(v.tabs.get(s.index).map(|t| nested(t.body.clone()))),
-            Code(v) => controls::tabs(
-                base.children(v.title.clone()),
-                v.tabs.iter().map(|t| t.label.clone()),
-                &state,
-                &s,
-            )
-            .children(
-                v.tabs
-                    .get(s.index)
-                    .map(|t| nested(controls::fenced(&t.code, t.language.as_deref()))),
-            ),
+            Code(v) => displays::code_group(base, v, &state, &s),
+            DataTable(v) => displays::data_table(base, v, &state, &s),
+            Kv(v) => displays::kv(base, v, &state, &s),
+            Json(v) => displays::json_tree(base, v, &state, &s, window, cx),
+            Http(v) => displays::http(base, v, &card.source, &state, &s, window, cx),
             Table(v) => displays::table(base, v, &state, &s),
-            Tree(v) => displays::tree(base, v, &state, &s),
+            Tree(v) => displays::file_tree(base, v, &state, &s),
             Chart(v, diagram) => displays::chart(base, v, diagram.as_ref(), &state, &s),
             Stats(v) => displays::stats(base, v),
-            Gauge(v) => displays::gauge(base, v),
-            Palette(v) => displays::palette(base, v),
-            Diff(v) => displays::diff(base, v),
-            Products(v) => plans::products(base, v, reply, cx),
-            Gallery(v) => plans::gallery(base, v),
+            Gauge(v) => planning_cards::gauge(base, v, &state, &s),
+            Palette(v) => planning_cards::palette(base, v, &state, &s),
+            Diff(v) => displays::diff(base, v, &card.source, &state, &s),
+            Products(v) => media_cards::products(base, v, &state, reply, window, cx, width),
+            Gallery(v) => media_cards::gallery(base, v, &state, reply, window, cx, width),
             Pictures(v) => plans::pictures(base, v, reply, window, cx),
-            Workflow(v) => base.child(
-                special::section()
-                    .child(special::strong("Workflow input"))
-                    .child(special::mono(v.workflow_id.clone()))
-                    .child(v.input.clone())
-                    .when_some(reply, |d, r| {
-                        d.child(r.workflow_button(v.workflow_id.clone(), v.input.clone()))
-                    }),
-            ),
-            Research(v) => base.child(special::strong(v.title.clone())).children(
-                v.questions.iter().enumerate().map(|(i, q)| {
-                    special::row()
-                        .items_start()
-                        .child(special::pill((i + 1).to_string(), special::BLUE))
-                        .child(
-                            special::stack()
-                                .flex_1()
-                                .gap_1()
-                                .child(special::strong(q.label.clone()))
-                                .child(q.question.clone()),
-                        )
-                }),
-            ),
+            Workflow(v) => actions::workflow(base, v, reply, window, cx),
+            Research(v) => actions::research(base, v, &state, &s, reply, cx),
+        };
+        if s.source {
+            panel()
+                .child(header())
+                .child(nested(controls::fenced(&card.source, None)))
+        } else {
+            view.when(redesigned, |d| d.child(frame::tools(&state, &card.source)))
         }
     }
 }
@@ -445,7 +426,7 @@ mod tests {
     #[test]
     fn accepts_aliases_and_preserves_summary_metadata() {
         let table = parse("DATA-TABLE", None, "Name,Count\nOne,1").unwrap();
-        assert!(matches!(table.content, Ok(Content::Table(_))));
+        assert!(matches!(table.content, Ok(Content::DataTable(_))));
         let details = parse("details", Some("Read more"), "Body").unwrap();
         assert!(
             matches!(details.content,Ok(Content::Details(d)) if d.summary=="Read more" && d.body=="Body")

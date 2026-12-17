@@ -15,6 +15,7 @@ pub struct RbCodeGroupTab {
     pub label: String,
     pub language: Option<String>,
     pub code: String,
+    pub note: Option<String>,
     /// Sorted 1-based highlighted line numbers.
     pub highlighted_lines: Vec<u32>,
 }
@@ -74,6 +75,7 @@ fn parse(code: &str) -> Result<RbCodeGroupSpec, RbError> {
             label,
             language: normalized_lang,
             code: snippet.to_string(),
+            note: trimmed_string(t.get("note")),
             highlighted_lines: highlights,
         });
     }
@@ -170,7 +172,7 @@ mod tests {
         let json = r#"{
             "title": "Migration",
             "tabs": [
-                {"label": "main.go", "code": "package main\nfunc main() {}", "highlight": [1, "2-4", "7"]},
+                {"label": "main.go", "note": "  Entry point  ", "code": "package main\nfunc main() {}", "highlight": [1, "2-4", "7"]},
                 {"path": "src/app.ts", "code": "const x = 1", "highlights": ["10-300", 0, -1, "2"]},
                 {"filename": "README", "lang": "SH", "code": "echo hi"}
             ]
@@ -179,6 +181,8 @@ mod tests {
         assert_eq!(spec.title.as_deref(), Some("Migration"));
         assert_eq!(spec.tabs.len(), 3);
         assert_eq!(spec.tabs[0].language.as_deref(), Some("go"));
+        assert_eq!(spec.tabs[0].note.as_deref(), Some("Entry point"));
+        assert!(spec.tabs[1].note.is_none());
         assert_eq!(spec.tabs[0].highlighted_lines, vec![1, 2, 3, 4, 7]);
         assert_eq!(spec.tabs[1].language.as_deref(), Some("typescript"));
         assert_eq!(spec.tabs[1].highlighted_lines, vec![2]);

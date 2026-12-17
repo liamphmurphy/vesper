@@ -813,30 +813,74 @@ impl Reply {
                     cx.stop_propagation();
                     let url = url.clone();
                     let _ = target.owner.update(cx, |s, cx| {
-                        if target.current(s).is_none()
-                            || s.hub.link_receipts.get(&url).is_some_and(|x| x != "Retry")
-                        {
-                            return;
-                        }
-                        s.hub.link_receipts.insert(url.clone(), "Saving…".into());
-                        cx.notify();
-                        s.request(
-                            vesper_transport::Method::POST,
-                            "/api/v1/library/links".into(),
-                            Some(serde_json::json!({"message_id":message,"url":url})),
-                            w,
-                            cx,
-                            move |s, result, _, cx| {
-                                s.hub.link_receipts.insert(
-                                    url,
-                                    if result.is_ok() { "Saved" } else { "Retry" }.into(),
-                                );
-                                cx.notify()
-                            },
-                        )
+                        target.change_bookmark(url, None, s, w, cx);
                     });
                 }),
         )
+    }
+    pub(super) fn change_bookmark(
+        &self,
+        url: String,
+        remove: Option<&str>,
+        ws: &mut Workspace,
+        w: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(message) = &self.message else { return };
+        if !safe_link(&url)
+            || !self.current(ws).is_some_and(|d| {
+                d.items
+                    .iter()
+                    .any(|m| m.id == *message && m.body_md.contains(&url))
+            })
+            || ws
+                .hub
+                .link_receipts
+                .get(&url)
+                .is_some_and(|x| x == "Saving…")
+        {
+            return;
+        }
+        let removing = remove.is_some();
+        let (method, path, body) = match remove {
+            Some(id) if briefing::identifier(id) => {
+                (Method::DELETE, format!("/api/v1/library/{id}"), None)
+            }
+            Some(_) => return,
+            None => (
+                Method::POST,
+                "/api/v1/library/links".into(),
+                Some(serde_json::json!({"message_id":message,"url":url})),
+            ),
+        };
+        let epoch = ws.account.epoch;
+        ws.hub.link_receipts.insert(url.clone(), "Saving…".into());
+        cx.notify();
+        ws.request(method, path, body, w, cx, move |s, result, _, cx| {
+            if s.account.epoch != epoch {
+                return;
+            }
+            match result {
+                Ok(value) => {
+                    let id = if removing {
+                        None
+                    } else {
+                        value["id"]
+                            .as_str()
+                            .filter(|id| briefing::identifier(id))
+                            .map(str::to_owned)
+                    };
+                    s.hub.saved_links.insert(url.clone(), id);
+                    s.hub
+                        .link_receipts
+                        .insert(url, if removing { "Save" } else { "Saved" }.into());
+                }
+                Err(_) => {
+                    s.hub.link_receipts.insert(url, "Retry".into());
+                }
+            }
+            cx.notify()
+        });
     }
 }
 

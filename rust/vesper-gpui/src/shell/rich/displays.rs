@@ -1,6 +1,144 @@
 use super::*;
 use crate::shell::style as hig;
 use controls::{State, chip};
+const PAGE: usize = 15;
+fn bar(fraction: f64, color: u32) -> Div {
+    div().h(px(6.)).rounded_full().bg(rgb(BORDER)).child(
+        div()
+            .h_full()
+            .rounded_full()
+            .w(relative(fraction.clamp(0., 1.) as f32))
+            .bg(rgb(color)),
+    )
+}
+
+mod code;
+mod diff;
+mod key_values;
+mod table_card;
+mod trees;
+
+pub(super) use code::code_group;
+pub(super) use diff::diff;
+pub(super) use key_values::kv;
+pub(super) use table_card::data_table;
+pub(super) use trees::{file_tree, http, json_tree};
+
+fn card_row() -> Div {
+    div().w_full().min_w_0().flex().items_center().gap(px(9.))
+}
+
+fn card_header(title: &str, subtitle: Option<String>) -> Div {
+    card_row().flex_wrap().gap(px(11.)).child(
+        div()
+            .flex_1()
+            .min_w(px(140.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(19.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_owned()),
+            )
+            .children(subtitle.map(muted)),
+    )
+}
+
+fn card_footer() -> Div {
+    card_row()
+        .flex_wrap()
+        .gap(px(10.))
+        .border_t_1()
+        .border_color(frame::ink(BORDER))
+        .pt(px(9.))
+}
+
+fn inset_panel() -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .rounded(px(11.))
+        .border_1()
+        .border_color(frame::ink(BORDER))
+        .bg(frame::ink(hig::SUNKEN))
+        .overflow_hidden()
+}
+
+fn segment_bar() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(frame::ink(BORDER))
+        .bg(frame::ink(hig::SUNKEN))
+}
+
+fn segment(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    state: &Entity<State>,
+    action: impl Fn(&mut State) + 'static,
+) -> Button {
+    chip(id, label, false, state, action)
+        .ghost()
+        .rounded(px(6.))
+        .text_size(px(12.))
+        .text_color(frame::ink(if selected { TEXT } else { MUTED }))
+        .when(selected, |b| b.bg(frame::ink(hig::RAISED)))
+        .toggled(selected)
+}
+
+fn pill(label: impl Into<SharedString>, tone: u32) -> Div {
+    div()
+        .flex_none()
+        .rounded(px(6.))
+        .px(px(7.))
+        .py(px(3.))
+        .text_size(px(11.))
+        .line_height(px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(frame::ink(tone).opacity(0.12))
+        .text_color(frame::ink(tone))
+        .child(label.into())
+}
+
+fn mono() -> Div {
+    div()
+        .font_family("Menlo")
+        .text_size(px(12.))
+        .line_height(px(20.))
+}
+
+fn code_panel() -> Div {
+    inset_panel()
+        .font_family("Menlo")
+        .text_size(px(12.))
+        .line_height(px(22.))
+        .py(px(12.))
+}
+
+fn status_tone(value: &str) -> u32 {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "success" | "ready" | "published" | "complete" | "completed" | "ok" | "passed"
+        | "healthy" | "active" | "done" => hig::GREEN,
+        "warning" | "warn" | "review" | "pending" | "degraded" | "waiting" => hig::ORANGE,
+        "danger" | "error" | "failed" | "blocked" | "critical" => hig::RED,
+        "info" | "running" | "in progress" | "blue" => hig::BLUE,
+        "positive" | "green" | "mint" => hig::GREEN,
+        "caution" | "orange" | "yellow" | "gold" => hig::ORANGE,
+        "negative" | "red" => hig::RED,
+        "violet" | "purple" => hig::VIOLET,
+        _ => MUTED,
+    }
+}
 
 pub(super) struct Table {
     title: Option<String>,
@@ -11,7 +149,8 @@ pub(super) struct Table {
 }
 
 impl Table {
-    pub(super) fn new(
+    #[cfg(test)]
+    fn new(
         title: Option<String>,
         subtitle: Option<String>,
         headers: &[&str],
@@ -157,7 +296,7 @@ fn cell(
     (text, Some(n))
 }
 
-pub(super) fn datatable(v: data::RbDataTableSpec) -> Table {
+fn datatable(v: &data::RbDataTableSpec) -> Table {
     let (rows, numbers) = v
         .rows
         .iter()
@@ -174,54 +313,14 @@ pub(super) fn datatable(v: data::RbDataTableSpec) -> Table {
         })
         .unzip();
     Table {
-        title: v.title,
-        subtitle: v.subtitle,
-        headers: v.columns.into_iter().map(|c| c.label).collect(),
+        title: v.title.clone(),
+        subtitle: v.subtitle.clone(),
+        headers: v.columns.iter().map(|c| c.label.clone()).collect(),
         rows,
         numbers,
     }
 }
 
-pub(super) fn compare(v: comparisons::RbCompareSpec) -> Table {
-    let mut headers = vec!["Criterion".to_owned()];
-    headers.extend(v.options.iter().map(|o| {
-        if o.recommended {
-            format!("★ {}", o.name)
-        } else {
-            o.name.clone()
-        }
-    }));
-    let rows = v
-        .criteria
-        .into_iter()
-        .map(|c| {
-            let mut row = vec![c.name];
-            row.extend(v.options.iter().map(|o| {
-                let value = c
-                    .values
-                    .get(&o.id)
-                    .cloned()
-                    .or_else(|| c.scores.get(&o.id).map(ToString::to_string))
-                    .unwrap_or_default();
-                if c.winner.as_ref() == Some(&o.id) {
-                    format!("✓ {value}")
-                } else {
-                    value
-                }
-            }));
-            row
-        })
-        .collect();
-    Table {
-        title: v.title,
-        subtitle: v.subtitle,
-        headers,
-        rows,
-        numbers: vec![],
-    }
-}
-
-const PAGE: usize = 15;
 pub(super) fn table(base: Div, t: &Table, state: &Entity<State>, s: &State) -> Div {
     let order = t.order(s.sort);
     let start = (s.page * PAGE).min(order.len().saturating_sub(1));
@@ -291,91 +390,6 @@ pub(super) fn table(base: Div, t: &Table, state: &Entity<State>, s: &State) -> D
                 })
                 .child(copy("csv", "Copy CSV", t.csv(&order)).label("CSV")),
         )
-}
-
-pub(super) struct Tree {
-    title: Option<String>,
-    roots: Vec<u32>,
-    nodes: Vec<(String, Vec<u32>)>,
-}
-
-pub(super) fn json(title: Option<String>, v: data::RbJsonTree) -> Tree {
-    Tree {
-        title,
-        roots: vec![v.root],
-        nodes: v
-            .nodes
-            .into_iter()
-            .map(|n| {
-                let key = n.key.unwrap_or_else(|| "JSON".into());
-                let val = n
-                    .scalar_display
-                    .unwrap_or_else(|| format!("{:?} ({})", n.kind, n.children.len()));
-                (format!("{key} · {val}"), n.children)
-            })
-            .collect(),
-    }
-}
-
-pub(super) fn files(v: comparisons::RbTreeSpec) -> Tree {
-    Tree {
-        title: v.title,
-        roots: v.roots,
-        nodes: v
-            .nodes
-            .into_iter()
-            .map(|n| {
-                let mut label = n.label;
-                if let Some(note) = n.annotation {
-                    label.push_str(" · ");
-                    label.push_str(&note);
-                }
-                (label, n.children)
-            })
-            .collect(),
-    }
-}
-
-pub(super) fn tree(base: Div, v: &Tree, state: &Entity<State>, s: &State) -> Div {
-    let mut stack: Vec<_> = v.roots.iter().rev().map(|&i| (i, 0usize)).collect();
-    let mut rows = div().id("tree").max_h(px(390.)).overflow_y_scroll();
-    while let Some((id, depth)) = stack.pop() {
-        let i = id as usize;
-        let Some((label, children)) = v.nodes.get(i) else {
-            continue;
-        };
-        let open = (depth == 0) ^ s.toggled.contains(&i);
-        let row = div().pl(px(14. * depth.min(18) as f32)).py_1();
-        rows = rows.child(if children.is_empty() {
-            row.child(label.clone())
-        } else {
-            if open {
-                stack.extend(children.iter().rev().map(|&id| (id, depth + 1)));
-            }
-            row.child(chip(
-                ("branch", i),
-                format!("{} {label}", if open { "▾" } else { "▸" }),
-                false,
-                state,
-                move |s| {
-                    if !s.toggled.insert(i) {
-                        s.toggled.remove(&i);
-                    }
-                },
-            ))
-        });
-    }
-    base.children(v.title.clone()).child(rows)
-}
-
-fn bar(fraction: f64, color: u32) -> Div {
-    div().h(px(6.)).rounded_full().bg(rgb(BORDER)).child(
-        div()
-            .h_full()
-            .rounded_full()
-            .w(relative(fraction.clamp(0., 1.) as f32))
-            .bg(rgb(color)),
-    )
 }
 
 fn trend(index: usize, name: String, points: Vec<(String, f64)>, compact: bool) -> Div {
@@ -702,76 +716,15 @@ pub(super) fn stats(base: Div, v: &charts::RbStatsSpec) -> Div {
         )
 }
 
-pub(super) fn gauge(base: Div, v: &planning::RbGauge) -> Div {
-    base.children(v.title.clone())
-        .children(v.items.iter().map(|i| {
-            div()
-                .child(i.label.clone())
-                .child(muted(i.progress_text()))
-                .child(bar(
-                    i.fraction(),
-                    if i.met() { hig::GREEN } else { hig::BLUE },
-                ))
-                .children(i.note.clone().map(muted))
-        }))
-}
-
-pub(super) fn palette(base: Div, v: &planning::RbPalette) -> Div {
-    base.children(v.title.clone())
-        .children(v.colors.iter().enumerate().map(|(i, c)| {
-            let hex = c.rgb_in(true).hex();
-            let color = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(BG);
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().size(px(26.)).rounded_md().bg(rgb(color)))
-                .child(c.name_or_hex())
-                .children(c.role.clone().map(muted))
-                .child(copy(("hex", i), "Copy color", hex.clone()).label(hex))
-        }))
-}
-
-pub(super) fn diff(base: Div, v: &comparisons::RbDiffSpec) -> Div {
-    use comparisons::RbDiffLineKind::*;
-    base.children(v.title.clone())
-        .children(v.filename.clone())
-        .child(muted(format!("+{}  −{}", v.additions, v.deletions)))
-        .child(
-            div()
-                .id("diff")
-                .max_h(px(410.))
-                .overflow_scroll()
-                .font_family("Menlo")
-                .text_size(px(12.))
-                .children(v.lines.iter().map(|l| {
-                    let (symbol, bg, fg) = match l.kind {
-                        Added => ("+", hig::POSITIVE, hig::GREEN),
-                        Removed => ("-", hig::NEGATIVE, hig::RED),
-                        HunkHeader => (" ", hig::SELECTED, hig::BLUE),
-                        Context => (" ", BG, TEXT),
-                    };
-                    let num = |n: Option<i64>| n.map(|v| v.to_string()).unwrap_or_default();
-                    div()
-                        .bg(rgb(bg))
-                        .text_color(rgb(fg))
-                        .whitespace_nowrap()
-                        .child(format!(
-                            "{:>4} {:>4} {symbol} {}",
-                            num(l.old_line),
-                            num(l.new_line),
-                            l.text
-                        ))
-                })),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn formatted_cells_keep_numeric_order_and_pad_short_rows() {
-        let t=datatable(data::parse_rb_data_table(r#"{"columns":[{"key":"cost","type":"currency","currency":"€"},{"key":"ms","type":"duration"}],"rows":[[12,1500],[2],[-5,60000]]}"#.into()).unwrap());
+        let spec = data::parse_rb_data_table(
+            r#"{"columns":[{"key":"cost","type":"currency","currency":"€"},{"key":"ms","type":"duration"}],"rows":[[12,1500],[2],[-5,60000]]}"#.into(),
+        ).unwrap();
+        let t = datatable(&spec);
         assert_eq!(t.rows[1], ["€2.00", "—"]);
         assert_eq!(t.rows[2], ["-€5.00", "1.0m"]);
         assert_eq!(t.order(Some((0, false))), [2, 1, 0]);

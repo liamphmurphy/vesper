@@ -2607,8 +2607,8 @@ async fn list_message_link_previews(
     )
     .await?;
     let urls: Vec<String> = recs.iter().map(|r| r.url.clone()).collect();
-    let saved: Vec<String> = sqlx::query_scalar(
-        "SELECT url FROM library_items WHERE workspace_id = $1 AND user_id = $2 \
+    let saved: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT url, id FROM library_items WHERE workspace_id = $1 AND user_id = $2 \
          AND kind = 'link' AND url = ANY($3::text[])",
     )
     .bind(user.workspace_id)
@@ -2620,13 +2620,18 @@ async fn list_message_link_previews(
     let previews: Vec<Value> = rows
         .iter()
         .map(|r| {
+            let saved_id = saved
+                .iter()
+                .find(|(url, _)| *url == r.url)
+                .map(|(_, id)| id);
             let mut p = json!({
                 "url": r.url,
                 "kind": r.kind,
                 "title": r.title,
                 "description": r.description,
                 "site": r.site,
-                "saved": saved.contains(&r.url),
+                "saved": saved_id.is_some(),
+                "saved_id": saved_id,
             });
             if !r.video_id.is_empty() {
                 p["video_id"] = json!(r.video_id);

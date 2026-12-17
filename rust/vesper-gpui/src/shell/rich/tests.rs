@@ -146,34 +146,211 @@ fn briefing_switches_featured_story_and_grid_shows_both(cx: &mut TestAppContext)
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn briefing_loads_the_assistant_message_preview(cx: &mut TestAppContext) {
+fn media_cards_load_the_assistant_message_preview(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
-    let handle = cx.open_window(size(px(950.), px(930.)), |w, cx| {
-        let view = cx.new(|cx| {
-            let mut ws = Workspace::new(w, cx);
-            ws.reference(false, w, cx);
-            let doc = &mut ws.pages[0];
-            let body =
-                "```briefing\n{\"headline\":\"Story\",\"url\":\"https://example.org/story\"}\n```";
-            doc.page.messages[1].body = body.into();
-            doc.items[1].body_md = body.into();
-            doc.meta[1]["body_md"] = body.into();
-            let (client, _) = crate::live::review_fixture_with(cx, |path| {
-                assert_eq!(path, "/api/v1/chat-messages/reply/link-previews");
-                serde_json::json!({"previews": [{
-                    "url": "https://example.org/story",
-                    "image_url": "/api/v1/link-previews/cover/image"
-                }]})
+    for (kind, content, photo) in [
+        (
+            "briefing",
+            r#"{"headline":"Story","url":"https://example.org/story"}"#,
+            "briefing-photo-0",
+        ),
+        (
+            "product",
+            r#"{"items":[{"name":"Story","url":"https://example.org/story"}]}"#,
+            "media-photo-0",
+        ),
+        (
+            "gallery",
+            r#"{"items":[{"image":"https://example.org/story"}]}"#,
+            "media-photo-0",
+        ),
+        (
+            "recommend",
+            "https://example.org/story\nRead this story.",
+            "media-photo-0",
+        ),
+    ] {
+        let handle = cx.open_window(size(px(950.), px(930.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(false, w, cx);
+                let doc = &mut ws.pages[0];
+                let body = format!("```{kind}\n{content}\n```");
+                let body = body.as_str();
+                doc.page.messages[1].body = body.into();
+                doc.items[1].body_md = body.into();
+                doc.meta[1]["body_md"] = body.into();
+                let (client, _) = crate::live::review_fixture_with(cx, |path| {
+                    assert_eq!(path, "/api/v1/chat-messages/reply/link-previews");
+                    serde_json::json!({"previews": [{
+                        "url": "https://example.org/story",
+                        "image_url": "/api/v1/link-previews/cover/image"
+                    }]})
+                });
+                ws.client = Some(client);
+                ws
             });
-            ws.client = Some(client);
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds(photo).is_some(), "{kind}");
+        assert!(visual.debug_bounds("briefing-tab-0").is_none());
+    }
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn product_columns_compare_and_gallery_focus_follow_real_clicks(cx: &mut TestAppContext) {
+    struct Fixture(Arc<card::Card>);
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(720.)).child(card::View(self.0.clone(), None))
+        }
+    }
+    cx.update(gpui_component::init);
+    let raw = serde_json::json!({"title":"Equipment","items":(0..3).map(|i|serde_json::json!({
+        "image":format!("https://example.org/{i}"), "name":format!("Lens {i}"), "specs":["Weight: 90 g","Travel"]
+    })).collect::<Vec<_>>()});
+    for kind in ["product", "gallery"] {
+        let card = Arc::new(card::parse(kind, None, &raw.to_string()).unwrap());
+        let handle = cx.open_window(size(px(960.), px(840.)), |w, cx| {
+            let view = cx.new(|_| Fixture(card));
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        if kind == "product" {
+            let first = ui.debug_bounds("product-0").unwrap();
+            let last = ui.debug_bounds("product-2").unwrap();
+            assert_eq!(first.top(), last.top());
+            assert!(last.right() <= px(720.) && last.left() > first.right());
+            for (mode, visible) in [("product-mode-1", true), ("product-mode-0", false)] {
+                let tab = ui.debug_bounds(mode).unwrap();
+                ui.simulate_click(tab.center(), Default::default());
+                ui.run_until_parked();
+                assert_eq!(ui.debug_bounds("spec-0-1").is_some(), visible);
+            }
+        } else {
+            let cover = ui.debug_bounds("frame-0").unwrap();
+            let thumb = ui.debug_bounds("frame-2").unwrap();
+            assert!(cover.size.height > thumb.size.height && thumb.left() > cover.right());
+            for (target, visible) in [
+                ("frame-2", "focused-2"),
+                ("gallery-next", "focused-0"),
+                ("gallery-mode", "frame-2"),
+            ] {
+                let button = ui.debug_bounds(target).unwrap();
+                ui.simulate_click(button.center(), Default::default());
+                ui.run_until_parked();
+                assert!(ui.debug_bounds(visible).is_some(), "{visible}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn undo_cancels_tracking_before_the_decision_can_create_a_reminder(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut requests = None;
+    let handle = cx.open_window(size(px(1120.),px(1000.)),|w,cx|{
+        let (client,rx)=crate::live::review_fixture(cx,Value::Null);
+        requests=Some(rx);
+        let view=cx.new(|cx|{
+            let mut ws=Workspace::new(w,cx);
+            ws.reference(false,w,cx);
+            let doc=&mut ws.pages[0];
+            let body="~~~decision\n{\"title\":\"Gallery\",\"options\":[{\"name\":\"Cover\",\"chosen\":true},{\"name\":\"Tiles\"}],\"confidence\":80}\n~~~";
+            doc.page.messages[1].body=body.into();
+            doc.items[1].body_md=body.into();
+            doc.meta[1]["body_md"]=body.into();
+            ws.client=Some(client);
             ws
         });
-        gpui_component::Root::new(view, w, cx)
+        gpui_component::Root::new(view,w,cx)
     });
+    let requests = requests.unwrap();
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("briefing-photo-0").is_some());
-    assert!(visual.debug_bounds("briefing-tab-0").is_none());
+    for (button, wait) in [
+        ("track-decision", 1),
+        ("undo-decision", 8),
+        ("track-decision", 8),
+    ] {
+        assert!(requests.is_empty());
+        let button = visual
+            .debug_bounds(button)
+            .unwrap_or_else(|| panic!("missing {button}"));
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        visual
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(wait));
+        visual.run_until_parked();
+    }
+    let (path, body) = requests.try_recv().unwrap();
+    assert_eq!(path, "/api/v1/war-room/decisions");
+    assert_eq!(body["chosen_option"], "Cover");
+    assert!(requests.is_empty());
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn gallery_bookmark_and_inbox_capture_use_the_clicked_message(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    for (body, control, path) in [
+        (
+            "~~~product\n{\"items\":[{\"name\":\"Lens\",\"url\":\"https://example.org/lens\"}]}\n~~~",
+            "product-bookmark-0",
+            "/api/v1/library/links",
+        ),
+        (
+            "Before the ferry\n\n- [x] Charge both batteries\n- [ ] Pack a rain cover",
+            "capture-task-1",
+            "/api/v1/knowledge/capture",
+        ),
+    ] {
+        let mut requests = None;
+        let handle = cx.open_window(size(px(940.), px(1200.)), |w, cx| {
+            let (client, rx) = crate::live::review_fixture(cx, Value::Null);
+            requests = Some(rx);
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(false, w, cx);
+                let doc = &mut ws.pages[0];
+                doc.page.messages[1].body = body.into();
+                doc.items[1].body_md = body.into();
+                doc.meta[1]["body_md"] = body.into();
+                ws.client = Some(client);
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let requests = requests.unwrap();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        assert!(requests.is_empty());
+        let button = visual
+            .debug_bounds(control)
+            .unwrap_or_else(|| panic!("missing {control}"));
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        let (posted, data) = requests
+            .try_recv()
+            .unwrap_or_else(|_| panic!("no request for {control}"));
+        assert_eq!(posted, path);
+        if control == "product-bookmark-0" {
+            assert_eq!(
+                data,
+                serde_json::json!({"message_id":"reply","url":"https://example.org/lens"})
+            );
+        } else {
+            assert_eq!(data["body_md"], "Pack a rain cover");
+        }
+        assert!(requests.is_empty());
+    }
 }
 
 #[cfg(feature = "snapshots")]
