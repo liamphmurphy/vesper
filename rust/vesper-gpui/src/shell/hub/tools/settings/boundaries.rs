@@ -318,7 +318,7 @@ impl Workspace {
                     })
                     .child(
                         link(("space", i), "Manage ›", cx, move |s, w, cx| {
-                            s.show_spaces(Some(id.clone()), w, cx)
+                            s.manage_space(id.clone(), w, cx)
                         })
                         .text_color(rgb(BLUE))
                         .w(rems(5.)),

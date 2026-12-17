@@ -188,10 +188,38 @@ impl Workspace {
                     .primary(),
                 ),
         );
+        let focus = self
+            .hub
+            .tools
+            .prefs
+            .target
+            .as_ref()
+            .and_then(|t| t.memory_focus_id.as_deref());
+        let entries = if let Some(id) = focus {
+            d = stack().gap_3().child(link(
+                "all-memories",
+                "‹ All saved memories",
+                cx,
+                |s, w, cx| {
+                    s.settings_page("memory", w, cx);
+                },
+            ));
+            let item = self.hub.data("Linked memory");
+            if item["id"] != id {
+                return d.child(meta(if self.hub.pending.contains_key("Linked memory") {
+                    "Opening memory…"
+                } else {
+                    "This memory is unavailable."
+                }));
+            }
+            std::slice::from_ref(item)
+        } else {
+            self.hub.rows(r.key, r.list)
+        };
         let mut visible = false;
-        for (i, v) in self.hub.rows(r.key, r.list).iter().enumerate() {
+        for (i, v) in entries.iter().enumerate() {
             let title = string(v, r.fields[0].1);
-            if !self.matches_setting(&title, cx) {
+            if focus.is_none() && !self.matches_setting(&title, cx) {
                 continue;
             }
             let id = string(v, "id");
@@ -209,7 +237,7 @@ impl Workspace {
             let mut c = card().child(header);
             for k in ["type", "summary", "body", "space_name"] {
                 if !field(v, k).is_empty() {
-                    c = c.child(muted(string(v, k)).truncate())
+                    c = c.child(muted(string(v, k)).when(focus.is_none(), |d| d.truncate()))
                 }
             }
             visible = true;

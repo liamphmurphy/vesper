@@ -250,7 +250,18 @@ impl Workspace {
                             ("setup", i),
                             format!("{} ›", step.link_label),
                             cx,
-                            move |s, w, cx| s.hub_open(&step.href, w, cx),
+                            move |s, w, cx| {
+                                if step.id == "repo"
+                                    && let Some(id) = step
+                                        .href
+                                        .strip_prefix("/spaces/")
+                                        .filter(|id| valid(id) && *id != "new")
+                                {
+                                    s.space_repositories(id.into(), w, cx)
+                                } else {
+                                    s.hub_open(&step.href, w, cx)
+                                }
+                            },
                         )
                         .text_color(rgb(BLUE)),
                     ),

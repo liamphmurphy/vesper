@@ -20,7 +20,7 @@ mod profile;
 mod resources;
 mod workspace;
 use vesper_client_shell::settings::route_resolver::{
-    sh_set_route_matches_pane, sh_set_route_resolve,
+    ShSetSettingsDestination, sh_set_route_matches_pane, sh_set_route_resolve,
 };
 mod services;
 pub(super) struct Prefs {
@@ -35,6 +35,7 @@ pub(super) struct Prefs {
     memory_filter: usize,
     search_result: bool,
     destination: Option<String>,
+    target: Option<ShSetSettingsDestination>,
     recording: Option<&'static str>,
     expanded_connector: Option<String>,
     filter: Entity<InputState>,
@@ -100,6 +101,7 @@ impl Prefs {
             memory_filter: 0,
             search_result: false,
             destination: None,
+            target: None,
             recording: None,
             expanded_connector: None,
             filter: search("Search settings", w, cx),
@@ -120,6 +122,7 @@ impl Prefs {
             self.expanded[nav::group_index(key)] = true;
             self.search_result = false;
             self.destination = None;
+            self.target = None;
             if let Some(filter) = self.filters.get(key) {
                 self.search = filter.clone()
             }
@@ -187,7 +190,17 @@ impl Prefs {
             "companion" => &[("Devices", "companion/status")],
             _ => &[],
         };
-        paths.iter().map(|&(k, path)| (k, path.into())).collect()
+        let mut keys: Keys = paths.iter().map(|&(k, path)| (k, path.into())).collect();
+        if let Some(target) = &self.target {
+            if let Some(id) = &target.memory_focus_id {
+                keys.push(("Linked memory", format!("memories/{id}")));
+            }
+            if let Some(id) = &target.runner_run_id {
+                keys.retain(|(key, _)| !matches!(*key, "Runner environments" | "Runner storage"));
+                keys.push(("Run snapshot", format!("runner/environment?run_id={id}")));
+            }
+        }
+        keys
     }
 }
 fn pane_icon(page: &str) -> Glyph {
@@ -310,8 +323,55 @@ impl Workspace {
             }
             _ => &target.pane,
         };
-        self.settings_page(page, w, cx);
-        self.hub.tools.prefs.destination = Some(href.to_owned());
+        if let Some(id) = target.space_id.as_deref().filter(|id| valid(id)) {
+            self.manage_space(id.into(), w, cx);
+            return;
+        }
+        if [
+            &target.memory_focus_id,
+            &target.persona_id,
+            &target.runner_run_id,
+            &target.secret_id,
+            &target.space_id,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|id| !valid(id))
+        {
+            self.hub.notice = Some("Invalid Settings destination.".into());
+            cx.notify();
+            return;
+        }
+        // Set the target before navigation so the first fetch uses the linked
+        // record, even when the user was already in this pane.
+        let prefs = &mut self.hub.tools.prefs;
+        prefs.select(page);
+        if let Some(id) = &target.persona_id {
+            prefs.personal.persona = id.clone();
+            prefs.personal.expanded = false;
+            prefs.personal.gates = false;
+            prefs
+                .search
+                .update(cx, |input, cx| input.set_value("", w, cx));
+        }
+        match prefs.page {
+            "memory" if target.memory_focus_id.is_some() => {
+                prefs.tabs.insert("memory", 1);
+            }
+            "workspace" if target.anchor.is_some() => {
+                prefs.tabs.insert("workspace", 1);
+            }
+            "runners" if target.runner_run_id.is_some() => {
+                prefs.tabs.insert("runners", 2);
+            }
+            "runners" if href == "/settings#runners" => {
+                prefs.tabs.insert("runners", 0);
+            }
+            _ => {}
+        }
+        prefs.destination = Some(href.to_owned());
+        prefs.target = Some(target);
+        self.choose_tool(Route::Settings, w, cx);
     }
     fn pref_editor(&mut self, page: &str, cx: &mut Cx) {
         self.preferences_request(
@@ -361,3 +421,6 @@ pub(super) fn settings_fixture(data: &mut HashMap<&'static str, Value>) {
     );
     data.insert("Providers",json!({"providers":[{"id":"p","name":"Studio","kind":"ollama","base_url":"http://localhost:11434","enabled":true,"last_status":"ok","default_model":"qwen","discovered_models":[{"id":"qwen"},{"id":"gemma"}]}]}));
 }
+
+#[cfg(all(test, feature = "snapshots"))]
+mod links;

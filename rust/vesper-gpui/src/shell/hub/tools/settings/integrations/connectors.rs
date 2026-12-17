@@ -83,7 +83,10 @@ impl Workspace {
             let hint = format!("{kind}   ·   {} tools", array(v, "tools").len());
             let err = field(v, "last_error");
             let error_visible = self.hub.tools.prefs.integrations.error.as_deref() == Some(id);
-            let state = if !err.is_empty() {
+            let needs_login = v["auth_kind"] == "oauth" && v["status"] == "needs_sign_in";
+            let state = if needs_login {
+                pref_status("Sign-in required", hig::ORANGE)
+            } else if !err.is_empty() {
                 pref_status("Test failed", hig::ORANGE)
             } else if v["status"] == "connected" {
                 pref_status("Connected", GREEN)
@@ -94,7 +97,9 @@ impl Workspace {
             };
             let path = format!("connectors/{id}");
             let test = format!("{path}/test");
-            let probe = if !err.is_empty() && !error_visible {
+            let probe = if needs_login {
+                sign_in_button(i, v, OAuth::Connector, false, cx)
+            } else if !err.is_empty() && !error_visible {
                 let id = id.to_owned();
                 link(("error", i), "View error", cx, move |s, _, _| {
                     s.hub.tools.prefs.integrations.error = Some(id.clone())
@@ -131,7 +136,7 @@ impl Workspace {
                     .child(pref_button(probe))
                     .child(more),
             );
-            if error_visible && !err.is_empty() {
+            if (error_visible || needs_login) && !err.is_empty() {
                 group = group.child(pref_row().child(pref_hint(err.to_owned(), hig::ORANGE)))
             }
             if expanded {

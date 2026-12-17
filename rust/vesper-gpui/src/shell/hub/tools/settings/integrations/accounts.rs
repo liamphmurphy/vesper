@@ -1,12 +1,7 @@
+use super::credentials::PROVIDERS;
 use super::*;
 
 use vesper_client_shell::settings::settings_helpers::sh_set_provider_missing_connection_names;
-
-const PROVIDERS: [(&str, &str, &str); 3] = [
-    ("harness:openai", "Codex", "codex"),
-    ("harness:anthropic", "Claude Code", "claude-code"),
-    ("harness:google", "Antigravity", "antigravity"),
-];
 
 fn usage(personas: &[Value], harness: &str) -> Option<String> {
     if harness.is_empty() {
@@ -55,6 +50,17 @@ fn mailbox_change(a: &Value, key: &'static str, title: &'static str, cx: &Cx) ->
 impl Workspace {
     pub(super) fn provider_credentials(&self, cx: &Cx) -> Div {
         let mut d = pref_body();
+        let target = self.hub.tools.prefs.target.as_ref();
+        let focus = target.and_then(|t| t.secret_id.as_deref());
+        let api = target.is_some_and(|t| t.secrets_tab == "api");
+        if api || focus.is_some() {
+            d = d.child(link(
+                "all-credentials",
+                "‹ All credentials",
+                cx,
+                |s, w, cx| s.settings_page("secrets", w, cx),
+            ));
+        }
         for (key, path, title, add) in [
             (
                 "Credentials",
@@ -69,6 +75,9 @@ impl Workspace {
                 "+  Add secret…",
             ),
         ] {
+            if (api || focus.is_some()) && api != (path == "api-secrets") {
+                continue;
+            }
             let data = self.hub.data(key);
             let can_store = data["key_configured"] == true;
             let mut section = stack().gap_2().child(heading(
@@ -85,6 +94,18 @@ impl Workspace {
                 ));
             }
             let secrets = array(data, "secrets");
+            let secrets = if let Some(id) = focus {
+                let Some(secret) = secrets.iter().find(|v| v["id"] == id) else {
+                    return d.child(meta(if self.hub.pending.contains_key(key) {
+                        "Opening credential…"
+                    } else {
+                        "This credential is unavailable."
+                    }));
+                };
+                std::slice::from_ref(secret)
+            } else {
+                secrets
+            };
             let mut group = pref_group();
             if path == "secrets" {
                 let known = array(data, "known");
@@ -92,68 +113,72 @@ impl Workspace {
                     secrets.iter().map(|v| string(v, "name")).collect(),
                 );
                 let mut rows = Vec::new();
-                for (name, provider, harness) in PROVIDERS {
+                for provider in PROVIDERS {
+                    let name = provider.secret;
                     let meta = known.iter().find(|v| v["name"] == name);
                     let saved = secrets.iter().find(|v| v["name"] == name);
-                    if saved.is_some() || meta.is_some() {
-                        rows.push((provider, saved, meta, harness));
+                    if saved.is_some() || (focus.is_none() && meta.is_some()) {
+                        rows.push((provider.name, saved, meta, Some(provider)));
                     }
                 }
                 for v in secrets {
-                    if !PROVIDERS.iter().any(|(name, _, _)| v["name"] == *name) {
+                    if !PROVIDERS.iter().any(|h| v["name"] == h.secret) {
                         rows.push((
                             field(v, "name"),
                             Some(v),
                             known.iter().find(|k| k["name"] == v["name"]),
-                            "",
+                            None,
                         ));
                     }
                 }
-                for (i, (name, saved, meta, harness)) in rows.iter().enumerate() {
+                for (i, &(name, saved, meta, provider)) in rows.iter().enumerate() {
                     let secret = saved
                         .map(|v| string(v, "name"))
                         .or_else(|| meta.map(|v| string(v, "name")))
                         .unwrap_or_default();
                     let required =
                         data["harness_keys_required"] == true && missing.contains(&secret);
-                    let (state, color, action) = if saved.is_some() {
+                    let host_login = provider.is_some_and(|p| p.harness.is_some())
+                        && data["harness_keys_required"] == false;
+                    let (state, color, action) = if host_login {
+                        ("Host CLI", MUTED, "Manage…")
+                    } else if saved.is_some() {
                         ("Configured", GREEN, "Manage…")
-                    } else if required && data["sign_in_available"] == true {
-                        ("Sign-in required", hig::ORANGE, "Sign in…")
+                    } else if required {
+                        ("Credential required", hig::ORANGE, "Set up…")
                     } else {
                         ("Not configured", MUTED, "Set up…")
                     };
-                    let hint = usage(self.hub.rows("Personas", "personas"), harness)
-                        .or_else(|| meta.map(|m| string(m, "description")))
-                        .or_else(|| saved.map(|v| string(v, "grants_scope")))
-                        .unwrap_or_default();
+                    let hint = usage(
+                        self.hub.rows("Personas", "personas"),
+                        provider.and_then(|h| h.harness).unwrap_or_default(),
+                    )
+                    .or_else(|| meta.map(|m| string(m, "description")))
+                    .or_else(|| saved.map(|v| string(v, "grants_scope")))
+                    .unwrap_or_default();
                     let mut r = list_row(i, 67.)
                         .child(detail(Glyph::KeyRound, name, hint))
                         .child(pref_status(state, color).w(rems(12.)));
-                    let native = crate::shell::host::managed();
-                    if native || saved.is_none() {
+                    if let Some(h) = provider {
                         r = r.child(
                             pref_button(
                                 link(("manage-provider", i), action, cx, move |s, w, cx| {
-                                    if native {
-                                        s.preferences_request(
-                                            json!({"editor":"secrets","destination":secret}),
-                                            cx,
-                                        )
-                                    } else {
-                                        s.secret_form(
-                                            "Provider credentials",
-                                            &secret,
-                                            "secrets",
-                                            w,
-                                            cx,
-                                        )
-                                    }
+                                    s.manage_provider(h, w, cx);
                                 })
-                                .disabled(!can_store && !native),
+                                .accessibility_label(format!("Manage {name} credentials"))
+                                .disabled(!can_store && !host_login),
                             )
                             .when(color == hig::ORANGE, |b| b.primary()),
                         );
+                    } else if let Some(saved) = saved {
+                        let scope = string(saved, "grants_scope");
+                        r = r.child(pref_button(
+                            link(("manage-provider", i), action, cx, move |s, w, cx| {
+                                s.replace_credential(secret.clone(), scope.clone(), w, cx);
+                            })
+                            .accessibility_label(format!("Manage {name} credentials"))
+                            .disabled(!can_store),
+                        ));
                     }
                     if let Some(v) = saved {
                         let delete =
@@ -215,6 +240,13 @@ impl Workspace {
                                     .flex_1()
                                     .min_w(rems(8.)),
                             )
+                            .when(v["kind"] == "oauth" && valid(field(v, "id")), |row| {
+                                let signed_in = !field(&v["oauth"], "signed_in_at").is_empty();
+                                row.child(
+                                    sign_in_button(i, v, OAuth::Secret, signed_in, cx)
+                                        .disabled(!can_store),
+                                )
+                            })
                             .child(
                                 more(("api-secret", i), field(v, "name"))
                                     .dropdown_menu(move |menu, _, _| menu.item(delete())),

@@ -61,6 +61,7 @@ pub(super) struct Spaces {
     tab: Tab,
     last_update: Option<std::time::Instant>,
     pin_revision: u64,
+    edit_on_load: bool,
     generation: u64,
     data: BTreeMap<&'static str, Value>,
     loading: BTreeSet<&'static str>,
@@ -124,6 +125,7 @@ impl Spaces {
             pinning: None,
             last_update: None,
             pin_revision: 0,
+            edit_on_load: false,
             drafts: BTreeMap::new(),
             id: None,
             tab: Chats,
@@ -227,15 +229,24 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let tab = if id.is_some() { Overview } else { Chats };
+        self.show_space_tab(id, tab, w, cx);
+    }
+
+    pub(super) fn manage_space(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
+        self.show_spaces(Some(id), w, cx);
+        self.space_view.edit_on_load = true;
+    }
+
+    pub(super) fn space_repositories(&mut self, id: String, w: &mut Window, cx: &mut Cx) {
+        self.show_space_tab(Some(id), SharedContext, w, cx);
+    }
+
+    fn show_space_tab(&mut self, id: Option<String>, tab: Tab, w: &mut Window, cx: &mut Cx) {
         self.area = sidebar::Area::Spaces;
         self.park_space(cx);
         self.space_view.owner = None;
-        self.load_space_tab(
-            id.clone(),
-            if id.is_some() { Overview } else { Chats },
-            w,
-            cx,
-        );
+        self.load_space_tab(id, tab, w, cx);
         if !self.wants_tab(w, cx) {
             self.space_view
                 .parked
@@ -296,6 +307,7 @@ impl Workspace {
         v.generation += 1;
         v.id = id;
         v.tab = tab;
+        v.edit_on_load = false;
         v.last_update = None;
         v.data.clear();
         v.failures.clear();
@@ -400,8 +412,12 @@ impl Workspace {
                     }
                 }
                 if key == "space" {
+                    let edit = !v.get("space").is_null() && std::mem::take(&mut v.edit_on_load);
                     if v.tab == Overview && !s(v.get("space"), "coordinator_chat_id").is_empty() {
                         this.read_spaces("threads", false, w, cx);
+                    }
+                    if edit && this.nav.current() == SPACES && this.space_view.form.is_none() {
+                        this.edit_space(w, cx);
                     }
                     this.ensure_space_draft(w, cx);
                 }

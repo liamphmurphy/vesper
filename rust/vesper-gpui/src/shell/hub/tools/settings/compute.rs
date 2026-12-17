@@ -99,6 +99,51 @@ impl Workspace {
         let mut d = pref_body();
         if page == "runners" {
             d = d.child(self.pref_tabs(&["Overview", "Host folders", "Environment & cache"], cx));
+            if let Some(id) = self
+                .hub
+                .tools
+                .prefs
+                .target
+                .as_ref()
+                .and_then(|t| t.runner_run_id.as_deref())
+            {
+                let back = link(
+                    "live-environment",
+                    "‹ Live environments",
+                    cx,
+                    |s, w, cx| s.settings_page("runners", w, cx),
+                );
+                let section = pref_body()
+                    .child(back)
+                    .child(pref_header("Recorded environment"));
+                let snapshot = self
+                    .hub
+                    .rows("Run snapshot", "snapshots")
+                    .iter()
+                    .find(|v| v["run_id"] == id);
+                let item = if self.hub.pending.contains_key("Run snapshot") {
+                    meta("Loading recorded environment…")
+                } else if let Some(s) = snapshot {
+                    let report = &s["report"];
+                    pref_group().child(
+                        pref_row()
+                            .child(setting(
+                                field(s, "runner_id"),
+                                format!(
+                                    "{} · {} tools · {} caches · {}",
+                                    field(s, "backend"),
+                                    array(report, "tools").len(),
+                                    array(report, "caches").len(),
+                                    last_report(field(s, "recorded_at"))
+                                ),
+                            ))
+                            .child(meta(string(report, "status"))),
+                    )
+                } else {
+                    meta("No recorded environment is available for this run.")
+                };
+                return d.child(section.child(meta(format!("Run {id}"))).child(item));
+            }
             if !v.is_object() {
                 return d.child(meta(if self.hub.pending.contains_key("Runner") {
                     "Loading runner settings…"

@@ -39,6 +39,16 @@ impl Workspace {
             "memory" => pref_body()
                 .child(self.pref_tabs(&["Recall sources", "Saved memories", "Import & export"], cx))
                 .child(match self.pref_tab() {
+                    1 if self
+                        .hub
+                        .tools
+                        .prefs
+                        .target
+                        .as_ref()
+                        .is_some_and(|t| t.memory_focus_id.is_some()) =>
+                    {
+                        self.resource_list("memory", cx)
+                    }
                     1 => stack()
                         .gap_3()
                         .child(self.pref_filter(cx))

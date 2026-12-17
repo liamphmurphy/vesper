@@ -1,7 +1,8 @@
 use super::*;
 
 impl Library {
-    pub(super) fn close_detail(&mut self) {
+    pub(in crate::shell::hub) fn close_detail(&mut self) {
+        self.detail_generation += 1;
         self.detail = None;
         self.media = Default::default();
     }
