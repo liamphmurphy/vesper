@@ -31,6 +31,7 @@ pub(in crate::shell) struct Explorer {
     pub(super) data: Catalog,
     rows: Vec<Row>,
     filter: Entity<InputState>,
+    show_filter: bool,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     cursor: Option<usize>,
@@ -61,7 +62,13 @@ pub(super) struct Catalog {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Preferences {
     expanded: HashSet<String>,
-    pins: Vec<String>,
+    pub(super) pins: Vec<String>,
+    #[serde(default)]
+    pub(super) compact: bool,
+    #[serde(default)]
+    pub(super) hide_previews: bool,
+    #[serde(default)]
+    collapsed: HashSet<String>,
 }
 
 impl Default for Preferences {
@@ -69,6 +76,9 @@ impl Default for Preferences {
         Self {
             expanded: HashSet::from(["Daily".into()]),
             pins: Vec::new(),
+            compact: false,
+            hide_previews: false,
+            collapsed: HashSet::new(),
         }
     }
 }
@@ -104,10 +114,11 @@ impl Catalog {
         }
     }
 
-    fn toggle_pin(&mut self, id: String) {
+    pub(super) fn toggle_pin(&mut self, id: String) {
         if let Some(i) = self.preferences.pins.iter().position(|p| p == &id) {
             self.preferences.pins.remove(i);
         } else {
+            self.preferences.collapsed.remove("Pinned");
             self.preferences.pins.push(id);
         }
     }
@@ -119,7 +130,10 @@ impl Catalog {
             for id in &self.preferences.pins {
                 if let Some(note) = self.note(id) {
                     if out.is_empty() {
-                        out.push(Row::label("PINNED"));
+                        out.push(Row::label("Pinned"));
+                    }
+                    if self.preferences.collapsed.contains("Pinned") {
+                        break;
                     }
                     out.push(Row {
                         depth: 0,
@@ -129,8 +143,9 @@ impl Catalog {
                     });
                 }
             }
-            if !out.is_empty() {
-                out.push(Row::label("FOLDERS"));
+            out.push(Row::label("Folders"));
+            if self.preferences.collapsed.contains("Folders") {
+                return out;
             }
         }
         let root = kn::build_tree(
@@ -257,6 +272,7 @@ impl Explorer {
             scroll: UniformListScrollHandle::new(),
             cursor: None,
             agent: false,
+            show_filter: false,
             epoch: 0,
             generation: 0,
             loading: false,
@@ -274,7 +290,7 @@ impl Explorer {
         }
     }
 
-    fn rebuild(&mut self, cx: &App) {
+    pub(super) fn rebuild(&mut self, cx: &App) {
         let old = self
             .cursor
             .and_then(|i| self.rows.get(i))
@@ -291,6 +307,7 @@ impl Explorer {
     }
 
     fn reset_filter(&mut self, w: &mut Window, cx: &mut Context<Workspace>) {
+        self.show_filter = false;
         self.filter.update(cx, |s, cx| s.set_value("", w, cx));
         self.cursor = None;
         self.rebuild(cx);

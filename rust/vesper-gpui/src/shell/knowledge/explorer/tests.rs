@@ -11,7 +11,7 @@ fn filtering_expands_matches_without_changing_folds_or_duplicating_pins() {
     data.notes.push(page("m", "Memo", "Inbox/Memo"));
     data.toggle_pin("n".into());
     let initial = data.rows("", false);
-    assert_eq!(initial[0].title, "PINNED");
+    assert_eq!(initial[0].title, "Pinned");
     assert!(initial[1].item == Item::Page("n".into(), true));
     assert_eq!(initial[3].title, "Inbox");
     assert!(
@@ -27,7 +27,8 @@ fn filtering_expands_matches_without_changing_folds_or_duplicating_pins() {
     data.toggle_pin("n".into());
     data.reveal_note("n");
     let rows = data.rows("", false);
-    assert!(rows.iter().all(|r| r.item != Item::Label));
+    assert_eq!(rows[0].title, "Folders");
+    assert_eq!(rows.iter().filter(|r| r.item == Item::Label).count(), 1);
     assert!(rows.iter().any(|r| r.item == Item::Page("n".into(), false)));
 }
 
@@ -130,4 +131,34 @@ fn preferences_roundtrip_ordered_pins_and_folder_state_without_page_data() {
     let restored: Preferences = serde_json::from_value(v).unwrap();
     assert_eq!(restored.expanded, data.preferences.expanded);
     assert_eq!(restored.pins, data.preferences.pins);
+}
+
+#[test]
+fn display_preferences_upgrade_and_collapsed_groups_do_not_hide_search_results() {
+    let mut catalog = Catalog::default();
+    catalog.notes.push(page("p", "Example", "Docs/Example"));
+    catalog.preferences =
+        serde_json::from_value(json!({"expanded":["Docs"],"pins":["p"]})).unwrap();
+    assert!(!catalog.preferences.compact && !catalog.preferences.hide_previews);
+    catalog.preferences.compact = true;
+    catalog.preferences.hide_previews = true;
+    catalog
+        .preferences
+        .collapsed
+        .extend(["Folders".into(), "Pinned".into()]);
+    let saved = serde_json::to_value(&catalog.preferences).unwrap();
+    catalog.preferences = serde_json::from_value(saved).unwrap();
+    assert!(catalog.preferences.compact && catalog.preferences.hide_previews);
+    assert!(
+        catalog
+            .rows("", false)
+            .iter()
+            .all(|r| r.item == Item::Label)
+    );
+    assert!(
+        catalog
+            .rows("Example", false)
+            .iter()
+            .any(|r| r.item == Item::Page("p".into(), false))
+    );
 }

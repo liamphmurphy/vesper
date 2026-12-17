@@ -1,3 +1,4 @@
+use super::super::{Destination, home::Pane};
 use super::*;
 use crate::shell::style as hig;
 use gpui_component::{
@@ -23,11 +24,11 @@ fn link(title: &'static str, icon: Glyph) -> Stateful<Div> {
         .w_full()
         .px(px(6.))
         .gap(px(6.))
-        .min_h(rems(1.375))
+        .min_h(rems(1.75))
         .rounded(px(5.))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(HOVER)))
-        .child(Icon::new(icon).size(px(13.)))
+        .child(Icon::new(icon).size(px(15.)))
         .child(title)
 }
 
@@ -141,67 +142,19 @@ impl Workspace {
     pub(in crate::shell) fn knowledge_explorer(&self, cx: &mut Context<Self>) -> Div {
         let tree = &self.knowledge.tree;
         let filtering = !tree.filter.read(cx).value().trim().is_empty();
-        use super::super::Destination;
-        let header = bar()
-            .justify_between()
-            .gap_0()
-            .py(px(6.))
-            .child(
-                icon_button("Vault graph", Glyph::Network)
-                    .on_click(cx.listener(|ws, _, w, cx| ws.show_graph(w, cx))),
-            )
-            .child(
-                icon_button("Expand all folders", Glyph::ChevronsUpDown).on_click(cx.listener(
-                    |ws, _, _, cx| {
-                        let tree = &mut ws.knowledge.tree;
-                        let root =
-                            kn::build_tree(&tree.data.notes, &tree.data.files, true, !tree.agent);
-                        tree.data.preferences.expanded =
-                            kn::folder_paths(&root).into_iter().collect();
-                        tree.rebuild(cx);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                icon_button("Refresh pages", Glyph::RefreshCw)
-                    .on_click(cx.listener(|ws, _, w, cx| ws.refresh_explorer(w, cx))),
-            )
-            .child(
-                icon_button("Collapse all folders", Glyph::ChevronsDownUp).on_click(cx.listener(
-                    |ws, _, w, cx| {
-                        let tree = &mut ws.knowledge.tree;
-                        tree.data.preferences.expanded.clear();
-                        tree.data.show_all = false;
-                        tree.reset_filter(w, cx);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(icon_button("New folder", Glyph::FolderPlus).on_click(
-                cx.listener(|ws, _, w, cx| {
-                    ws.explorer_prompt(Action::Folder(String::new()), w, cx)
-                }),
-            ))
-            .child(
-                icon_button("New document", Glyph::Plus)
-                    .debug_selector(|| "kn-new".into())
-                    .on_click(cx.listener(|ws, _, w, cx| {
-                        ws.explorer_prompt(Action::New(String::new()), w, cx)
-                    })),
-            );
         let modes =
             bar()
                 .rounded(px(6.))
-                .p(px(2.))
-                .bg(rgb(SURFACE))
+                .mt_2()
+                .p(px(3.))
+                .bg(rgb(hig::SUNKEN))
                 .mb(px(6.))
                 .children([(false, "Yours"), (true, "Personas")].into_iter().map(
                     |(agent, title)| {
                         bar()
                             .id(title)
                             .justify_center()
-                            .min_h(rems(1.1875))
+                            .min_h(rems(1.5))
                             .flex_1()
                             .rounded(px(4.))
                             .cursor_pointer()
@@ -249,55 +202,59 @@ impl Workspace {
                     .small()
                     .cleanable(true),
             );
-        // Keep Today and Quick capture reachable when the shortcuts
-        // grow taller than the available rail.
-        let shortcuts =
-            div()
-                .id("kn-shortcuts")
-                .overflow_y_scroll()
-                .max_h(relative(0.4))
-                .min_h(rems(1.5))
-                .child(
-                    link("Home", Glyph::House)
-                        .on_click(cx.listener(|ws, _, w, cx| ws.go_note(Destination::Home, w, cx))),
-                )
-                .child(
-                    link("Search", Glyph::Search)
-                        .on_click(cx.listener(|ws, _, w, cx| ws.explorer_search(w, cx))),
-                )
-                .when(!filtering && !tree.agent, |v| {
-                    v.child(link("Decks", Glyph::Presentation).on_click(
-                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("deck", w, cx)),
-                    ))
-                    .child(link("Designs", Glyph::PenTool).on_click(
-                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("design", w, cx)),
-                    ))
-                    .child(link("Canvases", Glyph::LayoutGrid).on_click(
-                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("canvas", w, cx)),
-                    ))
-                    .child(link("Sheets", Glyph::Table).on_click(
-                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("sheet", w, cx)),
-                    ))
-                })
-                .when(!filtering && !tree.agent, |v| {
-                    v.child(
-                        bar()
-                            .justify_between()
-                            .pl_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("BASES"),
-                            )
-                            .child(icon_button("Open Bases", Glyph::Plus).on_click(
-                                cx.listener(|ws, _, w, cx| ws.go_note(Destination::Bases, w, cx)),
-                            )),
+        let k = &self.knowledge;
+        let home = k.id.is_none() && !k.graph_open;
+        let nav = |name, icon, active: bool| {
+            link(name, icon).when(active, |v| {
+                v.bg(rgb(SOFT))
+                    .text_color(rgb(BLUE))
+                    .border_l_2()
+                    .border_color(rgb(BLUE))
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+        };
+        let inbox = k.home.inbox_count();
+        let today = jiff::Zoned::now().date().to_string();
+        let shortcuts = div()
+            .id("kn-shortcuts")
+            .overflow_y_scroll()
+            .max_h(relative(0.38))
+            .min_h(rems(1.75))
+            .child(
+                bar()
+                    .child(
+                        nav("Home", Glyph::House, home && k.home.showing(Pane::Home))
+                            .flex_1()
+                            .on_click(
+                                cx.listener(|ws, _, w, cx| ws.go_note(Destination::Home, w, cx)),
+                            ),
                     )
-                    .child(link("All Notes", Glyph::Table).mb_2().on_click(
-                        cx.listener(|ws, _, w, cx| ws.go_note(Destination::AllNotes, w, cx)),
-                    ))
-                });
+                    .child(self.explorer_tools(cx)),
+            )
+            .when(!filtering && !tree.agent, |v| {
+                v.child(
+                    nav(
+                        "Today",
+                        Glyph::CalendarDays,
+                        k.page["path"] == format!("Daily/{today}") && !k.graph_open,
+                    )
+                    .on_click(cx.listener(|ws, _, w, cx| ws.explorer_prompt(Action::Today, w, cx))),
+                )
+                .child(
+                    nav("Inbox", Glyph::Inbox, home && k.home.showing(Pane::Inbox))
+                        .when(inbox > 0, |v| {
+                            v.child(div().flex_1())
+                                .child(div().text_xs().child(inbox.to_string()))
+                        })
+                        .on_click(cx.listener(|ws, _, w, cx| {
+                            ws.go_note(Destination::Browse(Pane::Inbox), w, cx)
+                        })),
+                )
+                .child(
+                    nav("Graph", Glyph::Network, k.graph_open)
+                        .on_click(cx.listener(|ws, _, w, cx| ws.show_graph(w, cx))),
+                )
+            });
         let list = uniform_list(
             "kn-tree",
             tree.rows.len(),
@@ -310,16 +267,14 @@ impl Workspace {
         .when(!tree.rows.is_empty(), |list| list.min_h(rems(2.)))
         .w_full()
         .track_scroll(&tree.scroll);
-        let now = jiff::Zoned::now();
+
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .text_xs()
+            .text_size(rems(0.8125))
             .text_color(rgb(MUTED))
-            .border_t_1()
-            .border_color(rgb(BORDER))
             .track_focus(&tree.focus)
             .on_key_down(cx.listener(Self::explorer_key))
             .on_drop(cx.listener(|ws, drag: &Drag, w, cx| {
@@ -328,11 +283,17 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }))
-            .child(header)
             .child(modes)
-            .child(filter)
-            .child(div().h(px(1.)).bg(rgb(BORDER)).mb_1())
             .child(shortcuts)
+            .when(tree.show_filter || filtering, |d| {
+                d.child(bar().mt_1().child(filter.flex_1().min_w_0()).child(
+                    icon_button("Close filter", Glyph::X).on_click(cx.listener(|s, _, w, cx| {
+                        s.knowledge.tree.reset_filter(w, cx);
+                        w.focus(&s.knowledge.tree.focus, cx);
+                        cx.notify()
+                    })),
+                ))
+            })
             .when_some(tree.error.clone(), |v, e| {
                 v.child(div().text_color(rgb(RED)).py_1().child(e)).child(
                     Button::new("kn-retry")
@@ -364,50 +325,166 @@ impl Workspace {
                 },
             )
             .child(list)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .pt_1()
-                    .child(
-                        link("Today", Glyph::Clock)
-                            .flex_wrap()
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(DIM))
-                                    .child(now.strftime("%a, %b %-d").to_string()),
-                            )
-                            .on_click(
-                                cx.listener(|ws, _, w, cx| {
-                                    ws.explorer_prompt(Action::Today, w, cx)
-                                }),
-                            ),
+            .when(!tree.agent && !filtering, |v| {
+                v.child(
+                    bar()
+                        .mt_1()
+                        .child(self.explorer_heading("Bases", cx))
+                        .child(icon_button("Open Bases", Glyph::Plus).on_click(
+                            cx.listener(|ws, _, w, cx| ws.go_note(Destination::Bases, w, cx)),
+                        )),
+                )
+                .when(!tree.data.preferences.collapsed.contains("Bases"), |v| {
+                    v.child(
+                        nav(
+                            "All notes",
+                            Glyph::Table,
+                            home && k.home.showing(Pane::Table),
+                        )
+                        .on_click(
+                            cx.listener(|ws, _, w, cx| ws.go_note(Destination::AllNotes, w, cx)),
+                        ),
                     )
-                    .child(link("Quick capture", Glyph::Inbox).on_click(
-                        cx.listener(|ws, _, w, cx| ws.explorer_prompt(Action::Capture, w, cx)),
-                    )),
-            )
+                })
+            })
             .when_some(tree.dialog.as_ref(), |v, action| {
                 v.child(self.explorer_overlay(action, cx))
             })
     }
 
+    fn focus_tree_filter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let tree = &mut self.knowledge.tree;
+        tree.show_filter = true;
+        tree.filter.update(cx, |s, cx| s.focus(w, cx));
+        cx.notify()
+    }
+
+    fn explorer_heading(&self, title: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let folded = self
+            .knowledge
+            .tree
+            .data
+            .preferences
+            .collapsed
+            .contains(title);
+        bar()
+            .id(title)
+            .aria_label(format!(
+                "{} {title}",
+                if folded { "Expand" } else { "Collapse" }
+            ))
+            .flex_1()
+            .pl_1()
+            .min_h(rems(1.625))
+            .cursor_pointer()
+            .text_color(rgb(DIM))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_xs()
+            .child(title)
+            .child(
+                Icon::new(if folded {
+                    Glyph::ChevronRight
+                } else {
+                    Glyph::ChevronDown
+                })
+                .size(px(12.)),
+            )
+            .on_click(cx.listener(move |ws, _, _, cx| {
+                let tree = &mut ws.knowledge.tree;
+                let collapsed = &mut tree.data.preferences.collapsed;
+                if !collapsed.remove(title) {
+                    collapsed.insert(title.into());
+                }
+                tree.rebuild(cx);
+                cx.notify()
+            }))
+    }
+
+    fn explorer_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let owner = cx.weak_entity();
+        icon_button("Knowledge shortcuts", Glyph::Ellipsis).dropdown_menu(move |mut m, _, _| {
+            for (title, action) in [
+                ("New document…", Action::New(String::new())),
+                ("Quick capture…", Action::Capture),
+                ("New folder…", Action::Folder(String::new())),
+            ] {
+                let owner = owner.clone();
+                m = m.item(PopupMenuItem::new(title).on_click(move |_, w, cx| {
+                    let _ = owner.update(cx, |s, cx| s.explorer_prompt(action.clone(), w, cx));
+                }));
+            }
+            m = m.separator();
+            for (title, pane) in [
+                ("Documents", Pane::Documents),
+                ("Decks", Pane::Decks),
+                ("Designs", Pane::Designs),
+                ("Canvases", Pane::Canvases),
+                ("Sheets", Pane::Sheets),
+            ] {
+                let owner = owner.clone();
+                m = m.item(PopupMenuItem::new(title).on_click(move |_, w, cx| {
+                    let _ = owner.update(cx, |s, cx| {
+                        s.go_note(Destination::Browse(pane.clone()), w, cx)
+                    });
+                }));
+            }
+            m = m.separator();
+            for (title, handler) in [
+                (
+                    "Search contents…",
+                    Self::explorer_search as fn(&mut Self, &mut Window, &mut Context<Self>),
+                ),
+                ("Filter pages", Self::focus_tree_filter),
+                ("Expand all folders", Self::expand_folders),
+                ("Collapse all folders", Self::collapse_folders),
+                ("Refresh pages", Self::refresh_explorer),
+            ] {
+                let owner = owner.clone();
+                m = m.item(PopupMenuItem::new(title).on_click(move |_, w, cx| {
+                    let _ = owner.update(cx, |s, cx| {
+                        handler(s, w, cx);
+                        cx.notify()
+                    });
+                }));
+            }
+            m
+        })
+    }
+    fn expand_folders(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let tree = &mut self.knowledge.tree;
+        let root = kn::build_tree(&tree.data.notes, &tree.data.files, true, !tree.agent);
+        tree.data.preferences.collapsed.remove("Folders");
+        tree.data.preferences.expanded = kn::folder_paths(&root).into_iter().collect();
+        tree.rebuild(cx)
+    }
+    fn collapse_folders(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let tree = &mut self.knowledge.tree;
+        tree.data.preferences.expanded.clear();
+        tree.data.show_all = false;
+        tree.reset_filter(w, cx)
+    }
     fn explorer_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let tree = &self.knowledge.tree;
         let Some(row) = tree.rows.get(i) else {
             return div().into_any_element();
         };
-        let base = bar().w_full().min_h(rems(1.375)).rounded(px(5.)).pr(px(4.));
+        let base = bar().w_full().min_h(rems(1.75)).rounded(px(5.)).pr(px(4.));
         if row.item == Item::Label {
+            let folders = row.title == "Folders";
             return base
-                .pl(px(6.))
-                .text_color(rgb(DIM))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_xs()
-                .child(row.title.clone())
+                .child(self.explorer_heading(if folders { "Folders" } else { "Pinned" }, cx))
+                .when(folders, |v| {
+                    v.child(
+                        icon_button("Filter pages", Glyph::Search)
+                            .debug_selector(|| "kn-filter-pages".into())
+                            .on_click(cx.listener(|ws, _, w, cx| ws.focus_tree_filter(w, cx))),
+                    )
+                    .child(
+                        icon_button("New folder", Glyph::FolderPlus).on_click(cx.listener(
+                            |ws, _, w, cx| ws.explorer_prompt(Action::Folder(String::new()), w, cx),
+                        )),
+                    )
+                })
                 .into_any_element();
         }
         let mut left = 6.;
@@ -496,6 +573,10 @@ impl Workspace {
         }
         let mut element = content
             .id(("kn-row", i))
+            .debug_selector({
+                let title = row.title.clone();
+                move || format!("tree-item-{title}")
+            })
             .group("kn-row")
             .cursor_pointer()
             .aria_label(tip.clone())
@@ -661,7 +742,7 @@ impl Workspace {
                     };
                     self.explorer_prompt(action, w, cx);
                 }
-                "/" => tree.filter.update(cx, |s, cx| s.focus(w, cx)),
+                "/" => self.focus_tree_filter(w, cx),
                 _ => return,
             }
         }

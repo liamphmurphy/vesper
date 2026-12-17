@@ -128,3 +128,124 @@ fn bad_feeds_cannot_spin_or_classify_every_page_as_an_orphan() {
         .unwrap();
     assert_eq!(vault.name.as_deref(), Some("Ada"));
 }
+
+#[test]
+fn previews_and_rows_cover_each_page_once_across_width_sort_and_type_changes() {
+    use recent::{Kind, Recent};
+    let notes: Vec<Note> = serde_json::from_value(json!([
+        {"id":"s","kind":"document","sheet_workbook_id":"one"},
+        {"id":"c","canvas_id":"canvas"},
+        {"id":"d","kind":"deck","canvas_id":"presentation"},
+        {"id":"n"},{"id":"d2","kind":"deck"}
+    ]))
+    .unwrap();
+    assert_eq!(Kind::of(&notes[0]), Kind::Sheet);
+    assert_eq!(Kind::of(&notes[1]), Kind::Canvas);
+    let mut recent = Recent::default();
+    for (width, hide, count) in [
+        (940., false, 3),
+        (560., false, 2),
+        (360., false, 1),
+        (1200., true, 0),
+    ] {
+        let (previews, rows) = recent.pages(&notes, width, hide);
+        assert_eq!(previews.len(), count);
+        assert!(previews.iter().chain(rows).eq(notes.iter()));
+    }
+    recent.filter = Some(Kind::Deck);
+    recent.oldest_first = true;
+    let (previews, rows) = recent.pages(&notes, 950., false);
+    assert!(previews.is_empty());
+    assert_eq!(rows, [&notes[4], &notes[2]]);
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn home_controls_preserve_drafts_and_reflow_pages(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle=cx.open_window(size(px(1360.),px(900.)), |w,cx|{
+        let ws=cx.new(|cx|{
+            let mut ws=Workspace::new(w,cx);
+            ws.hub.appearance.still=true;
+            ws.client=Some(crate::live::settings_fixture(cx,|method,path,_|{
+                assert_eq!(method,Method::GET);
+                if path.ends_with("/pages?limit=200&offset=0"){
+                    return json!({"rows":(0..6).map(|i|json!({"id":format!("item{i}"),"title":format!("Note {i}"),"path":format!("Plans/Note {i}")})).collect::<Vec<_>>()});
+                }
+                json!({"rows":[],"templates":{},"nodes":[],"links":[],"bases":[],"attachments":[]})
+            }));
+            ws.hub_open("/knowledge",w,cx);
+            ws
+        });
+        view=Some(ws.clone());
+        gpui_component::Root::new(ws,w,cx)
+    });
+    let view = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let click = |ui: &mut VisualTestContext, id: &'static str| {
+        let bounds = ui
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        ui.simulate_click(bounds.center(), Default::default());
+        ui.run_until_parked();
+    };
+    assert!(ui.debug_bounds("continue-item0").is_some());
+    assert!(ui.debug_bounds("recent-item0").is_none());
+    let original = ui.debug_bounds("recent-item3").unwrap().size.height;
+    click(&mut ui, "kn-filter");
+    ui.simulate_keystrokes("down down enter");
+    ui.run_until_parked();
+    ui.read(|cx| {
+        assert_eq!(
+            view.read(cx).knowledge.home.recent.filter,
+            Some(recent::Kind::Document)
+        )
+    });
+    assert!(ui.debug_bounds("recent-item0").is_some());
+    click(&mut ui, "kn-location-0");
+    assert!(ui.debug_bounds("kn-clear-folder").is_some());
+    assert!(ui.debug_bounds("recent-item0").is_some());
+    click(&mut ui, "kn-clear-folder");
+    click(&mut ui, "Compact rows");
+    assert!(ui.debug_bounds("recent-item3").unwrap().size.height < original);
+    click(&mut ui, "kn-continue");
+    assert!(ui.debug_bounds("continue-item0").is_none());
+    assert!(ui.debug_bounds("recent-item0").is_some());
+    click(&mut ui, "kn-sort");
+    assert!(
+        ui.debug_bounds("recent-item0").unwrap().top()
+            > ui.debug_bounds("recent-item5").unwrap().top()
+    );
+    click(&mut ui, "kn-more-0");
+    ui.simulate_keystrokes("down down enter");
+    ui.run_until_parked();
+    ui.read(|cx| {
+        assert_eq!(
+            view.read(cx).knowledge.tree.data.preferences.pins,
+            ["item5"]
+        )
+    });
+    click(&mut ui, "kn-create");
+    ui.simulate_input("Draft name");
+    click(&mut ui, "kn-quick-capture");
+    ui.simulate_input("Remember to file this");
+    click(&mut ui, "kn-create");
+    ui.read(|cx| {
+        let ws = view.read(cx);
+        let home = &ws.knowledge.home;
+        assert_eq!(home.title.read(cx).value().as_ref(), "Draft name");
+        assert_eq!(
+            home.capture.read(cx).value().as_ref(),
+            "Remember to file this"
+        );
+        let prefs = &ws.knowledge.tree.data.preferences;
+        assert!(prefs.compact && prefs.hide_previews);
+    });
+    click(&mut ui, "kn-filter-pages");
+    ui.simulate_input("Note 5");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("tree-item-Note 5").is_some());
+    assert!(ui.debug_bounds("tree-item-Note 3").is_none());
+}
