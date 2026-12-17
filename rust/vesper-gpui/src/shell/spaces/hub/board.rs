@@ -1,4 +1,5 @@
 use super::*;
+mod overview;
 use crate::shell::style as hig;
 use vesper_client_shell::nav::api_date::{sh_nav_parse_rfc3339, sh_nav_waited};
 use vesper_client_shell::workspace::space_board as board;

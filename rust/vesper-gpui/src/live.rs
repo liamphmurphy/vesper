@@ -165,6 +165,14 @@ pub(crate) fn review_fixture_with(
                 Work::Request(Method::GET, path, _, reply) => {
                     reply.try_send(Ok(get(&path))).unwrap()
                 }
+                Work::Request(Method::PUT, path, Some(body), reply)
+                    if path.ends_with("/result-pins") =>
+                {
+                    post.try_send((path, body.clone())).unwrap();
+                    reply
+                        .try_send(Ok(serde_json::json!({"result-pins":[body]})))
+                        .unwrap();
+                }
                 Work::Request(Method::POST, path, body, reply) => {
                     post.try_send((path, body.unwrap_or_default())).unwrap();
                     reply.try_send(Ok(Value::Null)).unwrap();

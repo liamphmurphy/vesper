@@ -285,6 +285,10 @@ pub fn router() -> Router<AppState> {
             post(approve_calendar_proposal),
         )
         .route(
+            "/api/v1/calendar/proposals/{id}/reschedule",
+            post(reschedule_calendar_proposal),
+        )
+        .route(
             "/api/v1/calendar/proposals/{id}/reject",
             post(reject_calendar_proposal),
         )
@@ -3185,6 +3189,7 @@ async fn delete_calendar_reminder(
 
 #[derive(Debug, Default, Deserialize)]
 struct CalendarProposalsQuery {
+    space_id: Option<Uuid>,
     status: Option<String>,
     session_id: Option<String>,
     limit: Option<String>,
@@ -3206,17 +3211,38 @@ async fn list_calendar_proposals(
         None => None,
     };
     let items = calendar_service(&state)?
-        .list_proposals_for_session(
+        .list_proposals_scoped(
             user.workspace_id,
             user.id,
             q.status.as_deref().unwrap_or(""),
             session_id,
+            q.space_id,
             parse_int_query(q.limit.as_deref(), 0),
         )
         .await?;
     // Referenced events can be outside the visible agenda. Resolve them in
     // one scoped query without adding private notes to the proposal payload.
     let mut items_json: Vec<Value> = items.iter().map(cal_proposal_json).collect();
+    if !items.is_empty() {
+        let metadata = sqlx::query_as::<_,(Uuid,Value)>(
+            "SELECT p.id,jsonb_build_object('persona_name',a.name,'space_id',c.space_id,'space_name',s.name)
+             FROM calendar_proposals p
+             LEFT JOIN personas a ON a.id=p.persona_id AND a.workspace_id=p.workspace_id AND a.user_id=p.user_id
+             LEFT JOIN chat_sessions c ON c.id=p.session_id AND c.workspace_id=p.workspace_id AND c.created_by=p.user_id
+             LEFT JOIN chat_spaces s ON s.id=c.space_id AND s.workspace_id=p.workspace_id AND s.user_id=p.user_id
+             WHERE p.workspace_id=$1 AND p.user_id=$2 AND p.id=ANY($3)")
+            .bind(user.workspace_id).bind(user.id).bind(items.iter().map(|p|p.id).collect::<Vec<_>>())
+            .fetch_all(&state.pool).await.map_err(|e|ApiError::internal("proposal origin",e))?
+            .into_iter().collect::<HashMap<_,_>>();
+        for (p, row) in items.iter().zip(&mut items_json) {
+            if let (Some(obj), Some(data)) = (
+                row.as_object_mut(),
+                metadata.get(&p.id).and_then(Value::as_object),
+            ) {
+                obj.extend(data.clone());
+            }
+        }
+    }
     let mut ids = Vec::new();
     for p in &items {
         if matches!(
@@ -3230,7 +3256,8 @@ async fn list_calendar_proposals(
         let targets = sqlx::query_as::<_, (Uuid, Value)>(
             "SELECT p.id, jsonb_build_object('title',e.title,'start_at',e.start_at,
                      'end_at',e.end_at,'timezone',e.timezone,'all_day',e.all_day,
-                     'calendar_name',e.calendar_name,'location',e.location)
+                     'calendar_name',e.calendar_name,'location',e.location,'updated_at',e.updated_at,
+                     'attendee_count',jsonb_array_length(e.attendees_json),'recurrence_rule',e.recurrence_rule,'status',e.status)
              FROM calendar_proposals p
              JOIN calendar_events e ON e.workspace_id=p.workspace_id AND e.user_id=p.user_id
                   AND e.id::text=p.payload_json->>'event_id'
@@ -3306,8 +3333,28 @@ async fn approve_calendar_proposal(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let prop_id = parse_uuid_param(&id, "id")?;
-    let res = calendar_service(&state)?
-        .approve_proposal(user.workspace_id, user.id, prop_id)
+    apply_calendar_proposal(&state, user, prop_id, None).await
+}
+
+async fn reschedule_calendar_proposal(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path(id): Path<String>,
+    body: Body,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let choice = read_json(body, MAX_JSON_BODY).await?;
+    apply_calendar_proposal(&state, user, parse_uuid_param(&id, "id")?, Some(choice)).await
+}
+
+async fn apply_calendar_proposal(
+    state: &AppState,
+    user: &vesper_db::identity::User,
+    prop_id: Uuid,
+    choice: Option<calendar::proposals::ReviewedMove>,
+) -> Handled {
+    let res = calendar_service(state)?
+        .approve_reviewed(user.workspace_id, user.id, prop_id, choice)
         .await?;
     if let Some(sid) = res.proposal.session_id {
         let _ = sqlx::query("UPDATE chat_sessions SET revision = revision + 1 WHERE id = $1")

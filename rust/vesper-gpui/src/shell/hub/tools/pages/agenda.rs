@@ -604,7 +604,10 @@ impl Workspace {
             },
         )
     }
-    pub(super) fn calendar_page(&self, cx: &Cx) -> Div {
+    pub(super) fn calendar_page(&self, width: f32, cx: &Cx) -> Div {
+        if self.section(Calendar) == 4 {
+            return self.calendar_week(width, cx);
+        }
         let section = self.section(Calendar);
         let reminder = section == 1;
         let mut d = stack()
@@ -627,7 +630,7 @@ impl Workspace {
             )
             .child(self.page_tabs(
                 Calendar,
-                &["Agenda", "Reminders", "Proposals", "History"],
+                &["Agenda", "Reminders", "Proposals", "History", "Week"],
                 cx,
             ));
         if section >= 2 {
@@ -664,6 +667,15 @@ impl Workspace {
                 if pending {
                     let unresolved = crate::shell::proposals::calendar_unresolved(v);
                     let mut controls = row().flex_wrap();
+                    if super::week::meeting(v).is_some() {
+                        let proposal = v.clone();
+                        controls = controls.child(link(
+                            ("preview", i),
+                            "Preview on week",
+                            cx,
+                            move |ws, w, cx| ws.review_calendar_proposal(&proposal, w, cx),
+                        ));
+                    }
                     if unresolved {
                         controls = controls.child(link(
                             ("refresh-target", i),

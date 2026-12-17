@@ -1370,3 +1370,75 @@ async fn saved_places() {
     ));
     e.close().await;
 }
+
+#[tokio::test]
+async fn review_meeting_move_rechecks_conflicts_and_applies_only_once() {
+    let Some(e) = new_env().await else { return };
+    let day = at(2027, 2, 9, 0, 0);
+    let time = |h| day + Duration::hours(h);
+    let target = e
+        .svc
+        .create_event(e.ws, e.user, input("Walkthrough", time(9), time(10)))
+        .await
+        .unwrap();
+    let proposal = e
+        .svc
+        .create_proposal(
+            e.ws,
+            e.user,
+            CreateProposalInput {
+                kind: "update_event".into(),
+                payload: Some(json!({"event_id":target.id,"start_at":time(11),"end_at":time(12)})),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    e.svc
+        .create_event(e.ws, e.user, input("Support", time(11), time(13)))
+        .await
+        .unwrap();
+    let mut choice = proposals::ReviewedMove {
+        start_at: time(12),
+        end_at: time(13),
+        expected_updated_at: target.updated_at,
+        allow_overlap: false,
+    };
+    let apply = |c| e.svc.approve_reviewed(e.ws, e.user, proposal.id, Some(c));
+    assert!(matches!(
+        apply(choice.clone()).await,
+        Err(AppError::Conflict { .. })
+    ));
+    choice.start_at = time(13);
+    choice.end_at = time(14);
+    choice.expected_updated_at = day;
+    assert!(matches!(
+        apply(choice.clone()).await,
+        Err(AppError::Conflict { .. })
+    ));
+    choice.expected_updated_at = target.updated_at;
+    let res = apply(choice.clone()).await.unwrap();
+    let moved = res.event.unwrap();
+    assert_eq!(moved.start_at, time(13));
+    let undo = UpdateEventInput {
+        start_at: Some(target.start_at),
+        end_at: Some(target.end_at),
+        expected_updated_at: Some(moved.updated_at),
+        ..Default::default()
+    };
+    let restored = e
+        .svc
+        .update_event(e.ws, e.user, moved.id, undo.clone())
+        .await
+        .unwrap();
+    assert_eq!(restored.start_at, target.start_at);
+    assert!(matches!(
+        e.svc.update_event(e.ws, e.user, moved.id, undo).await,
+        Err(AppError::Conflict { .. })
+    ));
+    assert_eq!(res.proposal.payload_json["end_at"], json!(time(14)));
+    assert!(matches!(
+        apply(choice).await,
+        Err(AppError::Conflict { .. })
+    ));
+}

@@ -84,6 +84,10 @@ impl Workspace {
         let id = id.to_owned();
         let message = message.to_owned();
         let archived = hit["archived"] == true;
+        let pin = hit["result_key"]
+            .as_str()
+            .zip(hit["space_id"].as_str())
+            .map(|(k, s)| (k.to_owned(), s.to_owned()));
         let generation = self.matches.generation + 1;
         self.matches.generation = generation;
         self.matches.status = Some("Opening…");
@@ -98,7 +102,10 @@ impl Workspace {
             move |this, result, w, cx| {
                 if generation != this.matches.generation
                     || this.nav.current() != from
-                    || this.matches.query != this.search.read(cx).value().trim()
+                    || pin
+                        .as_ref()
+                        .is_some_and(|(_, space)| this.space_view.id.as_ref() != Some(space))
+                    || (pin.is_none() && this.matches.query != this.search.read(cx).value().trim())
                 {
                     return;
                 }
@@ -111,6 +118,12 @@ impl Workspace {
                     this.desktop.warning = Some("Conversation no longer available.");
                     return;
                 };
+                if let Some((_, space)) = &pin
+                    && chat.space_id.as_ref() != Some(space)
+                {
+                    this.desktop.warning = Some("This result is no longer in this Space.");
+                    return;
+                }
                 this.searching = false;
                 this.search.update(cx, |s, cx| s.set_value("", w, cx));
                 this.matches.hits.clear();
@@ -119,9 +132,19 @@ impl Workspace {
                 this.archive_view = archived;
                 let i = this.register_chat(chat, w, cx);
                 this.pages[i].archived = archived;
+                if let Some((key, _)) = &pin {
+                    this.pages[i].results.selected = Some((message.clone(), key.clone()));
+                }
                 this.pages[i].jump = Some(message);
                 let loaded = this.pages[i].session.is_some();
                 this.navigate_to(i, new_tab, w, cx);
+                if pin.is_some() {
+                    this.pages[i].scroll.invalidate();
+                    this.show_results(w, cx);
+                    if w.viewport_size().width < px(800.) {
+                        this.inspector = false;
+                    }
+                }
                 if loaded {
                     this.reveal_match(i, w, cx);
                 }
@@ -135,6 +158,17 @@ impl Workspace {
         };
         if let Some(n) = d.items.iter().position(|m| &m.id == id) {
             d.jump = None;
+            if d.results.showing
+                && let Some((msg, key)) = &d.results.selected
+                && *msg == d.items[n].id
+                && !d
+                    .results
+                    .entries
+                    .iter()
+                    .any(|entry| entry.message == *msg && entry.key == *key)
+            {
+                d.notice = Some("This result changed. Showing the original reply.".into());
+            }
             if d.activity.is_note(n) {
                 d.activity.reveal_note(n);
                 d.scroll.invalidate();

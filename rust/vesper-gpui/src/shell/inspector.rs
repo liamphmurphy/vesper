@@ -141,6 +141,9 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
 }
 
 impl Review {
+    pub(super) fn update_pins(&mut self, data: &Value) {
+        self.data.insert("result-pins", data.clone());
+    }
     fn get(&self, key: &str) -> &Value {
         self.data.get(key).unwrap_or(&Value::Null)
     }
@@ -255,6 +258,14 @@ impl Workspace {
         let mut reads = vec![("chat", root.clone())];
         for &key in r.panel.sources() {
             reads.push((key, format!("{root}/{key}")));
+        }
+        if r.panel == Outline
+            && let Some(id) = doc.space_id.as_deref().filter(|s| valid(s))
+        {
+            reads.push((
+                "result-pins",
+                format!("/api/v1/chat-spaces/{id}/result-pins"),
+            ));
         }
         if matches!(r.panel, Panel::Usage | Threads)
             && let Some(id) = doc.space_id.as_deref().filter(|s| valid(s))
@@ -576,7 +587,7 @@ impl Workspace {
                 Trace => r.trace(doc, cx),
                 Visual => r.visual(self, cx),
                 Goals => r.goals(),
-                Outline => r.outline(doc, cx),
+                Outline => r.outline_tabs(self, doc, cx),
                 Threads => r.threads(doc, cx),
                 Panel::Usage => r.context_panel(doc, self),
             });

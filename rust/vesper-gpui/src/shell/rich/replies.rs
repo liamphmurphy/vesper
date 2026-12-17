@@ -17,6 +17,7 @@ pub(super) struct Reply {
     page: usize,
     editor: EntityId,
     row: usize,
+    pub(super) offset: usize,
     pub(super) message: Option<String>,
 }
 
@@ -35,6 +36,7 @@ impl Reply {
             page,
             editor: d.editor.entity_id(),
             row,
+            offset: 0,
             message,
         })
     }

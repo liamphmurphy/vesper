@@ -111,10 +111,13 @@ const VALID_RUN_PURPOSES: &[&str] = &[
     "learning",
 ];
 
+mod results;
 type Handled = Result<Response, ApiError>;
 
 /// OpenAPI-relative `(METHOD, path)` entries mounted by this module.
 pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/chat-spaces/{id}/result-pins"),
+    ("PUT", "/chat-spaces/{id}/result-pins"),
     ("GET", "/chat-models"),
     ("GET", "/chat-suggestions"),
     ("GET", "/chat-search"),
@@ -172,6 +175,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/chat-attachments/{attachmentId}/content",
             get(get_chat_attachment_content),
+        )
+        .route(
+            "/api/v1/chat-spaces/{id}/result-pins",
+            get(results::list).put(results::set),
         )
         .route("/api/v1/chats", get(list_chats).post(create_chat))
         .route(

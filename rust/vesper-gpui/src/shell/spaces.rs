@@ -19,6 +19,7 @@ type Cx<'a> = Context<'a, Workspace>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Overview,
     Chats,
     Tasks,
     Branches,
@@ -28,12 +29,17 @@ enum Tab {
     Coordinator,
     Settings,
 }
-use Tab::{Branches, Chats, Coordinator, Memory, Settings, SharedContext, Sources, Tasks};
+use Tab::{
+    Branches, Chats, Coordinator, Memory, Overview, Settings, SharedContext, Sources, Tasks,
+};
 
 pub(super) struct Spaces {
+    pub(super) pinning: Option<std::rc::Rc<()>>,
     pub(super) drafts: BTreeMap<String, usize>,
     pub(super) id: Option<String>,
     tab: Tab,
+    last_update: Option<std::time::Instant>,
+    pin_revision: u64,
     generation: u64,
     data: BTreeMap<&'static str, Value>,
     loading: BTreeSet<&'static str>,
@@ -86,8 +92,17 @@ fn upsert(spaces: &mut Vec<SpaceSummary>, space: SpaceSummary) {
 }
 
 impl Spaces {
+    pub(super) fn update_pins(&mut self, id: &str, data: &Value) {
+        if self.id.as_deref() == Some(id) {
+            self.pin_revision += 1;
+            self.data.insert("result-pins", data.clone());
+        }
+    }
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
+            pinning: None,
+            last_update: None,
+            pin_revision: 0,
             drafts: BTreeMap::new(),
             id: None,
             tab: Chats,
@@ -120,7 +135,11 @@ impl Spaces {
             "space" => self.path(),
             "items" if self.tab == Sources => format!("/library?offset={offset}"),
             "canvases" => "/canvases".into(),
+            "items" if self.id.is_some() => format!("/inbox?space_id={id}"),
             "items" => "/inbox".into(),
+            "proposals" if self.tab == Overview => {
+                format!("/calendar/proposals?status=pending&space_id={id}")
+            }
             "connectors" => "/connectors".into(),
             "chats" => format!("/chats?space={id}&persona_id=all&offset={offset}"),
             "memories" => format!("/memories?space_id={id}&offset={offset}"),
@@ -144,6 +163,23 @@ impl Workspace {
         self.show_spaces(None, w, cx);
         self.edit_space(w, cx);
     }
+    pub(super) fn refresh_overview(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.space_view.tab != Overview || self.client.is_none() {
+            return;
+        }
+        for key in [
+            "items",
+            "tasks",
+            "branches",
+            "chats",
+            "proposals",
+            "result-pins",
+        ] {
+            if self.space_view.data.contains_key(key) {
+                self.read_spaces(key, false, w, cx);
+            }
+        }
+    }
     pub(super) fn resume_spaces(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.space_view.generation == 0 {
             self.show_spaces(None, w, cx);
@@ -159,7 +195,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.area = sidebar::Area::Spaces;
-        self.load_space_tab(id, Chats, w, cx);
+        self.load_space_tab(
+            id.clone(),
+            if id.is_some() { Overview } else { Chats },
+            w,
+            cx,
+        );
         self.navigate(super::SPACES, w, cx);
     }
 
@@ -223,6 +264,7 @@ impl Workspace {
         v.generation += 1;
         v.id = id;
         v.tab = tab;
+        v.last_update = None;
         v.data.clear();
         v.failures.clear();
         v.loading.clear();
@@ -242,6 +284,15 @@ impl Workspace {
                 &["spaces", "items", "chats", "branches"]
             } else {
                 match tab {
+                    Overview => &[
+                        "space",
+                        "chats",
+                        "tasks",
+                        "branches",
+                        "items",
+                        "result-pins",
+                        "proposals",
+                    ],
                     Chats => &["space", "chats"],
                     Tasks => &["space", "tasks"],
                     Branches => &["space", "branches"],
@@ -266,6 +317,7 @@ impl Workspace {
         }
         v.failures.remove(key);
         let generation = v.generation;
+        let pin_revision = v.pin_revision;
         let offset = if more { v.rows(key).len() } else { 0 };
         let path = v.endpoint(key, offset);
         self.request(
@@ -280,6 +332,10 @@ impl Workspace {
                     return;
                 }
                 v.loading.remove(key);
+                if key == "result-pins" && pin_revision != v.pin_revision {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(mut data)
                         if (key == "space"
@@ -299,6 +355,9 @@ impl Workspace {
                         {
                             upsert(&mut this.spaces, space)
                         }
+                        if matches!(key, "chats" | "branches" | "tasks") {
+                            v.last_update = Some(std::time::Instant::now());
+                        }
                         v.data.insert(key, data);
                     }
                     Ok(_) => {
@@ -309,6 +368,9 @@ impl Workspace {
                     }
                 }
                 if key == "space" {
+                    if v.tab == Overview && !s(v.get("space"), "coordinator_chat_id").is_empty() {
+                        this.read_spaces("threads", false, w, cx);
+                    }
                     this.ensure_space_draft(w, cx);
                 }
                 cx.notify()
@@ -508,7 +570,7 @@ impl Workspace {
     }
     pub(super) fn spaces_screen(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let v = &self.space_view;
-        let mut screen = stack().w_full().max_w(px(1040.)).px_6().pt(px(60.)).pb_6();
+        let mut screen = stack().w_full().max_w(px(1080.)).px_6().pt_5().pb_6();
         let space = v.get("space");
         let mut top = line();
         if v.id.is_some() || v.form.is_some() {
@@ -527,7 +589,15 @@ impl Workspace {
         } else {
             "All spaces"
         };
-        top = top.child(heading(title.to_owned()).text_xl().flex_1());
+        if v.id.is_some() {
+            top = top.child(hig::tile(gpui_kit_assets::IconName::Layers, hig::BLUE, 40.));
+        }
+        top = top
+            .child(heading(title.to_owned()).text_xl())
+            .when(v.id.is_some() && !narrow, |d| {
+                d.child(hint("Private space"))
+            })
+            .child(div().flex_1());
         if self.client.is_none() {
             screen = screen
                 .child(heading("Spaces"))
@@ -577,8 +647,9 @@ impl Workspace {
                 if !s(space, "description").is_empty() {
                     screen = screen.child(hint(s(space, "description").to_owned()))
                 }
-                let mut tabs = line();
+                let mut tabs = line().border_b_1().border_color(rgb(BORDER));
                 for (tab, name) in [
+                    (Overview, "Overview"),
                     (Chats, "Chats"),
                     (Tasks, "Tasks"),
                     (Branches, "Branches"),
@@ -592,16 +663,19 @@ impl Workspace {
                         continue;
                     }
                     tabs = tabs.child(
-                        selected(
-                            button(format!("tab-{name}"), name, cx, move |this, w, cx| {
-                                if tab == Settings {
-                                    this.edit_space(w, cx)
-                                } else {
-                                    this.load_space_tab(this.space_view.id.clone(), tab, w, cx)
-                                }
-                            }),
-                            tab == v.tab,
-                        )
+                        button(format!("tab-{name}"), name, cx, move |this, w, cx| {
+                            if tab == Settings {
+                                this.edit_space(w, cx)
+                            } else {
+                                this.load_space_tab(this.space_view.id.clone(), tab, w, cx)
+                            }
+                        })
+                        .ghost()
+                        .when(tab == v.tab, |b| {
+                            b.text_color(rgb(hig::BLUE))
+                                .border_b_2()
+                                .border_color(rgb(hig::BLUE))
+                        })
                         .disabled(v.saving),
                     );
                 }
@@ -635,7 +709,9 @@ impl Workspace {
             } else if v.id.is_none() {
                 screen = screen.child(self.space_directory(cx));
             } else if !space.is_null() {
-                screen = screen.child(if v.tab == Chats {
+                screen = screen.child(if v.tab == Overview {
+                    self.space_overview(narrow, cx)
+                } else if v.tab == Chats {
                     self.space_chats(narrow, cx)
                 } else {
                     self.space_resources(cx)

@@ -216,7 +216,7 @@ pub(crate) async fn update_event_q(
     let row = sqlx::query_as::<_, CalendarEvent>(sqlx::AssertSqlSafe(format!(
         "SELECT {EVENT_COLUMNS}
 		FROM calendar_events
-		WHERE id = $1 AND workspace_id = $2 AND user_id = $3"
+		WHERE id = $1 AND workspace_id = $2 AND user_id = $3 FOR UPDATE"
     )))
     .bind(id)
     .bind(ws)
@@ -226,6 +226,18 @@ pub(crate) async fn update_event_q(
     .map_err(db_err)?
     .ok_or(AppError::NotFound)?;
     let mut cur = Event::from_row(row);
+    if let Some(revision) = input.expected_updated_at {
+        if cur.updated_at != revision {
+            return Err(AppError::conflict(
+                "The event changed. Refresh before restoring its time.",
+            ));
+        }
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT 1 FROM calendar_events WHERE workspace_id=$1 AND user_id=$2 AND id<>$3 AND status<>'cancelled' AND start_at<$4 AND end_at>$5)")
+            .bind(ws).bind(user).bind(id).bind(input.end_at.unwrap_or(cur.end_at)).bind(input.start_at.unwrap_or(cur.start_at))
+            .fetch_one(&mut *q).await.map_err(db_err)? {
+            return Err(AppError::conflict("The original time is no longer free."));
+        }
+    }
 
     let or_default = |s: &str, default: &str| {
         let t = s.trim();
