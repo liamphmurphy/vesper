@@ -44,14 +44,26 @@ mod tests {
 
     #[test]
     fn every_resolved_harness_has_an_adapter() {
-        for name in [
-            HARNESS_CLAUDE_CODE,
-            HARNESS_CODEX,
-            HARNESS_ANTIGRAVITY,
-            HARNESS_LOCAL,
-        ] {
+        for name in crate::agentdef::HARNESSES {
             assert_eq!(for_name(name).unwrap().name(), name);
         }
+    }
+
+    #[test]
+    fn desktop_chat_cases_cover_each_registered_harness_once() {
+        let catalog: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../../protocol/chat-harnesses.json")).unwrap();
+        let mut cases: Vec<_> = catalog
+            .iter()
+            .map(|row| row["harness"].as_str().unwrap())
+            .collect();
+        let mut names = crate::agentdef::HARNESSES;
+        cases.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(
+            cases, names,
+            "update protocol/chat-harnesses.json for the GPUI tests"
+        );
     }
 
     #[test]

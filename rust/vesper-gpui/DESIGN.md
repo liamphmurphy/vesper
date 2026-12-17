@@ -1,8 +1,8 @@
 # Vesper desktop design standard
 
-Open **Help → Human Interface Guidelines** or search for “Human Interface Guidelines” in the command palette. The [interactive guide](../../docs/design-system/hig.html) opens locally in your browser. You can also open that file directly from a checkout. It needs no server or account. Its example permissions, chart and review checklist are local to the page. Links to the Knowledge references and source chat require the originating workspace.
+The [offline Human Interface Guidelines](../../docs/design-system/hig.html) and this implementation standard govern every desktop view, state and overlay. Open the HTML file from a checkout, **Help → Human Interface Guidelines**, or the command palette. The guide includes working examples, a review checklist and release criteria. No account or workspace is required.
 
-The approved Home and Chat pair in **Vesper Human Interface Guidelines** sets the direction for desktop. Search Knowledge for **Designs/Vesper Human Interface Guidelines** and **Roadmap/Vesper v1.0 GPUI design language and release tracker**. A confirmed departure from the guidelines blocks release. Apply this to every view and state. Use [the route inventory](PARITY.md) to catch lost information or interaction.
+Start with sections 13 and 14 for the Home and Chat layouts. Match the approved mockup for the specific change, including copy, action placement, keyboard behavior and recovery. Describe any necessary adaptation at narrow widths. Check the [route inventory](PARITY.md) for lost information or interactions. A confirmed violation blocks release even on a low-priority surface. Items marked proposed remain optional.
 
 ## Building a surface
 
@@ -15,6 +15,16 @@ The approved Home and Chat pair in **Vesper Human Interface Guidelines** sets th
 - In Chat, keep the answer readable above the anchored composer. Review cards identify who, action, target and scope. Distinguish one-time and lasting grants. Never use the display state to authorize an action.
 - Use the native result renderers in `src/shell/rich`. Charts show the domain, units and missing values. Keep data accessible and distinguish copying a plot from copying the data. A Knowledge preview must never silently edit a source or run arbitrary HTML.
 - Deliver interactive HTML inside Chat. A trip to Library to read HTML is a release blocker. On macOS, render a self-contained assistant app fence or the literal `chat_block` returned by `save_file` for a generated HTML file up to 1 MiB. Validate its provenance before loading. Keep the isolated frame offline. Keep source, retry and enlargement available. Ordinary HTML snippets and user uploads stay inert. Linux uses an experimental offscreen Qt WebEngine helper in a private network namespace. Keep Linux release acceptance open until a native session proves offline execution, focus, interaction and relaunch.
+
+## What CI checks
+
+Run `make lint-gpui lint-vendor-agnostic` from the repository root. The [harness standard](../../docs/dev/harness-compatibility.md) also applies to interface changes. The desktop lint checks additions in `rust/vesper-gpui/src` against the base revision. It parses Rust expressions across lines.
+
+- Use semantic roles such as `rgb(TEXT)` and `rgb(BORDER)`. Define roles in [style.rs](src/shell/style.rs) and map them in [palette.rs](src/shell/palette.rs). Direct integer colors in `rgb` or `rgba` outside those files fail the check.
+- Use at least 12 pt for interface text at default scale. The check covers literal values in `.text_size(px(…))`. Verify computed sizes and zoom in a running view.
+- Use the shared `Button` control. Give an icon button a visible `.label(…)` or an explicit `.accessibility_label(…)` and add a tooltip. The check covers direct `Button::new(…).icon(…)` chains. Review names on custom controls and helpers, tab order and focus manually.
+
+For literal colors or sizes that belong to rendered content, such as a slide or a palette sample, put `// hig-content: slide fill` on the literal's line and replace the example reason with the actual one. Keep this exception out of interface chrome. The lint cannot evaluate macro expansions, inferred roles or visual hierarchy.
 
 ## Maintaining the guide
 
@@ -33,8 +43,8 @@ cargo clippy --locked --all-targets --features snapshots -- -D warnings
 scripts/capture-design.sh
 ```
 
-The script prints the new capture directory. Check `study-home` and `study-chat` at 1280 × 825 against the approved pair. Inspect 760 pt light windows, populated routes, empty Home, split panes, pickers, approval and work states, diagrams and Settings. The route check verifies inventory only. Inspect clipping, focus order, hit areas, long names, error recovery, keyboard operation, zoom and reduced motion separately.
+The script prints the new capture directory. Compare `study-home` and `study-chat` at 1280 × 825 with the guide and any approved mockup for the change. Inspect 760 pt light windows, populated routes, empty Home, split panes, pickers, approval and work states, diagrams and Settings. The route check verifies inventory only. Inspect clipping, focus order, hit areas, long names, error recovery, keyboard operation, 175% interface text, high contrast and reduced motion separately.
 
 Use the [disposable server](README.md) for connected scenarios. Run `python3 demo.py --linked-data` to exercise authenticated Sheet and Base previews. On macOS also run `python3 demo.py --saved-preview` and `target/debug/vesper-gpui --web-check`. The former saves through MCP, renders the returned reference, relaunches and verifies script execution again. The latter exercises the WebKit isolation boundary, scroll, focus and tab changes.
 
-Record the platform, build, route, state, expected result, observed result and evidence in Knowledge. Keep missing or failed checks open. Automated checks alone do not establish design approval.
+In the pull request, record the build, platform, route, state, expected result and observed behavior. Attach before and after captures with disposable sample data for meaningful visual changes. Identify unverified platforms and failed checks. Review the actual workflow before granting design approval.

@@ -12,6 +12,12 @@ use regex::Regex;
 
 use crate::glob::match_any_glob;
 
+const FEATURE_RUST: &[&str] = &[
+    "rust/crates/**/*.rs",
+    "rust/bins/**/*.rs",
+    "rust/vesper-gpui/src/**/*.rs",
+];
+
 const ADAPTER_PLUMBING_RUST: &[&str] = &[
     "**/*_test.rs",
     "**/*_tests.rs",
@@ -73,13 +79,18 @@ fn build_rules() -> Result<Vec<LineRule>> {
         },
         LineRule {
             id: "no-vendor-harness-branch-in-vesper-tooling-rust",
-            include: &["rust/crates/**/*.rs", "rust/bins/**/*.rs"],
+            include: FEATURE_RUST,
             exclude: rust_branch_exc,
-            pattern: Regex::new(
-                r#"(\bHARNESS_(?:CLAUDE_CODE|CODEX|ANTIGRAVITY)\b|(?:==|!=|=>|\|)\s*"(?:claude-code|codex|antigravity)")"#,
-            )?,
+            // "local" is also a file location and an execution mode. Only flag
+            // that spelling when the comparison explicitly names a harness.
+            pattern: Regex::new(concat!(
+                r#"\bHARNESS_(?:CLAUDE_CODE|CODEX|ANTIGRAVITY|LOCAL)\b"#,
+                r#"|(?:==|!=|=>|\|)\s*(?:Some\(\s*)?"(?:claude-code|codex|antigravity)""#,
+                r#"|"(?:claude-code|codex|antigravity)"\s*\)?\s*(?:=>|==|!=|\|)"#,
+                r#"|\bharness\b(?:\.as_(?:str|deref)\(\)|"\])?\s*(?:==|!=)\s*(?:Some\()?"local""#,
+            ))?,
             strip_comments: true,
-            message: "Do not branch on or hardcode a vendor harness (claude-code, codex, antigravity) in Rust Vesper tooling/feature code",
+            message: "Use shared behavior or a capability check instead of branching on a harness name",
         },
         LineRule {
             id: "no-vendor-native-tool-reliance-rust",
@@ -87,6 +98,7 @@ fn build_rules() -> Result<Vec<LineRule>> {
                 "rust/crates/**/*.rs",
                 "rust/crates/**/*.md",
                 "rust/bins/**/*.rs",
+                "rust/vesper-gpui/src/**/*.rs",
             ],
             exclude: rust_native_exc,
             pattern: Regex::new(
@@ -97,7 +109,7 @@ fn build_rules() -> Result<Vec<LineRule>> {
         },
         LineRule {
             id: "no-single-harness-capability-coupling-rust",
-            include: &["rust/crates/**/*.rs", "rust/bins/**/*.rs"],
+            include: FEATURE_RUST,
             exclude: vec![
                 "**/*_test.rs",
                 "**/*_tests.rs",
@@ -251,7 +263,7 @@ fn valid_sha(root: &Path, rev: &str) -> Option<String> {
     if sha.is_empty() { None } else { Some(sha) }
 }
 
-fn collect_git_diff(root: &Path) -> Result<BTreeMap<String, Vec<(usize, String)>>> {
+pub(crate) fn collect_git_diff(root: &Path) -> Result<BTreeMap<String, Vec<(usize, String)>>> {
     let base_env = std::env::var("VESPER_BASE_SHA")
         .ok()
         .and_then(|v| valid_sha(root, &v))
@@ -380,6 +392,33 @@ fn check_diff(added: &BTreeMap<String, Vec<(usize, String)>>) -> Result<Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_features_use_capabilities_and_shared_tools() {
+        let diff = r#"+++ b/rust/vesper-gpui/src/shell/chat.rs
+@@ -1,0 +8,4 @@
++match harness { "codex" => show(), _ => hide() }
++fn run() { use_tool("TodoWrite"); }
++if caps.chat_inline_image_gen {}
++// if harness == "claude-code" {}
++++ b/rust/vesper-gpui/src/live.rs
+@@ -0,0 +1,1 @@
++if options.harness.as_deref() == Some("local") {}
++++ b/rust/vesper-gpui/src/shell/delivery_tests.rs
+@@ -0,0 +1,1 @@
++assert!(harness == "codex");
++++ b/rust/vesper-gpui/src/shell/view.rs
+@@ -0,0 +1,3 @@
++if mode == "local" {}
++if caps.steer {}
++let title = "Claude Code";
+"#;
+        let violations = check_diff(&parse_diff(diff).unwrap()).unwrap();
+        assert_eq!(violations.len(), 4, "{violations:?}");
+        for location in ["chat.rs:8 ", "chat.rs:9 ", "chat.rs:10 ", "live.rs:1 "] {
+            assert!(violations.iter().any(|v| v.contains(location)));
+        }
+    }
 
     #[test]
     fn flags_vendor_branch_in_diff_and_ignores_comments() {

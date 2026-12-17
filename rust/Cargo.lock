@@ -9872,11 +9872,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "proc-macro2",
  "regex",
  "resvg",
  "serde",
  "serde_json",
  "serde_yaml",
+ "syn 2.0.119",
  "tempfile",
  "url",
 ]

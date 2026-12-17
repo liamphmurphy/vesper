@@ -202,6 +202,11 @@ Vesper is currently a single-user **native Apple Silicon macOS application**. Al
 
 ## Explore further
 
+Contributors and coding agents share the [repository instructions](AGENTS.md),
+[harness compatibility standard](docs/dev/harness-compatibility.md) and
+[desktop design standard](rust/vesper-gpui/DESIGN.md). Run
+`make lint-vendor-agnostic lint-gpui` to check your changes locally.
+
 - **[Running and developing](docs/guide.md)**: setup, harnesses, chat tools, Knowledge, Custom Apps, workflows, and development commands.
 - **[macOS app](macos/README.md)**: building, signing, and running the native app; [architecture and contracts](docs/dev/native-mac-app.md); [native macOS features](docs/dev/mac-native-features.md).
 - **[MicroVM architecture](docs/dev/microvm-architecture.md)**: Apple Virtualization isolation, sandboxing, and memory lifecycle.

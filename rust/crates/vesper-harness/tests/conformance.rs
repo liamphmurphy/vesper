@@ -1,6 +1,4 @@
-//! Cross-harness conformance suite: runs all four registered adapters
-//! (`claude-code`, `codex`, `antigravity`, `local`) through one shared
-//! contract matrix to lock in cross-harness parity.
+//! Exercise every registered adapter against the shared harness contract.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -12,8 +10,8 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use vesper_harness::agentdef::{
-    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, Mode, OPTION_NO_TOOLS,
-    Resolved, ResolvedScope, Source,
+    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, HARNESSES, Mode,
+    OPTION_NO_TOOLS, Resolved, ResolvedScope, Source,
 };
 use vesper_harness::core::{
     Event, EventBody, HarnessError, ImageAttachment, ImageInputSupport, InlineImage, SteerMode,
@@ -23,13 +21,6 @@ use vesper_harness::registry::for_name;
 use vesper_harness::session::{
     PolicyDecision, PolicyFn, SessionCallbacks, SessionIo, check_policy,
 };
-
-const ALL_HARNESSES: [&str; 4] = [
-    HARNESS_CLAUDE_CODE,
-    HARNESS_CODEX,
-    HARNESS_ANTIGRAVITY,
-    HARNESS_LOCAL,
-];
 
 fn sample_workspace() -> Workspace {
     Workspace {
@@ -81,7 +72,12 @@ fn sample_turn(harness: &str, opts: &[(&str, &str)]) -> Turn {
 
 #[test]
 fn all_harnesses_capabilities_match_trait_objects() {
-    for name in ALL_HARNESSES {
+    let declared = vesper_harness::agentdef::capabilities();
+    assert_eq!(
+        declared.keys().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from(HARNESSES)
+    );
+    for name in HARNESSES {
         let h = for_name(name).unwrap();
         assert_eq!(h.name(), name);
         let caps = h.capabilities();
@@ -115,7 +111,7 @@ fn all_harnesses_capabilities_match_trait_objects() {
 #[test]
 fn all_harnesses_produce_valid_headless_and_session_invocations() {
     let ws = sample_workspace();
-    for name in ALL_HARNESSES {
+    for name in HARNESSES {
         let h = for_name(name).unwrap();
         let turn = sample_turn(name, &[]);
 
@@ -146,7 +142,7 @@ fn all_harnesses_produce_valid_headless_and_session_invocations() {
 #[test]
 fn config_tag_isolates_generated_files_across_all_harnesses() {
     let ws = sample_workspace();
-    for name in ALL_HARNESSES {
+    for name in HARNESSES {
         let h = for_name(name).unwrap();
         let mut t1 = sample_turn(name, &[]);
         t1.config_tag = "turn-a".into();
@@ -172,7 +168,7 @@ fn config_tag_isolates_generated_files_across_all_harnesses() {
 #[test]
 fn no_tools_invocations_build_cleanly_for_all_harnesses() {
     let ws = sample_workspace();
-    for name in ALL_HARNESSES {
+    for name in HARNESSES {
         let h = for_name(name).unwrap();
         let turn = sample_turn(name, &[(OPTION_NO_TOOLS, "true")]);
         let inv = h.invocation(&ws, &turn).unwrap();
@@ -219,7 +215,7 @@ fn image_attachments_respect_declared_capabilities() {
         },
     );
 
-    for name in ALL_HARNESSES {
+    for name in HARNESSES {
         let h = for_name(name).unwrap();
         let mut turn = sample_turn(name, &[]);
         turn.images = vec![img.clone()];
@@ -257,7 +253,7 @@ fn image_attachments_respect_declared_capabilities() {
 
 #[test]
 fn parsers_emit_canonical_event_bodies_and_detect_rate_limits() {
-    let cases: [(&str, &[&str]); 4] = [
+    let cases: [(&str, &[&str]); HARNESSES.len()] = [
         (
             HARNESS_CLAUDE_CODE,
             &[
@@ -291,6 +287,10 @@ fn parsers_emit_canonical_event_bodies_and_detect_rate_limits() {
         ),
     ];
 
+    assert_eq!(
+        BTreeSet::from(cases.map(|(name, _)| name)),
+        BTreeSet::from(HARNESSES)
+    );
     for (name, lines) in cases {
         let h = for_name(name).unwrap();
         let mut parser = h.new_parser("test-model");
@@ -331,7 +331,7 @@ fn parsers_emit_canonical_event_bodies_and_detect_rate_limits() {
 #[tokio::test]
 async fn all_session_harnesses_observe_immediate_cancellation() {
     let ws = sample_workspace();
-    for name in ALL_HARNESSES {
+    for name in HARNESSES {
         let h = for_name(name).unwrap();
         let sh = h.as_session().unwrap();
         let turn = sample_turn(name, &[]);

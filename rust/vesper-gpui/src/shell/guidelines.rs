@@ -53,6 +53,10 @@ pub(super) fn open(w: &mut Window, cx: &mut App) {
 #[cfg(test)]
 #[core::prelude::v1::test]
 fn offline_guide_only_contains_bundled_material() {
+    assert!(
+        !HTML.contains("vesper://"),
+        "The bundled guide must work without a workspace"
+    );
     let guide = Guide::create().unwrap();
     let path = guide.url().to_file_path().unwrap();
     assert_eq!(path.extension().unwrap(), "html");

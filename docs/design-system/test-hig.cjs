@@ -52,6 +52,11 @@ async function check(browser) {
       .locator(selector)
       .first()
       .evaluate((el, key) => getComputedStyle(el)[key], prop);
+  for (const link of await page.locator('a[href]').all()) {
+    const href = await link.getAttribute('href');
+    assert.match(href, /^#[a-z][a-z0-9-]*$/, 'Guide links must work offline');
+    assert.equal(await page.locator(href).count(), 1, 'Missing guide section ' + href);
+  }
   const links = page.locator('.rail a');
   assert.equal(await links.count(), 17);
   for (const link of await links.all()) {

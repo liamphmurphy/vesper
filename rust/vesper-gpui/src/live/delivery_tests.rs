@@ -37,12 +37,16 @@ fn receive(listener: &TcpListener, expected: &str, status: &str, response: &str)
 
 #[tokio::test]
 async fn attachment_retry_posts_once_with_original_options_for_every_harness() {
-    for (harness, model, effort) in [
-        ("claude-code", "opus", Some("high")),
-        ("codex", "gpt-astra", Some("high")),
-        ("antigravity", "neon", Some("high")),
-        ("local", "local-model", None),
-    ] {
+    let catalog = chat_catalog_fixture();
+    for group in catalog.as_array().unwrap() {
+        let harness = group["harness"].as_str().unwrap();
+        let choice = &group["models"][0];
+        let model = choice["id"].as_str().unwrap();
+        let effort = choice["efforts"]
+            .as_array()
+            .unwrap()
+            .last()
+            .and_then(Value::as_str);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let http = VesperHttpClient::new(
             format!("http://{}", listener.local_addr().unwrap()),
