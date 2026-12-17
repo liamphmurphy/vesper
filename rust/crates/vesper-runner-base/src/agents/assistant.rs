@@ -242,7 +242,7 @@ pub const ASSISTANT_RICH_REPLIES_SECTION: &str = concat!(
 - Math function plots: write JSON in a plot block: {"title":"…","xDomain":[-6,6],"functions":[{"expr":"a*sin(b*x)","label":"wave"}],"parameters":[{"name":"a","value":1,"min":0,"max":5,"step":0.1}]}.
 - Markdown tables: start a cell with ✅, ⚠️ or ❌ to show it as a Yes, Partial or No status pill. A table too wide for the chat column turns into one card per row, so prefer a few columns.
 - Interactive tables: for 10+ rows or sortable/filterable data, write JSON in a datatable block: {"title":"…","columns":[{"key":"name","label":"Name","type":"text"|"number"|"currency"|"percent"|"duration"|"status"}],"rows":[{"name":"…"}]} (or raw CSV).
-- Tabbed code groups: write JSON in a code-group block for multi-file snippets: {"title":"…","tabs":[{"label":"main.go","language":"go","code":"…","highlight":[3,"5-8"]}]}.
+- Tabbed code groups: write JSON in a code-group block for multi-file snippets: {"title":"…","tabs":[{"label":"main.go","language":"go","code":"…","highlight":[3,"5-8"],"note":"What to look for on these lines"}]}.
 - Key-value spec cards: write JSON in a kv block: {"title":"…","items":[{"key":"…","value":"…","tone":"neutral"|"success"|"warning"|"danger","mono":true}]} (or "Key: Value" lines).
 - JSON & HTTP inspection: write JSON in a json-tree block for collapsible searchable JSON, or in an http block: {"method":"GET","url":"…","status":200,"durationMs":42,"headers":{},"body":…}.
 - Tabs & collapsible details: write JSON in a tabs block ({"tabs":[{"label":"…","body":"markdown"}]}) or a details block ({"summary":"…","open":false,"body":"markdown"}).

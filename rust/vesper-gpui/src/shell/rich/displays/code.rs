@@ -22,6 +22,11 @@ pub(in crate::shell::rich) fn code_group(
         .copied()
         .filter(|n| *n > 0 && *n as usize <= line_count)
         .collect();
+    let annotation = line_summary(&highlighted)
+        .into_iter()
+        .chain(tab.note.clone())
+        .collect::<Vec<_>>()
+        .join(" · ");
     base.child(
         card_header(v.title.as_deref().unwrap_or("Code group"), Some(subtitle)).child(
             segment_bar().children(v.tabs.iter().enumerate().map(|(i, file)| {
@@ -42,11 +47,7 @@ pub(in crate::shell::rich) fn code_group(
     })
     .child(
         card_footer()
-            .child(
-                div()
-                    .flex_1()
-                    .children(line_summary(&highlighted).map(muted)),
-            )
+            .child(div().flex_1().min_w_0().child(muted(annotation)))
             .child(copy("code-file", "Copy file", tab.code.clone()).label("Copy file"))
             .child(copy("code-all", "Copy all", all_code(&v.tabs)).label("Copy all")),
     )
