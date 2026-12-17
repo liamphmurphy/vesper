@@ -10,7 +10,12 @@ use vesper_client_knowledge::panels::{
     library_selection::{KlLibrarySelectionState, KlSelectionModifier, tap_modifier},
 };
 mod detail;
+mod gallery;
+mod media;
+#[cfg(target_os = "macos")]
+mod player;
 mod study;
+mod viewer;
 pub(super) use study::card_source;
 mod files;
 mod selection;
@@ -20,15 +25,16 @@ pub(in crate::shell) use files::reader_mode;
 #[cfg(target_os = "macos")]
 pub(super) use files::reader_process;
 mod fridge;
-pub(super) const KINDS: [(&str, &str); 9] = [
+pub(super) const KINDS: [(&str, &str); 10] = [
+    ("recent", "Recents"),
     ("image", "Images"),
     ("video", "Videos"),
     ("audio", "Audio"),
     ("file", "Files"),
-    ("export", "Exports"),
+    ("document", "Documents"),
     ("diagram", "Diagrams"),
     ("link", "Links"),
-    ("document", "Documents"),
+    ("export", "Exports"),
     ("moment", "Fridge"),
 ];
 pub(super) const PROJECTS: [(&str, &str); 8] = [
@@ -43,6 +49,11 @@ pub(super) const PROJECTS: [(&str, &str); 8] = [
 ];
 type Photo = Result<Arc<Image>, &'static str>;
 pub(super) struct Library {
+    list: bool,
+    by_name: bool,
+    days: Vec<Option<jiff::civil::Date>>,
+    inspector: Option<bool>,
+    media: media::Media,
     text_size: u8,
     serif: bool,
     hide_notes: bool,
@@ -112,6 +123,11 @@ impl Library {
         })
         .detach();
         Self {
+            list: false,
+            by_name: false,
+            days: Vec::new(),
+            inspector: None,
+            media: Default::default(),
             text_size: 16,
             serif: false,
             hide_notes: false,
@@ -128,7 +144,7 @@ impl Library {
             card_search: None,
             moment: fridge::Moment::new(w, cx),
             name: input("Title", w, cx),
-            kind: "image",
+            kind: "recent",
             projects: false,
             scroll: UniformListScrollHandle::new(),
             more: false,
@@ -177,6 +193,15 @@ impl Library {
             })
             .map(|(i, _)| i)
             .collect();
+        if self.by_name && !self.projects && self.kind != "moment" {
+            self.visible
+                .sort_by_cached_key(|&i| title(&self.items[i]).to_lowercase());
+        }
+        self.days = self
+            .visible
+            .iter()
+            .map(|&i| gallery::day(&self.items[i]))
+            .collect();
         self.selected.prune(&self.ids());
     }
     fn path(&self, offset: usize) -> (&'static str, String) {
@@ -189,6 +214,8 @@ impl Library {
                     format!("artifacts?type={}", self.kind)
                 },
             )
+        } else if self.kind == "recent" {
+            ("items", format!("library?offset={offset}"))
         } else if self.kind == "moment" {
             ("memories", {
                 let by = self
@@ -210,14 +237,20 @@ impl Library {
         }
     }
     fn cols(&self, width: f32) -> usize {
-        if self.projects {
+        if self.projects || self.list {
             1
         } else {
-            ((width - 46.) / 213.).floor().clamp(1., 7.) as usize
+            ((width - 46.) / 230.).floor().clamp(1., 7.) as usize
         }
     }
     pub(super) fn thumbnail(&self, id: &str) -> Option<&Photo> {
         self.cache.iter().find(|(key, _)| key == id).map(|(_, p)| p)
+    }
+    pub(super) fn includes_link(&self) -> bool {
+        if let Some(it) = &self.detail {
+            return it["kind"] == "link";
+        }
+        self.selected_items().iter().any(|v| v["kind"] == "link")
     }
     fn selected_items(&self) -> Vec<&Value> {
         self.items
@@ -242,7 +275,7 @@ impl Workspace {
     }
     pub(super) fn library_after_write(&mut self, w: &mut Window, cx: &mut Cx) {
         let l = &mut self.hub.library;
-        l.detail = None;
+        l.close_detail();
         l.selecting = false;
         l.selected.clear();
         self.library_load(false, w, cx)
@@ -261,6 +294,7 @@ impl Workspace {
         l.projects = projects;
         l.items.clear();
         l.visible.clear();
+        l.days.clear();
         l.more = false;
         l.offset = 0;
         l.scroll = UniformListScrollHandle::new();
@@ -273,6 +307,9 @@ impl Workspace {
             return;
         }
         let l = &mut self.hub.library;
+        if !more {
+            l.cache.retain(|(_, value)| value.is_ok());
+        }
         if more && (l.loading || !l.more) {
             return;
         }
@@ -356,7 +393,7 @@ impl Workspace {
                                 })
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     s.library_choose(
-                                        if projects { "all" } else { "image" },
+                                        if projects { "all" } else { "recent" },
                                         projects,
                                         w,
                                         cx,
@@ -376,6 +413,7 @@ impl Workspace {
                     .iter()
                     .map(|&(k, name)| {
                         let glyph = match k {
+                            "recent" => Glyph::Clock,
                             "image" => Glyph::Images,
                             "video" => Glyph::Video,
                             "audio" => Glyph::AudioWaveform,
@@ -390,26 +428,39 @@ impl Workspace {
                             "note" => Glyph::SquarePen,
                             _ => Glyph::FileText,
                         };
-                        side_item(k, name, l.kind == k)
-                            .icon(hig::icon(
-                                glyph,
-                                if l.kind == k { BLUE } else { MUTED },
-                                15.,
-                            ))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                s.library_choose(k, s.hub.library.projects, w, cx)
-                            }))
+                        stack()
+                            .when(k == "image", |s| s.child(sidebar_group("Media")))
+                            .when(k == "file", |s| s.child(sidebar_group("Saved")))
+                            .child(
+                                side_item(k, name, l.kind == k)
+                                    .icon(hig::icon(
+                                        glyph,
+                                        if l.kind == k { BLUE } else { MUTED },
+                                        15.,
+                                    ))
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.library_choose(k, s.hub.library.projects, w, cx)
+                                    })),
+                            )
                     }),
                 ),
             )
     }
     fn delete_selected(&mut self, cx: &mut Cx) {
         let l = &self.hub.library;
-        let selected = l.selected_items();
+        let selected = if let Some(detail) = &l.detail {
+            vec![detail]
+        } else {
+            l.selected_items()
+        };
         if selected.is_empty() || selected.len() > 500 || l.projects {
             return;
         }
-        let ids = l.selected.ordered(&l.ids());
+        let ids = if let Some(it) = &l.detail {
+            vec![string(it, "id")]
+        } else {
+            l.selected.ordered(&l.ids())
+        };
         if l.kind == "moment" {
             self.ask(
                 format!("Delete {} selected moments from memory?", ids.len()),
@@ -439,19 +490,41 @@ impl Workspace {
     }
     pub(in crate::shell) fn library_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let width = self.pane_width;
-        if self.searching || self.account.showing {
+        if self.searching
+            || self.account.showing
+            || self.standalone_pdf_open
+            || self.palette.is_some()
+        {
             return;
         }
         let l = &mut self.hub.library;
         let k = e.keystroke.key.as_str();
         let mods = e.keystroke.modifiers;
+        if l.media.expanded {
+            if k == "escape" {
+                self.toggle_media_size(w, cx);
+                cx.stop_propagation()
+            }
+            return;
+        }
         if k == "escape" {
             if self.hub.confirmation.take().is_none() {
-                l.detail = None;
+                l.close_detail();
                 l.selecting = false;
                 l.selected.clear()
             }
             w.focus(&self.focus, cx);
+        } else if l.detail.is_some()
+            && self.hub.confirmation.is_none()
+            && self.focus.is_focused(w)
+            && matches!(k, "left" | "right")
+        {
+            if let Some(index) = l
+                .detail_index()
+                .and_then(|i| i.checked_add_signed(if k == "left" { -1 } else { 1 }))
+            {
+                self.library_step(index, w, cx);
+            }
         } else if (l.kind == "moment" && l.moment.adding)
             || l.detail.is_some()
             || l.filter.read(cx).focus_handle(cx).is_focused(w)
@@ -468,19 +541,34 @@ impl Workspace {
                     }
                 }
                 "left" | "right" | "up" | "down" => {
+                    let rows = l.rows(cols);
+                    let ids = l.ids();
+                    let position = ids
+                        .iter()
+                        .position(|id| Some(id) == l.selected.focused.as_ref());
                     let by = match k {
                         "left" => -1,
                         "right" => 1,
-                        "down" => cols as isize,
-                        _ => -(cols as isize),
+                        _ => position.map_or(1, |ix| {
+                            let row = rows.partition_point(|(r, _)| r.end <= ix);
+                            row.checked_add_signed(if k == "up" { -1 } else { 1 })
+                                .and_then(|j| rows.get(j))
+                                .map_or(0, |(range, _)| {
+                                    (range.start + ix - rows[row].0.start).min(range.end - 1)
+                                        as isize
+                                        - ix as isize
+                                })
+                        }),
                     };
-                    let ids = l.ids();
                     l.selected.move_by(by, &ids, mods.shift);
                     if let Some(ix) = ids
                         .iter()
                         .position(|id| Some(id) == l.selected.focused.as_ref())
                     {
-                        l.scroll.scroll_to_item(ix / cols, ScrollStrategy::Center)
+                        l.scroll.scroll_to_item(
+                            rows.partition_point(|(r, _)| r.end <= ix),
+                            ScrollStrategy::Center,
+                        )
                     }
                 }
                 "enter" | "space" => {
@@ -490,7 +578,7 @@ impl Workspace {
                         .find(|v| v["id"].as_str() == l.selected.focused.as_deref())
                         .cloned()
                     {
-                        self.open_library_item(it, w, cx)
+                        self.open_from_gallery(it, w, cx)
                     }
                 }
                 "backspace" | "delete" => self.delete_selected(cx),
@@ -501,146 +589,6 @@ impl Workspace {
         cx.stop_propagation();
         cx.notify()
     }
-    fn grid_row(&mut self, row_ix: usize, cols: usize, w: &mut Window, cx: &mut Cx) -> Div {
-        let mut line = row()
-            .w_full()
-            .px_5()
-            .py_1()
-            .h(px(if self.hub.library.projects { 78. } else { 206. }));
-        for col in 0..cols {
-            let ix = row_ix * cols + col;
-            let l = &self.hub.library;
-            let Some(&index) = l.visible.get(ix) else {
-                line = line.child(div().flex_1());
-                continue;
-            };
-            let v = &l.items[index];
-            let id = string(v, "id");
-            let selected = l.selected.selected.contains(&id);
-            let kind = field(v, "kind");
-            let poster = v["has_poster"] == true;
-            let art = kind == "image" || poster;
-            let photo = l.thumbnail(&id).cloned();
-            let meta = if l.projects {
-                format!(
-                    "{}  ·  {}",
-                    field(v, "type").to_uppercase(),
-                    field(v, "summary")
-                )
-            } else if kind == "link" {
-                string(v, "url")
-            } else if l.kind == "moment" {
-                string(v, "summary")
-            } else {
-                logic::file_meta(v["detail"].as_str(), n(v, "size_bytes"))
-            };
-            let mut tile = stack()
-                .flex_1()
-                .h_full()
-                .gap_1()
-                .p_2()
-                .bg(rgb(SURFACE))
-                .rounded_lg()
-                .border_1()
-                .border_color(rgb(if selected { BLUE } else { BORDER }));
-            if !l.projects {
-                let mut preview = stack()
-                    .flex_1()
-                    .rounded_md()
-                    .overflow_hidden()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(hig::SUNKEN));
-                if let Some(Ok(image)) = photo.as_ref() {
-                    preview = preview.child(
-                        img(image.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Contain),
-                    )
-                } else if l.kind == "moment" || kind == "link" {
-                    preview = preview.child(
-                        muted(if kind == "link" {
-                            string(v, "note")
-                        } else {
-                            string(v, "summary")
-                        })
-                        .p_2()
-                        .overflow_hidden(),
-                    )
-                } else {
-                    preview = preview
-                        .gap_2()
-                        .child(hig::tile(
-                            if art { Glyph::Images } else { Glyph::FileText },
-                            if art { hig::VIOLET } else { BLUE },
-                            38.,
-                        ))
-                        .child(
-                            label(if art {
-                                if photo.is_some() {
-                                    "Preview unavailable".into()
-                                } else {
-                                    "Image".into()
-                                }
-                            } else {
-                                logic::type_badge(field(v, "filename"))
-                            })
-                            .text_color(rgb(MUTED))
-                            .text_size(px(12.)),
-                        )
-                }
-                tile = tile.child(preview);
-            }
-            tile = tile
-                .child(
-                    label(if selected {
-                        format!("✓  {}", title(v))
-                    } else {
-                        title(v)
-                    })
-                    .truncate(),
-                )
-                .child(muted(meta).truncate());
-            let tile_label = title(v);
-            if art && photo.is_none() {
-                self.library_preview(&id, poster, w, cx)
-            }
-            line = line.child(
-                tile.id(("library-tile", ix))
-                    .aria_label(tile_label)
-                    .focus(|v| v.border_color(rgb(BLUE)))
-                    .cursor_pointer()
-                    .hover(|v| v.bg(rgb(hig::HOVER)))
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .on_click(cx.listener(move |ws, e: &ClickEvent, w, cx| {
-                        w.focus(&ws.focus, cx);
-                        let l = &mut ws.hub.library;
-                        let Some(it) = l.items.iter().find(|v| v["id"] == id) else {
-                            return;
-                        };
-                        let modifier = if l.projects {
-                            KlSelectionModifier::None
-                        } else {
-                            tap_modifier(
-                                l.selecting,
-                                e.modifiers().platform || e.modifiers().control,
-                                e.modifiers().shift,
-                            )
-                        };
-                        l.selected.click(&id, &l.ids(), modifier);
-                        if modifier == KlSelectionModifier::None {
-                            let item = it.clone();
-                            ws.open_library_item(item, w, cx)
-                        } else {
-                            l.selecting = true
-                        }
-                        cx.notify()
-                    })),
-            );
-        }
-        line
-    }
     pub(super) fn library_screen(&self, width: f32, cx: &mut Cx) -> Div {
         let l = &self.hub.library;
         if let Some(it) = l.detail.as_ref() {
@@ -648,14 +596,21 @@ impl Workspace {
         }
         let cols = l.cols(width);
         let toolbar = row()
-            .child(label("Library").text_size(px(26.)).flex_1())
+            .flex_wrap()
             .child(
-                div().w(px(144.)).child(
+                label(l.heading())
+                    .text_size(px(23.))
+                    .flex_1()
+                    .min_w(px(if width < 680. { width - 50. } else { 135. })),
+            )
+            .child(
+                div().w(px((width - 550.).clamp(136., 260.))).child(
                     Input::new(&l.filter)
                         .small()
                         .aria_label("Filter loaded Library items"),
                 ),
             )
+            .when(!l.projects, |v| v.child(self.library_layout_controls(cx)))
             .when(l.projects, |v| {
                 v.child(
                     button("project-upload", "Import documents…")
@@ -679,26 +634,39 @@ impl Workspace {
                 .when(l.kind != "moment", |v| {
                     v.child(
                         button("upload-library", "Upload")
+                            .primary()
+                            .icon(Icon::new(Glyph::CloudUpload))
                             .disabled(self.client.is_none() || self.hub.busy)
                             .on_click(cx.listener(|s, _, w, cx| s.pick_library_file(w, cx))),
                     )
                 })
             })
             .child(
-                button("reload-library", "↻")
+                Button::new("reload-library")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(Glyph::RefreshCw))
                     .tooltip("Refresh")
                     .on_click(cx.listener(|s, _, w, cx| s.library_load(false, w, cx))),
             );
-        let description = if l.projects {
-            "Documents and other artifacts from your spaces."
-        } else {
-            "Private keepsakes from your chats, including generated media, files, exports, diagrams, references and links."
-        };
-        let heading = stack()
-            .px_6()
-            .gap_1()
-            .child(toolbar)
-            .child(muted(description).text_size(px(14.)));
+        let heading = stack().px_6().gap_3().child(toolbar).when(
+            l.list && !l.projects && width >= 650.,
+            |d| {
+                d.child(
+                    row()
+                        .gap_3()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(SURFACE))
+                        .child(muted("Name").flex_1())
+                        .child(muted("Kind").w(px(72.)))
+                        .child(muted("Size").w(px(88.)))
+                        .when(width >= 840., |d| d.child(muted("Source").w(px(172.))))
+                        .child(muted("Added").w(px(116.))),
+                )
+            },
+        );
         let mut main = stack().flex_1().gap_3().py_5().child(heading);
         if l.projects {
             main=main.child(card().mx_6().child(muted("Drop Markdown, PDFs or images here. Choose a document type in the sidebar or use automatic detection.")).id("project-drop").on_drop(cx.listener(|s,paths:&ExternalPaths,w,cx|s.import_project_docs(paths.paths().to_vec(),w,cx))))
@@ -727,7 +695,10 @@ impl Workspace {
                     .px_6()
                     .child(label(format!("{count} selected")))
                     .when(
-                        cfg!(target_os = "macos") && l.kind != "moment" && l.kind != "link",
+                        cfg!(target_os = "macos")
+                            && l.kind != "moment"
+                            && l.kind != "link"
+                            && !l.includes_link(),
                         |v| {
                             v.child(
                                 button("quick-look", "Quick Look")
@@ -773,24 +744,27 @@ impl Workspace {
                     .child(label(empty).text_size(px(15.)))
                     .when(l.items.is_empty() && !l.loading && !l.projects, |v| {
                         v.child(
-                            muted(logic::empty_text(l.kind))
-                                .max_w(px(420.))
-                                .text_center(),
+                            muted(if l.kind == "recent" {
+                                "Upload a file or save something from a chat."
+                            } else {
+                                logic::empty_text(l.kind)
+                            })
+                            .max_w(px(420.))
+                            .text_center(),
                         )
                     }),
             )
         } else {
             let owner = cx.entity();
+            let rows = l.rows(cols);
             main = main.child(
-                uniform_list(
-                    "library-grid",
-                    l.visible.len().div_ceil(cols),
-                    move |range, w, cx| {
-                        owner.update(cx, |ws, cx| {
-                            range.map(|i| ws.grid_row(i, cols, w, cx)).collect()
-                        })
-                    },
-                )
+                uniform_list("library-grid", rows.len(), move |range, w, cx| {
+                    owner.update(cx, |ws, cx| {
+                        range
+                            .map(|i| ws.grid_row(rows[i].0.clone(), rows[i].1, cols, width, w, cx))
+                            .collect()
+                    })
+                })
                 .track_scroll(&l.scroll)
                 .flex_1()
                 .min_h_0(),
@@ -838,4 +812,97 @@ mod tests {
             assert_eq!(s.hub.library.path(0).1,"artifacts");
         })).unwrap();
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn library_recents_detail_retry_navigation_and_filtering(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let window = cx.open_window(size(px(1280.), px(800.)), |w, cx| {
+        let mut downloads = 0;
+        let client = crate::live::documents_fixture(
+            cx,
+            |_, path, _| match path {
+                "/api/v1/library?offset=0" => json!({"items":[
+                    {"id":"a","kind":"image","title":"Zebra","created_at":"2026-12-16T12:00:00Z"},
+                    {"id":"b","kind":"link","title":"Bee","created_at":"2026-12-16T12:00:00Z"},
+                    {"id":"c","kind":"image","title":"Cat","created_at":"2026-12-12T12:00:00Z"}
+                ]}),
+                _ => json!({}),
+            },
+            move |id| {
+                downloads += 1;
+                if id == "a" && downloads == 1 {
+                    return vec![];
+                }
+                resvg::tiny_skia::Pixmap::new(1440, 80)
+                    .unwrap()
+                    .encode_png()
+                    .unwrap()
+            },
+        );
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.hub.appearance.still = true;
+            ws.client = Some(client);
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let mut ui = VisualTestContext::from_window(window.into(), cx);
+    ui.update(|w, cx| view.update(cx, |ws, cx| ws.show_route(Route::Library, w, cx)));
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            let l = &mut ws.hub.library;
+            assert_eq!(l.ids(), ["a", "b", "c"]);
+            assert_eq!(l.path(50).1, "library?offset=50");
+            let rows = l.rows(4);
+            assert_eq!(rows[0].0, 0..2);
+            assert_eq!(rows[1].0, 2..3);
+            l.cache.clear();
+            let item = l.items[0].clone();
+            ws.open_library_item(item, w, cx);
+        })
+    });
+    ui.run_until_parked();
+    let retry = ui
+        .debug_bounds("hub-Retry")
+        .expect("corrupt file offers retry");
+    ui.simulate_click(retry.center(), Default::default());
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            let l = &mut ws.hub.library;
+            assert_eq!(l.media.dimensions, Some((1440, 80)));
+            assert!(l.media.frame.is_some());
+            assert!(l.media.error.is_none());
+            l.media.zoom = 150;
+            ws.library_step(1, w, cx);
+            let l = &mut ws.hub.library;
+            assert_eq!(l.detail_index(), Some(1));
+            assert_eq!(l.media.zoom, 0);
+            assert!(l.media.frame.is_none());
+            assert!(l.includes_link());
+            l.close_detail();
+            l.list = true;
+            l.by_name = true;
+            l.refilter(cx);
+            assert_eq!(l.ids(), ["b", "c", "a"]);
+            assert_eq!(l.rows(l.cols(1200.)).len(), 3);
+            l.filter
+                .update(cx, |input, cx| input.set_value("Cat", w, cx));
+            l.refilter(cx);
+            assert_eq!(l.ids(), ["c"]);
+            // A late response must never populate the next item's viewer.
+            ws.library_step(0, w, cx);
+            ws.hub.library.close_detail();
+        })
+    });
+    ui.run_until_parked();
+    ui.read(|cx| assert!(view.read(cx).hub.library.media.frame.is_none()));
 }

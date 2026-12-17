@@ -112,9 +112,10 @@ pub(super) async fn preview(
             .map(Preview::Text)
             .map_err(|_| "Invalid HTML encoding");
     }
+    let path_is_library = matches!(document_resource(path), Some((_, true)));
     let artifact = path.starts_with("/api/v1/artifacts/") && path.ends_with("/content");
     tokio::task::spawn_blocking(move || {
-        if artifact
+        if (artifact || path_is_library)
             && (content.starts_with("image/svg+xml")
                 || std::str::from_utf8(&bytes).is_ok_and(|s| s.trim_start().starts_with("<svg")))
         {
@@ -132,7 +133,30 @@ fn decode(content: &str, data: Vec<u8>) -> Result<Preview> {
             String::from_utf8_lossy(&data).chars().take(5000).collect(),
         ));
     }
-    let reader = image::ImageReader::new(Cursor::new(&data))
+    let frame = raster(&data)?;
+    let mut out = Cursor::new(Vec::new());
+    frame
+        .thumbnail(frame.width().min(1280), frame.height().min(900))
+        .write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|_| "Could not create preview")?;
+    Ok(Preview::Png(out.into_inner()))
+}
+
+// Decode once off the UI thread. The detail page must never upscale a grid thumbnail.
+pub(crate) fn library_image(data: &[u8], svg: bool) -> Result<image::RgbaImage> {
+    let frame = if svg {
+        let Preview::Png(png) = mockup(data)? else {
+            return Err("Invalid artwork");
+        };
+        raster(&png)?
+    } else {
+        raster(data)?
+    };
+    Ok(frame.into_rgba8())
+}
+
+fn raster(data: &[u8]) -> Result<image::DynamicImage> {
+    let reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(|_| "Unreadable image")?;
     if !matches!(
@@ -150,14 +174,9 @@ fn decode(content: &str, data: Vec<u8>) -> Result<Preview> {
     if width.saturating_mul(height) > 24_000_000 || width.max(height) > 16384 {
         return Err("Image too large to preview");
     }
-    let frame = image::load_from_memory(&data).map_err(|_| "Could not decode image")?;
-    let mut out = Cursor::new(Vec::new());
-    frame
-        .thumbnail(width.min(1280), height.min(900))
-        .write_to(&mut out, image::ImageFormat::Png)
-        .map_err(|_| "Could not create preview")?;
-    Ok(Preview::Png(out.into_inner()))
+    image::load_from_memory(data).map_err(|_| "Could not decode image")
 }
+
 // Rasterize versioned artwork and local diagram frames. Disable usvg's default filesystem lookup
 // and nested SVG resolution, including in data URLs.
 pub(crate) fn mockup(bytes: &[u8]) -> Result<Preview> {

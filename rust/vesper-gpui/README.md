@@ -171,15 +171,20 @@ Review the confirmation before deciding. Clear All applies to the filtered
 queue. Restore inbox and Restore mail appear when the server returns IDs
 for those operations. Other decisions can have permanent effects.
 
-**Library** separates Yours from From spaces. Choose a kind, filter the loaded
+**Library** separates Yours from From spaces. Recents groups your mixed media by
+local day. Choose a kind, switch between grid and list, filter or sort the loaded
 items and use Show more to fetch another page. Use Command-click or Shift-click
 for file selection. Uploads are limited to 25 MiB and downloads to 64 MiB.
 Open items for previews, image references, links and Reader highlights. In
 Fridge, choose a persona to save a moment. Space documents are read-only here.
 Open notes in Knowledge to edit them.
 
-The Mac bundle includes a separate PDFKit and AVKit viewer for PDFs, audio
-and video. Highlight selected PDF text and use **Save annotated copy…** to
+Use the filmstrip or arrow keys to browse the current results. Open Details for
+the source chat, properties, rename and download actions. Images open at Fit
+with zoom and full-screen controls. PDFs open in place with page navigation.
+On macOS, selecting a video or audio tile starts playback in Library. Arriving
+from a chat leaves it paused. Open in viewer still launches the separate
+PDFKit or AVKit viewer. Highlight selected PDF text and use **Save annotated copy…** to
 keep a local copy. This leaves the server file unchanged.
 
 ## Engineering and Settings

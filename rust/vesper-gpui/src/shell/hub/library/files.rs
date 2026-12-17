@@ -12,20 +12,37 @@ impl Workspace {
         {
             return;
         }
-        let rx = client.preview(if poster {
-            logic::poster_path(id)
-        } else {
-            logic::content_path(id, false)
-        });
+        let pdf = !poster
+            && l.items
+                .iter()
+                .any(|v| v["id"] == id && media::kind(v) == Some(media::Kind::Pdf));
+        let client = client.clone();
         let id = id.to_owned();
         let epoch = self.account.epoch;
         cx.spawn_in(w, async move |this, cx| {
-            let photo = match rx.recv().await {
-                Ok(Ok(Preview::Png(data))) => {
-                    Ok(Arc::new(Image::from_bytes(ImageFormat::Png, data)))
+            let result = if pdf {
+                match client.library_bytes(id.clone()).recv().await {
+                    Ok(Ok(bytes)) => {
+                        cx.background_executor()
+                            .spawn(async move {
+                                knowledge::render_pdf_page(&bytes, 1, 400).map(|(png, _)| png)
+                            })
+                            .await
+                    }
+                    _ => Err("Preview unavailable"),
                 }
-                _ => Err("Preview unavailable"),
+            } else {
+                let path = if poster {
+                    logic::poster_path(&id)
+                } else {
+                    logic::content_path(&id, false)
+                };
+                match client.preview(path).recv().await {
+                    Ok(Ok(Preview::Png(data))) => Ok(data),
+                    _ => Err("Preview unavailable"),
+                }
             };
+            let photo = result.map(|data| Arc::new(Image::from_bytes(ImageFormat::Png, data)));
             let _ = this.update_in(cx, |s, _, cx| {
                 let l = &mut s.hub.library;
                 if s.account.epoch != epoch {
