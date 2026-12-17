@@ -127,6 +127,8 @@ pub(super) fn pill(id: impl Into<ElementId>) -> Button {
 pub(super) struct Sources<F: FnOnce(Entity<PopoverState>, &mut Window, &mut App) -> Div + 'static> {
     pub id: String,
     pub title: &'static str,
+    pub label: Option<String>,
+    pub inline: bool,
     pub count: usize,
     pub numbers: Vec<Option<i64>>,
     pub badges: Vec<Glyph>,
@@ -147,14 +149,31 @@ where
             .read(cx)
             .clone();
         let above = y.get() > w.viewport_size().height * 0.5;
-        let label = format!(
-            "{} {}",
-            self.count,
-            if self.count == 1 { "source" } else { "sources" }
-        );
-        let trigger = pill(format!("pill-{}", self.id))
+        let selector = if self.label.is_some() || self.inline {
+            "recalled-pill"
+        } else {
+            "sources-pill"
+        };
+        let label = self.label.unwrap_or_else(|| {
+            format!(
+                "{} {}",
+                self.count,
+                if self.count == 1 { "source" } else { "sources" }
+            )
+        });
+        let button = if self.inline {
+            Button::new(format!("pill-{}", self.id))
+                .small()
+                .ghost()
+                .rounded_full()
+                .h(px(26.))
+                .text_color(rgb(MUTED))
+        } else {
+            pill(format!("pill-{}", self.id))
+        };
+        let trigger = button
             .relative()
-            .debug_selector(|| "sources-pill".into())
+            .debug_selector(move || selector.into())
             .accessibility_label(format!("{} · {}", self.title, self.count))
             .child(div().flex().items_center().children(
                 self.badges.into_iter().take(3).enumerate().map(|(i, g)| {
