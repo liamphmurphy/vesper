@@ -135,6 +135,44 @@ pub fn em_mockup_can_send(changes_requested: bool, note: String) -> bool {
     !changes_requested || !note.trim().is_empty()
 }
 
+/// The card footer's status pill: "Waiting for you", "Approved by you · 2:14 PM",
+/// or "Superseded by v3" for a version that is no longer the current one.
+/// `reviewer` is "you" when the person reviewed it; `when` is already formatted.
+#[uniffi::export]
+pub fn em_mockup_status_label(
+    review: EmMockupReview,
+    superseded_by: Option<String>,
+    reviewer: String,
+    when: String,
+) -> String {
+    let decided = |verb: &str| {
+        let mut label = verb.to_string();
+        if !reviewer.trim().is_empty() {
+            label = format!("{label} by {}", reviewer.trim());
+        }
+        if !when.trim().is_empty() {
+            label = format!("{label} · {}", when.trim());
+        }
+        label
+    };
+    match (review, superseded_by.filter(|l| !l.trim().is_empty())) {
+        (EmMockupReview::Approved, _) => decided("Approved"),
+        (EmMockupReview::ChangesRequested, _) => decided("Changes requested"),
+        (EmMockupReview::Pending, Some(current)) => format!("Superseded by {}", current.trim()),
+        (EmMockupReview::Pending, None) => "Waiting for you".into(),
+    }
+}
+
+/// "1 comment", "3 comments", or nothing when no comments are pinned.
+#[uniffi::export]
+pub fn em_mockup_comment_count(count: u32) -> String {
+    match count {
+        0 => String::new(),
+        1 => "1 comment".into(),
+        n => format!("{n} comments"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +229,36 @@ mod tests {
         assert!(em_mockup_can_send(false, String::new()));
         assert!(!em_mockup_can_send(true, "  \n".into()));
         assert!(em_mockup_can_send(true, "Bigger button".into()));
+    }
+
+    #[test]
+    fn footer_status_and_comment_count() {
+        let label = |review, superseded: Option<&str>, who: &str, when: &str| {
+            em_mockup_status_label(review, superseded.map(Into::into), who.into(), when.into())
+        };
+        assert_eq!(
+            label(EmMockupReview::Pending, None, "", ""),
+            "Waiting for you"
+        );
+        assert_eq!(
+            label(EmMockupReview::Approved, None, "you", "2:14 PM"),
+            "Approved by you · 2:14 PM"
+        );
+        assert_eq!(
+            label(EmMockupReview::ChangesRequested, None, " ", "Dec 16"),
+            "Changes requested · Dec 16"
+        );
+        assert_eq!(
+            label(EmMockupReview::Pending, Some("v3"), "", ""),
+            "Superseded by v3"
+        );
+        // A decision stays visible on an older version.
+        assert_eq!(
+            label(EmMockupReview::Approved, Some("v3"), "Sam", ""),
+            "Approved by Sam"
+        );
+        assert_eq!(em_mockup_comment_count(0), "");
+        assert_eq!(em_mockup_comment_count(1), "1 comment");
+        assert_eq!(em_mockup_comment_count(4), "4 comments");
     }
 }
