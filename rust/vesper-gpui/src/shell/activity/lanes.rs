@@ -1,10 +1,12 @@
 //! What each subagent of a turn is doing, drawn where the turn started them.
-use super::rows::{chevron, live_dot, mono};
+use super::rows::{chevron, live_dot, mono, pill_conflict, status_pill};
 use super::steps::Verb;
 use super::*;
 use gpui_kit_assets::IconName as Glyph;
 use serde_json::Map;
-use style::{BLUE, GREEN, LINE, ORANGE, RED, SOFT, icon};
+use style::{
+    BLUE, CAUTION, GREEN, HOVER, LINE, NEGATIVE, ORANGE, RAISED, RED, SELECTED, SOFT, icon,
+};
 use vesper_client_store::turn_activity::{
     events,
     fold::{TaSubagentLane, TaSubagentState},
@@ -270,24 +272,24 @@ impl Lane {
             div()
                 .mt(px(8.))
                 .mb(px(2.))
-                .text_size(px(11.5))
+                .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(SOFT))
                 .child(text)
         };
-        let notice = |color: u32| {
+        let notice = |color: u32, wash: u32| {
             div()
                 .my(px(4.))
                 .px(px(10.))
                 .py(px(7.))
-                .rounded(px(8.))
-                .bg(rgb(color).opacity(0.1))
+                .rounded(px(6.))
+                .bg(rgb(wash))
                 .text_color(rgb(color))
         };
         let mut body = div()
-            .pl(px(37.))
-            .pr(px(12.))
-            .pb(px(12.))
+            .pl(px(30.))
+            .pr(px(10.))
+            .pb(px(10.))
             .text_size(px(12.5))
             .text_color(rgb(MUTED));
         if !self.task.is_empty() {
@@ -300,14 +302,18 @@ impl Lane {
         }
         if phase == Phase::Conflict && !r.conflict_files.is_empty() {
             body = body.child(
-                notice(ORANGE)
+                notice(ORANGE, CAUTION)
                     .child("Conflicts with the parent’s changes in")
                     .children(r.conflict_files.iter().map(|f| mono().child(f.clone()))),
             );
         }
         if let Some(error) = &r.error {
-            let color = if phase == Phase::Failed { RED } else { MUTED };
-            body = body.child(notice(color).child(error.clone()));
+            let (color, wash) = if phase == Phase::Failed {
+                (RED, NEGATIVE)
+            } else {
+                (MUTED, RAISED)
+            };
+            body = body.child(notice(color, wash).child(error.clone()));
         }
         if !self.latest.is_empty() {
             body = body
@@ -365,38 +371,84 @@ pub(super) fn list(
             Phase::Stopped,
         ],
     );
-    let mut panel = div()
-        .mx(px(8.))
-        .mt(px(6.))
-        .mb(px(4.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(BG))
-        .overflow_hidden()
+    let conflicts = lanes
+        .iter()
+        .filter(|l| l.phase(live) == Phase::Conflict)
+        .count();
+    let failures = lanes
+        .iter()
+        .filter(|l| l.phase(live) == Phase::Failed)
+        .count();
+    let running = lanes
+        .iter()
+        .filter(|l| l.phase(live) == Phase::Running)
+        .count();
+    let mut header = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(8.))
+        .text_size(px(12.5))
+        .child(icon(Glyph::Users, BLUE, 14.))
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(9.))
-                .text_size(px(12.5))
-                .child(icon(Glyph::Users, BLUE, 15.))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT))
-                        .child(log::quantity(lanes.len(), "subagent")),
-                )
-                .child("·")
-                .child(counted(div().min_w_0(), counts, MUTED)),
-        );
-    for lane in lanes {
-        panel = panel.child(row(page, key, lane, (live, still), toggles, cx));
+                .flex_none()
+                .min_w(px(54.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(MUTED))
+                .child("Agents"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT))
+                .child(log::quantity(lanes.len(), "subagent")),
+        )
+        .child("·")
+        .child(counted(div().min_w_0(), counts, MUTED))
+        .child(div().flex_1());
+    if conflicts > 0 {
+        header = header.child(pill_conflict(if conflicts == 1 {
+            "▲ Conflict".into()
+        } else {
+            format!("▲ {conflicts} conflicts")
+        }));
+    } else if failures > 0 {
+        header = header.child(status_pill(
+            if failures == 1 {
+                "✕ Failed".into()
+            } else {
+                format!("✕ {failures} failed")
+            },
+            RED,
+            NEGATIVE,
+        ));
+    } else if live && running > 0 {
+        header = header.child(status_pill("● Running", BLUE, SELECTED));
     }
-    Some(panel)
+    let mut rail = div()
+        .ml(px(26.))
+        .mr(px(8.))
+        .mb(px(8.))
+        .pl(px(10.))
+        .border_l_2()
+        .border_color(rgb(BORDER))
+        .flex()
+        .flex_col()
+        .gap(px(4.));
+    for lane in lanes {
+        rail = rail.child(row(page, key, lane, (live, still), toggles, cx));
+    }
+    Some(
+        div()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(header)
+            .child(rail),
+    )
 }
 
 fn row(
@@ -425,12 +477,14 @@ fn row(
     let mut title = div()
         .flex()
         .items_center()
-        .gap(px(7.))
+        .flex_wrap()
+        .gap(px(6.))
         .min_w_0()
         .child(
             div()
                 .min_w_0()
                 .truncate()
+                .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT))
                 .child(name),
@@ -438,13 +492,18 @@ fn row(
         .children(r.tier.clone().map(|tier| {
             div()
                 .flex_none()
-                .px(px(5.))
+                .px(px(6.))
+                .py(px(1.))
                 .rounded(px(5.))
                 .border_1()
                 .border_color(rgb(BORDER))
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(rgb(SOFT))
+                .bg(rgb(RAISED))
+                .text_size(px(12.))
+                .text_color(rgb(if phase == Phase::Conflict {
+                    ORANGE
+                } else {
+                    SOFT
+                }))
                 .child(tier)
         }));
     if r.isolated {
@@ -463,7 +522,7 @@ fn row(
         .flex()
         .gap(px(5.))
         .min_w_0()
-        .mt(px(1.))
+        .mt(px(2.))
         .text_size(px(12.5))
         .text_color(rgb(phase.color()))
         .child(match &code {
@@ -479,14 +538,16 @@ fn row(
         .aria_label(label)
         .aria_expanded(open)
         .tab_index(0)
-        .focus(|v| v.bg(rgb(style::SELECTED)))
+        .focus(|v| v.border_2().border_color(rgb(BLUE)))
         .cursor_pointer()
-        .hover(|v| v.bg(rgb(TEXT).opacity(0.05)))
+        .rounded(px(6.))
+        .when(phase == Phase::Conflict, |v| v.bg(rgb(CAUTION)))
+        .hover(|v| v.bg(rgb(HOVER)))
         .flex()
         .items_start()
         .gap(px(10.))
-        .px(px(12.))
-        .py(px(8.))
+        .px(px(10.))
+        .py(px(7.))
         .on_click(cx.listener(move |this, _, _, cx| {
             let d = &mut this.pages[page];
             d.activity.log.lanes.insert(toggle.clone(), !open);
@@ -502,16 +563,24 @@ fn row(
                 .flex_col()
                 .items_end()
                 .text_size(px(12.))
-                .text_color(rgb(SOFT))
-                .children(lane.elapsed(live).map(log::duration))
+                .text_color(rgb(if phase == Phase::Conflict {
+                    ORANGE
+                } else {
+                    SOFT
+                }))
+                .children(lane.elapsed(live).map(|s| {
+                    div()
+                        .font_family("Menlo")
+                        .text_size(px(12.))
+                        .child(log::duration(s))
+                }))
                 .when(r.tool_call_count > 0, |d| {
                     d.child(log::quantity(r.tool_call_count as usize, "step"))
                 }),
         )
         .child(chevron(open));
     div()
-        .border_t_1()
-        .border_color(rgb(LINE))
+        .rounded(px(6.))
         .child(head)
         .when(open, |d| d.child(lane.detail(live)))
 }

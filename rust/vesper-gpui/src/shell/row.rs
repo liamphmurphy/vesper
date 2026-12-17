@@ -1,8 +1,20 @@
 use super::*;
 use crate::shell::style as hig;
 
-pub(super) fn turn_summary(meta: &Value) -> String {
-    let environment = [
+fn compact_tokens(n: u64) -> String {
+    if n < 1_000 {
+        return n.to_string();
+    }
+    if n < 10_000 {
+        let k = (n as f64 / 100.0).round() / 10.0;
+        let s = format!("{k:.1}");
+        return format!("{}k", s.strip_suffix(".0").unwrap_or(&s));
+    }
+    format!("{}k", (n + 500) / 1_000)
+}
+
+fn environment_of(meta: &Value) -> &str {
+    [
         &meta["execution_backend"],
         &meta["execution"]["backend"],
         &meta["backend"],
@@ -11,25 +23,16 @@ pub(super) fn turn_summary(meta: &Value) -> String {
     .filter_map(Value::as_str)
     .map(str::trim)
     .find(|s| !s.is_empty())
-    .unwrap_or("not recorded");
+    .unwrap_or("not recorded")
+}
+
+pub(super) fn turn_summary(meta: &Value) -> String {
+    let environment = environment_of(meta);
     let context = meta["context_tokens"]
         .as_u64()
         .filter(|n| *n > 0)
         .map_or_else(|| "not recorded".into(), |n| format!("{n} tokens"));
     format!("Execution {environment} · Context {context}")
-}
-
-#[cfg(test)]
-#[test]
-fn reply_summary_requires_turn_specific_usage() {
-    assert_eq!(
-        turn_summary(&serde_json::json!({"execution_backend":"contained","context_tokens":1700})),
-        "Execution contained · Context 1700 tokens"
-    );
-    assert_eq!(
-        turn_summary(&serde_json::json!({"input_tokens":3000})),
-        "Execution not recorded · Context not recorded"
-    );
 }
 
 pub(super) fn turn_details(meta: &Value) -> String {
@@ -53,6 +56,135 @@ pub(super) fn turn_details(meta: &Value) -> String {
         facts.push(format!("${cost:.4}"));
     }
     facts.join(" · ")
+}
+
+/// Structured key-value rows for the assistant turn details card.
+pub(super) fn turn_detail_rows(meta: &Value) -> Vec<(&'static str, String, bool)> {
+    let mut rows = Vec::new();
+    let mut engine = Vec::new();
+    if let Some(h) = meta["harness"].as_str().filter(|s| !s.trim().is_empty()) {
+        engine.push(
+            vesper_client_chat::companion::activity::cc_comp_activity_harness_label(
+                h.trim().to_owned(),
+            ),
+        );
+    }
+    if let Some(m) = meta["model"].as_str().filter(|s| !s.trim().is_empty()) {
+        let model = match meta["effort"].as_str().filter(|s| !s.trim().is_empty()) {
+            Some(e) => format!("{m} ({e})"),
+            None => m.to_owned(),
+        };
+        engine.push(model);
+    } else if let Some(e) = meta["effort"].as_str().filter(|s| !s.trim().is_empty()) {
+        engine.push(e.to_owned());
+    }
+    if !engine.is_empty() {
+        rows.push(("Harness", engine.join(" · "), false));
+    }
+    let mut git = Vec::new();
+    if let Some(b) = meta["git_branch"].as_str().filter(|s| !s.trim().is_empty()) {
+        git.push(b.to_owned());
+    }
+    if let Some(sha) = meta["git_commit_sha"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        git.push(sha.chars().take(7).collect());
+    }
+    if !git.is_empty() {
+        rows.push(("Branch", git.join(" · "), true));
+    }
+    let cap = meta["effective_auto_rollover_tokens"]
+        .as_u64()
+        .or_else(|| meta["context_window_tokens"].as_u64())
+        .filter(|n| *n > 0);
+    let context = meta["context_tokens"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .map_or_else(
+            || "not recorded".into(),
+            |n| match cap {
+                Some(limit) => format!("{} / {}", compact_tokens(n), compact_tokens(limit)),
+                None => format!("{} tokens", compact_tokens(n)),
+            },
+        );
+    rows.push((
+        "Context",
+        format!("{} · {context}", environment_of(meta)),
+        true,
+    ));
+    let tokens = [
+        ("input_tokens", "In"),
+        ("output_tokens", "Out"),
+        ("cached_input_tokens", "Cached"),
+    ]
+    .into_iter()
+    .map(|(key, label)| {
+        let val = meta[key]
+            .as_u64()
+            .map_or_else(|| "unknown".into(), compact_tokens);
+        format!("{label} {val}")
+    })
+    .collect::<Vec<_>>()
+    .join(" · ");
+    rows.push(("Tokens", tokens, true));
+    if let Some(cost) = meta["cost_usd"].as_f64() {
+        rows.push(("Cost", format!("${cost:.4}"), true));
+    }
+    rows
+}
+
+#[cfg(test)]
+#[test]
+fn reply_summary_requires_turn_specific_usage() {
+    assert_eq!(
+        turn_summary(&serde_json::json!({"execution_backend":"contained","context_tokens":1700})),
+        "Execution contained · Context 1700 tokens"
+    );
+    assert_eq!(
+        turn_summary(&serde_json::json!({"input_tokens":3000})),
+        "Execution not recorded · Context not recorded"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn turn_detail_rows_normalize_every_harness_and_format_fields() {
+    for (raw, expected) in [
+        ("claude-code", "Claude Code"),
+        ("codex", "Codex"),
+        ("antigravity", "Antigravity"),
+        ("local", "Local"),
+    ] {
+        let rows = turn_detail_rows(&serde_json::json!({
+            "harness": raw,
+            "model": "test-model",
+            "effort": "high",
+            "git_branch": "feat/turn-output",
+            "git_commit_sha": "6040eaac123456",
+            "context_tokens": 38_000,
+            "effective_auto_rollover_tokens": 200_000,
+            "input_tokens": 31_200,
+            "output_tokens": 2_100,
+            "cached_input_tokens": 24_800,
+            "cost_usd": 0.0412,
+            "execution_backend": "contained"
+        }));
+        assert_eq!(
+            rows[0],
+            ("Harness", format!("{expected} · test-model (high)"), false)
+        );
+        assert_eq!(
+            rows[1],
+            ("Branch", "feat/turn-output · 6040eaa".into(), true)
+        );
+        assert_eq!(rows[2], ("Context", "contained · 38k / 200k".into(), true));
+        assert_eq!(
+            rows[3],
+            ("Tokens", "In 31k · Out 2.1k · Cached 25k".into(), true)
+        );
+        assert_eq!(rows[4], ("Cost", "$0.0412".into(), true));
+    }
 }
 
 pub(super) fn message(
@@ -94,9 +226,9 @@ pub(super) fn message(
                 };
                 v.child(
                     div()
-                        .text_xs()
+                        .text_size(px(12.5))
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(rgb(style::SOFT))
+                        .text_color(rgb(hig::SOFT))
                         .child(local.strftime(fmt).to_string()),
                 )
             },

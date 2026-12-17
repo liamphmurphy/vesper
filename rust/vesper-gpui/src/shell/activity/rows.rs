@@ -3,10 +3,11 @@ use super::steps::Verb;
 use super::*;
 use gpui_kit_assets::IconName as Glyph;
 use std::ops::Range;
-use style::{BLUE, LINE, RED, SOFT, SUNKEN, icon};
+use style::{BLUE, CAUTION, HOVER, LINE, NEGATIVE, ORANGE, RED, SELECTED, SOFT, SUNKEN, icon};
+use vesper_client_store::turn_activity::events;
 
-/// Where a step's text starts, under the words of the note above it.
-const INDENT: f32 = 39.;
+/// Where expanded details indent under the step row above them.
+const INDENT: f32 = 26.;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Unit {
@@ -17,16 +18,31 @@ pub(super) enum Unit {
     Agents(Range<usize>),
 }
 
-pub(super) fn units(calls: &[Step], range: Range<usize>, lanes: &[lanes::Lane]) -> Vec<Unit> {
+/// Bookkeeping tools (such as `set_chat_title` or `set_plan`) fold into the
+/// quiet footer unless they failed or spawned subagents.
+pub(super) fn is_folded_bookkeeping(step: &Step) -> bool {
+    events::is_bookkeeping(&step.tool) && step.done != Some(false) && !step.spawns()
+}
+
+pub(super) fn units(
+    calls: &[Step],
+    range: Range<usize>,
+    lanes: &[lanes::Lane],
+    include_bookkeeping: bool,
+) -> Vec<Unit> {
     let mut units = Vec::new();
     let mut ix = range.start;
     while ix < range.end {
+        let step = &calls[ix];
+        if !include_bookkeeping && is_folded_bookkeeping(step) {
+            ix += 1;
+            continue;
+        }
         let run = |same: &dyn Fn(usize) -> bool| {
             (ix..range.end)
                 .find(|&next| !same(next))
                 .unwrap_or(range.end)
         };
-        let step = &calls[ix];
         if step.spawns() && lanes::started_by(lanes, ix) {
             let end = run(&|n| calls[n].spawns() && lanes::started_by(lanes, n));
             units.push(Unit::Agents(ix..end));
@@ -35,7 +51,8 @@ pub(super) fn units(calls: &[Step], range: Range<usize>, lanes: &[lanes::Lane]) 
         }
         // A failure keeps its own row, so its message is never folded away.
         let end = run(&|n| {
-            calls[n].noun().is_some()
+            (include_bookkeeping || !is_folded_bookkeeping(&calls[n]))
+                && calls[n].noun().is_some()
                 && calls[n].noun() == step.noun()
                 && calls[n].verb == step.verb
                 && calls[n].done != Some(false)
@@ -82,11 +99,24 @@ fn group_text(steps: &[Step]) -> String {
 }
 
 pub(super) fn mono() -> Div {
-    div().font_family("Menlo").text_size(px(12.))
+    div().font_family("Menlo").text_size(px(12.5))
+}
+
+pub(super) fn status_pill(text: impl Into<SharedString>, ink: u32, wash: u32) -> Div {
+    div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(2.))
+        .rounded(px(6.))
+        .bg(rgb(wash))
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(ink))
+        .child(text.into())
 }
 
 pub(super) fn chevron(open: bool) -> Div {
-    div().flex_none().mt(px(3.)).child(icon(
+    div().flex_none().child(icon(
         if open {
             Glyph::ChevronDown
         } else {
@@ -100,7 +130,7 @@ pub(super) fn chevron(open: bool) -> Div {
 pub(super) fn live_dot(id: impl Into<ElementId>, still: bool) -> AnyElement {
     let dot = div()
         .flex_none()
-        .size(px(15.))
+        .size(px(14.))
         .rounded_full()
         .flex()
         .justify_center()
@@ -138,26 +168,30 @@ fn ending(steps: &[Step], live: bool) -> Div {
     let end = div()
         .flex_none()
         .flex()
-        .gap(px(4.))
+        .items_center()
+        .gap(px(6.))
         .text_size(px(12.))
         .text_color(rgb(SOFT));
     if steps.iter().any(|s| s.done.is_none()) {
-        return end.when(live, |d| {
-            d.child(div().text_color(rgb(BLUE)).child("Running"))
-        });
+        return end.when(live, |d| d.child(status_pill("● Running", BLUE, SELECTED)));
     }
     if steps.iter().any(|s| s.done == Some(false)) {
         return end
-            .child(div().text_color(rgb(RED)).child("Failed"))
-            .children(time.map(|t| format!("· {t}")));
+            .child(status_pill("✕ Failed", RED, NEGATIVE))
+            .children(time.map(|t| div().font_family("Menlo").text_size(px(12.)).child(t)));
     }
-    end.children(time)
+    end.children(time.map(|t| div().font_family("Menlo").text_size(px(12.)).child(t)))
+}
+
+pub(super) fn pill_conflict(text: impl Into<SharedString>) -> Div {
+    status_pill(text, ORANGE, CAUTION)
 }
 
 pub(super) struct Row<'a> {
     pub page: usize,
     pub key: &'a log::Key,
     pub live: bool,
+    pub narrow: bool,
     pub toggles: &'a HashMap<(log::Key, usize), bool>,
 }
 
@@ -167,54 +201,124 @@ impl Row<'_> {
         ix: usize,
         steps: &[Step],
         what: String,
+        is_group: bool,
         open: Option<bool>,
         cx: &Context<Workspace>,
     ) -> Stateful<Div> {
         let verb = steps[0].verb;
         let failed = steps.iter().any(|s| s.done == Some(false));
+        let active = self.live && steps.iter().any(|s| s.done.is_none());
         let (glyph, color) = if failed {
             (Glyph::X, RED)
+        } else if active {
+            (verb.glyph(), BLUE)
         } else {
             (verb.glyph(), SOFT)
         };
         let label = format!(
             "{} {what}{}",
             verb.name(),
-            if failed { ", failed" } else { "" }
+            if failed {
+                ", failed"
+            } else if active {
+                ", running"
+            } else {
+                ""
+            }
         );
-        let line = div()
+        let verb_color = if failed {
+            RED
+        } else if active {
+            BLUE
+        } else {
+            MUTED
+        };
+        let chevron_slot = match open {
+            Some(is_open) => chevron(is_open),
+            None => div().flex_none().size(px(12.)),
+        };
+        let base = div()
             .id(("step", ix))
             .debug_selector(move || format!("step-{ix}"))
             .w_full()
-            .min_h(px(30.))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .pl(px(12.))
-            .pr(px(8.))
-            .py(px(3.))
-            .rounded(px(8.))
-            .hover(|v| v.bg(rgb(TEXT).opacity(0.05)))
-            .child(icon(glyph, color, 15.))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(50.))
-                    .text_color(rgb(if failed { RED } else { MUTED }))
-                    .child(verb.name()),
-            )
-            .child(
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .when(active, |d| {
+                d.bg(rgb(SELECTED).opacity(0.45))
+                    .border_l_2()
+                    .border_color(rgb(BLUE))
+            })
+            .hover(|v| v.bg(rgb(HOVER)));
+
+        let line = if self.narrow {
+            // Stack at narrow widths or high text scale so verbs never clip into targets.
+            let target = if is_group {
+                div().text_size(px(13.)).text_color(rgb(TEXT)).child(what)
+            } else {
+                mono().text_color(rgb(TEXT)).child(what)
+            };
+            base.flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(icon(glyph, color, 14.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(12.5))
+                                .text_color(rgb(verb_color))
+                                .child(verb.name()),
+                        )
+                        .child(div().flex_1())
+                        .child(ending(steps, self.live))
+                        .child(chevron_slot),
+                )
+                .child(div().pl(px(22.)).min_w_0().child(target))
+        } else {
+            let target = if is_group {
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .text_size(px(13.))
                     .text_color(rgb(TEXT))
-                    .child(what),
-            )
-            .child(ending(steps, self.live));
+                    .child(what)
+            } else {
+                mono()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(TEXT))
+                    .child(what)
+            };
+            base.min_h(px(36.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(icon(glyph, color, 14.))
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(px(54.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(12.5))
+                        .text_color(rgb(verb_color))
+                        .child(verb.name()),
+                )
+                .child(target)
+                .child(ending(steps, self.live))
+                .child(chevron_slot)
+        };
+
         let Some(open) = open else {
-            // Keeps the times in one column.
-            return line.child(div().flex_none().size(px(12.)));
+            return line;
         };
         let page = self.page;
         let toggle = (self.key.clone(), ix);
@@ -222,7 +326,7 @@ impl Row<'_> {
             .aria_label(label)
             .aria_expanded(open)
             .tab_index(0)
-            .focus(|v| v.bg(rgb(style::SELECTED)))
+            .focus(|v| v.border_2().border_color(rgb(BLUE)))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 let d = &mut this.pages[page];
@@ -230,7 +334,6 @@ impl Row<'_> {
                 d.scroll.invalidate();
                 cx.notify();
             }))
-            .child(chevron(open).mt(px(0.)))
     }
 
     fn open(&self, ix: usize, default: bool) -> bool {
@@ -240,35 +343,45 @@ impl Row<'_> {
             .unwrap_or(default)
     }
 
-    pub fn step(&self, ix: usize, step: &Step, cx: &Context<Workspace>) -> Div {
+    pub fn step(&self, ix: usize, step: &Step, divider: bool, cx: &Context<Workspace>) -> Div {
         let failed = step.done == Some(false);
         let hidden = !step.request.is_empty() && step.request != step.subject;
         let more = failed || hidden || !step.output.is_empty();
         let open = more.then(|| self.open(ix, failed));
         div()
+            .when(divider, |d| d.border_t_1().border_color(rgb(LINE)))
             .child(self.line(
                 ix,
                 std::slice::from_ref(step),
                 step.subject.clone(),
+                false,
                 open,
                 cx,
             ))
             .when(open == Some(true), |d| d.child(detail(ix, step)))
     }
 
-    pub fn group(&self, range: Range<usize>, calls: &[Step], cx: &Context<Workspace>) -> Div {
+    pub fn group(
+        &self,
+        range: Range<usize>,
+        calls: &[Step],
+        divider: bool,
+        cx: &Context<Workspace>,
+    ) -> Div {
         let ix = range.start;
         let steps = &calls[range];
         let open = self.open(ix, false);
-        let mut view = div().child(self.line(ix, steps, group_text(steps), Some(open), cx));
+        let mut view = div()
+            .when(divider, |d| d.border_t_1().border_color(rgb(LINE)))
+            .child(self.line(ix, steps, group_text(steps), true, Some(open), cx));
         if open {
             view = view.child(
                 div()
                     .ml(px(INDENT))
                     .mr(px(8.))
-                    .mb(px(6.))
-                    .pl(px(8.))
-                    .border_l_1()
+                    .mb(px(8.))
+                    .pl(px(10.))
+                    .border_l_2()
                     .border_color(rgb(BORDER))
                     .children(steps.iter().map(|step| {
                         let end = match step.changed {
@@ -276,11 +389,11 @@ impl Row<'_> {
                             None => step.seconds().map(took).unwrap_or_default(),
                         };
                         div()
-                            .min_h(px(26.))
+                            .min_h(px(28.))
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .px(px(8.))
+                            .px(px(6.))
                             .child(
                                 mono()
                                     .flex_1()
@@ -292,6 +405,7 @@ impl Row<'_> {
                             .child(
                                 div()
                                     .flex_none()
+                                    .font_family("Menlo")
                                     .text_size(px(12.))
                                     .text_color(rgb(SOFT))
                                     .child(end),
@@ -303,7 +417,7 @@ impl Row<'_> {
     }
 }
 
-/// The whole command or path, then the whole answer.
+/// The whole command or path, then the whole answer — errors get the semantic negative wash.
 fn detail(ix: usize, step: &Step) -> Div {
     let failed = step.done == Some(false);
     let output = if failed && step.output.is_empty() {
@@ -311,50 +425,86 @@ fn detail(ix: usize, step: &Step) -> Div {
     } else {
         step.output.clone()
     };
-    let part = |name: &'static str, text: String, color: u32| {
+    let section = |name: &'static str, heading: &'static str, text: String, ink: u32, wash: u32| {
         div()
+            .bg(rgb(wash))
+            .px(px(12.))
+            .py(px(8.))
             .flex()
-            .items_start()
-            .gap(px(8.))
-            .pl(px(12.))
-            .pr(px(6.))
-            .py(px(6.))
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if failed && name == "output" {
+                                RED
+                            } else {
+                                SOFT
+                            }))
+                            .child(heading),
+                    )
+                    .child(rich::copy(
+                        SharedString::from(format!("copy-{name}-{ix}")),
+                        "Copy",
+                        text.clone(),
+                    )),
+            )
             .child(
                 mono()
                     .id((name, ix))
-                    .flex_1()
+                    .w_full()
                     .min_w_0()
-                    .py(px(3.))
-                    .max_h(px(260.))
+                    .max_h(px(240.))
                     .overflow_y_scroll()
-                    .text_color(rgb(color))
-                    .child(text.clone()),
+                    .text_color(rgb(ink))
+                    .child(text),
             )
-            .child(rich::copy(
-                SharedString::from(format!("copy-{name}-{ix}")),
-                "Copy",
-                text,
-            ))
     };
     let request = Some(step.request.clone()).filter(|s| !s.is_empty());
     let divided = request.is_some();
+    let body = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .children(request.map(|text| section("request", "REQUEST", text, TEXT, SUNKEN)))
+        .when(!output.is_empty(), |d| {
+            let (heading, ink, wash) = if failed {
+                ("ERROR", RED, NEGATIVE)
+            } else {
+                ("OUTPUT", MUTED, SUNKEN)
+            };
+            d.child(
+                section("output", heading, output, ink, wash)
+                    .when(divided, |d| d.border_t_1().border_color(rgb(LINE))),
+            )
+        });
     div()
         .ml(px(INDENT))
         .mr(px(8.))
-        .mt(px(2.))
-        .mb(px(8.))
-        .rounded(px(10.))
+        .mt(px(4.))
+        .mb(px(10.))
+        .rounded(px(8.))
         .border_1()
         .border_color(rgb(LINE))
         .bg(rgb(SUNKEN))
         .overflow_hidden()
-        .children(request.map(|text| part("request", text, TEXT)))
-        .when(!output.is_empty(), |d| {
-            d.child(
-                part("output", output, if failed { RED } else { MUTED })
-                    .when(divided, |d| d.border_t_1().border_color(rgb(LINE))),
-            )
-        })
+        .flex()
+        .items_stretch()
+        .child(
+            div()
+                .flex_none()
+                .w(px(3.))
+                .bg(rgb(if failed { RED } else { BORDER })),
+        )
+        .child(body)
 }
 
 #[cfg(test)]
@@ -380,7 +530,7 @@ mod tests {
             step("Bash", json!({"command":"pwd"}), true),
             step("run_subagents", json!({}), true),
         ];
-        let found = units(&calls, 0..calls.len(), &[]);
+        let found = units(&calls, 0..calls.len(), &[], true);
         assert_eq!(
             found,
             [
@@ -394,7 +544,26 @@ mod tests {
         );
         assert_eq!(group_text(&calls[..2]), "2 files · AGENTS.md, Makefile");
         // A chapter boundary ends a group.
-        assert_eq!(units(&calls, 1..2, &[]), [Unit::Step(1)]);
+        assert_eq!(units(&calls, 1..2, &[], true), [Unit::Step(1)]);
+    }
+
+    #[test]
+    fn bookkeeping_steps_fold_unless_failed_or_explicitly_shown() {
+        let calls = [
+            step("set_chat_title", json!({"title":"Move turn details"}), true),
+            step("Read", json!({"file_path":"src/row.rs"}), true),
+            step("set_plan", json!({"steps":[]}), false),
+        ];
+        // Succeeded set_chat_title folds out, failed set_plan stays visible.
+        assert_eq!(
+            units(&calls, 0..calls.len(), &[], false),
+            [Unit::Step(1), Unit::Step(2)]
+        );
+        // Showing housekeeping restores chronological order.
+        assert_eq!(
+            units(&calls, 0..calls.len(), &[], true),
+            [Unit::Step(0), Unit::Step(1), Unit::Step(2)]
+        );
     }
 
     #[test]

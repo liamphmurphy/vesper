@@ -461,13 +461,18 @@ impl Workspace {
                 actions
                     .child(self.media_actions(i, n, cx))
                     .when(is_assistant, |v| {
+                        let a11y = format!(
+                            "{details_label} · {} · {}",
+                            row::turn_summary(meta),
+                            row::turn_details(meta)
+                        );
                         v.child(
                             Button::new(("turn-details", n))
                                 .small()
                                 .ghost()
                                 .icon(Glyph::Info)
                                 .tooltip(details_label)
-                                .accessibility_label(details_label)
+                                .accessibility_label(a11y)
                                 .when(details_open, |b| b.text_color(rgb(hig::BLUE)))
                                 .debug_selector(move || format!("turn-details-btn-{n}"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -486,6 +491,42 @@ impl Workspace {
                     }),
             )
             .when(details_open, |v| {
+                let mut list = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .bg(rgb(SURFACE))
+                    .border_1()
+                    .border_color(rgb(BORDER));
+                for (label, value, mono) in row::turn_detail_rows(meta) {
+                    let mut val = div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.5))
+                        .text_color(rgb(TEXT));
+                    if mono {
+                        val = val.font_family("Menlo").text_size(px(12.));
+                    }
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_3()
+                            .py(px(1.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(64.))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(hig::SOFT))
+                                    .child(label),
+                            )
+                            .child(val.child(value)),
+                    );
+                }
                 v.child(
                     div()
                         .debug_selector(move || format!("turn-details-panel-{n}"))
@@ -493,22 +534,7 @@ impl Workspace {
                         .max_w(px(self.hub.appearance.column()))
                         .pl(px(self.hub.appearance.diameter() + 10.))
                         .pt_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .px_3()
-                                .py_2()
-                                .rounded_lg()
-                                .bg(rgb(SURFACE))
-                                .border_1()
-                                .border_color(rgb(BORDER))
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(row::turn_summary(meta))
-                                .child(row::turn_details(meta)),
-                        ),
+                        .child(list),
                 )
             })
             .child(self.reply_controls(i, n, cx))

@@ -323,6 +323,11 @@ impl Workspace {
             return div();
         };
         let a = &d.activity;
+        // When the live work log is open in the transcript, its unified header
+        // already renders the active SVG scene so we avoid duplicating it here.
+        if a.has_steps() && !a.log.live_collapsed {
+            return div();
+        }
         let live_run = a.live.as_ref().and_then(|id| a.runs.get(id));
         let calls = live_run
             .and_then(|run| run.turns.get(&run.active?))
@@ -421,7 +426,7 @@ impl Workspace {
             .bg(rgb(SURFACE))
             .border_1()
             .border_color(rgb(BORDER))
-            .rounded_lg()
+            .rounded(px(12.))
             .child(
                 a.stage
                     .view(i, kind, self.hub.appearance.still || cx.reduce_motion()),
