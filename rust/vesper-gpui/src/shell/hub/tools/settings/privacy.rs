@@ -8,10 +8,22 @@ impl Workspace {
     pub(super) fn recall_settings(&self, cx: &Cx) -> Div {
         let sources = self.hub.rows("Recall sources", "sources");
         let busy = self.saving_setting("Recall sources");
-        let mut d = card().child(setting(
-            "Automatic recall",
-            "Choose which sources Vesper can recall and where their content may be used.",
-        ));
+        let wide = self.roomy(cx);
+        let d = stack()
+            .gap_3()
+            .child(pref_header("Sources"))
+            .when(wide, |d| {
+                d.child(
+                    row()
+                        .px_5()
+                        .gap_3()
+                        .child(meta("Source").flex_1())
+                        .child(meta("Where it can be used").w(rems(16.)))
+                        .child(meta("Indexed").w(rems(10.)))
+                        .child(meta("Recall").w(px(76.))),
+                )
+            });
+        let mut list = pref_group();
         if sources.is_empty() {
             return d.child(muted(if self.hub.pending.contains_key("Recall sources") {
                 "Loading sources…"
@@ -27,57 +39,103 @@ impl Workspace {
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .unwrap_or(kind);
-            let mut options = row()
-                .flex_wrap()
-                .child(label(title.to_owned()).flex_1())
-                .child(muted(format!("{} indexed", n(v, "docs"))));
-            for (key, caption, active, prompt) in [
-                (
-                    "local_only",
-                    if local { "Local only" } else { "Cloud + local" },
-                    local,
-                    if local {
-                        "Allow cloud models to receive recalled content from"
-                    } else {
-                        "Restrict recall to local models for"
-                    },
-                ),
-                (
-                    "enabled",
-                    if enabled { "✓  On" } else { "Off" },
-                    enabled,
-                    if enabled {
-                        "Disable automatic recall from"
-                    } else {
-                        "Enable automatic recall from"
-                    },
-                ),
-            ] {
-                let mut body = recall_body(v);
-                body[key] = json!(!active);
-                let question = format!("{prompt} {title}?");
-                options = options.child(
-                    tab((key, i), caption, active)
-                        .disabled(busy || (!enabled && key == "local_only"))
-                        .accessibility_label(format!("{title} · {caption}"))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.ask(
-                                question.clone(),
-                                Method::PUT,
-                                "search/source-settings".into(),
-                                Some(body.clone()),
-                                cx,
-                            )
-                        })),
-                );
-            }
-            let mut item = stack()
-                .gap_1()
-                .border_t_1()
-                .border_color(rgb(BORDER))
-                .pt_2()
-                .child(options);
             let excluded = lines(v, "excluded_folders");
+            let name = match kind {
+                "mail" => "mailbox",
+                _ => "folder",
+            };
+            let hint = if !excluded.is_empty() {
+                format!("Excluded {name} · {}", excluded.join(", "))
+            } else {
+                match kind {
+                    "page" => "All folders",
+                    "chat" => "All conversations",
+                    "mail" => "All mailboxes",
+                    _ => "",
+                }
+                .into()
+            };
+            let symbol = match kind {
+                "page" => Glyph::BookOpen,
+                "chat" => Glyph::MessagesSquare,
+                "mail" => Glyph::Mail,
+                "calendar" => Glyph::Calendar,
+                _ => Glyph::Database,
+            };
+            let mut options = pref_row().min_h(px(72.)).child(
+                row()
+                    .flex_1()
+                    .when(!wide, |r| r.flex_none().w_full())
+                    .child(hig::icon(symbol, BLUE, 16.))
+                    .child(setting(title, hint)),
+            );
+            let known = v["enabled"].is_boolean() && v["local_only"].is_boolean();
+            let body = recall_body(v);
+            let id = format!("recall-source-{i}");
+            let label = title.to_owned();
+            let per_source = row().when(wide, |r| r.w(rems(16.)));
+            options = options.child(if known {
+                per_source.child(model_picker(
+                    id,
+                    format!("{title} · Where it can be used"),
+                    if local { "local" } else { "cloud" },
+                    vec![
+                        ("local".into(), "Local only".into()),
+                        ("cloud".into(), "Cloud + local".into()),
+                    ],
+                    busy || !enabled,
+                    cx,
+                    move |s, key, _, cx| {
+                        let mut next = body.clone();
+                        next["local_only"] = json!(key == "local");
+                        let prompt = if key == "local" {
+                            "Restrict recall to local models for"
+                        } else {
+                            "Allow cloud models to receive recalled content from"
+                        };
+                        s.ask(
+                            format!("{prompt} {label}?"),
+                            Method::PUT,
+                            "search/source-settings".into(),
+                            Some(next),
+                            cx,
+                        )
+                    },
+                ))
+            } else {
+                per_source.child(pref_status("Unknown", GOLD))
+            });
+            let unit = match kind {
+                "page" => "page",
+                "mail" => "message",
+                "chat" => "chat",
+                "calendar" => "event",
+                _ => "document",
+            };
+            let count = v["docs"]
+                .as_u64()
+                .map(|n| format!("{n} {unit}{}", if n == 1 { "" } else { "s" }))
+                .unwrap_or_else(|| "—".into());
+            options = options.child(meta(count).when(wide, |d| d.w(rems(10.))));
+            let mut body = recall_body(v);
+            body["enabled"] = json!(!enabled);
+            let question = format!(
+                "{} automatic recall from {title}?",
+                if enabled { "Disable" } else { "Enable" }
+            );
+            let mut controls = row().gap_1().when(wide, |r| r.w(px(76.))).child(
+                pref_switch(("recall", i), title, enabled)
+                    .disabled(busy || !known)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.ask(
+                            question.clone(),
+                            Method::PUT,
+                            "search/source-settings".into(),
+                            Some(body.clone()),
+                            cx,
+                        )
+                    })),
+            );
             if matches!(kind, "page" | "mail") || !excluded.is_empty() {
                 let name = if kind == "mail" {
                     "Excluded mailboxes"
@@ -85,58 +143,67 @@ impl Workspace {
                     "Excluded folders"
                 };
                 let body = recall_body(v);
-                item = item.child(
-                    row()
-                        .child(
-                            muted(if excluded.is_empty() {
-                                format!("No {}", name.to_lowercase())
-                            } else {
-                                excluded.join("  ·  ")
-                            })
-                            .flex_1()
-                            .truncate(),
+                controls = controls.child(
+                    link(("exclude", i), "…", cx, move |s, w, cx| {
+                        let body = body.clone();
+                        s.form(
+                            name,
+                            "Save",
+                            vec![area("One per line", excluded.join("\n"))],
+                            w,
+                            cx,
+                            move |s, values, w, cx| {
+                                let mut next = body.clone();
+                                next["excluded_folders"] = json!(
+                                    values["One per line"]
+                                        .lines()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .collect::<Vec<_>>()
+                                );
+                                s.hub_write(
+                                    Method::PUT,
+                                    "search/source-settings".into(),
+                                    Some(next),
+                                    w,
+                                    cx,
+                                );
+                                Ok(())
+                            },
                         )
-                        .child(
-                            link(
-                                ("exclude", i),
-                                format!("Edit {}", name.to_lowercase()),
-                                cx,
-                                move |s, w, cx| {
-                                    let body = body.clone();
-                                    s.form(
-                                        name,
-                                        "Save",
-                                        vec![area("One per line", excluded.join("\n"))],
-                                        w,
-                                        cx,
-                                        move |s, values, w, cx| {
-                                            let mut next = body.clone();
-                                            next["excluded_folders"] = json!(
-                                                values["One per line"]
-                                                    .lines()
-                                                    .map(str::trim)
-                                                    .filter(|s| !s.is_empty())
-                                                    .collect::<Vec<_>>()
-                                            );
-                                            s.hub_write(
-                                                Method::PUT,
-                                                "search/source-settings".into(),
-                                                Some(next),
-                                                w,
-                                                cx,
-                                            );
-                                            Ok(())
-                                        },
-                                    )
-                                },
-                            )
-                            .disabled(busy || !enabled),
-                        ),
+                    })
+                    .tooltip(name)
+                    .accessibility_label(name)
+                    .disabled(busy || !known || !enabled),
                 );
             }
-            d = d.child(item);
+            list = list
+                .when(i > 0, |d| d.child(rule()))
+                .child(options.child(controls));
         }
-        d
+        d.child(list)
+            .child(
+                pref_hint(
+                    "Local only restricts recall to models running on this device.",
+                    BLUE,
+                )
+                .mt_3(),
+            )
+            .child(pref_hint(
+                "Cloud + local lets cloud models use recalled content when answering.",
+                MUTED,
+            ))
+            .when(
+                sources.iter().any(|v| v["source_kind"] == "calendar"),
+                |d| {
+                    d.child(row().justify_end().child(link(
+                        "calendar-access",
+                        "Review Calendar access ↗",
+                        cx,
+                        |s, w, cx| s.settings_page("calendar", w, cx),
+                    )))
+                },
+            )
     }
 
     pub(super) fn privacy_locks(&self, cx: &Cx) -> Div {
