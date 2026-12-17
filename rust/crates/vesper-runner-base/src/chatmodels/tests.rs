@@ -498,7 +498,9 @@ fn parse_agy_models_cases() {
         gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n\
         gemini-4-carbon-high\tGemini 4 Carbon (High)\n\
         gemini-4-carbon-low\tGemini 4 Carbon (Low)\n\
+        gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n\
         gemini-pro-orchestrator\tOrchestrator (Carbon)\n\
+        gemini-pro-orchestrator-argon\tOrchestrator (Argon)\n\
         * gemini-3.8-flash-medium  Gemini 3.8 Flash (Medium)\n\
         gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\n  \
         gemini-4-hydrogen-high\n\
@@ -512,13 +514,6 @@ fn parse_agy_models_cases() {
             "Gemini 4 Carbon",
             false,
             vec!["low", "medium", "high"],
-            "",
-        ),
-        (
-            "gemini-pro-orchestrator",
-            "Orchestrator (Carbon)",
-            false,
-            vec![],
             "",
         ),
         (
@@ -551,6 +546,61 @@ fn parse_agy_models_cases() {
         assert_eq!(g.efforts, efforts, "{id}");
     }
     assert!(parse_agy_models("ERROR: authentication required\n").is_err());
+}
+
+#[tokio::test]
+async fn antigravity_filters_orchestrator_models_from_parse_and_catalog() {
+    // Even if an orchestrator entry is marked default or omits a label, it is
+    // dropped and the first remaining model becomes default.
+    let raw = "* gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n\
+        gemini-pro-orchestrator\n\
+        custom-orch-id\tOrchestrator Pro\n\
+        gemini-4-neon-high\tGemini 4 Neon (High)\n\
+        claude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
+    let parsed = parse_agy_models(raw).unwrap();
+    let ids: Vec<&str> = parsed.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["gemini-4-neon", "claude-opus-5-5"]);
+    assert!(parsed[0].default);
+    assert!(!parsed[1].default);
+
+    // Cached/discovered Antigravity listings served through Catalog::list also
+    // strip Orchestrator entries while leaving other harnesses untouched.
+    let ws = Uuid::new_v4();
+    let catalog = Catalog {
+        discover: Some(discover_fn(|h, _| {
+            if h == HARNESS_ANTIGRAVITY {
+                Ok(vec![
+                    Model {
+                        id: "gemini-pro-orchestrator-neon".into(),
+                        label: "Orchestrator (Neon)".into(),
+                        default: true,
+                        ..Model::default()
+                    },
+                    Model {
+                        id: "gemini-4-neon".into(),
+                        label: "Gemini 4 Neon".into(),
+                        ..Model::default()
+                    },
+                    Model {
+                        id: "claude-sonnet-5-5".into(),
+                        label: "Claude Sonnet 5.5".into(),
+                        ..Model::default()
+                    },
+                ])
+            } else {
+                Ok(vec![model(&format!("{h}-default"), true, &["low", "high"])])
+            }
+        })),
+        ..Catalog::default()
+    };
+    let list = catalog.list(None, ws).await.unwrap();
+    let agy = list
+        .iter()
+        .find(|h| h.harness == HARNESS_ANTIGRAVITY)
+        .expect("antigravity harness");
+    let agy_ids: Vec<&str> = agy.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(agy_ids, vec!["gemini-4-neon", "claude-sonnet-5-5"]);
+    assert!(agy.models[0].default);
 }
 
 #[test]

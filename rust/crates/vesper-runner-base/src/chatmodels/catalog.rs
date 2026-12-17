@@ -10,12 +10,12 @@ use futures_util::future::{BoxFuture, join_all};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use vesper_core::error::AppError;
-use vesper_harness::agentdef::HARNESS_LOCAL;
+use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_LOCAL};
 use vesper_harness::gocompat::go_quote;
 
 use super::auto::{MODEL_AUTO, remember_offered};
 use super::discovery::discover;
-use super::local::discover_local;
+use super::local::{discover_local, filter_antigravity_models};
 use super::subscription::subscription_login;
 use super::{
     CHAT_HARNESSES, DiscoverError, Harness, Model, fallback_efforts, key_secret, label, store,
@@ -357,6 +357,13 @@ impl Catalog {
             (None, _) if via_cli => discover_local(&h.harness, &key).await,
             (None, _) => discover(&h.harness, &key).await,
         };
+        let res = res.map(|models| {
+            if h.harness == HARNESS_ANTIGRAVITY {
+                filter_antigravity_models(models)
+            } else {
+                models
+            }
+        });
         match res {
             Err(e) => {
                 h.available = false;
