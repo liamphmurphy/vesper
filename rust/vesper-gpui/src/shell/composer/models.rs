@@ -162,7 +162,7 @@ fn column(title: &'static str, width: f32, rows: Div, reset: Option<Button>) -> 
             div()
                 .px_3()
                 .py_2()
-                .text_size(px(12.5))
+                .text_size(rems(0.8125))
                 .text_color(rgb(crate::shell::TEXT))
                 .font_weight(FontWeight::SEMIBOLD)
                 .flex()
@@ -244,7 +244,7 @@ impl Workspace {
             .child(
                 div()
                     .max_w(px(if small { 126. } else { 245. }))
-                    .text_size(px(12.5))
+                    .text_size(rems(0.8125))
                     .truncate()
                     .text_color(rgb(ink))
                     .font_weight(FontWeight::MEDIUM)

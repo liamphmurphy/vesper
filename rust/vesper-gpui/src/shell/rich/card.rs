@@ -1,4 +1,5 @@
 use super::*;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use vesper_client_rich_blocks::graphs;
 
 pub(super) struct Card {
@@ -271,43 +272,62 @@ impl RenderOnce for View {
                 header = header.child(inspection::copy_plot(graph, &state, &s));
             }
             if chart.is_some() && !s.source {
-                for graphic in [false, true] {
-                    let card = self.0.clone();
-                    let label = if graphic { "SVG" } else { "CSV" };
-                    header = header.child(
-                        Button::new(label)
-                            .small()
-                            .ghost()
-                            .label(label)
-                            .accessibility_label(if graphic {
-                                "Export labeled chart as SVG"
-                            } else {
-                                "Export chart data as CSV"
-                            })
-                            .tooltip(if graphic {
-                                "Save graphic with values"
-                            } else {
-                                "Save all data"
-                            })
-                            .on_click(move |_, w, cx| {
-                                let Ok(Chart(v, diagram)) = &card.content else {
-                                    return;
-                                };
-                                let Some(owner) =
-                                    w.root::<gpui_component::Root>().flatten().and_then(|root| {
-                                        root.read(cx).view().clone().downcast::<Workspace>().ok()
+                let original = self.0.clone();
+                header = header.child(
+                    Button::new("chart-export")
+                        .small()
+                        .ghost()
+                        .label("Export…")
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for graphic in [false, true] {
+                                let card = original.clone();
+                                let label = if graphic { "SVG" } else { "CSV" };
+                                menu = menu.item(
+                                    PopupMenuItem::new(if graphic {
+                                        "Chart as SVG"
+                                    } else {
+                                        "Data as CSV"
                                     })
-                                else {
-                                    return;
-                                };
-                                let data = displays::chart_export(v, diagram.as_ref(), graphic);
-                                let filename = format!("Chart.{}", label.to_lowercase());
-                                owner.update(cx, |ws, cx| {
-                                    ws.export_artwork(filename, data.into_bytes(), w, cx)
-                                });
-                            }),
-                    );
-                }
+                                    .on_click(
+                                        move |_, w, cx| {
+                                            let Ok(Chart(v, diagram)) = &card.content else {
+                                                return;
+                                            };
+                                            let Some(owner) = w
+                                                .root::<gpui_component::Root>()
+                                                .flatten()
+                                                .and_then(|root| {
+                                                    root.read(cx)
+                                                        .view()
+                                                        .clone()
+                                                        .downcast::<Workspace>()
+                                                        .ok()
+                                                })
+                                            else {
+                                                return;
+                                            };
+                                            let data = displays::chart_export(
+                                                v,
+                                                diagram.as_ref(),
+                                                graphic,
+                                            );
+                                            let filename =
+                                                format!("Chart.{}", label.to_lowercase());
+                                            owner.update(cx, |ws, cx| {
+                                                ws.export_artwork(
+                                                    filename,
+                                                    data.into_bytes(),
+                                                    w,
+                                                    cx,
+                                                )
+                                            });
+                                        },
+                                    ),
+                                );
+                            }
+                            menu
+                        }),
+                );
             }
             header
         };

@@ -1,5 +1,6 @@
 //! The selected preview is local until the existing confirmation flow submits it.
 use super::*;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use jiff::{Span, Timestamp, civil::Date, tz::TimeZone};
 use vesper_client_rich_blocks::interactive::cards::{RbWeekBlock, rb_week_assign_columns};
 #[derive(Default)]
@@ -579,9 +580,18 @@ impl Workspace {
                 .is_some_and(|s| s.date() >= first + Span::new().days(5) && s.date() < last);
         let weekend = week.weekend || force_weekend;
         let days = if weekend { 7 } else { 5 };
-        let mut header = row()
-            .flex_wrap()
-            .child(heading(first.strftime("%B %Y").to_string()));
+        let compact = width < 820. * self.interface_scale;
+        let last_day = first + Span::new().days(days - 1);
+        let range = format!(
+            "{} – {}",
+            first.strftime("%b %-d"),
+            last_day.strftime("%b %-d, %Y")
+        );
+        let mut header = row().flex_wrap().gap_1().child(
+            label(range)
+                .when(compact, |v| v.w_full())
+                .when(!compact, |v| v.flex_1()),
+        );
         for (delta, name) in [(-7, "‹"), (0, "Today"), (7, "›")] {
             header = header.child(
                 link(format!("week-{delta}"), name, cx, move |ws, w, cx| {
@@ -623,7 +633,11 @@ impl Workspace {
                         ))
                     }),
             );
-        let mut main = stack().gap_3().min_w_0().child(header);
+        let mut main = stack()
+            .gap_3()
+            .when(compact, |v| v.gap_1())
+            .min_w_0()
+            .child(header);
         if ready && week.selected.is_some() && side.is_none() {
             main = main.child(
                 row()
@@ -661,7 +675,40 @@ impl Workspace {
                 "Only the first 1,000 events are shown. Availability cannot be verified.",
             ))
         }
-        main = main.child(controls);
+        if compact {
+            let owner = cx.weak_entity();
+            let count = proposals.len();
+            main = main.child(
+                row()
+                    .gap_1()
+                    .child(link("quick-event", "+ Event", cx, |ws, w, cx| {
+                        ws.event_form(Value::Null, false, w, cx)
+                    }))
+                    .child(
+                        button("calendar-pages", format!("More · {count} proposals"))
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for (i, name) in ["All events", "Reminders", "Proposals", "History"]
+                                    .into_iter()
+                                    .enumerate()
+                                {
+                                    let owner = owner.clone();
+                                    menu = menu.item(PopupMenuItem::new(name).on_click(
+                                        move |_, w, cx| {
+                                            let _ = owner.update(cx, |ws, cx| {
+                                                ws.hub.tools.pages.section.insert(Calendar, i);
+                                                ws.choose_tool(Route::Page(Calendar), w, cx);
+                                            });
+                                        },
+                                    ));
+                                }
+                                menu
+                            }),
+                    )
+                    .child(self.tool_actions(Route::Page(Calendar), cx)),
+            );
+        } else {
+            main = main.child(controls);
+        }
         if week.agenda {
             let mut list = events
                 .iter()

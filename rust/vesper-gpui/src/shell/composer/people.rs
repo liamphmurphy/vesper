@@ -95,10 +95,7 @@ impl Workspace {
         } else if d.session.as_ref().is_some_and(|s| s.busy) {
             "Write a follow-up…".into()
         } else {
-            format!(
-                "Message {}… (/ for commands, @ for personas)",
-                d.speaker(self.account.demo)
-            )
+            format!("Message {}…", d.speaker(self.account.demo))
         };
         d.editor.update(cx, |s, cx| s.set_placeholder(label, w, cx));
     }

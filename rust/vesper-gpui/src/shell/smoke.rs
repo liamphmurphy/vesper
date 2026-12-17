@@ -75,9 +75,8 @@ impl Workspace {
         if std::env::var_os("VESPER_GPUI_PICKER").is_some() {
             self.model_picker = Some(0);
         }
-        d.editor.update(cx, |s, cx| {
-            s.set_placeholder("Message Judy… (/ for commands, @ for personas)", w, cx)
-        });
+        d.editor
+            .update(cx, |s, cx| s.set_placeholder("Message Judy…", w, cx));
         d.canvases = vec![json!({}), json!({})];
         if let Ok(name) = std::env::var("VESPER_GPUI_MOCK") {
             self.mockup(&name, w, cx);

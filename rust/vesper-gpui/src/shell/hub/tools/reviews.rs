@@ -16,6 +16,7 @@ pub(super) struct Review {
     paired: Vec<diff_reading::SplitRowIndices>,
     pub(in crate::shell::hub) scroll: Rc<ListState>,
     wrap: bool,
+    file_controls: bool,
     split: bool,
     log: Option<i64>,
     filename: String,
@@ -117,6 +118,7 @@ impl Review {
             paired: vec![],
             scroll: Rc::new(ListState::new(0, ListAlignment::Top, px(200.))),
             wrap: true,
+            file_controls: false,
             split: false,
             log: None,
             filename: String::new(),
@@ -564,6 +566,7 @@ impl Workspace {
             )
         }
         let files = n(p, "changed_files");
+        let compact = !wide && rev.panel == "Files";
         let header = stack()
             .flex_none()
             .gap_2()
@@ -604,6 +607,31 @@ impl Workspace {
                     .child(meta(format!("+{}", n(p, "additions"))).text_color(rgb(GREEN)))
                     .child(meta(format!("−{}", n(p, "deletions"))).text_color(rgb(RED))),
             )
+            .when(compact, |_| {
+                stack()
+                    .flex_none()
+                    .gap_1()
+                    .pt_1()
+                    .child(
+                        row()
+                            .child(
+                                label(format!("#{} · {}", n(p, "number"), field(p, "title")))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .child(status(field(&p["ci"], "state")))
+                            .child(self.tool_actions(Route::Reviews, cx)),
+                    )
+                    .child(
+                        meta(format!(
+                            "{} → {}",
+                            field(p, "head_ref"),
+                            field(p, "base_ref")
+                        ))
+                        .whitespace_normal(),
+                    )
+            })
             .child(tabs);
         let inner = match rev.panel {
             "Files" => self.reader(v, cx),
@@ -686,6 +714,8 @@ impl Workspace {
         let viewed = g["view"] == "viewed";
         let patch = string(g, "patch_hash");
         let path = format!("github/prs/{}/viewed", rev.target);
+        let compact = !self.roomy(cx);
+        let show_controls = !compact || rev.file_controls;
         let mut bar = row()
             .flex_wrap()
             .p_2()
@@ -694,10 +724,17 @@ impl Workspace {
                 div()
                     .font_family("Menlo")
                     .text_size(rems(0.8125))
-                    .child(name.clone())
-                    .min_w(px(105.))
-                    .truncate()
-                    .flex_1(),
+                    .child(if compact {
+                        rev.captions
+                            .get(rev.file)
+                            .filter(|s| s.contains(" · "))
+                            .cloned()
+                            .unwrap_or_else(|| name.clone())
+                    } else {
+                        name.clone()
+                    })
+                    .when(compact, |d| d.w_full().whitespace_normal().flex_none())
+                    .when(!compact, |d| d.min_w(px(105.)).truncate().flex_1()),
             )
             .child(
                 link("copy-path", "", cx, {
@@ -745,46 +782,59 @@ impl Workspace {
                 .accessibility_label(hint),
             )
         }
-        for (key, split) in [("Unified", false), ("Split", true)] {
-            bar = bar.child(tab(key, key, rev.split == split).on_click(cx.listener(
-                move |s, _, _, cx| {
-                    s.hub.tools.pr.display_mode(split);
+        if compact {
+            bar = bar.child(link(
+                "file-controls",
+                if show_controls { "Less" } else { "Options…" },
+                cx,
+                |ws, _, cx| {
+                    ws.hub.tools.pr.file_controls ^= true;
                     cx.notify()
                 },
-            )));
+            ));
         }
-        bar = bar
-            .child(link(
-                "wrap",
-                if rev.wrap {
-                    "Wrap lines ✓"
-                } else {
-                    "Wrap lines"
-                },
-                cx,
-                |s, _, _| {
-                    let pr = &mut s.hub.tools.pr;
-                    pr.wrap = !pr.wrap;
-                    pr.scroll.remeasure();
-                },
-            ))
-            .child(
-                link(
-                    "viewed",
-                    if viewed { "✓ Viewed" } else { "Mark viewed" },
-                    cx,
-                    move |s, w, cx| {
-                        s.hub_write(
-                            Method::PUT,
-                            path.clone(),
-                            Some(json!({"path":name,"patch_hash":patch,"viewed":!viewed})),
-                            w,
-                            cx,
-                        )
+        if show_controls {
+            for (key, split) in [("Unified", false), ("Split", true)] {
+                bar = bar.child(tab(key, key, rev.split == split).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        s.hub.tools.pr.display_mode(split);
+                        cx.notify()
                     },
-                )
-                .disabled(field(g, "patch_hash").is_empty()),
-            );
+                )));
+            }
+            bar = bar
+                .child(link(
+                    "wrap",
+                    if rev.wrap {
+                        "Wrap lines ✓"
+                    } else {
+                        "Wrap lines"
+                    },
+                    cx,
+                    |s, _, _| {
+                        let pr = &mut s.hub.tools.pr;
+                        pr.wrap = !pr.wrap;
+                        pr.scroll.remeasure();
+                    },
+                ))
+                .child(
+                    link(
+                        "viewed",
+                        if viewed { "✓ Viewed" } else { "Mark viewed" },
+                        cx,
+                        move |s, w, cx| {
+                            s.hub_write(
+                                Method::PUT,
+                                path.clone(),
+                                Some(json!({"path":name,"patch_hash":patch,"viewed":!viewed})),
+                                w,
+                                cx,
+                            )
+                        },
+                    )
+                    .disabled(field(g, "patch_hash").is_empty()),
+                );
+        }
         let mut root = panel().flex_1().overflow_hidden().child(bar);
         let mut footer = None;
         let stops = array(&v["guide"], "stops");
