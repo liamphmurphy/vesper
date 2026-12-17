@@ -144,7 +144,7 @@ pub fn sh_ws_apps_tool_entries(include_secondary: bool) -> Vec<ShWsToolEntry> {
             href: "/learn".into(),
             label: "Learn".into(),
             icon: "learn".into(),
-            tier: "secondary".into(),
+            tier: "core".into(),
         },
         ShWsToolEntry {
             href: "/evals".into(),
@@ -346,7 +346,13 @@ mod tests {
 
         let core = sh_ws_apps_tool_entries(false);
         let hrefs: Vec<&str> = core.iter().map(|t| t.href.as_str()).collect();
-        assert_eq!(hrefs, vec!["/mission", "/workflows"]);
+        assert_eq!(hrefs, vec!["/mission", "/workflows", "/learn"]);
+
+        let all_secondary = sh_ws_apps_visible_secondary_tools(true, vec![]);
+        assert!(
+            !all_secondary.iter().any(|t| t.href == "/learn"),
+            "Learn is a core Home destination, not a hidden secondary tool"
+        );
 
         let opted = sh_ws_apps_visible_secondary_tools(
             false,

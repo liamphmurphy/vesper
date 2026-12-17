@@ -234,6 +234,15 @@ pub fn sh_ws_home_build_nav_model(
             is_app: false,
             is_tool: false,
         },
+        ShWsHomeNavItem {
+            id: "nav:/learn".into(),
+            title: "Learn".into(),
+            icon: "learn".into(),
+            trailing: None,
+            href: "/learn".into(),
+            is_app: false,
+            is_tool: false,
+        },
     ];
     let primary_items: Vec<ShWsHomeNavItem> = primary_all
         .into_iter()
@@ -544,11 +553,19 @@ mod tests {
             vec![],
         );
         assert_eq!(nav.sections[0].items[1].trailing.as_deref(), Some("4"));
+        assert!(
+            nav.sections[0].items.iter().any(|it| it.href == "/learn"),
+            "Learn should appear in primary Home navigation by default"
+        );
         assert_eq!(
             nav.sections[1].items[0].trailing.as_deref(),
             Some(HOME_FEED_MARKER)
         );
         assert_eq!(nav.sections[2].id, "more-tools");
+        assert!(
+            !nav.sections[2].items.iter().any(|it| it.href == "/learn"),
+            "Learn should not be tucked under More tools"
+        );
 
         assert_eq!(
             sh_ws_home_sidebar_intent(

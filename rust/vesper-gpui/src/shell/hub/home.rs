@@ -63,6 +63,11 @@ impl Workspace {
                     .icon(Icon::new(Glyph::Calendar))
                     .on_click(cx.listener(|s, _, w, cx| s.hub_open("/calendar", w, cx))),
             )
+            .child(
+                side_item("go-learn", "Learn", false)
+                    .icon(Icon::new(Destination::Learn.icon()))
+                    .on_click(cx.listener(|s, _, w, cx| s.hub_open("/learn", w, cx))),
+            )
             .when(!self.spaces.is_empty(), |v| {
                 v.child(sidebar_group("SPACES"))
             })
