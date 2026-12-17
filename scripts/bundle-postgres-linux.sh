@@ -326,6 +326,15 @@ for elf in collect_elfs():
 print(f"Verified {len(collect_elfs())} relocatable ELF binaries/libraries.")
 PY
 
+# Debian compiles in <prefix>/lib as $libdir. Give those builds their
+# expected module paths while keeping one copy in the pgembed layout.
+if [[ "${pg_pkglibdir}" == "${pg_bindir%/bin}/lib" ]]; then
+  for module in "${tmp_stage}"/lib/postgresql/*.so; do
+    [[ -f "$module" && ! -e "${tmp_stage}/lib/${module##*/}" ]] || continue
+    ln -s "postgresql/${module##*/}" "${tmp_stage}/lib/${module##*/}"
+  done
+fi
+
 if [[ "${skip_smoke}" -eq 0 ]]; then
   echo "Smoke-testing relocated PostgreSQL 17 initdb + Unix-socket startup + pg_trgm..."
   smoke_dir="$(mktemp -d /tmp/vesper-pg-smoke.XXXXXX)"

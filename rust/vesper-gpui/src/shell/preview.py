@@ -37,6 +37,19 @@ class Page(QWebEnginePage):
 
 
 def paint():
+    if is_app:
+        page.runJavaScript("window.__vesperOut?.splice(0, 32)", painted)
+    else:
+        painted([])
+
+
+def painted(messages):
+    for message in messages or []:
+        if isinstance(message, str):
+            raw = message.encode()
+            if len(raw) <= 1024 * 1024:
+                sys.stdout.buffer.write(struct.pack(">I", len(raw) | 0x80000000) + raw)
+
     buf = QBuffer()
     buf.open(QIODevice.OpenModeFlag.WriteOnly)
     view.grab().save(buf, "PNG")
@@ -52,6 +65,8 @@ def command():
         return
     kind, *args = json.loads(line)
     target = view.focusProxy() or view
+    if is_app and kind == "signal":
+        page.runJavaScript("window.__vesperHost?.postToFrame(" + json.dumps(args[0]) + ")")
     if kind == "click":
         QTest.mouseClick(target, Qt.MouseButton.LeftButton,
                          Qt.KeyboardModifier.NoModifier, QPoint(*args))
@@ -84,7 +99,19 @@ with tempfile.TemporaryDirectory() as directory:
     view.show()
     page.renderProcessTerminated.connect(lambda *_: app.quit())
     page.loadFinished.connect(lambda ok: QTimer.singleShot(150, paint) if ok else app.quit())
-    page.setHtml(json.loads(sys.stdin.buffer.readline()))
+    html, is_app = json.loads(sys.stdin.buffer.readline())
+    if is_app:
+        # Install the queue only in the trusted parent, never inside srcdoc.
+        prefix, marker, rest = html.partition("frame.srcdoc = ")
+        assert marker and "function postSwift(obj)" in prefix
+        prefix = prefix.replace("function postSwift(obj)", """
+          window.__vesperOut = [];
+          window.webkit = {messageHandlers:{vesperCustomApp:{postMessage(message){
+            if (window.__vesperOut.length < 64) window.__vesperOut.push(message);
+          }}}};
+          function postSwift(obj)""", 1)
+        html = prefix + marker + rest
+    page.setHtml(html)
     notifier = QSocketNotifier(0, QSocketNotifier.Type.Read)
     notifier.activated.connect(lambda *_: command())
     app.exec()

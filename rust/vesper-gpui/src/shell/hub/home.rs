@@ -212,7 +212,6 @@ impl Workspace {
 
     pub(super) fn home_side(&self, cx: &mut Cx) -> Div {
         let nav = stack();
-        #[cfg(target_os = "macos")]
         let nav = if self.in_app() {
             self.app_navigation(nav, cx)
         } else {

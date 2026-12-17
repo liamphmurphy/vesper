@@ -1,24 +1,30 @@
-//! Each app gets a new nonpersistent WebKit view. The sandboxed iframe
+//! Each app gets a new nonpersistent web view. The sandboxed iframe
 //! talks only to its parent. Only the native client can attach credentials.
 use super::*;
+#[cfg(target_os = "macos")]
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
     runtime::ProtocolObject,
 };
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSObject, NSObjectProtocol, NSRect, NSString};
+#[cfg(target_os = "macos")]
 use objc2_web_kit::{
     WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use ring::rand::{SecureRandom, SystemRandom};
+#[cfg(target_os = "macos")]
 use std::ptr::NonNull;
 use vesper_client_shell::bridge::custom_app_bridge::{
     self as bridge, ShBrCustomAppBridgeMessage as Message,
 };
 
+#[cfg(target_os = "macos")]
 struct Channel {
     tx: async_channel::Sender<String>,
 }
+#[cfg(target_os = "macos")]
 define_class!(
     // SAFETY: Plain NSObject with main-thread lifetime and no custom deallocator.
     #[unsafe(super=NSObject)]
@@ -44,8 +50,14 @@ define_class!(
 );
 
 pub(super) struct Runtime {
+    #[cfg(target_os = "macos")]
     web: Retained<WKWebView>,
+    #[cfg(target_os = "macos")]
     view: NativeView,
+    #[cfg(target_os = "linux")]
+    view: Entity<embed::Browser>,
+    #[cfg(target_os = "linux")]
+    outbound: async_channel::Sender<Value>,
     slug: String,
     seq: i64,
     token: String,
@@ -131,29 +143,36 @@ impl Runtime {
             .collect::<Vec<_>>()
             .join("");
         let html = document(app, &token)?;
-        let main = MainThreadMarker::new()?;
         let (tx, rx) = async_channel::bounded(64);
-        let channel = VesperAppChannel::alloc(main).set_ivars(Channel { tx });
-        // SAFETY: Construct a fresh main-thread WebKit view with a retained handler.
-        // The channel holds no reference back to WebKit or GPUI.
-        let (web, view) = unsafe {
-            let handler: Retained<VesperAppChannel> = msg_send![super(channel), init];
-            let config = WKWebViewConfiguration::new(main);
-            config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(main));
-            config
-                .preferences()
-                .setJavaScriptCanOpenWindowsAutomatically(false);
-            config.userContentController().addScriptMessageHandler_name(
-                ProtocolObject::from_ref(&*handler),
-                &NSString::from_str("vesperCustomApp"),
-            );
-            let web = WKWebView::initWithFrame_configuration(
-                WKWebView::alloc(main),
-                NSRect::default(),
-                &config,
-            );
-            let view = NativeView::new(NonNull::from(&*web).cast(), w, cx).ok()?;
-            web.loadHTMLString_baseURL(&NSString::from_str(&html), None)?;
+        #[cfg(target_os = "linux")]
+        let view = cx.new(|cx| embed::Browser::new(html, Some(tx), w, cx));
+        #[cfg(target_os = "macos")]
+        let (web, view) = {
+            let main = MainThreadMarker::new()?;
+
+            let channel = VesperAppChannel::alloc(main).set_ivars(Channel { tx });
+            // SAFETY: Construct a fresh main-thread WebKit view with a retained handler.
+            // The channel holds no reference back to WebKit or GPUI.
+            let (web, view) = unsafe {
+                let handler: Retained<VesperAppChannel> = msg_send![super(channel), init];
+                let config = WKWebViewConfiguration::new(main);
+                config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(main));
+                config
+                    .preferences()
+                    .setJavaScriptCanOpenWindowsAutomatically(false);
+                config.userContentController().addScriptMessageHandler_name(
+                    ProtocolObject::from_ref(&*handler),
+                    &NSString::from_str("vesperCustomApp"),
+                );
+                let web = WKWebView::initWithFrame_configuration(
+                    WKWebView::alloc(main),
+                    NSRect::default(),
+                    &config,
+                );
+                let view = NativeView::new(NonNull::from(&*web).cast(), w, cx).ok()?;
+                web.loadHTMLString_baseURL(&NSString::from_str(&html), None)?;
+                (web, view)
+            };
             (web, view)
         };
         let nav = array(&app["manifest"], "nav")
@@ -162,7 +181,10 @@ impl Runtime {
             .collect();
         Some((
             Self {
+                #[cfg(target_os = "macos")]
                 web,
+                #[cfg(target_os = "linux")]
+                outbound: view.read(cx).command.clone(),
                 view,
                 slug: string(app, "slug"),
                 seq: n(app, "current_seq"),
@@ -173,6 +195,7 @@ impl Runtime {
             rx,
         ))
     }
+    #[cfg(target_os = "macos")]
     fn signal(&self, data: Value) {
         // SAFETY: Serialize only JSON data into the trusted main frame.
         let js = format!("window.__vesperHost?.postToFrame({data})");
@@ -180,6 +203,10 @@ impl Runtime {
             self.web
                 .evaluateJavaScript_completionHandler(&NSString::from_str(&js), None)
         }
+    }
+    #[cfg(target_os = "linux")]
+    fn signal(&self, data: Value) {
+        let _ = self.outbound.try_send(json!(["signal", data]));
     }
     fn reply(&self, id: &str, result: Result<Value, &str>) {
         let msg = match result {
@@ -201,6 +228,11 @@ impl Workspace {
                 && self.hub.data("App")["current_seq"] == rt.seq
                 && self.hub.data("App")["slug"] == rt.slug
         })
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn app_view(&self) -> Option<Entity<embed::Browser>> {
+        let rt = self.hub.custom.as_ref()?;
+        Some(self.current_app(&rt.token)?.view.clone())
     }
     pub(super) fn sync_app(&mut self, w: &mut Window, cx: &mut Cx) {
         // Home refreshes on workspace events. Do not discard an active form,
@@ -337,13 +369,14 @@ impl Workspace {
         })
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn app_view(&self) -> Option<NativeView> {
         let rt = self.hub.custom.as_ref()?;
         Some(self.current_app(&rt.token)?.view.clone())
     }
 }
 
-#[cfg(feature = "snapshots")]
+#[cfg(all(feature = "snapshots", target_os = "macos"))]
 impl Workspace {
     pub(in crate::shell) fn check_custom_app(&mut self, w: &mut Window, cx: &mut Cx) {
         self.show_route(Route::Home, w, cx);

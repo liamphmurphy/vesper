@@ -56,7 +56,6 @@ impl Workspace {
         self.hub.home.inspector = Inspector::default();
         self.hub.notice = None;
         self.hub.confirmation = None;
-        #[cfg(target_os = "macos")]
         self.close_custom_app();
     }
 
@@ -69,7 +68,7 @@ impl Workspace {
         .into_iter()
         .filter_map(Value::as_object)
         .flat_map(|v| v.keys())
-        .filter(|k| k.starts_with("os.") || !cfg!(target_os = "macos"))
+        .filter(|k| k.starts_with("os."))
         .cloned()
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
@@ -99,7 +98,6 @@ impl Workspace {
             self.hub.home.inspector.name = Some(name);
         }
         self.hub.data.insert("App", data);
-        #[cfg(target_os = "macos")]
         if self.missing_app_capabilities().is_empty() || self.hub.home.inspector.acknowledged {
             self.sync_app(w, cx);
         } else {
@@ -111,7 +109,6 @@ impl Workspace {
     fn reload_app(&mut self, w: &mut Window, cx: &mut Cx) {
         if let Some(slug) = self.hub.home.app.clone() {
             self.hub.notice = None;
-            #[cfg(target_os = "macos")]
             self.close_custom_app();
             self.fetch_hub("App", format!("custom-apps/{slug}"), w, cx);
             cx.notify();
@@ -201,15 +198,15 @@ impl Workspace {
             "Loading app…"
         } else if !ready {
             "App unavailable. Reload to try again."
-        } else if cfg!(target_os = "macos") {
-            "Unable to start this version. Reload to try again."
         } else {
-            "Custom App runtime requires macOS."
+            "Unable to start this version. Reload to try again."
         };
         #[cfg(target_os = "macos")]
         let view = self.app_view();
         #[cfg(not(target_os = "macos"))]
-        let view: Option<Div> = None;
+        let view = self
+            .app_view()
+            .map(|view| crate::shell::embed::app_surface(&view, cx));
         // Cocoa subviews draw above GPUI overlays. Leave the runtime alive
         // while the palette or narrow-window navigation owns the foreground.
         if self.palette.is_none() && !self.overlay_sidebar {
@@ -243,12 +240,11 @@ impl Workspace {
                                     cx.notify()
                                 }),
                             ))
-                            .when(cfg!(target_os = "macos"), |row| {
+                            .map(|row| {
                                 row.child(
                                     button("limited-app", "Open with limited features").on_click(
                                         cx.listener(|s, _, _w, cx| {
                                             s.hub.home.inspector.acknowledged = true;
-                                            #[cfg(target_os = "macos")]
                                             s.sync_app(_w, cx);
                                             cx.notify()
                                         }),
@@ -609,7 +605,6 @@ fn home_app_click_opens_one_canvas_and_panels_do_not_navigate(cx: &mut TestAppCo
             assert_eq!(s.hub.home.app.as_deref(), Some("calendar-sync"));
             s.hub.failed.clear();
             s.app_loaded(s.hub.rows("Apps", "apps")[0].clone(), w, cx);
-            #[cfg(target_os = "macos")]
             assert!(s.hub.custom.is_none());
         })
     });

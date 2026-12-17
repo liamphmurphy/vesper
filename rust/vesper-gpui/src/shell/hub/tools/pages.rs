@@ -76,6 +76,8 @@ pub(in crate::shell) struct State {
     pub(super) present: bool,
     console: Option<console::Console>,
     capture: bool,
+    #[cfg(target_os = "linux")]
+    stop_capture: Option<std::sync::mpsc::Sender<()>>,
     caption: String,
     recent_voices: Option<(String, Vec<Value>)>,
     confirm_discard: bool,

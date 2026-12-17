@@ -57,9 +57,40 @@ fn main() {
             || (shell::host::managed()
                 && std::env::var_os("VESPER_USER_DATA_DIR").is_some_and(|s| !s.is_empty())
                 && std::env::var_os("VESPER_SCRATCH_SECRETS_KEY").is_some()));
+    #[cfg(target_os = "linux")]
+    let (session, launch) = if persistent {
+        match shell::linux::init() {
+            Ok(Some((session, launch))) => (Some(session), Some(launch)),
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!("Vesper: {e}");
+                std::process::exit(1)
+            }
+        }
+    } else {
+        (None, None)
+    };
     let startup = persistent.then(desktop::Store::load);
+    #[cfg(target_os = "linux")]
+    let startup = if launch.as_ref().is_some_and(|l| l.local()) {
+        startup.map(|r| r.map(|(store, _)| (store, None)))
+    } else {
+        startup
+    };
     let managed = persistent && shell::host::managed();
     let app = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
+    #[cfg(target_os = "linux")]
+    let app = if std::env::var_os("GPUI_HEADLESS").is_none() {
+        let mut env = GraphicalEnvironment::detect();
+        if env.wayland_display.as_ref().is_none_or(|s| s.is_empty()) {
+            eprintln!("Vesper requires a Wayland session.");
+            std::process::exit(1);
+        }
+        env.x11_display = None;
+        app.with_windowing(WindowingRequest::Windowed(env))
+    } else {
+        app
+    };
     let (tx, rx) = async_channel::unbounded();
     if managed {
         let reopen = tx.clone();
@@ -77,6 +108,8 @@ fn main() {
         if managed {
             shell::host::start(tx, rx, cx);
         }
+        #[cfg(target_os = "linux")]
+        cx.set_app_identity(shell::linux::ID, "Vesper");
         gpui_component::init(cx);
         shell::install_menu(cx);
         shell::init_theme(cx);
@@ -119,6 +152,8 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(frame.unwrap_or(WindowBounds::Windowed(bounds))),
+                #[cfg(target_os = "linux")]
+                app_id: Some(shell::linux::ID.to_owned()),
                 window_min_size: Some(size(px(700.), px(480.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(shell::host::name().into()),
@@ -164,6 +199,10 @@ fn main() {
                 if let Some(startup) = startup {
                     view.update(cx, |view, cx| {
                         view.resume_desktop(startup, window, cx);
+                        #[cfg(target_os = "linux")]
+                        if let Some(launch) = launch {
+                            view.attach_linux(launch, window, cx);
+                        }
                         if managed {
                             view.attach_host(window, cx);
                         }
@@ -200,6 +239,10 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+    #[cfg(target_os = "linux")]
+    if let Some(session) = session {
+        session.shutdown();
+    }
 }
 
 // Render our own Metal scene only, without screen recording permission.

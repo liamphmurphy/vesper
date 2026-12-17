@@ -52,7 +52,11 @@ struct Host {
 impl Global for Host {}
 
 pub fn name() -> &'static str {
-    if managed() { "Vesper" } else { "Vesper GPUI" }
+    if cfg!(target_os = "linux") || managed() {
+        "Vesper"
+    } else {
+        "Vesper GPUI"
+    }
 }
 pub fn managed() -> bool {
     static MANAGED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {

@@ -38,7 +38,7 @@ pub(super) const PANES: &[(&str, &str, &str)] = &[
     ("runners", "Runners", ""),
     ("spaces", "Spaces", ""),
     ("sign-in", "Sign-in", ""),
-    ("general", "General", "Mac App"),
+    ("general", "General", if cfg!(target_os="linux") {"Linux App"}else{"Mac App"}),
     ("notifications", "Notifications", ""),
     ("shortcuts", "Shortcuts", ""),
     ("files", "Files & Links", ""),
@@ -559,6 +559,8 @@ impl Workspace {
                     .child(link("mission", "Open Mission Control", cx, |s, w, cx| s.show_route(Route::Mission, w, cx)))
             }
             "shortcuts" => {
+                #[cfg(target_os="linux")]
+                {d=d.child(setting("Quick Capture","Ctrl+Alt+N")).child(setting("Screenshot to Chat","Ctrl+Alt+S"));}
                 for (k, mac, other) in [
                     ("Settings", "⌘,", "Ctrl+,"),
                     ("Mission Control", "⌘0", "Ctrl+0"),
