@@ -1,5 +1,27 @@
 # Vesper: notes for agents
 
+## Harness compatibility
+
+Follow the [harness standard](docs/dev/harness-compatibility.md) for every
+user-facing change. Cover all registered harnesses, currently Claude Code,
+Codex, Antigravity and Local. Keep behavior shared and provider protocols
+in adapters. Use capabilities for differences, preserve user work and give
+a clear fallback. Test the affected behavior across the registry, including
+failure and recovery. Run `make lint-vendor-agnostic` for relevant changes.
+Report coverage, simulated versus live runs and unverified cases in the PR.
+
+## Human Interface Guidelines
+
+Before changing UI, read the [offline guidelines](docs/design-system/hig.html)
+and [desktop standard](rust/vesper-gpui/DESIGN.md). Match approved mockups.
+Reuse shared components, palette roles, typography and spacing. Preserve
+keyboard navigation, focus, drafts and scroll position. Exercise compact and
+desktop widths, both appearances, 175% text, high contrast, reduced motion
+and error recovery. Run `make lint-gpui` for desktop changes and add GPUI
+interaction tests. Include before and after captures with sample data for
+meaningful visual changes. Describe deviations and checks still open.
+Automated tests complement visual review.
+
 ## Trying Vesper in a playground
 
 To let the person click through a change (UI or API), start a playground with
