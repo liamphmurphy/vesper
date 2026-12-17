@@ -646,7 +646,7 @@ impl Workspace {
                     range
                         .map(|i| {
                             let pr = &s.hub.tools.pr;
-                            let mut line = row().gap_0().w_full().h(px(24.)).overflow_hidden();
+                            let mut line = row().gap_0().w_full().h(rems(1.5)).overflow_hidden();
                             if split {
                                 if let Some(pair) = pr.paired.get(i) {
                                     line = line
@@ -678,7 +678,7 @@ impl Workspace {
             .h_full()
             .overflow_hidden()
             .font_family("Menlo")
-            .text_size(px(12.));
+            .text_size(rems(0.75));
         let pr = &self.hub.tools.pr;
         let Some(i) = idx else { return cell };
         let Some(line) = pr.rows.get(i) else {

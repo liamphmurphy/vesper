@@ -423,6 +423,10 @@ impl Workspace {
         }
         let editor = home.editor.clone();
         let mut choice = home.options.clone();
+        let Some(text) = self.command_body(self.nav.current(), text, w, cx) else {
+            cx.notify();
+            return;
+        };
         self.pages[self.nav.current()].options.files.clear();
         self.new_in_space(None, w, cx);
         let chat = &mut self.pages[self.nav.current()];

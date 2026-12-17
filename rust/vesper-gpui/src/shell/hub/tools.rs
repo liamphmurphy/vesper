@@ -759,7 +759,12 @@ impl Workspace {
         self.resume_tool_draft(r);
         self.hub.confirmation = None;
         self.hub.notice = None;
-        if self.route() == Some(r) {
+        if !self.wants_tab(w, cx)
+            && let Some(id) = self.tool_target(r)
+        {
+            self.remember_target(r, id);
+        }
+        if self.route() == Some(r) && !self.wants_tab(w, cx) {
             self.refresh_hub(w, cx)
         } else {
             self.show_route(r, w, cx)
@@ -1049,6 +1054,48 @@ impl Workspace {
                 self.prepare_diff()
             }
             _ => {}
+        }
+    }
+}
+
+impl Workspace {
+    fn tool_target(&self, r: Route) -> Option<String> {
+        match r {
+            Route::Page(p) => Some(self.selected(p).into()),
+            Route::Workflows => self.hub.tools.flow.workflow.clone(),
+            _ => None,
+        }
+    }
+    pub(in crate::shell) fn remember_target(&mut self, r: Route, id: String) {
+        self.desktop
+            .targets
+            .retain(|slot, _| self.nav.keeps_note(*slot));
+        let map = self
+            .desktop
+            .targets
+            .entry(self.nav.note_slot(self.nav.active()))
+            .or_default();
+        map.retain(|(route, _)| *route != r);
+        map.push((r, id));
+    }
+    pub(in crate::shell) fn focus_target(&mut self, r: Route) {
+        let slot = self.nav.note_slot(self.nav.active());
+        if let Some((_, id)) = self
+            .desktop
+            .targets
+            .get(&slot)
+            .and_then(|m| m.iter().find(|(k, _)| *k == r))
+            .cloned()
+        {
+            match r {
+                Route::Page(p) if self.selected(p) != id => self.set_page_id(p, &id),
+                Route::Workflows if self.hub.tools.flow.workflow.as_ref() != Some(&id) => {
+                    self.hub.tools.flow.select(&id)
+                }
+                _ => {}
+            }
+        } else if let Some(id) = self.tool_target(r) {
+            self.remember_target(r, id);
         }
     }
 }

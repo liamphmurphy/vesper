@@ -344,6 +344,25 @@ impl Workspace {
                 cx.notify();
                 return;
             }
+            if key == "asides"
+                && let Some(anchor) = r.thread.as_deref()
+            {
+                let rows = list(r.get("asides"), "asides");
+                if !rows.iter().any(|t| field(t, "id") == anchor) {
+                    if let Some(target) = rows
+                        .iter()
+                        .find(|t| field(t, "anchor_message_id") == anchor)
+                        .map(|t| field(t, "id").to_owned())
+                        .filter(|id| valid(id))
+                    {
+                        r.thread = Some(target);
+                        ws.refresh_inspector(index, w, cx);
+                        return;
+                    }
+                    r.thread = None;
+                    doc.notice = Some("This thread is no longer available.".into());
+                }
+            }
             if key == "canvases"
                 && let Some(path) = r.canvas_path()
             {
@@ -695,5 +714,68 @@ impl Workspace {
         }
         cx.notify();
         true
+    }
+}
+
+impl Workspace {
+    pub(super) fn chat_link_target(
+        &mut self,
+        i: usize,
+        query: std::collections::HashMap<String, String>,
+        loaded: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let arg = |key: &str| query.get(key).map(String::as_str).filter(|s| valid(s));
+        if let Some(message) = arg("message") {
+            self.pages[i].jump = Some(message.into());
+            if loaded {
+                self.reveal_match(i, w, cx);
+            }
+        }
+        let canvas = arg("canvas").filter(|v| *v != "none");
+        let thread = arg("thread");
+        let panel = if thread.is_some() {
+            Threads
+        } else if canvas.is_some() {
+            Outline
+        } else if matches!(arg("code"), Some("open" | "full")) {
+            Branch
+        } else if matches!(arg("playground"), Some("open" | "full")) {
+            Visual
+        } else {
+            match arg("panel") {
+                Some("outline" | "canvas" | "design" | "related") => Outline,
+                Some("goal" | "goals") => Goals,
+                Some("runs" | "trace") => Trace,
+                Some("thread" | "threads") => Threads,
+                Some("code" | "branch") => Branch,
+                Some("playground" | "visual") => Visual,
+                Some("turn" | "live") => Live,
+                Some("usage" | "context") => Usage,
+                Some("push") => Push,
+                Some("results") => {
+                    self.show_results(w, cx);
+                    return;
+                }
+                _ => return,
+            }
+        };
+        self.open_panel(panel, w, cx);
+        let r = &mut self.pages[i].review;
+        if r.panel != panel {
+            return;
+        }
+        if panel == Threads {
+            r.thread = thread.map(str::to_owned);
+            self.refresh_inspector(i, w, cx);
+        } else if panel == Outline {
+            self.pages[i].results.showing = false;
+            self.pages[i].review.canvas = None;
+            if let Some(id) = canvas {
+                self.pages[i].review.target_canvas(id);
+            }
+        }
+        cx.notify();
     }
 }

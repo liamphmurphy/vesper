@@ -117,6 +117,16 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.intervene_with(i, action, None, w, cx)
+    }
+    pub(super) fn intervene_with(
+        &mut self,
+        i: usize,
+        action: &'static str,
+        body: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let doc = &mut self.pages[i];
         let Some(chat) = &doc.existing else {
             return;
@@ -136,7 +146,7 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            Some(json!({"body":text}))
+            Some(json!({"body":body.as_deref().unwrap_or(&text)}))
         };
         let path = format!("/api/v1/chats/{chat}/{action}");
         doc.mutating = true;
@@ -151,13 +161,16 @@ impl Workspace {
                 d.mutating = false;
                 match result {
                     Ok(_) => {
-                        if action != "cancel" && d.editor.read(cx).value().as_ref() == text {
+                        if (action != "cancel" || body.is_some())
+                            && d.editor.read(cx).value().as_ref() == text
+                        {
                             d.editor.update(cx, |s, cx| s.set_value("", w, cx));
                         }
                         d.notice = Some(
                             match action {
                                 "cancel" => "Stop requested",
                                 "followups" => "Follow-up queued",
+                                "asides" => "Aside sent",
                                 _ => "Steer sent",
                             }
                             .into(),

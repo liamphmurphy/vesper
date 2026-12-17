@@ -90,6 +90,8 @@ pub fn login(base: String) -> Receiver<Login> {
 }
 
 pub(super) enum Work {
+    #[cfg(target_os = "macos")]
+    AppProxy(app_proxy::Proxy),
     Console(console::Connection),
     Watch(Sender<Change>),
     Recording(String, Option<Vec<u8>>, Sender<Result<Vec<u8>>>),
@@ -152,6 +154,8 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                 let app = app.clone();
                 tokio::spawn(async move {
                     match work {
+                        #[cfg(target_os = "macos")]
+                        Work::AppProxy(proxy) => proxy.run(&app).await,
                         Work::Console(connection) => connection.run(&app).await,
                         Work::Recording(id, data, tx) => {
                             let result =
@@ -832,7 +836,7 @@ async fn artwork(
     }
     Ok(result)
 }
-async fn download_asset(app: &VesperAppRuntime, url: String) -> Result<Vec<u8>> {
+pub(super) async fn download_asset(app: &VesperAppRuntime, url: String) -> Result<Vec<u8>> {
     let http = app.http();
     let auth = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
     let mut res = http

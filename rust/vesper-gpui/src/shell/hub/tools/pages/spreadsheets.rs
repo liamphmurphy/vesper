@@ -10,7 +10,8 @@ type CellKey = (String, String, String);
 // Match the server's A1 parser (XFD1048576).
 const LAST_COL: usize = 16_383;
 const LAST_ROW: usize = 1_048_575;
-struct CellDraft {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(in crate::shell) struct CellDraft {
     raw: String,
     base: String,
     version: i64,
@@ -48,6 +49,38 @@ pub(in crate::shell::hub::tools) struct SpreadsheetState {
 
     loaded_base: (i64, String),
     grid: ScrollHandle,
+}
+
+impl Workspace {
+    pub(in crate::shell) fn sheet_drafts(&self, cx: &App) -> Vec<Value> {
+        let st = &self.hub.tools.pages.spreadsheet;
+        let mut drafts = st.local_overrides.clone();
+        if let (Some((key, last)), Some(input)) = (&st.loaded, &st.formula) {
+            let raw = input.read(cx).value().to_string();
+            if raw != *last {
+                drafts
+                    .entry(key.clone())
+                    .or_insert_with(|| CellDraft {
+                        raw: String::new(),
+                        base: st.loaded_base.1.clone(),
+                        version: st.loaded_base.0,
+                        conflict: false,
+                    })
+                    .raw = raw;
+            }
+        }
+        let mut drafts = drafts.into_iter().collect::<Vec<_>>();
+        drafts.sort_by(|a, b| a.0.cmp(&b.0));
+        drafts.into_iter().map(|entry| json!(entry)).collect()
+    }
+    pub(in crate::shell) fn restore_sheet_drafts(&mut self, drafts: Vec<Value>) {
+        let st = &mut self.hub.tools.pages.spreadsheet;
+        for entry in drafts {
+            if let Ok((key, draft)) = serde_json::from_value::<(CellKey, CellDraft)>(entry) {
+                st.local_overrides.insert(key, draft);
+            }
+        }
+    }
 }
 
 impl SpreadsheetState {
@@ -1639,5 +1672,63 @@ fn refresh_before_first_write_protects_the_original_cell(cx: &mut TestAppContext
                 .bounds()
                 .contains(&cell.center())
         )
+    });
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn quit_recovers_conflict_with_original_version(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let tmp = tempfile::tempdir().unwrap();
+    let handle=cx.open_window(size(px(1200.),px(840.)), |w,cx| {
+        let client=crate::live::documents_fixture_result(cx,|_,path,_|{
+          if path.ends_with("/mutate"){return Err("version conflict")}
+          if path.ends_with("/sheets/wb"){return Ok(json!({"workbook":{"id":"wb","title":"Work","version":1,"sheets":[{"id":"s","name":"Budget","cells":{"A1":{"raw":"10"}}}]}}))}
+          Ok(json!({"workbooks":[],"proposals":[]}))
+        },|_|vec![]);
+        let ws=cx.new(|cx|Workspace::new(w,cx));
+        ws.update(cx,|s,cx|{
+          s.desktop.store=Some(crate::desktop::Store::new(tmp.path().to_owned(),[43;32]).unwrap());s.desktop.scope=Some("audit".into());
+          s.client=Some(client);s.open_page(Sheets,"wb",w,cx);
+        });view=Some(ws.clone());gpui_component::Root::new(ws,w,cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            let input = s.hub.tools.pages.spreadsheet.formula.clone().unwrap();
+            input.update(cx, |e, cx| e.set_value("UNSENT-AUDIT", w, cx));
+            s.commit_spreadsheet_cell(w, cx);
+        })
+    });
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            let conflict = s.hub.tools.pages.spreadsheet.conflict().is_some();
+            let ok = s.safe_to_quit(cx);
+            let bytes = s
+                .desktop
+                .store
+                .as_ref()
+                .unwrap()
+                .read("audit")
+                .unwrap()
+                .unwrap();
+            assert!(ok && conflict && String::from_utf8(bytes).unwrap().contains("UNSENT-AUDIT"));
+            let other = cx.new(|cx| Workspace::new(w, cx));
+            other.update(cx, |t, cx| {
+                t.desktop.store = s.desktop.store.clone();
+                assert!(t.restore_snapshot("audit".into(), w, cx));
+                let state = &t.hub.tools.pages.spreadsheet;
+                let draft = state.local_overrides.values().next().unwrap();
+                assert!(draft.conflict);
+                assert_eq!(draft.raw, "UNSENT-AUDIT");
+                assert_eq!(draft.base, "10");
+                assert_eq!(draft.version, 1);
+                assert_eq!(t.selected(Sheets), "wb");
+            });
+        })
     });
 }
