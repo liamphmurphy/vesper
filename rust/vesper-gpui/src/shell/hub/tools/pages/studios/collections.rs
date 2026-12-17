@@ -2,7 +2,7 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::path::Path;
 
-pub(super) fn protected(key: &str) -> bool {
+pub(in crate::shell::hub::tools) fn protected(key: &str) -> bool {
     let k = key.to_ascii_lowercase().replace(['-', '_'], "");
     [
         "auth",
@@ -104,8 +104,60 @@ fn pairs_text(v: &Value, key: &str) -> String {
         .join("\n")
 }
 pub(super) fn pairs_field(label: &'static str, v: &Value, key: &str) -> Field {
-    area(label, pairs_text(v, key))
+    // The row editor stores an opaque index, never a credential or secret handle.
+    let entries=array(v,key).iter().enumerate().map(|(i,row)|{
+        let name=field(row,"key");
+        let hidden=protected(name)||!field(row,"secret_handle").is_empty();
+        json!({"key":name,"value":if hidden{HIDDEN}else{field(row,"value")},"enabled":row["enabled"]!=false,"original":i,"hidden":hidden})
+    }).collect::<Vec<_>>();
+    area(label, json!(entries).to_string())
 }
+pub(super) fn request_pairs(text: &str, v: &Value, key: &str) -> Result<Value, String> {
+    let entries: Vec<Value> = serde_json::from_str(text).map_err(|_| "Invalid request rows")?;
+    let mut out = vec![];
+    for row in entries {
+        let name = required(field(&row, "key"))?;
+        let value = field(&row, "value");
+        if key == "headers"
+            && (name
+                .bytes()
+                .any(|b| !b.is_ascii_alphanumeric() && !b"!#$%&'*+-.^_`|~".contains(&b))
+                || value.contains(['\r', '\n']))
+        {
+            return Err("Check the header name and value.".into());
+        }
+        let mut saved = if value == HIDDEN {
+            let source = row["original"]
+                .as_u64()
+                .and_then(|i| array(v, key).get(i as usize))
+                .filter(|a| a["key"] == name)
+                .ok_or("Keep the original key for hidden values.")?;
+            source.clone()
+        } else {
+            json!({"key":name,"value":value})
+        };
+        saved["enabled"] = json!(row["enabled"] != false);
+        out.push(saved);
+    }
+    Ok(Value::Array(out))
+}
+
+#[cfg(test)]
+#[test]
+fn hidden_duplicate_headers_follow_their_original_row() {
+    let original = json!({"headers":[{"key":"Authorization","secret_handle":"one"},{"key":"Authorization","secret_handle":"two"}]});
+    let encoded = pairs_field("Headers", &original, "headers").1;
+    assert!(!encoded.contains("secret_handle"));
+    let mut rows: Vec<Value> = serde_json::from_str(&encoded).unwrap();
+    rows.remove(0);
+    rows[0]["enabled"] = json!(false);
+    let result = request_pairs(&json!(rows).to_string(), &original, "headers").unwrap();
+    assert_eq!(result[0]["secret_handle"], "two");
+    assert_eq!(result[0]["enabled"], false);
+    rows[0]["key"] = json!("X-Other");
+    assert!(request_pairs(&json!(rows).to_string(), &original, "headers").is_err());
+}
+
 pub(super) fn pairs(text: &str, v: &Value, key: &str) -> Result<Value, String> {
     let mut rows = vec![];
     for line in text.lines().filter(|x| !x.trim().is_empty()) {

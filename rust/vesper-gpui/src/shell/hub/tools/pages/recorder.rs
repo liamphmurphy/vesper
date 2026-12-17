@@ -10,6 +10,10 @@ pub(super) struct Recording {
     attach: Option<bool>,
     #[serde(skip)]
     bytes: Vec<u8>,
+    #[serde(default)]
+    levels: Vec<u8>,
+    #[serde(default)]
+    recorded_at: String,
     segments: Vec<Value>,
     combined: bool,
     #[serde(skip)]
@@ -50,6 +54,12 @@ fn scratchpad_requires_consent() {
     );
 }
 
+#[core::prelude::v1::test]
+fn older_takes_recover_without_meter_data_or_note_consent() {
+    let audio:Recording=serde_json::from_value(json!({"segments":[],"combined":false,"clusters":[],"text":"local","duration":10000,"id":""})).unwrap();
+    assert!(audio.levels.is_empty() && audio.recorded_at.is_empty());
+    assert!(audio.notes.is_empty() && audio.attach.is_none());
+}
 impl Recording {
     #[cfg(target_os = "linux")]
     fn capture_linux(stop: std::sync::mpsc::Receiver<()>) -> Result<Option<Self>, &'static str> {
@@ -110,6 +120,8 @@ impl Recording {
         }
         Ok(Some(Self {
             protected: false,
+            levels: Vec::new(),
+            recorded_at: String::new(),
             notes: String::new(),
             attach: None,
             bytes,
@@ -170,6 +182,11 @@ impl Recording {
         }
         Ok(Some(Self {
             protected: false,
+            levels: array(&meta, "levels")
+                .iter()
+                .filter_map(|v| v.as_u64().map(|n| n.min(60) as u8))
+                .collect(),
+            recorded_at: String::new(),
             notes: string(&meta, "notes"),
             attach: None,
             bytes,
@@ -245,6 +262,11 @@ impl Workspace {
                     s.hub.tools.pages.caption.clear();
                     match result {
                         Ok(Some(mut audio)) => {
+                            audio.recorded_at = jiff::Zoned::now()
+                                .strftime("%b %-d at %-I:%M %p")
+                                .to_string();
+                            s.hub.tools.pages.review_speakers = false;
+                            s.hub.tools.pages.confirm_discard = false;
                             for v in &audio.segments {
                                 let name = field(v, "speaker");
                                 if !name.is_empty()
@@ -273,6 +295,7 @@ impl Workspace {
         if self.hub.busy {
             return;
         }
+        self.stop_playback();
         let Some(audio) = self.hub.tools.pages.pending_audio.as_ref() else {
             return;
         };
@@ -474,7 +497,9 @@ impl Workspace {
                 .child(stack().items_center().py_5().child(record))
                 .child(heading("Recordings"));
         }
-        if let Some(audio) = &pages.pending_audio {
+        if id.is_empty()
+            && let Some(audio) = &pages.pending_audio
+        {
             let has_notes = !audio.notes.trim().is_empty();
             let mut controls = row().flex_wrap();
             if pages.confirm_discard {
@@ -490,6 +515,7 @@ impl Workspace {
                             cx,
                             |s, _, cx| {
                                 if !s.hub.busy {
+                                    s.stop_playback();
                                     s.erase_take();
                                     s.hub.tools.pages.pending_audio = None;
                                     s.hub.tools.pages.confirm_discard = false;
@@ -503,39 +529,186 @@ impl Workspace {
             } else {
                 controls = controls
                     .child(
+                        link("discard-prompt", "Discard take…", cx, |s, _, cx| {
+                            s.hub.tools.pages.confirm_discard = true;
+                            cx.notify()
+                        })
+                        .disabled(self.hub.busy)
+                        .text_color(rgb(RED)),
+                    )
+                    .child(
                         link("upload", "Save to server", cx, Self::save_audio)
                             .primary()
+                            .min_w(px(164.))
                             .disabled(
                                 self.hub.busy
                                     || (has_notes && audio.attach.is_none() && !valid(&audio.id)),
                             ),
-                    )
-                    .child(
-                        link("discard-prompt", "Discard…", cx, |s, _, cx| {
-                            s.hub.tools.pages.confirm_discard = true;
-                            cx.notify()
-                        })
-                        .disabled(self.hub.busy),
                     );
             }
-            d = d.child(
-                card()
-                    .child(label(format!("Unsaved {} · {} seconds", if audio.combined {"microphone and system audio"}else{"microphone recording"}, audio.duration / 1000)))
-                    .child(muted(if audio.protected {"Encrypted recovery copy on this Mac. Save uploads the audio and transcript."}else{"Audio is in memory only. Save before closing."}))
-                    .when(has_notes,|v|v.child(label("Private scratchpad")).child(stack().id("notes-review").max_h(px(155.)).overflow_y_scroll().child(audio.notes.clone()))
-                        .child(row().flex_wrap().children([(true,"Attach to recording"),(false,"Discard notes after save")].into_iter().map(|(attach,name)|
-                            tab(name,name,audio.attach==Some(attach)).disabled(self.hub.busy||valid(&audio.id)).on_click(cx.listener(move|s,_,_,cx|{
-                                if let Some(a)=&mut s.hub.tools.pages.pending_audio{a.attach=Some(attach)}cx.notify()
-                            })))))
-                        .child(muted("Notes stay in memory until you save, discard or quit.")))
-                    .children(audio.speakers.iter().map(|(channel,input)|row().child(label(format!("{channel} speaker"))).child(Input::new(input).aria_label(format!("{channel} speaker")).disabled(self.hub.busy))))
-                    .when(audio.segments.is_empty(), |d|d.child(muted("No local transcript available.")))
-                    .child(stack().id("speaker-review").max_h(px(300.)).overflow_y_scroll().children(audio.segments.iter().map(|t|{
-                        let secs=n(t,"start_ms")/1000;
-                        lines_view(format!("{:02}:{:02} · {}  {}",secs/60,secs%60,field(t,"speaker"),field(t,"text")))
-                    })))
-                    .child(controls),
-            )
+            let local = !valid(&audio.id);
+            let source = if audio.combined {
+                "Microphone and system audio"
+            } else {
+                "Microphone"
+            };
+            let when = if audio.recorded_at.is_empty() {
+                String::new()
+            } else {
+                format!("{} · ", audio.recorded_at)
+            };
+            let header = row()
+                .flex_wrap()
+                .justify_between()
+                .child(
+                    stack()
+                        .gap_1()
+                        .child(title_text("Review recording"))
+                        .child(meta(format!(
+                            "{when}{source} · {} min {} sec",
+                            audio.duration / 60000,
+                            audio.duration / 1000 % 60
+                        ))),
+                )
+                .child(
+                    label(if !local {
+                        "Upload incomplete"
+                    } else if self.hub.busy {
+                        "Saving…"
+                    } else if cfg!(target_os = "macos") {
+                        "Only on this Mac"
+                    } else {
+                        "Only on this computer"
+                    })
+                    .text_sm()
+                    .text_color(rgb(GOLD)),
+                );
+            let transcript = stack()
+                .gap_3()
+                .flex_1()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(section_title("Transcript"))
+                        .child(meta("On-device transcription"))
+                        .child(div().flex_1())
+                        .when(!audio.speakers.is_empty(), |r| {
+                            r.child(
+                                link(
+                                    "edit-speakers",
+                                    if pages.review_speakers {
+                                        "Done"
+                                    } else {
+                                        "Edit speakers…"
+                                    },
+                                    cx,
+                                    |s, _, _| s.hub.tools.pages.review_speakers ^= true,
+                                )
+                                .bg(rgb(SURFACE)),
+                            )
+                        }),
+                )
+                .when(pages.review_speakers, |v| {
+                    v.children(audio.speakers.iter().map(|(channel, input)| {
+                        row().child(label(format!("{channel} speaker"))).child(
+                            Input::new(input)
+                                .aria_label(format!("{channel} speaker"))
+                                .disabled(self.hub.busy),
+                        )
+                    }))
+                })
+                .child(self.preview_bar(audio, cx))
+                .when(audio.segments.is_empty(), |v| {
+                    v.child(meta("No local transcript available."))
+                })
+                .child(
+                    stack()
+                        .id("speaker-review")
+                        .max_h(px(318.))
+                        .overflow_y_scroll()
+                        .when_some(pages.playback.as_ref(), |v, p| v.track_scroll(&p.scroll))
+                        .children(audio.segments.iter().enumerate().map(|(i, t)| {
+                            let ms = n(t, "start_ms");
+                            let active = pages.playback.as_ref().and_then(|p| p.active) == Some(i);
+                            let key = field(t, "speaker");
+                            let name = audio
+                                .speakers
+                                .iter()
+                                .find(|(label, _)| label == key)
+                                .map(|(_, input)| input.read(cx).value().to_string())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| key.to_owned());
+                            row()
+                                .items_start()
+                                .flex_none()
+                                .rounded(px(9.))
+                                .p_2()
+                                .when(active, |r| {
+                                    r.bg(rgb(hig::SELECTED))
+                                        .border_l_2()
+                                        .border_color(rgb(BLUE))
+                                })
+                                .child(
+                                    link(
+                                        ("seek-segment", i),
+                                        playback::clock(ms),
+                                        cx,
+                                        move |s, w, cx| s.play_recording(String::new(), ms, w, cx),
+                                    )
+                                    .text_color(rgb(BLUE)),
+                                )
+                                .child(
+                                    stack()
+                                        .gap_1()
+                                        .flex_1()
+                                        .child(label(name).text_sm())
+                                        .child(string(t, "text")),
+                                )
+                        })),
+                );
+            let scratch=inspector().when(self.roomy(cx),|v|v.w(relative(0.35)).flex_none())
+                .child(section_title("Private scratchpad"))
+                .when(!has_notes,|v|v.child(meta("No private notes for this take.")))
+                .when(has_notes,|v|v.child(meta(if !local && audio.attach==Some(true){"Notes were attached when the recording was created."}else{"These notes are held in memory only."}))
+                    .child(panel().bg(rgb(BG)).p_3().child(stack().id("notes-review").min_h(px(84.)).max_h(px(155.)).overflow_y_scroll().child(audio.notes.clone())))
+                    .when(local,|v|v.child(section_title("When you save")).child(meta("Choose what happens to your notes."))
+                        .children([(true,"Attach notes to this recording"),(false,"Discard notes after saving")].into_iter().map(|(attach,name)|{
+                            let selected=audio.attach==Some(attach);
+                            link(name,format!("{}   {name}",if selected{"◉"}else{"○"}),cx,move|s,_,_|{
+                                if let Some(a)=&mut s.hub.tools.pages.pending_audio{a.attach=Some(attach)}
+                            }).disabled(self.hub.busy).text_color(rgb(if selected{BLUE}else{TEXT})).justify_start()
+                        }))))
+                .child(rule()).child(meta(if audio.protected{"An encrypted recovery copy protects the audio on this device. It excludes notes."}else{"Audio is in memory only. Save before closing."}));
+            let content = if self.roomy(cx) {
+                row().items_start().gap_5()
+            } else {
+                stack().gap_4()
+            };
+            let mut summary = stack()
+                .gap_1()
+                .child(label("Upload audio and transcript to your server.").text_sm());
+            if has_notes && local {
+                summary = summary.child(
+                    meta(match audio.attach {
+                        Some(true) => "Private notes will be uploaded with the recording.",
+                        Some(false) => "Private notes will be discarded after a successful upload.",
+                        None => "Choose whether to attach your notes before saving.",
+                    })
+                    .text_color(rgb(GOLD)),
+                );
+            }
+            return d
+                .child(header)
+                .child(rule())
+                .child(content.child(transcript).child(scratch))
+                .child(rule())
+                .child(
+                    row()
+                        .flex_wrap()
+                        .justify_between()
+                        .child(summary)
+                        .child(controls),
+                );
         }
         if id.is_empty() {
             return d.child(self.index_cards(Recorder, cx));
@@ -713,6 +886,8 @@ impl Workspace {
         // writes without asking for device access or invoking the microphone helper.
         self.hub.tools.pages.pending_audio = Some(Recording {
             protected: false,
+            levels: Vec::new(),
+            recorded_at: String::new(),
             notes: String::new(),
             attach: None,
             segments: vec![
@@ -731,7 +906,7 @@ impl Workspace {
     }
 }
 impl Workspace {
-    fn find_words(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn find_words(&mut self, w: &mut Window, cx: &mut Cx) {
         let sh = Sheet::new(
             "Search transcripts",
             "Find a spoken phrase across your recordings.",
@@ -799,7 +974,7 @@ impl Workspace {
         });
         self.show_sheet(sh, w, cx)
     }
-    fn saved_voices(&mut self, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn saved_voices(&mut self, w: &mut Window, cx: &mut Cx) {
         self.inspect_resource(
             "Saved voices",
             "/api/v1/recordings/voiceprints".into(),
@@ -1168,6 +1343,8 @@ fn interrupted_take_stays_in_account_without_scratchpad_or_consent(cx: &mut Test
             s.desktop.scope = Some("person".into());
             s.hub.tools.pages.pending_audio = Some(Recording {
                 protected: false,
+                levels: vec![0, 10, 42],
+                recorded_at: "Dec 17 at 10:30 AM".into(),
                 notes: "private notes".into(),
                 attach: Some(true),
                 bytes: vec![17; CHUNK + 1],
@@ -1188,6 +1365,8 @@ fn interrupted_take_stays_in_account_without_scratchpad_or_consent(cx: &mut Test
             let audio = s.hub.tools.pages.pending_audio.as_ref().unwrap();
             assert!(audio.protected && audio.notes.is_empty() && audio.attach.is_none());
             assert_eq!(audio.duration, 3660000);
+            assert_eq!(audio.levels, [0, 10, 42]);
+            assert_eq!(audio.recorded_at, "Dec 17 at 10:30 AM");
             assert_eq!(audio.bytes, vec![17; CHUNK + 1]);
             assert_eq!(audio.id, "pending");
             s.erase_take();

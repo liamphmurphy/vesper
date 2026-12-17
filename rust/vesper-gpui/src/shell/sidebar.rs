@@ -277,6 +277,9 @@ impl Workspace {
                 .text_color(rgb(MUTED))
                 .child(title)
         };
+        let compact_tool = !self.searching
+            && self.area == Area::Home
+            && self.route().is_some_and(Route::workspace_tool);
         let sidebar = div()
             .h_full()
             .flex()
@@ -288,23 +291,25 @@ impl Workspace {
             .border_color(rgb(hig::LINE))
             .p_3()
             .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .px_1()
-                    .mb_1()
-                    .child(hig::tile(Glyph::Sparkles, hig::BLUE, 26.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Vesper"),
-                    ),
-            )
+            .when(!compact_tool, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .px_1()
+                        .mb_1()
+                        .child(hig::tile(Glyph::Sparkles, hig::BLUE, 26.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("Vesper"),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()

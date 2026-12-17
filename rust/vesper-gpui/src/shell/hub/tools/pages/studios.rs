@@ -47,7 +47,7 @@ fn request_auth(old: &Value, f: &Values) -> Result<Value, String> {
     Ok(auth)
 }
 
-mod collections;
+pub(in crate::shell::hub::tools) mod collections;
 use collections::*;
 mod response;
 pub(super) use response::ResponseView;
@@ -135,8 +135,23 @@ impl Workspace {
                 .any(|r| r["id"] == id && send_prompt(bundle, r) == prompt)
     }
 
-    pub(in crate::shell::hub::tools) fn http_draft_target(&self, url: &str) -> String {
-        destination(self.hub.data("Collection"), url)
+    pub(in crate::shell::hub::tools) fn http_draft_target(
+        &self,
+        url: &str,
+        environment: Option<&str>,
+    ) -> String {
+        let bundle = self.hub.data("Collection");
+        if let Some(id) = environment {
+            let Some(env) = array(bundle, "environments").iter().find(|e| e["id"] == id) else {
+                return "Environment unavailable".into();
+            };
+            destination(
+                &json!({"workspace":{"active_environment_id":id,"default_vars":bundle["workspace"]["default_vars"]},"environments":[env]}),
+                url,
+            )
+        } else {
+            destination(bundle, url)
+        }
     }
     pub(in crate::shell::hub::tools) fn draft_execution(&self, v: &Value, cx: &Cx) -> Div {
         response(v, &self.hub.tools.pages, 0, cx)
@@ -206,6 +221,7 @@ impl Workspace {
                     .to_string(),
             ),
         ];
+        let request_id = id.to_owned();
         let title = if id.is_empty() {
             "New request"
         } else {
@@ -217,13 +233,13 @@ impl Workspace {
                 "name": required(&f["Name"])?,
                 "method": required(&f["Method"])?.to_uppercase(),
                 "url": required(&f["URL"])?,
-                "params": pairs(&f["Parameters"], &v, "params")?,
-                "headers": pairs(&f["Headers"], &v, "headers")?,
+                "params": request_pairs(&f["Parameters"], &v, "params")?,
+                "headers": request_pairs(&f["Headers"], &v, "headers")?,
                 "body": f["Body"],
                 "body_mode": f["Body mode"],
                 "timeout_ms": timeout,
                 "auth": request_auth(&v["auth"], f)?,
-                "body_form": pairs(&f["Form data"], &v, "body_form")?,
+                "body_form": request_pairs(&f["Form data"], &v, "body_form")?,
                 "follow_redirects": f["Follow redirects"] == "Yes"
             });
             for key in ["folder_id", "sort_order"] {
@@ -231,11 +247,25 @@ impl Workspace {
                     data[key] = v[key].clone()
                 }
             }
-            if f.contains_key("Send draft") && method == Method::PUT {
+            if let Some(choice) = f.get("Send draft")
+                && method == Method::PUT
+            {
+                let bundle = s.hub.data("Collection");
+                let environment = if choice.is_empty() {
+                    bundle["workspace"]["active_environment_id"].clone()
+                } else {
+                    if !array(bundle, "environments")
+                        .iter()
+                        .any(|e| e["id"] == choice.as_str())
+                    {
+                        return Err("Choose an available environment.".into());
+                    }
+                    json!(choice)
+                };
                 s.hub_write(
                     Method::POST,
                     format!("{path}/run"),
-                    Some(json!({"override":data,"environment_id":s.hub.data("Collection")["workspace"]["active_environment_id"]})),
+                    Some(json!({"override":data,"environment_id":environment})),
                     w,
                     cx,
                 );
@@ -243,7 +273,10 @@ impl Workspace {
                 s.hub_write(method.clone(), path.clone(), Some(data), w, cx);
             }
             Ok(())
-        })
+        });
+        if let Some(f) = &mut self.hub.tools.form {
+            f.request_id = request_id;
+        }
     }
     pub(super) fn http_page(&self, cx: &Cx) -> Div {
         let id = self.selected(Http);
@@ -425,6 +458,28 @@ impl Workspace {
         }
         d
     }
+    pub(super) fn new_desktop(&mut self, w: &mut Window, cx: &mut Cx) {
+        let f = vec![
+            item("Name", ""),
+            item("Mode · desktop or terminal", "desktop"),
+            item("CPUs", "2"),
+            item("Memory · MB", "4096"),
+            item("Nix packages · comma separated", ""),
+        ];
+        self.form("New Linux desktop", "Create", f, w, cx, |s, f, w, cx| {
+            let data = json!({
+            "name":required(&f["Name"])?,"os":"linux",
+            "default_mode":f["Mode · desktop or terminal"],
+            "cpus":number(&f["CPUs"],1,64)?,
+            "memory_mb":number(&f["Memory · MB"],512,131072)?,
+            "width":1440,"height":900,"scale_x100":100,
+            "nix_packages":parts(&f["Nix packages · comma separated"]),
+            "mirror_host_auth":false,"auto_start":false
+            });
+            s.hub_write(Method::POST, "desktops".into(), Some(data), w, cx);
+            Ok(())
+        })
+    }
     pub(super) fn desktops_page(&self, cx: &Cx) -> Div {
         let id = self.selected(Desktops);
         let cap = &self.hub.data("Desktops")["capabilities"];
@@ -443,29 +498,8 @@ impl Workspace {
                             ))
                         })
                         .child(
-                            link("new", "+ Desktop", cx, |s, w, cx| {
-                                let f = vec![
-                                    item("Name", ""),
-                                    item("Mode · desktop or terminal", "desktop"),
-                                    item("CPUs", "2"),
-                                    item("Memory · MB", "4096"),
-                                    item("Nix packages · comma separated", ""),
-                                ];
-                                s.form("New Linux desktop", "Create", f, w, cx, |s, f, w, cx| {
-                                    let data = json!({
-                                    "name":required(&f["Name"])?,"os":"linux",
-                                    "default_mode":f["Mode · desktop or terminal"],
-                                    "cpus":number(&f["CPUs"],1,64)?,
-                                    "memory_mb":number(&f["Memory · MB"],512,131072)?,
-                                    "width":1440,"height":900,"scale_x100":100,
-                                    "nix_packages":parts(&f["Nix packages · comma separated"]),
-                                    "mirror_host_auth":false,"auto_start":false
-                                    });
-                                    s.hub_write(Method::POST, "desktops".into(), Some(data), w, cx);
-                                    Ok(())
-                                })
-                            })
-                            .disabled(cap["available"] != true),
+                            link("new", "+ Desktop", cx, Self::new_desktop)
+                                .disabled(cap["available"] != true),
                         ),
                 )
                 .child(muted(
@@ -509,7 +543,7 @@ impl Workspace {
         actions = actions.child(link("snapshot", "New snapshot…", cx, move |s, w, cx| {
             s_form(s, w, cx, "New snapshot", &snap, "Name", "name")
         }));
-        let mut mode = row().flex_wrap().child(label("Control"));
+        let mut mode = row().flex_wrap().child(label("Agent access"));
         for (key, name, text) in [
             ("you", "You", "Keep this desktop private?"),
             ("watch", "Watch", "Allow the agent to see this desktop?"),
@@ -524,38 +558,55 @@ impl Workspace {
                     key,
                     name,
                     cx,
-                    text.into(),
+                    format!("{} · {text}", title(v)),
                     Method::PATCH,
                     format!("{path}/control"),
                     Some(json!({"control_mode":key})),
                 )
+                .when(v["control_mode"] == key, |b| {
+                    b.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))
+                })
                 .disabled(v["control_mode"] == key),
             )
         }
         d = d
             .child(
                 row()
-                    .child(heading(title(v)))
-                    .child(status(field(v, "state"))),
+                    .flex_wrap()
+                    .child(title_text(title(v)).flex_1().min_w(rems(10.)))
+                    .map(|r| self.console_actions(r, cx))
+                    .child(link("desktop-more", "More…", cx, |s, _, _| {
+                        s.hub.tools.pages.desktop_more = !s.hub.tools.pages.desktop_more
+                    })),
             )
             .child(muted(format!(
-                "{} · {} CPUs · {} MB · {} × {}",
+                "{} · {} CPUs · {} MB · {} × {} · {}",
                 field(v, "os"),
                 n(v, "cpus"),
                 n(v, "memory_mb"),
                 n(v, "width"),
-                n(v, "height")
+                n(v, "height"),
+                field(v, "state")
             )))
-            .child(muted(string(v, "error")))
-            .child(actions)
-            .child(mode)
+            .when(!field(v, "error").is_empty(), |d| {
+                d.child(muted(string(v, "error")))
+            })
             .child(self.console_panel(cx))
-            .child(self.preview_card(
-                "View current screen".into(),
-                format!("/api/v1/{path}/screenshot"),
-                false,
-                cx,
-            ));
+            .child(mode.child(meta(match field(v, "control_mode") {
+                "you" => "Only you can see and control this desktop.",
+                "watch" => "The agent can see this desktop. You control it.",
+                "co_pilot" => "The agent can see and control this desktop.",
+                _ => "Access unknown",
+            })));
+        if !self.hub.tools.pages.desktop_more && v["state"] == "running" {
+            return d;
+        }
+        d = d.child(actions).child(self.preview_card(
+            "View current screen".into(),
+            format!("/api/v1/{path}/screenshot"),
+            false,
+            cx,
+        ));
         for (i, snapshot) in array(v, "snapshots").iter().enumerate() {
             let sid = field(snapshot, "id");
             if valid(sid) {
@@ -563,7 +614,11 @@ impl Workspace {
                     ("restore", i),
                     "Restore…",
                     cx,
-                    format!("Replace the current state with {}?", title(snapshot)),
+                    format!(
+                        "Replace the current state of {} with snapshot {}?",
+                        title(v),
+                        title(snapshot)
+                    ),
                     Method::POST,
                     format!("{path}/snapshots/{sid}/restore"),
                     None,
@@ -573,7 +628,7 @@ impl Workspace {
         d.child(clear("delete", path, v, cx))
     }
 }
-fn s_form(
+pub(super) fn s_form(
     s: &mut Workspace,
     w: &mut Window,
     cx: &mut Cx,
@@ -662,7 +717,7 @@ fn draft_send_preserves_edits_for_resend(cx: &mut TestAppContext) {
                 if method == Method::POST {
                     assert_eq!(path, "/api/v1/http/requests/req/run");
                     assert_eq!(body["override"]["body"], "EDITED");
-                    assert_eq!(body["environment_id"], "prod");
+                    assert_eq!(body["environment_id"], if sent.get()==0 {"prod"}else{"stage"});
                     sent.set(sent.get() + 1);
                     if sent.get() == 2 {
                         return Err("offline");
@@ -683,7 +738,7 @@ fn draft_send_preserves_edits_for_resend(cx: &mut TestAppContext) {
             s.hub.appearance.still = true;
             s.open_page(Http, "demo", w, cx);
             s.client = Some(client);
-            let bundle = json!({"workspace":{"active_environment_id":"prod"}});
+            let bundle = json!({"workspace":{"active_environment_id":"prod"},"environments":[{"id":"stage","name":"Staging"},{"id":"prod","name":"Production"}]});
             s.hub.data.insert("Collection", bundle);
             let request = json!({"id":"req","method":"POST","url":"https://example.org",
                 "name":"Test","body_mode":"text","body":"SAVED"});
@@ -703,6 +758,18 @@ fn draft_send_preserves_edits_for_resend(cx: &mut TestAppContext) {
     let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
     ui.run_until_parked();
     for attempt in 1..=3 {
+        if attempt == 2 {
+            ui.update(|_, cx| {
+                ws.update(cx, |s, cx| {
+                    s.hub.tools.form.as_mut().unwrap().request_environment = Some("stage".into());
+                    assert_eq!(
+                        s.hub.data("Collection")["workspace"]["active_environment_id"],
+                        "prod"
+                    );
+                    cx.notify()
+                })
+            });
+        }
         let pos = ui.debug_bounds("hub-Send without saving").unwrap().center();
         ui.simulate_click(pos, Default::default());
         ui.run_until_parked();

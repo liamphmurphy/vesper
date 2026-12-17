@@ -71,6 +71,7 @@ impl Workspace {
                             let run = string(&response["run"], "id");
                             if valid(&run) {
                                 s.hub.tools.pages.sub.insert(Evals, run);
+                                s.hub.tools.pages.section.insert(Evals, 1);
                             }
                             s.refresh_hub(w, cx);
                         }
@@ -158,59 +159,316 @@ fn output(detail: &Value, run: &Value, id: &str) -> String {
     string(result, "output_text")
 }
 
-pub(super) fn comparison_panel(comparison: &Value, baseline: &Value, candidate: &Value) -> Div {
-    let mut panel = stack()
-        .gap_2()
-        .child(label(format!(
-            "{} regressed · {} improved · {} unchanged",
-            n(comparison, "regressed_count"),
-            n(comparison, "improved_count"),
-            n(comparison, "unchanged_count")
-        )))
-        .child(muted(format!(
-            "{} tokens · {} estimated change",
-            n(comparison, "total_tokens_delta"),
-            format_delta_cost_usd(metric(comparison, "est_cost_usd_delta"))
-        )));
-    for case in array(comparison, "cases") {
-        let id = field(case, "case_id");
-        let mut pair = row().flex_wrap().items_start();
-        for (name, detail, run, score) in [
-            ("Baseline", baseline, "baseline_run", "baseline_score"),
-            ("Candidate", candidate, "candidate_run", "candidate_score"),
-        ] {
-            pair = pair.child(
-                stack()
-                    .flex_1()
-                    .min_w(px(190.))
-                    .gap_1()
-                    .child(muted(format!(
-                        "{name} · {} · {}",
-                        field(&comparison[run], "label"),
-                        format_percent(metric(case, score))
-                    )))
-                    .child(lines_view(output(detail, &comparison[run], id))),
-            );
+fn score_change(case: &Value) -> String {
+    match field(case, "status") {
+        "new_case" | "removed_case" | "pending" => "—".into(),
+        _ => match (
+            case["baseline_score"].as_f64(),
+            case["candidate_score"].as_f64(),
+        ) {
+            (Some(a), Some(b)) if a != b => format!("{:+.1} pp", (b - a) * 100.),
+            (Some(_), Some(_)) => "0 pp".into(),
+            _ => "—".into(),
+        },
+    }
+}
+impl Workspace {
+    pub(super) fn default_pair(&mut self) {
+        let id = self.selected(Evals).to_owned();
+        let runs = self
+            .hub
+            .rows("Evaluations", "runs")
+            .iter()
+            .filter(|v| v["suite_id"] == id)
+            .map(|r| string(r, "id"))
+            .collect::<Vec<_>>();
+        let pages = &mut self.hub.tools.pages;
+        let Some(first) = runs.first() else { return };
+        let base = pages
+            .baseline
+            .as_ref()
+            .filter(|(s, b)| s == &id && runs.contains(b))
+            .map(|(_, b)| b.clone());
+        let chosen = pages
+            .sub
+            .get(&Evals)
+            .filter(|r| runs.contains(r) && Some(*r) != base.as_ref())
+            .cloned()
+            .or_else(|| runs.iter().find(|r| Some(*r) != base.as_ref()).cloned())
+            .unwrap_or_else(|| first.clone());
+        if let Some(b) = base.or_else(|| runs.iter().find(|r| **r != chosen).cloned()) {
+            pages.baseline = Some((id, b));
         }
-        panel = panel.child(
-            card()
-                .gap_2()
+        pages.sub.insert(Evals, chosen);
+    }
+
+    pub(super) fn comparison_panel(&self, cx: &Cx) -> Div {
+        let suite = self.selected(Evals);
+        let options = self
+            .hub
+            .rows("Evaluations", "runs")
+            .iter()
+            .filter(|r| r["suite_id"] == suite)
+            .map(|r| (string(r, "id"), string(r, "label")))
+            .collect::<Vec<_>>();
+        if options.len() < 2 {
+            return stack().child(meta("Run this suite twice to compare results."));
+        }
+        let base = self
+            .hub
+            .tools
+            .pages
+            .baseline
+            .as_ref()
+            .filter(|(s, _)| s == suite)
+            .map(|(_, b)| b.as_str())
+            .unwrap_or("");
+        let run = self.sub(Evals);
+        let select = |name: &str, current: &str, baseline: bool| {
+            stack()
+                .min_w(rems(11.))
+                .max_w_full()
+                .gap_1()
+                .child(meta(name.to_owned()))
+                .child(model_picker(
+                    format!("compare-{name}"),
+                    name.into(),
+                    if current.is_empty() {
+                        "Choose run"
+                    } else {
+                        current
+                    },
+                    options.clone(),
+                    false,
+                    cx,
+                    move |s, id, w, cx| {
+                        let suite = s.selected(Evals).to_owned();
+                        let state = &mut s.hub.tools.pages;
+                        if baseline {
+                            state.baseline = Some((suite, id))
+                        } else {
+                            state.sub.insert(Evals, id);
+                        }
+                        state.eval_case = None;
+                        s.refresh_tool(Route::Page(Evals), w, cx);
+                        cx.notify()
+                    },
+                ))
+        };
+        let mut d = stack().gap_4().child(
+            row()
+                .flex_wrap()
+                .gap_4()
+                .child(select("Baseline", base, true))
+                .child(
+                    link("swap-runs", "⇄", cx, |s, w, cx| {
+                        let pages = &mut s.hub.tools.pages;
+                        if let (Some((_, a)), Some(b)) =
+                            (&mut pages.baseline, pages.sub.get_mut(&Evals))
+                        {
+                            std::mem::swap(a, b);
+                        }
+                        pages.eval_case = None;
+                        s.refresh_tool(Route::Page(Evals), w, cx)
+                    })
+                    .tooltip("Swap baseline and candidate")
+                    .disabled(base.is_empty() || run.is_empty()),
+                )
+                .child(select("Candidate", run, false)),
+        );
+        if run == base || run.is_empty() || base.is_empty() {
+            return d.child(meta("Choose two different runs."));
+        }
+        let cmp = self.hub.data("Evaluation comparison");
+        if cmp["baseline_run"]["id"] != base || cmp["candidate_run"]["id"] != run {
+            return d.child(meta("Waiting for the selected comparison…"));
+        }
+        let baseline = self.hub.data("Baseline evaluation");
+        let candidate = self.hub.data("Evaluation");
+        let cases = array(cmp, "cases");
+        d = d.child(meta(format!(
+            "{} regressed   ·   {} improved   ·   {} unchanged",
+            n(cmp, "regressed_count"),
+            n(cmp, "improved_count"),
+            n(cmp, "unchanged_count")
+        )));
+        let first = cases
+            .iter()
+            .find(|c| c["status"] == "regressed")
+            .or_else(|| cases.first());
+        let selected = self
+            .hub
+            .tools
+            .pages
+            .eval_case
+            .as_deref()
+            .or_else(|| first.map(|c| field(c, "case_id")));
+        let wide = self.roomy(cx);
+        let col = |s: String| meta(s).w(rems(7.5)).flex_none();
+        let mut table =
+            panel().overflow_hidden().when(wide, |v| {
+                v.child(
+                    row().px_4().py_3().child(meta("Case").flex_1()).children(
+                        ["Baseline", "Candidate", "Change", "Result"].map(|s| col(s.into())),
+                    ),
+                )
+            });
+        for (i, case) in cases.iter().enumerate() {
+            let id = field(case, "case_id");
+            let open = selected == Some(id);
+            let cid = id.to_owned();
+            let (result, color) = match field(case, "status") {
+                "regressed" => ("↓  Regressed", RED),
+                "improved" => ("↑  Improved", GREEN),
+                "new_case" => ("New case", BLUE),
+                "removed_case" => ("Removed", GOLD),
+                "unchanged" => ("Unchanged", MUTED),
+                _ => ("Pending", GOLD),
+            };
+            let score = |key: &str, absent: &str| {
+                if case["status"] == absent {
+                    "—".into()
+                } else {
+                    case[key]
+                        .as_f64()
+                        .map(format_percent)
+                        .unwrap_or_else(|| "—".into())
+                }
+            };
+            let a = score("baseline_score", "new_case");
+            let b = score("candidate_score", "removed_case");
+            let title = string(case, "case_name");
+            table = table
+                .child(rule())
                 .child(
                     row()
+                        .px_4()
+                        .py_1()
                         .flex_wrap()
-                        .child(label(string(case, "case_name")))
-                        .child(status(field(case, "status")))
-                        .child(muted(format!(
-                            "{:+} ms · {:+} tokens · {}",
-                            n(case, "latency_delta_ms"),
-                            n(case, "tokens_delta"),
-                            format_delta_cost_usd(metric(case, "est_cost_delta_usd"))
-                        ))),
+                        .when(open, |v| v.bg(rgb(hig::SELECTED)))
+                        .child(
+                            link(("compare-case", i), title, cx, move |s, _, _| {
+                                s.hub.tools.pages.eval_case =
+                                    Some(if open { String::new() } else { cid.clone() })
+                            })
+                            .icon(if open {
+                                Glyph::ChevronDown
+                            } else {
+                                Glyph::ChevronRight
+                            })
+                            .justify_start()
+                            .min_w_0()
+                            .flex_1(),
+                        )
+                        .when(wide, |v| {
+                            v.child(col(a.clone()))
+                                .child(col(b.clone()))
+                                .child(col(score_change(case)).text_color(rgb(color)))
+                        })
+                        .child(
+                            col(result.into())
+                                .text_color(rgb(color))
+                                .when(!wide, |v| v.w_auto()),
+                        ),
                 )
-                .child(pair),
-        );
+                .when(!wide, |v| {
+                    v.child(
+                        meta(format!(
+                            "Baseline {a}   →   Candidate {b}    {}",
+                            score_change(case)
+                        ))
+                        .px_4()
+                        .pb_2(),
+                    )
+                });
+            if !open {
+                continue;
+            }
+            let mut detail = stack().gap_3().bg(rgb(hig::SUNKEN)).p_4();
+            let mut pair = if wide {
+                row().items_start()
+            } else {
+                stack().gap_3()
+            };
+            for (caption, data, key) in [
+                ("Baseline output", baseline, "baseline_run"),
+                ("Candidate output", candidate, "candidate_run"),
+            ] {
+                pair = pair.child(
+                    stack()
+                        .when(wide, |v| v.flex_1())
+                        .gap_2()
+                        .child(meta(caption))
+                        .child(lines_view(output(data, &cmp[key], id)).font_family("Menlo")),
+                );
+            }
+            detail = detail.child(pair);
+            if candidate["run"]["id"] == run
+                && let Some(r) = array(candidate, "case_results")
+                    .iter()
+                    .find(|r| r["case_id"] == id)
+            {
+                for a in array(r, "assertion_results")
+                    .iter()
+                    .filter(|a| a["passed"] == false && a["skipped"] != true)
+                {
+                    detail = detail.child(
+                        row()
+                            .flex_wrap()
+                            .child(
+                                label(format!(
+                                    "×  Failed · {}",
+                                    assertion_kind_label(field(a, "kind"))
+                                ))
+                                .text_color(rgb(RED)),
+                            )
+                            .child(lines_view(string(a, "detail"))),
+                    );
+                }
+                let key = id.to_owned();
+                detail = detail.child(
+                    link(
+                        ("inspect-case", i),
+                        "Inspect case  ›",
+                        cx,
+                        move |s, w, cx| {
+                            let v = s.hub.data("Evaluation");
+                            if let Some(r) = array(v, "case_results")
+                                .iter()
+                                .find(|r| r["case_id"] == key)
+                            {
+                                s.result_sheet("Case result", &format!("{r:#}"), w, cx)
+                            }
+                        },
+                    )
+                    .text_color(rgb(BLUE)),
+                );
+            }
+            table = table.child(detail.child(meta(format!(
+                "{:+} ms   ·   {:+} tokens   ·   {}",
+                n(case, "latency_delta_ms"),
+                n(case, "tokens_delta"),
+                format_delta_cost_usd(metric(case, "est_cost_delta_usd"))
+            ))));
+        }
+        d.child(table).child(meta(format!(
+            "Score changes in percentage points    ·    {:+} tokens    ·    {} estimated",
+            n(cmp, "total_tokens_delta"),
+            format_delta_cost_usd(metric(cmp, "est_cost_usd_delta"))
+        )))
     }
-    panel
+}
+#[cfg(test)]
+#[test]
+fn absent_scores_are_not_zeroes() {
+    assert_eq!(
+        score_change(&json!({"status":"new_case","baseline_score":0,"candidate_score":1})),
+        "—"
+    );
+    assert_eq!(
+        score_change(&json!({"status":"regressed","baseline_score":1,"candidate_score":0.5})),
+        "-50.0 pp"
+    );
 }
 
 #[cfg(test)]

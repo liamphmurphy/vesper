@@ -131,7 +131,7 @@ impl Workspace {
     }
     /// The All tools row opens its list beside the sidebar, so rows below it
     /// never move.
-    fn all_tools(&self, cx: &Cx) -> impl IntoElement {
+    pub(super) fn all_tools(&self, cx: &Cx) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
         let pinned = pinned_home_tools(&self.desktop.preferences["home"]);
         let trigger = side_item("all-tools", "All tools", false)
