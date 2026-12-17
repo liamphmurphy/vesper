@@ -1,4 +1,5 @@
 use super::*;
+mod dashboard;
 use crate::shell::style as hig;
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 
@@ -8,7 +9,7 @@ impl Workspace {
         let table = home.pane == Pane::Table;
         let mut content = stack().w_full().gap(px(26.));
         if !table {
-            content = content.max_w(px(if home.pane == Pane::Home { 780. } else { 920. }));
+            content = content.max_w(px(if home.pane == Pane::Home { 992. } else { 920. }));
         }
         if !home.failed.is_empty() {
             content = content.child(
@@ -93,27 +94,31 @@ impl Workspace {
                             .flex_col()
                             .items_center()
                             .w_full()
-                            .px(px(if table { 20. } else { 28. }))
-                            .py(px(if table { 16. } else { 32. }))
+                            .px(px(if table || self.pane_width < 760. {
+                                20.
+                            } else {
+                                40.
+                            }))
+                            .py(px(if table || self.pane_width < 760. {
+                                16.
+                            } else {
+                                36.
+                            }))
                             .child(content),
                     ),
             )
             .child(
                 row()
-                    .h(px(25.))
+                    .min_h(rems(1.75))
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .bg(rgb(crate::shell::SURFACE))
-                    .text_size(px(11.))
+                    .text_size(rems(0.75))
                     .text_color(rgb(DIM))
                     .px(px(14.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .child("Your knowledge · private by default"),
-                    )
+                    .child(Icon::new(Glyph::Lock).size(px(13.)))
+                    .child(div().flex_1().truncate().child("Private by default"))
                     .child(count)
                     .child(
                         tool(
@@ -132,101 +137,15 @@ impl Workspace {
         let h = &self.knowledge.home;
         let summary = &h.vault.summary;
         let now = Zoned::now();
-        let greeting = kn::greeting(i32::from(now.hour()));
-        let greeting = h
-            .vault
-            .name
-            .as_ref()
-            .map_or_else(|| greeting.to_owned(), |n| format!("{greeting}, {n}"));
-        let mut page =
-            stack()
-                .gap(px(26.))
-                .child(
-                    row()
-                        .flex_wrap()
-                        .justify_between()
-                        .child(stack().gap(px(4.)).child(heading(greeting)).child(
-                            muted(now.strftime("%A, %B %-d").to_string()).text_size(px(14.)),
-                        ))
-                        .child(
-                            action("home-today", "Today’s note", cx, Self::home_today)
-                                .icon(Glyph::Clock)
-                                .disabled(h.writing),
-                        ),
-                )
-                .child(
-                    stack().gap(px(10.)).child(self.home_starter(cx)).child(
-                        row()
-                            .flex_wrap()
-                            .gap(px(10.))
-                            .child(shortcut(
-                                "home-docs",
-                                "Documents",
-                                Glyph::FileText,
-                                *summary.kind_counts.get("document").unwrap_or(&0) as usize,
-                                Pane::Documents,
-                                cx,
-                            ))
-                            .child(shortcut(
-                                "home-decks",
-                                "Decks",
-                                Glyph::Presentation,
-                                *summary.kind_counts.get("deck").unwrap_or(&0) as usize,
-                                Pane::Decks,
-                                cx,
-                            ))
-                            .child(shortcut(
-                                "home-designs",
-                                "Designs",
-                                Glyph::PenTool,
-                                *summary.kind_counts.get("design").unwrap_or(&0) as usize,
-                                Pane::Designs,
-                                cx,
-                            ))
-                            .child(shortcut(
-                                "home-canvases",
-                                "Canvases",
-                                Glyph::LayoutGrid,
-                                h.vault
-                                    .pages
-                                    .iter()
-                                    .filter(|p| {
-                                        p.kind == "canvas"
-                                            || (p.kind == "document"
-                                                && p.canvas_id
-                                                    .as_deref()
-                                                    .is_some_and(|s| !s.is_empty()))
-                                    })
-                                    .count(),
-                                Pane::Canvases,
-                                cx,
-                            ))
-                            .child(shortcut(
-                                "home-sheets",
-                                "Sheets",
-                                Glyph::Table,
-                                *summary.kind_counts.get("sheet").unwrap_or(&0) as usize,
-                                Pane::Sheets,
-                                cx,
-                            ))
-                            .child(shortcut(
-                                "home-inbox",
-                                "Inbox",
-                                Glyph::Inbox,
-                                summary.inbox_captures.len(),
-                                Pane::Inbox,
-                                cx,
-                            ))
-                            .child(shortcut(
-                                "home-open-bases",
-                                "Bases",
-                                Glyph::Table,
-                                h.vault.bases.len(),
-                                Pane::Bases,
-                                cx,
-                            )),
-                    ),
-                );
+        let compact = self.knowledge.tree.data.preferences.compact;
+        let mut page = stack()
+            .gap(px(if compact { 18. } else { 26. }))
+            .child(self.dashboard_header(&now, cx));
+        if h.creating {
+            page = page.child(self.home_starter(cx));
+        } else if h.capturing {
+            page = page.child(self.home_capture_form(cx));
+        }
         let mut needs = row().flex_wrap().gap(px(10.));
         let mut empty = true;
         for (id, n, label, link, pane) in [
@@ -301,49 +220,8 @@ impl Workspace {
                     .child(card().h(px(76.)).p_3().child(muted("Loading pages…"))),
             );
         }
-        let clear = empty && h.loading == 0 && h.failed.is_empty();
-        if let Some(latest) = &summary.latest_page {
-            page = page.child(
-                stack()
-                    .child(section_title("PICK UP WHERE YOU LEFT OFF", clear))
-                    .child(self.home_note_row(latest, &now, true, cx)),
-            );
-        }
-        let mut recent = stack().gap(px(14.)).child(section_title(
-            "RECENT",
-            clear && summary.latest_page.is_none(),
-        ));
-        let rows = &summary.other_recent_pages;
-        let buckets = rows
-            .iter()
-            .map(|p| data::edited(&p.updated_at, &now, true).0.to_owned())
-            .collect::<Vec<_>>();
-        for group in kn::recent_day_groups(rows, &buckets) {
-            recent = recent.child(
-                stack()
-                    .gap(px(2.))
-                    .child(section(group.day).pl_2())
-                    .children(
-                        group
-                            .rows
-                            .iter()
-                            .map(|p| self.home_note_row(p, &now, false, cx)),
-                    ),
-            );
-        }
-        if h.vault.pages.is_empty() {
-            recent = recent.child(
-                muted(if h.loading > 0 {
-                    "Loading recent pages…"
-                } else if h.failed.is_empty() {
-                    "No pages yet. Create a document or capture a thought."
-                } else {
-                    "No recent pages available."
-                })
-                .py_3(),
-            );
-        }
-        page.child(recent).child(self.home_overview(cx))
+        self.dashboard_pages(page, &now, cx)
+            .child(self.home_overview(cx))
     }
 
     fn home_starter(&self, cx: &mut Cx) -> Div {
@@ -365,7 +243,19 @@ impl Workspace {
                         .disabled(h.writing)
                         .debug_selector(|| "kn-home-new".into()),
                     )
-                    .when(!h.capturing, |r| r.child(capture_button(cx))),
+                    .when(h.pane == Pane::Home, |r| {
+                        r.child(
+                            action("cancel-new", "Cancel", cx, |ws, _, cx| {
+                                ws.knowledge.home.creating = false;
+                                cx.notify()
+                            })
+                            .ghost()
+                            .disabled(h.writing),
+                        )
+                    })
+                    .when(!h.capturing && h.pane != Pane::Home, |r| {
+                        r.child(capture_button(cx))
+                    }),
             )
             .when(h.capturing, |v| v.child(self.home_capture_form(cx)))
     }
@@ -866,7 +756,7 @@ impl Workspace {
         }
         for note in results.iter().take(h.visible) {
             let id = note.id.clone();
-            let mut line = row().child(self.home_note_row(note, &now, false, cx));
+            let mut line = row().child(self.home_note_row(note, &now, cx));
             if h.pane == Pane::Inbox {
                 line = line.child(
                     action(
@@ -1036,13 +926,7 @@ impl Workspace {
         })
     }
 
-    fn home_note_row(
-        &self,
-        p: &Note,
-        now: &Zoned,
-        latest: bool,
-        cx: &mut Cx,
-    ) -> impl IntoElement + use<> {
+    fn home_note_row(&self, p: &Note, now: &Zoned, cx: &mut Cx) -> impl IntoElement + use<> {
         let id = p.id.clone();
         let icon = match p.kind.as_str() {
             "deck" => Glyph::Presentation,
@@ -1052,42 +936,20 @@ impl Workspace {
         };
         let title = kn::display_title(p);
         let folder = kn::folder_display(&p.path);
-        let time = data::edited(&p.updated_at, now, !latest).1;
+        let time = data::edited(&p.updated_at, now, false).1;
         let untitled = kn::is_untitled(&p.title);
         let text = stack().flex_1().gap(px(2.)).child(
             div()
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(if latest { 16. } else { 13. }))
+                .text_size(px(13.))
                 .when(untitled, |v| v.italic().text_color(rgb(MUTED)))
                 .child(title),
         );
-        let text = if latest {
-            text.child(
-                muted(if p.summary.is_empty() {
-                    "Empty page".to_owned()
-                } else {
-                    p.summary.clone()
-                })
-                .text_color(rgb(MUTED))
-                .truncate(),
-            )
-            .child(
-                muted(format!("{folder} · edited {time}"))
-                    .text_size(px(11.))
-                    .truncate(),
-            )
+        let text = if p.summary.is_empty() || untitled {
+            text.child(muted(folder).truncate())
         } else {
-            text.child(
-                muted(if p.summary.is_empty() {
-                    format!("{folder} · empty")
-                } else if untitled {
-                    folder
-                } else {
-                    format!("{folder} · {}", p.summary)
-                })
-                .truncate(),
-            )
+            text.child(muted(format!("{folder} · {}", p.summary)).truncate())
         };
         let target = if p.path.is_empty() { &p.title } else { &p.path };
         let wiki = format!("[[{target}]]");
@@ -1101,25 +963,12 @@ impl Workspace {
             .w_full()
             .cursor_pointer()
             .gap(px(10.))
-            .when(latest, |r| {
-                r.p(px(14.))
-                    .bg(rgb(SURFACE))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .rounded(px(10.))
-            })
-            .when(!latest, |r| {
-                r.p_2()
-                    .rounded(px(6.))
-                    .border_b_1()
-                    .border_color(rgb(hig::RAISED))
-            })
+            .p_2()
+            .rounded(px(6.))
+            .border_b_1()
+            .border_color(rgb(hig::RAISED))
             .hover(|v| v.bg(rgb(HOVER)))
-            .child(
-                Icon::new(icon)
-                    .size(px(if latest { 16. } else { 14. }))
-                    .text_color(rgb(if latest { ACCENT } else { DIM })),
-            )
+            .child(Icon::new(icon).size(px(14.)).text_color(rgb(DIM)))
             .child(text)
             .when(p.pending > 0, |r| {
                 r.child(muted(format!("{} to review", p.pending)).text_color(rgb(ACCENT)))
@@ -1135,14 +984,7 @@ impl Workspace {
                     .text_color(rgb(DIM)),
                 )
             })
-            .when(!latest, |r| r.child(muted(time)))
-            .when(latest, |r| {
-                r.child(
-                    Icon::new(Glyph::ChevronRight)
-                        .size(px(14.))
-                        .text_color(rgb(ACCENT)),
-                )
-            })
+            .child(muted(time))
             .on_click(cx.listener(move |ws, _, w, cx| ws.open_note(id.clone(), w, cx)))
             .context_menu(move |menu, _, _| {
                 let wiki = wiki.clone();
@@ -1164,49 +1006,5 @@ fn capture_button(cx: &mut Cx) -> Button {
         ws.quick_capture(w, cx);
     })
     .icon(Glyph::Inbox)
-}
-fn section_title(title: &'static str, clear: bool) -> Div {
-    row()
-        .flex_wrap()
-        .justify_between()
-        .child(section(title))
-        .when(clear, |r| {
-            r.child(
-                row()
-                    .gap_1()
-                    .child(Icon::new(Glyph::Check).size(px(12.)).text_color(rgb(DIM)))
-                    .child(muted("Nothing to review or file")),
-            )
-        })
-}
-fn shortcut(
-    id: &'static str,
-    label: &'static str,
-    icon: Glyph,
-    n: usize,
-    pane: Pane,
-    cx: &mut Cx,
-) -> Stateful<Div> {
-    card()
-        .id(id)
-        .flex_1()
-        .min_w(px(145.))
-        .h(px(42.))
-        .px_3()
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .gap_2()
-        .hover(|v| v.bg(rgb(HOVER)))
-        .child(Icon::new(icon).size(px(14.)).text_color(rgb(MUTED)))
-        .child(
-            div()
-                .flex_1()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label),
-        )
-        .child(muted(n.to_string()))
-        .on_click(cx.listener(move |ws, _, w, cx| {
-            ws.select_home_pane(pane.clone(), w, cx);
-        }))
+    .debug_selector(|| "kn-quick-capture".into())
 }

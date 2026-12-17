@@ -79,6 +79,7 @@ enum Destination {
     Page(String, Option<String>),
     Create(String, String),
     Home,
+    Browse(home::Pane),
     Bases,
     AllNotes,
     SavedBase(String),
@@ -375,6 +376,7 @@ impl Workspace {
         self.knowledge.error = None;
         match dest {
             Destination::Home
+            | Destination::Browse(_)
             | Destination::Bases
             | Destination::AllNotes
             | Destination::SavedBase(_) => {
@@ -395,7 +397,9 @@ impl Workspace {
                 k.pending = None;
                 self.pages[NOTE].page.title = "Knowledge".into();
                 self.refresh_home(w, cx);
-                if let Destination::SavedBase(id) = dest {
+                if let Destination::Browse(pane) = dest {
+                    self.select_home_pane(pane, w, cx);
+                } else if let Destination::SavedBase(id) = dest {
                     self.open_saved_base(id, w, cx)
                 } else if !matches!(dest, Destination::Home) {
                     self.open_bases(matches!(dest, Destination::AllNotes), w, cx)

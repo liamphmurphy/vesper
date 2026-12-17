@@ -12,6 +12,7 @@ use vesper_client_knowledge::core::{
 
 mod bases;
 mod data;
+mod recent;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -72,6 +73,8 @@ pub(in crate::shell) struct Home {
     workbooks_list: Vec<Value>,
     capture: Entity<TextareaState>,
     capturing: bool,
+    creating: bool,
+    recent: recent::Recent,
     filing: Option<String>,
     folder: Entity<InputState>,
     filter: Entity<InputState>,
@@ -176,6 +179,8 @@ impl Home {
             workbooks_list: vec![],
             capture,
             capturing: false,
+            creating: false,
+            recent: Default::default(),
             filing: None,
             folder: field(
                 "Folder, e.g. Projects/Research",
@@ -194,6 +199,7 @@ impl Home {
         self.filter.update(cx, |s, cx| s.set_value("", w, cx));
         self.visible = 50;
         self.capturing = false;
+        self.creating = false;
         self.filing = None;
         self.error = None;
         self.notice = None;
@@ -202,6 +208,12 @@ impl Home {
         cx.notify();
     }
 
+    pub(super) fn showing(&self, pane: Pane) -> bool {
+        self.pane == pane
+    }
+    pub(super) fn inbox_count(&self) -> usize {
+        self.vault.summary.inbox_captures.len()
+    }
     pub(in crate::shell) fn screen_label(&self) -> String {
         match &self.pane {
             Pane::Home => "Home".into(),
@@ -310,9 +322,7 @@ impl Workspace {
             "base" | "bases" => Pane::Bases,
             _ => Pane::Documents,
         };
-        self.go_note(super::Destination::Home, w, cx);
-        self.knowledge.home.generation = self.knowledge.generation;
-        self.select_home_pane(pane, w, cx);
+        self.go_note(super::Destination::Browse(pane), w, cx);
     }
 
     pub(in crate::shell) fn select_home_pane(
@@ -733,6 +743,7 @@ impl Workspace {
 
     pub(in crate::shell) fn quick_capture(&mut self, w: &mut Window, cx: &mut Cx) {
         let home = &mut self.knowledge.home;
+        home.creating = false;
         home.capturing = true;
         home.capture.update(cx, |s, cx| s.focus(w, cx));
     }
@@ -801,6 +812,7 @@ impl Workspace {
                     home.capture.update(cx, |s, cx| s.set_value("", w, cx));
                 }
                 if document {
+                    home.creating = false;
                     home.title.update(cx, |s, cx| s.set_value("", w, cx));
                 }
                 let active = generation == ws.knowledge.generation
