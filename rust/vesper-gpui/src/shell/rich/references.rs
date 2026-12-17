@@ -76,7 +76,13 @@ pub(super) fn metadata(path: String, reply: &Reply, w: &mut Window, cx: &mut App
     lookup(path, reply, 0, w, cx)
 }
 
-fn lookup(path: String, reply: &Reply, attempt: usize, w: &mut Window, cx: &mut App) -> Value {
+pub(super) fn lookup(
+    path: String,
+    reply: &Reply,
+    attempt: usize,
+    w: &mut Window,
+    cx: &mut App,
+) -> Value {
     let Some(client) = reply
         .owner
         .upgrade()

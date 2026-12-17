@@ -29,6 +29,27 @@ pub(crate) const REMINDER_COLUMNS: &str = "id, workspace_id, user_id, source_id,
     title, notes, due_at, priority, completed, completed_at, created_at, updated_at";
 
 impl Service {
+    pub async fn event_by_id(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Event>, AppError> {
+        let mut qb = QueryBuilder::<Postgres>::new(format!(
+            "SELECT {EVENT_COLUMNS} FROM calendar_events WHERE workspace_id = "
+        ));
+        qb.push_bind(ws)
+            .push(" AND user_id = ")
+            .push_bind(user)
+            .push(" AND id = ")
+            .push_bind(id);
+        Ok(qb
+            .build_query_as::<CalendarEvent>()
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?
+            .map(Event::from_row))
+    }
     /// Queries events matching the filter, ordered chronologically.
     pub async fn list_events(
         &self,

@@ -1152,7 +1152,6 @@ impl Workspace {
                     match kind.as_str() {
                         "recording" => s.open_page(Recorder, &id, w, cx),
                         "page" => s.open_note(id.clone(), w, cx),
-                        "calendar" => s.open_page(Calendar, &id, w, cx),
                         _ => s.hub_open(&format!("/{kind}/{id}"), w, cx),
                     }
                     Ok(())

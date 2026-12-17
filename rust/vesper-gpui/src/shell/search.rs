@@ -8,6 +8,7 @@ pub(super) struct Search {
     query: String,
     pub(super) hits: Vec<Value>,
     status: Option<&'static str>,
+    retry: Option<Value>,
     generation: usize,
 }
 
@@ -39,6 +40,7 @@ impl Workspace {
             generation: self.matches.generation + 1,
             status: Some("Searching…"),
             hits: vec![],
+            retry: None,
         };
         let generation = self.matches.generation;
         self.request(Method::GET, path, None, w, cx, move |this, result, _, _| {
@@ -90,6 +92,8 @@ impl Workspace {
             .map(|(k, s)| (k.to_owned(), s.to_owned()));
         let generation = self.matches.generation + 1;
         self.matches.generation = generation;
+        self.matches.retry = None;
+        let retry = hit.clone();
         self.matches.status = Some("Opening…");
         let from = self.nav.current();
         let new_tab = self.wants_tab(w, cx);
@@ -107,6 +111,14 @@ impl Workspace {
                         .is_some_and(|(_, space)| this.space_view.id.as_ref() != Some(space))
                     || (pin.is_none() && this.matches.query != this.search.read(cx).value().trim())
                 {
+                    return;
+                }
+                if result.is_err() {
+                    this.matches.status = Some("Couldn’t load conversation. Try again.");
+                    this.matches.retry = Some(retry);
+                    this.desktop.warning =
+                        Some("Couldn’t load conversation. Select the result to retry.");
+                    cx.notify();
                     return;
                 }
                 let Some(chat) = result
@@ -202,6 +214,14 @@ impl Workspace {
         if let Some(note) = self.matches.status {
             panel = panel.child(note);
         }
+        if let Some(hit) = self.matches.retry.clone() {
+            panel = panel.child(
+                Button::new("retry-hit")
+                    .small()
+                    .label("Retry")
+                    .on_click(cx.listener(move |ws, _, w, cx| ws.open_hit(&hit, w, cx))),
+            );
+        }
         for (n, hit) in self.matches.hits.iter().enumerate() {
             let hit = hit.clone();
             let title = hit["chat_title"].as_str().unwrap_or("Chat").to_owned();
@@ -240,4 +260,39 @@ mod tests {
             "Résumé check"
         );
     }
+}
+
+#[gpui::test]
+fn offline_search_allows_retry(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, VisualTestContext};
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let h = cx.open_window(size(px(960.), px(780.)), |w, cx| {
+        let client = crate::live::documents_fixture_result(
+            cx,
+            |_, _, _| Err("Network unavailable"),
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.client = Some(client);
+            s.open_hit(
+                &serde_json::json!({"chat_id":"sample","message_id":"answer"}),
+                w,
+                cx,
+            );
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ui = VisualTestContext::from_window(h.into(), cx);
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let s = view.as_ref().unwrap().read(cx);
+        println!(
+            "AUDIT open offline {:?} {:?}",
+            s.matches.status, s.desktop.warning
+        );
+        assert_eq!(s.matches.retry.as_ref().unwrap()["message_id"], "answer");
+    });
 }

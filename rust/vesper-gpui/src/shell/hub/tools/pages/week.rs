@@ -189,6 +189,51 @@ impl Workspace {
             Slot::read(event)?.text(),
         ))
     }
+    pub(in crate::shell) fn open_event_result(
+        &mut self,
+        event: &Value,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let Some(slot) = Slot::read(event) else {
+            self.desktop.warning = Some("This event has no valid time.");
+            return;
+        };
+        let date = crate::shell::proposals::all_day_dates(event)
+            .map_or_else(|| slot.date(), |(first, _)| first);
+        let state = &mut self.hub.tools.pages;
+        state.week = Week {
+            start: Some(monday(date)),
+            agenda: true,
+            weekend: true,
+            receipt: state.week.receipt.take(),
+            ..Default::default()
+        };
+        state.section.insert(Calendar, 4);
+        self.choose_tool(Route::Page(Calendar), w, cx);
+        let event = event.clone();
+        let time = if event["all_day"] == true {
+            format!("{date} · All day")
+        } else {
+            slot.text()
+        };
+        let detail = format!(
+            "{time}\n{}\n{}",
+            field(&event, "location"),
+            field(&event, "notes")
+        );
+        self.show_sheet(
+            Sheet::new(string(&event, "title"), detail)
+                .on_cancel("Close", |_, _, _| {})
+                .action("Edit event", move |ws, _, w, cx| {
+                    ws.close_sheet(cx);
+                    ws.event_form(event.clone(), false, w, cx);
+                    Ok(())
+                }),
+            w,
+            cx,
+        )
+    }
     pub(in crate::shell) fn show_moved_meeting(&mut self, w: &mut Window, cx: &mut Cx) {
         self.hub.tools.pages.section.insert(Calendar, 4);
         self.choose_tool(Route::Page(Calendar), w, cx)

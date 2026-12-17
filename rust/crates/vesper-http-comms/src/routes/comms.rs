@@ -1084,6 +1084,7 @@ async fn delete_mail_rule(
 
 #[derive(Debug, Default, Deserialize)]
 struct MailTriageLogQuery {
+    id: Option<Uuid>,
     limit: Option<String>,
 }
 
@@ -1094,6 +1095,15 @@ async fn list_mail_triage_log(
 ) -> Handled {
     let user = acting_user(&ext)?;
     let limit = parse_int_query(q.limit.as_deref(), 50) as i32;
+    if let Some(id) = q.id {
+        let entry = mail_service(&state)?
+            .triage_by_id(user.workspace_id, user.id, id)
+            .await?;
+        return Ok(json_no_store(
+            StatusCode::OK,
+            &json!({"entries":entry.iter().map(mail_triage_log_json).collect::<Vec<_>>()}),
+        ));
+    }
     let rows = mail_service(&state)?
         .list_triage_log(user.workspace_id, user.id, limit)
         .await?;
@@ -2975,6 +2985,7 @@ async fn eventkit_writebacks_ack(
 
 #[derive(Debug, Default, Deserialize)]
 struct CalendarEventsQuery {
+    id: Option<Uuid>,
     start: Option<String>,
     end: Option<String>,
     calendar_name: Option<String>,
@@ -2993,6 +3004,15 @@ async fn list_calendar_events(
     let zone = q.timezone.as_deref().unwrap_or_default();
     // Reject a bad zone even when no date is given.
     calendar::parse_timezone(zone)?;
+    if let Some(id) = q.id {
+        let event = calendar_service(&state)?
+            .event_by_id(user.workspace_id, user.id, id)
+            .await?;
+        return Ok(json_no_store(
+            StatusCode::OK,
+            &json!({"events":event.into_iter().collect::<Vec<_>>()}),
+        ));
+    }
     let filter = EventFilter {
         start: parse_time_param(q.start.as_deref(), zone)?,
         end: parse_time_param(q.end.as_deref(), zone)?,

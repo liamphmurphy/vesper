@@ -119,6 +119,7 @@ pub(super) struct Hub {
     pending: HashMap<&'static str, u64>,
     failed: Vec<&'static str>,
     serial: u64,
+    link_epoch: u64,
     dirty: bool,
     notice: Option<String>,
     busy: bool,
@@ -153,6 +154,7 @@ impl Hub {
             pending: HashMap::new(),
             failed: vec![],
             serial: 0,
+            link_epoch: 0,
             dirty: false,
             notice: None,
             busy: false,
@@ -657,6 +659,82 @@ impl Workspace {
         );
         cx.notify();
     }
+    fn open_related(&mut self, area: &str, id: &str, w: &mut Window, cx: &mut Cx) {
+        let (path, key) = match area {
+            "mail" => ("mail/triage-log", "entries"),
+            "calendar" => ("calendar/events", "events"),
+            "library" => ("reader/annotations", "annotations"),
+            _ => return,
+        };
+        let epoch = self.hub.link_epoch;
+        let from = self.nav.current();
+        let id = id.to_owned();
+        self.request(
+            Method::GET,
+            format!("/api/v1/{path}?id={id}"),
+            None,
+            w,
+            cx,
+            move |ws, res, w, cx| {
+                if ws.nav.current() != from || ws.hub.link_epoch != epoch || ws.sheet_open() {
+                    return;
+                }
+                let Ok(data) = res else {
+                    ws.desktop.warning = Some("Couldn’t load this result. Select it to retry.");
+                    cx.notify();
+                    return;
+                };
+                let Some(v) = array(&data, key).iter().find(|v| v["id"] == id) else {
+                    ws.desktop.warning = Some("This item is no longer available.");
+                    cx.notify();
+                    return;
+                };
+                match key {
+                    "events" => ws.open_event_result(v, w, cx),
+                    "entries" => {
+                        ws.show_route(Route::Mission, w, cx);
+                        ws.choose_lane(3, None, w, cx);
+                        let detail = format!(
+                            "{} · {}\n{} → {}\n{}",
+                            field(v, "from_email"),
+                            field(v, "created_at"),
+                            field(v, "action"),
+                            field(v, "target_folder"),
+                            field(v, "reason")
+                        );
+                        ws.show_sheet(
+                            Sheet::new(string(v, "subject"), detail)
+                                .on_cancel("Close", |_, _, _| {}),
+                            w,
+                            cx,
+                        )
+                    }
+                    _ => {
+                        let source = field(v, "source_id");
+                        if v["source_kind"] == "pdf" {
+                            let page = v["locator"]["page_index"]
+                                .as_u64()
+                                .unwrap_or(0)
+                                .saturating_add(1);
+                            let query = url::form_urlencoded::Serializer::new(String::new())
+                                .append_pair("src", source)
+                                .append_pair("page", &page.to_string())
+                                .append_pair("title", field(v, "source_title"))
+                                .finish();
+                            ws.standalone_pdf(&format!("/pdf?{query}"), w, cx)
+                        } else if valid(source) {
+                            let mut target = v.clone();
+                            target["annotation_id"] = json!(id);
+                            ws.open_library_source(source, Some(target), w, cx)
+                        } else {
+                            ws.desktop.warning = Some("This highlight’s source is unavailable.");
+                            cx.notify();
+                        }
+                    }
+                }
+            },
+        );
+    }
     pub(super) fn hub_open(&mut self, href: &str, w: &mut Window, cx: &mut Cx) {
         let (path_and_query, _) = href.split_once('#').unwrap_or((href, ""));
         let (path, raw_query) = path_and_query
@@ -673,6 +751,22 @@ impl Workspace {
         let mut parts = path.trim_start_matches('/').split('/');
         let area = parts.next().unwrap_or("");
         let id = parts.next().filter(|s| valid(s));
+        self.hub.link_epoch += 1;
+        let target = match area {
+            "calendar" => id.or_else(|| query_map.get("event").map(String::as_str)),
+            "mail" => id.or_else(|| query_map.get("log").map(String::as_str)),
+            "library" => query_map.get("annotation").map(String::as_str),
+            "recorder" => query_map.get("id").map(String::as_str),
+            _ => None,
+        };
+        if let Some(target) = target.filter(|v| valid(v)) {
+            if area == "recorder" {
+                self.open_page(Destination::Recorder, target, w, cx)
+            } else {
+                self.open_related(area, target, w, cx)
+            }
+            return;
+        }
         match (area, id) {
             _ if Destination::parse(area).is_some() => {
                 self.tool_link(path, w, cx);
