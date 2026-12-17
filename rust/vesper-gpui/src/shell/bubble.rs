@@ -128,6 +128,7 @@ pub(super) struct Sources<F: FnOnce(Entity<PopoverState>, &mut Window, &mut App)
     pub id: String,
     pub title: &'static str,
     pub count: usize,
+    pub numbers: Vec<Option<i64>>,
     pub badges: Vec<Glyph>,
     pub citation: Option<Entity<Option<i64>>>,
     pub still: bool,
@@ -190,12 +191,25 @@ where
                     .inset_0()
                     .size_full(),
             );
+        let selected = self.citation.as_ref().and_then(|s| *s.read(cx));
         let popover = popup(self.id, above, trigger, self.still, move |state, w, cx| {
+            let scroll = w.use_keyed_state("source-scroll", cx, |_, _| (ScrollHandle::new(), None));
+            let handle = scroll.update(cx, |(handle, last), _| {
+                if *last != selected {
+                    if let Some(n) = selected
+                        && let Some(index) = self.numbers.iter().position(|v| *v == Some(n))
+                    {
+                        handle.scroll_to_item(index);
+                    }
+                    *last = selected;
+                }
+                handle.clone()
+            });
             let rows = (self.rows)(state.clone(), w, cx);
             let viewport = w.viewport_size();
             div()
                 .debug_selector(|| "sources-popup".into())
-                .w((viewport.width - px(42.)).min(px(342.)))
+                .w((viewport.width - px(42.)).min(px(392.)))
                 .child(header(
                     div()
                         .flex()
@@ -206,7 +220,8 @@ where
                 ))
                 .child(
                     rows.id("source-list")
-                        .max_h((viewport.height * 0.5 - px(85.)).clamp(px(80.), px(330.)))
+                        .track_scroll(&handle)
+                        .max_h((viewport.height * 0.5 - px(85.)).clamp(px(80.), px(400.)))
                         .overflow_y_scroll(),
                 )
         });
@@ -222,4 +237,54 @@ where
         }
         popover
     }
+}
+
+pub(super) fn identity(kind: &str) -> (Glyph, u32, &'static str) {
+    match kind {
+        "web" => (Glyph::Globe, style::BLUE, "Web"),
+        "chat" | "chats" => (Glyph::MessageSquare, style::GREEN, "Chat"),
+        "library" => (Glyph::Images, style::ORANGE, "Library"),
+        "memory" => (Glyph::Brain, style::PINK, "Memory"),
+        "tickets" => (Glyph::Link, style::BLUE, "Ticket"),
+        _ => (Glyph::BookOpen, style::VIOLET, "Knowledge"),
+    }
+}
+
+pub(super) fn thumbnail(kind: &str, image: Option<std::sync::Arc<Image>>) -> Div {
+    let (glyph, color, _) = identity(kind);
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(62.))
+        .h(px(46.))
+        .rounded(px(7.))
+        .overflow_hidden()
+        .bg(rgb(color).opacity(0.12))
+        .map(|v| match image {
+            Some(image) => v.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+            None => v.child(style::icon(glyph, color, 21.)),
+        })
+}
+
+pub(super) fn more(id: usize) -> Button {
+    Button::new(("source-options", id))
+        .small()
+        .ghost()
+        .icon(Glyph::Ellipsis)
+        .text_color(rgb(MUTED))
+        .tooltip("Source options")
+        .accessibility_label("Source options")
+        .debug_selector(move || format!("source-options-{id}"))
+}
+
+pub(super) fn title(label: String) -> Div {
+    div()
+        .line_clamp(2)
+        .text_size(px(13.))
+        .line_height(px(17.))
+        .text_color(rgb(TEXT))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
 }

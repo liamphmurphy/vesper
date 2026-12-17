@@ -97,6 +97,7 @@ impl Appearance {
 }
 pub(super) struct Hub {
     pub(super) appearance: Appearance,
+    pub(super) source_images: HashMap<(u64, String, String), std::sync::Arc<gpui::Image>>,
     pub(super) link_receipts: HashMap<String, String>,
     pub(super) quiz_receipts: HashMap<(String, u64), String>,
     pub(in crate::shell) tools: Tools,
@@ -129,6 +130,7 @@ impl Hub {
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
             appearance: Appearance::default(),
+            source_images: HashMap::new(),
             link_receipts: HashMap::new(),
             quiz_receipts: HashMap::new(),
             tools: Tools::new(w, cx),

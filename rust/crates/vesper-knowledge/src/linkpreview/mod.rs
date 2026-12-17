@@ -532,6 +532,7 @@ pub(crate) struct GetOpts<'a> {
     pub referer: &'a str,
     pub browser_ua: bool,
     pub is_image: bool,
+    pub https_only: bool,
 }
 
 struct GetFail {
@@ -669,6 +670,7 @@ impl Fetcher {
             ]);
             refs.extend(pm.other_ld_images.iter().map(String::as_str));
             refs.extend(pm.link_images.iter().map(String::as_str));
+            refs.extend(pm.icons.iter().map(String::as_str));
             let mut seen: Vec<String> = Vec::new();
             let mut tried = 0;
             for r in refs {
@@ -701,6 +703,28 @@ impl Fetcher {
             p.site = host_label(&[&final_url, raw]);
         }
         p
+    }
+
+    /// Explicit user previews never follow page metadata or send a referrer.
+    pub async fn source_image(&self, raw: &str) -> Option<(Vec<u8>, &'static str)> {
+        if !valid(raw) {
+            return None;
+        }
+        let (body, _, _) = self
+            .get(
+                &mut CookieJar::default(),
+                raw,
+                MAX_IMAGE_BYTES,
+                GetOpts {
+                    accept: IMAGE_ACCEPT,
+                    is_image: true,
+                    https_only: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .ok()?;
+        detect_image_type(&body).map(|ct| (body, ct))
     }
 
     /// Downloads a raster image, or nothing. The type comes from the bytes,
@@ -772,6 +796,9 @@ impl Fetcher {
         let mut current = Url::parse(raw).map_err(|e| GetFail::new(raw, e.to_string()))?;
         let mut via = 1usize;
         let res = loop {
+            if opts.https_only && current.scheme() != "https" {
+                return Err(GetFail::new(current.as_str(), "HTTPS required"));
+            }
             if self.guard {
                 guard_url(&current).map_err(|e| GetFail::new(current.as_str(), e))?;
             }
@@ -932,6 +959,7 @@ struct PageMeta {
     product_images: Vec<String>,
     other_ld_images: Vec<String>,
     link_images: Vec<String>,
+    icons: Vec<String>,
     ld_title: String,
     ld_description: String,
 }
@@ -985,6 +1013,10 @@ fn walk_page(el: ElementRef<'_>, mut in_body: bool, out: &mut PageMeta, scripts:
                     || (has_rel_token(&rel, "preload") && asv == "image"))
             {
                 out.link_images.push(href);
+            } else if !href.is_empty()
+                && (has_rel_token(&rel, "icon") || has_rel_token(&rel, "apple-touch-icon"))
+            {
+                out.icons.push(href);
             }
         }
         "script" if *scripts < MAX_JSONLD_SCRIPTS => {

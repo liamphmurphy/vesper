@@ -129,15 +129,23 @@ impl TurnCards {
         if !self.recall.is_empty() {
             let run = run.to_string();
             let view = cx.weak_entity();
-            cards = cards.child(div().flex().my_1().child(bubble::Sources {
-                citation: None,
-                id: format!("recall-{run}-{seq}"),
-                title: "Recalled sources",
-                count: self.recall.len(),
-                still,
-                badges: vec![gpui_kit_assets::IconName::BookOpen],
-                rows: move |state, w, cx| recall_rows(view, i, run, seq, state, w, cx),
-            }))
+            cards = cards.child(
+                div().flex().my_1().child(bubble::Sources {
+                    citation: None,
+                    numbers: vec![],
+                    id: format!("recall-{run}-{seq}"),
+                    title: "Recalled sources",
+                    count: self.recall.len(),
+                    still,
+                    badges: self
+                        .recall
+                        .iter()
+                        .take(3)
+                        .map(|r| bubble::identity(&r.kind).0)
+                        .collect(),
+                    rows: move |state, w, cx| recall_rows(view, i, run, seq, state, w, cx),
+                }),
+            )
         }
         cards
     }
@@ -150,8 +158,9 @@ fn recall_rows(
     seq: u64,
     state: Entity<gpui_base::PopoverState>,
     w: &mut Window,
-    cx: &App,
+    cx: &mut App,
 ) -> Div {
+    let expanded = w.use_keyed_state(format!("recall-menu-{run}-{seq}"), cx, |_, _| None::<usize>);
     let Some(view) = view.upgrade() else {
         return div();
     };
@@ -176,29 +185,54 @@ fn recall_rows(
             _ => continue,
         };
         let popup = state.clone();
-        detail = detail
+        let (_, _, name) = bubble::identity(&item.kind);
+        let mut row = div()
+            .flex()
+            .items_center()
+            .rounded(px(10.))
+            .hover(|v| v.bg(rgb(style::HOVER)))
             .child(
                 Button::new(("source", j))
                     .small()
                     .ghost()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(66.))
                     .justify_start()
-                    .w_full()
-                    .tooltip(item.title.clone())
+                    .tooltip(item.snippet.clone())
+                    .accessibility_label(format!("{name} · {}", item.title))
+                    .child(bubble::thumbnail(&item.kind, None))
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .child(format!("{} · {}", item.kind, item.title)),
+                            .child(bubble::title(item.title.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .truncate()
+                                    .child(format!("{name} · {}", item.snippet)),
+                            ),
                     )
                     .on_click(w.listener_for(&view, move |s, _, w, cx| {
                         bubble::dismiss(&popup, w, cx);
                         s.hub_open(&href, w, cx)
                     })),
-            )
-            .child(div().text_color(rgb(MUTED)).child(item.snippet.clone()));
+            );
         let Some(chat) = chat.filter(|s| valid(s)) else {
+            detail = detail.child(row);
             continue;
         };
+        let menu = expanded.clone();
+        row = row.child(bubble::more(j).on_click(move |_, w, cx| {
+            menu.update(cx, |open, _| *open = (*open != Some(j)).then_some(j));
+            w.refresh();
+        }));
+        detail = detail.child(row);
+        if *expanded.read(cx) != Some(j) {
+            continue;
+        }
         let mut controls = div().flex().flex_wrap().gap_1();
         for (caption, mode, local) in [
             ("Pin here", "pin", true),

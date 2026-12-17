@@ -108,6 +108,7 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("GET", "/highlights"),
     ("GET", "/chat-messages/{messageId}/link-previews"),
     ("GET", "/link-previews/{id}/image"),
+    ("POST", "/link-previews/source-image"),
     // Knowledge graph / links / search
     ("GET", "/knowledge/backlinks"),
     ("GET", "/knowledge/graph"),
@@ -260,6 +261,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/link-previews/{id}/image",
             get(get_link_preview_image),
+        )
+        .route(
+            "/api/v1/link-previews/source-image",
+            post(preview_source_image),
         )
         // Knowledge graph, search, links (OpenAPI)
         .route("/api/v1/knowledge/backlinks", get(get_knowledge_backlinks))
@@ -2636,6 +2641,40 @@ async fn list_message_link_previews(
         StatusCode::OK,
         &json!({ "previews": previews }),
     ))
+}
+
+// Keep pasted URLs out of access logs and the shared link preview cache.
+async fn preview_source_image(
+    State(state): State<AppState>,
+    ext: Extensions,
+    body: Body,
+) -> Handled {
+    acting_user(&ext)?;
+    #[derive(Deserialize)]
+    struct Request {
+        url: String,
+    }
+    let req: Request = decode_json(body, 8192).await?;
+    let (bytes, mime) = state
+        .services
+        .link_preview_fetcher
+        .source_image(&req.url)
+        .await
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                "Expected a public HTTPS image",
+            )
+        })?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 /// Serves the stored image, so the app never

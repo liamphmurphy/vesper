@@ -619,3 +619,22 @@ async fn page_text_reads_html_and_plain_text() {
     assert!(f.page_text(&format!("{base}/pdf")).await.is_err());
     assert!(f.page_text("ftp://x.example").await.is_err());
 }
+
+#[tokio::test]
+async fn source_images_require_https_and_pages_can_fall_back_to_icons() {
+    let (f, base, _t) = fetcher(|r| match r.path.as_str() {
+        "/icon.png" => Resp::bare(&png()),
+        _ => Resp::ok(
+            "text/html",
+            br#"<link rel="shortcut icon" href="/icon.png">"#,
+        ),
+    })
+    .await;
+    assert!(f.source_image(&format!("{base}/icon.png")).await.is_none());
+    assert!(
+        f.source_image("https://user:pass@example.org/img")
+            .await
+            .is_none()
+    );
+    assert_eq!(f.fetch(&base).await.image, Some(png()));
+}
