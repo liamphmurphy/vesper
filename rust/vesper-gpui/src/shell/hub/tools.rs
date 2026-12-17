@@ -45,6 +45,26 @@ impl Tools {
     pub(super) fn submitting(&self) -> Option<Rc<Submit>> {
         self.submitting.clone()
     }
+    pub(super) fn finish_draft_send(&mut self, submit: &Rc<Submit>, result: Result<Value, &str>) {
+        let Some(form) = self
+            .form
+            .iter_mut()
+            .chain(self.drafts.values_mut())
+            .find(|f| Rc::ptr_eq(&f.submit, submit))
+        else {
+            return;
+        };
+        match result {
+            Ok(response) => {
+                form.execution = Some(response);
+                form.error = None;
+            }
+            Err(e) => {
+                form.execution = None;
+                form.error = Some(format!("Send failed · {e}. Your edits are still here."));
+            }
+        }
+    }
     pub(super) fn settle_background_form(&mut self, submit: &Rc<Submit>, succeeded: bool) {
         let keep = |form: &mut Form| {
             if !Rc::ptr_eq(&form.submit, submit) {
@@ -218,6 +238,7 @@ type Values = HashMap<&'static str, String>;
 pub(super) type Submit =
     dyn Fn(&mut Workspace, &Values, &mut Window, &mut Cx) -> Result<(), String>;
 struct Form {
+    execution: Option<Value>,
     answers: Vec<String>,
     advanced: bool,
     key: Option<String>,
@@ -298,6 +319,7 @@ impl Workspace {
                         | "Month day"
                         | "Weekdays"
                         | "Cron expression"
+                        | "URL"
                         | "Authentication"
                         | "Branch route"
                         | "Harness override"
@@ -312,6 +334,7 @@ impl Workspace {
             .collect();
         self.hub.confirmation = None;
         self.hub.tools.form = Some(Form {
+            execution: None,
             answers: Vec::new(),
             advanced: false,
             key,
@@ -405,9 +428,16 @@ impl Workspace {
                 )
             })
             .child(
-                link("close-form", "Cancel", cx, |s, _, _| {
-                    s.hub.tools.form = None
-                })
+                link(
+                    "close-form",
+                    if f.title == "Saved request" {
+                        "Discard edits"
+                    } else {
+                        "Cancel"
+                    },
+                    cx,
+                    |s, _, _| s.hub.tools.form = None,
+                )
                 .disabled(self.hub.busy),
             )
             .child(
@@ -416,6 +446,24 @@ impl Workspace {
                     .disabled(self.hub.busy),
             );
         let mut d = stack().gap_3().p_4().child(actions);
+        if f.title == "Saved request" {
+            d = d.child(label(self.http_draft_target(&f.line("URL", cx))));
+            if let Some(v) = &f.execution {
+                let sent = if field(v, "error").is_empty() {
+                    "Sent · draft unsaved"
+                } else {
+                    "Send failed · draft unsaved"
+                };
+                d = d.child(
+                    stack()
+                        .id("draft-response")
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .child(label(sent))
+                        .child(self.draft_execution(v, cx).flex_shrink_0()),
+                );
+            }
+        }
         if let Some(err) = &f.error {
             d = d.child(muted(err.clone()).text_color(rgb(RED)))
         }
@@ -738,7 +786,18 @@ impl Workspace {
     pub(super) fn tool_written(&mut self, path: &str, res: &Value, w: &mut Window, cx: &mut Cx) {
         self.hub.tools.form = None;
         self.hub.confirmation = None;
-        self.hub.notice = Some("Saved".into());
+        self.hub.notice = Some(
+            if path.starts_with("http/requests/") && path.ends_with("/run") {
+                if field(res, "error").is_empty() {
+                    "Sent"
+                } else {
+                    "Send failed"
+                }
+            } else {
+                "Saved"
+            }
+            .into(),
+        );
         match self.route() {
             Some(Route::Workflows) => self.flow_written(path, res),
             Some(Route::Reviews) => self.pr_written(path, res),

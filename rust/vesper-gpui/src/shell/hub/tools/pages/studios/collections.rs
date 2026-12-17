@@ -2,7 +2,7 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::path::Path;
 
-fn protected(key: &str) -> bool {
+pub(super) fn protected(key: &str) -> bool {
     let k = key.to_ascii_lowercase().replace(['-', '_'], "");
     [
         "auth",

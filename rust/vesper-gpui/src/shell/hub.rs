@@ -505,6 +505,10 @@ impl Workspace {
         let revision = self.hub.tools.serial;
         let action = path.clone();
         let submit = self.hub.tools.submitting();
+        let version = self.version_submission(&path);
+        let draft_send = path.starts_with("http/requests/")
+            && path.ends_with("/run")
+            && body.as_ref().is_some_and(|b| b.get("override").is_some());
         let clear = path == "mission/clear";
         self.request(
             method,
@@ -514,6 +518,14 @@ impl Workspace {
             cx,
             move |ws, result, w, cx| {
                 ws.hub.busy = false;
+                if draft_send && let Some(submit) = submit.as_ref() {
+                    ws.hub.tools.finish_draft_send(submit, result);
+                    cx.notify();
+                    return;
+                }
+                if let (Some(sent), Ok(response)) = (version, &result) {
+                    ws.accept_version(sent, response, w, cx);
+                }
                 if origin.is_some_and(Route::tool)
                     && (origin != ws.route() || revision != ws.hub.tools.serial)
                 {
@@ -797,6 +809,11 @@ impl Workspace {
                             .child(button("confirm-hub", "Confirm").primary().on_click(
                                 cx.listener(|s, _, w, cx| {
                                     if let Some(c) = s.hub.confirmation.take() {
+                                        if !s.http_send_current(&c.path, &c.title, c.body.as_ref()) {
+                                            s.hub.notice = Some("The HTTP target changed. Review the request again.".into());
+                                            cx.notify();
+                                            return;
+                                        }
                                         if let Some(id)=c.path.strip_prefix("workflows/") && let Some(expected)=c.body.as_ref().and_then(|v|v.get("expected_updated_at"))
                                             && !s.hub.rows("Automation","workflows").iter().any(|v|v["id"]==id && v["updated_at"]==*expected) {
                                             s.hub.notice=Some("The workflow changed. Review the latest draft before confirming.".into());cx.notify();return;

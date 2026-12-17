@@ -1,4 +1,5 @@
 use super::*;
+mod evaluations;
 use vesper_client_knowledge::panels::learn::{
     KlLearnOutlineUnitOrder, move_lesson, parsed_spend_limit,
 };
@@ -693,33 +694,27 @@ impl Workspace {
             return d.child(muted("Loading suite…"));
         }
         let path = format!("evals/suites/{id}");
-        let run = format!("{path}/runs");
+
         let old = v.clone();
-        d = d.child(heading(title(v))).child(lines_view(string(v, "description"))).child(
-            row()
-                .flex_wrap()
-                .child(link("edit", "Suite settings & JSON…", cx, move |s, w, cx| s.eval_form(old.clone(), w, cx)))
-                .child(
-                    link("run", "Run suite…", cx, move |s, w, cx| {
-                        let run = run.clone();
-                        s.form(
-                            "Run evaluation",
-                            "Start run",
-                            vec![item("Label", "Baseline"), item("Harness", "codex"), item("Model", ""), item("Effort", "")],
-                            w,
-                            cx,
-                            move |s, f, w, cx| {
-                                let data = json!({"label":f["Label"],"harness":f["Harness"],"model":f["Model"],"effort":f["Effort"]});
-                                s.hub_write(Method::POST, run.clone(), Some(data), w, cx);
-                                Ok(())
-                            },
-                        )
-                    })
-                    .disabled(array(v, "cases").is_empty())
-                    .primary(),
-                )
-                .child(clear("del", path, v, cx)),
-        );
+        d = d
+            .child(heading(title(v)))
+            .child(lines_view(string(v, "description")))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(link(
+                        "edit",
+                        "Suite settings & JSON…",
+                        cx,
+                        move |s, w, cx| s.eval_form(old.clone(), w, cx),
+                    ))
+                    .child(
+                        link("run", "Run suite…", cx, Self::run_evaluation)
+                            .disabled(array(v, "cases").is_empty())
+                            .primary(),
+                    )
+                    .child(clear("del", path, v, cx)),
+            );
         let suite = v.clone();
         d = d.child(link("add-case", "Add case…", cx, move |s, w, cx| {
             s.case_editor(suite.clone(), None, w, cx)
@@ -772,53 +767,19 @@ impl Workspace {
             && comparison["candidate_run"]["id"] == self.sub(Evals)
             && base != self.sub(Evals)
         {
-            let mut summary = card().child(label(format!(
-                "{} regressed · {} improved · {} unchanged",
-                n(comparison, "regressed_count"),
-                n(comparison, "improved_count"),
-                n(comparison, "unchanged_count")
-            )));
-            for case in array(comparison, "cases")
-                .iter()
-                .filter(|c| c["status"] != "unchanged")
-            {
-                summary = summary.child(
-                    row()
-                        .flex_wrap()
-                        .child(chip(
-                            string(case, "status"),
-                            match field(case, "status") {
-                                "regressed" => RED,
-                                "improved" => GREEN,
-                                _ => BLUE,
-                            },
-                        ))
-                        .child(label(string(case, "case_name")))
-                        .child(muted(format!(
-                            "{} → {} · {:+} ms",
-                            case["baseline_score"],
-                            case["candidate_score"],
-                            n(case, "latency_delta_ms")
-                        ))),
-                );
-            }
-            d = d.child(summary);
+            d = d.child(evaluations::comparison_panel(
+                comparison,
+                self.hub.data("Baseline evaluation"),
+                self.hub.data("Evaluation"),
+            ));
         }
         let detail = self.hub.data("Evaluation");
         if detail["run"]["id"] == self.sub(Evals) {
-            for result in array(detail, "case_results") {
-                d = d.child(
-                    card()
-                        .child(label(string(result, "case_name")))
-                        .child(status(if result["passed"] == true {
-                            "passed"
-                        } else {
-                            "failed"
-                        }))
-                        .child(lines_view(string(result, "output_text")))
-                        .child(muted(string(result, "error_text"))),
-                )
-            }
+            d = d.children(
+                array(detail, "case_results")
+                    .iter()
+                    .map(evaluations::case_result),
+            );
         }
         d
     }
