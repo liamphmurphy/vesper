@@ -1,5 +1,5 @@
 use super::*;
-use crate::shell::style as hig;
+use gpui_kit_assets::IconName as Glyph;
 use vesper_client_store::turn_activity::events::{self, TaStatusInfo};
 
 #[derive(Default)]
@@ -13,6 +13,7 @@ pub(in crate::shell) struct Run {
     pending: HashMap<u64, String>,
     pub elapsed: HashMap<u64, f64>,
     pub turns: HashMap<u64, Vec<Step>>,
+    pub(super) lanes: HashMap<u64, Vec<lanes::Lane>>,
     pub failed: bool,
     pub loading: bool,
 }
@@ -31,9 +32,216 @@ pub(in crate::shell) struct Step {
     caption: String,
     target: String,
     command: Option<String>,
-    summary: String,
+    pub(super) verb: Verb,
+    /// What the step touched, for its row.
+    pub(super) subject: String,
+    /// The same in full, for its detail.
+    pub(super) request: String,
+    pub(super) output: String,
+    /// Lines added and removed, when the call says.
+    pub(super) changed: Option<(usize, usize)>,
     pub scene: TaStatusInfo,
     pub done: Option<bool>,
+}
+
+/// The kind of work a step did, whichever harness's tool did it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Verb {
+    Read,
+    Search,
+    Run,
+    Edit,
+    View,
+    Ask,
+    Use,
+}
+
+impl Verb {
+    fn of(tool: &str, input: &Value) -> Self {
+        let name = events::bare_tool(tool).to_ascii_lowercase();
+        let name = name.rsplit('.').next().unwrap_or_default();
+        let is = |names: &[&str]| names.contains(&name);
+        let begins = |prefixes: &[&str]| prefixes.iter().any(|p| name.starts_with(p));
+        if is(&[
+            "agent",
+            "task",
+            "delegate",
+            "spawn_agent",
+            "wait_agent",
+            "run_subagent",
+            "run_subagents",
+        ]) {
+            Self::Ask
+        } else if is_shell(name) || begins(&["run_"]) {
+            Self::Run
+        } else if is(&[
+            "edit",
+            "multiedit",
+            "write",
+            "notebookedit",
+            "write_file",
+            "edit_file",
+            "apply_patch",
+            "patch",
+            "patch_page",
+            "create_page",
+        ]) {
+            Self::Edit
+        } else if is(&["view_image", "read_image"])
+            || (begins(&["read", "view"]) && is_image(&path_of(input)))
+        {
+            Self::View
+        } else if is(&["grep", "glob", "code_grep", "code_symbols", "code_callers"])
+            || begins(&["search"])
+            || name.ends_with("search")
+        {
+            Self::Search
+        } else if is(&[
+            "ls",
+            "list_dir",
+            "list_files",
+            "list_directory",
+            "webfetch",
+            "page_outline",
+        ]) || begins(&["read", "view_", "get_", "fetch_"])
+        {
+            Self::Read
+        } else {
+            Self::Use
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Read => "Read",
+            Self::Search => "Search",
+            Self::Run => "Run",
+            Self::Edit => "Edit",
+            Self::View => "View",
+            Self::Ask => "Ask",
+            Self::Use => "Use",
+        }
+    }
+    pub fn doing(self) -> &'static str {
+        match self {
+            Self::Read => "Reading",
+            Self::Search => "Searching",
+            Self::Run => "Running",
+            Self::Edit => "Editing",
+            Self::View => "Viewing",
+            Self::Ask => "Asking",
+            Self::Use => "Using",
+        }
+    }
+    pub fn glyph(self) -> Glyph {
+        match self {
+            Self::Read => Glyph::BookOpen,
+            Self::Search => Glyph::Search,
+            Self::Run => Glyph::SquareTerminal,
+            Self::Edit => Glyph::Pencil,
+            Self::View => Glyph::Image,
+            Self::Ask => Glyph::Users,
+            Self::Use => Glyph::Wrench,
+        }
+    }
+}
+
+fn path_of(input: &Value) -> String {
+    short(input, &["file_path", "path", "Path"])
+}
+
+fn is_image(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["png", "jpg", "jpeg", "gif", "webp"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    })
+}
+
+/// "read_page" as "Read page".
+fn words(tool: &str) -> String {
+    let mut label = tool.replace('_', " ");
+    if let Some(first) = label.get_mut(..1) {
+        first.make_ascii_uppercase()
+    }
+    label
+}
+
+/// The whole text. An end is kept rather than a start: that's where errors are.
+fn full(v: &Value, keys: &[&str]) -> String {
+    const MAX: usize = 4000;
+    let text = keys
+        .iter()
+        .find_map(|k| v[*k].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or_default();
+    let n = text.chars().count();
+    if n <= MAX {
+        return text.to_owned();
+    }
+    format!("…{}", text.chars().skip(n - MAX).collect::<String>())
+}
+
+fn subject(verb: Verb, tool: &str, input: &Value, target: &str, caption: &str) -> String {
+    let known = || events::target_of_tool(tool, input).filter(|s| !s.is_empty());
+    let target = || Some(target.to_owned()).filter(|s| !s.is_empty());
+    let named = words(tool);
+    match verb {
+        Verb::Run if !caption.is_empty() => caption.to_owned(),
+        Verb::Run => {
+            let line = short(input, &["command", "cmd"]);
+            Some(line)
+                .filter(|s| !s.is_empty())
+                .or_else(target)
+                .unwrap_or(named)
+        }
+        Verb::Search => {
+            let pattern = short(input, &["pattern", "query", "q", "symbol"]);
+            if pattern.is_empty() {
+                return target().unwrap_or(named);
+            }
+            match events::short_path(&path_of(input)) {
+                Some(path) => format!("“{pattern}” in {path}"),
+                None => format!("“{pattern}”"),
+            }
+        }
+        Verb::Read | Verb::Edit | Verb::View => {
+            known().or_else(target).unwrap_or_else(|| {
+                // "Read page", not "Read Read page".
+                named
+                    .split_once(' ')
+                    .map_or(named.clone(), |(_, rest)| rest.to_owned())
+            })
+        }
+        Verb::Ask => Some(caption.to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(known)
+            .or_else(target)
+            .unwrap_or_else(|| "a subagent".into()),
+        Verb::Use => match target().or_else(known) {
+            Some(target) => format!("{named} · {target}"),
+            None => named,
+        },
+    }
+}
+
+/// Lines an edit adds and removes, leaving out the unchanged lines around them.
+fn changed_lines(input: &Value) -> Option<(usize, usize)> {
+    let one = |edit: &Value| {
+        let mut old = edit["old_string"].as_str()?.lines().collect::<Vec<_>>();
+        let mut new = edit["new_string"].as_str()?.lines().collect::<Vec<_>>();
+        while !old.is_empty() && old.last() == new.last() {
+            old.pop();
+            new.pop();
+        }
+        let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        Some((new.len() - same, old.len() - same))
+    };
+    match input["edits"].as_array() {
+        Some(edits) => edits
+            .iter()
+            .map(one)
+            .try_fold((0, 0), |sum, edit| edit.map(|e| (sum.0 + e.0, sum.1 + e.1))),
+        None => one(input),
+    }
 }
 
 pub(super) fn summary(calls: &[Step]) -> String {
@@ -101,32 +309,44 @@ impl Step {
             .flatten()
             .filter(|s| s.len() <= 16384)
             .map(str::to_owned);
+        let verb = Verb::of(&tool, input);
+        let caption = short(input, &["description", "title"]);
+        let target = short(
+            input,
+            &[
+                "description",
+                "title",
+                "file_path",
+                "path",
+                "query",
+                "pattern",
+                "url",
+                "command",
+                "cmd",
+                "name",
+                "prompt",
+            ],
+        );
         Self {
+            verb,
+            subject: subject(verb, &tool, input, &target, &caption),
+            request: command.clone().unwrap_or_else(|| {
+                full(
+                    input,
+                    &["pattern", "query", "file_path", "path", "url", "prompt"],
+                )
+            }),
+            changed: (verb == Verb::Edit).then(|| changed_lines(input)).flatten(),
             memory: None,
             started: None,
             ended: None,
-            caption: short(input, &["description", "title"]),
+            caption,
             command,
             id: call_id(p).to_owned(),
             scene: classify(&tool, input),
             tool,
-            target: short(
-                input,
-                &[
-                    "description",
-                    "title",
-                    "file_path",
-                    "path",
-                    "query",
-                    "pattern",
-                    "url",
-                    "command",
-                    "cmd",
-                    "name",
-                    "prompt",
-                ],
-            ),
-            summary: short(p, &["summary", "description"]),
+            target,
+            output: String::new(),
             done: None,
         }
     }
@@ -146,11 +366,39 @@ impl Step {
         if !self.caption.is_empty() && self.command.is_some() {
             return self.caption.clone();
         }
-        let mut label = self.tool.replace('_', " ");
-        if let Some(first) = label.get_mut(..1) {
-            first.make_ascii_uppercase()
+        words(&self.tool)
+    }
+    /// What back-to-back steps of this kind are counted in. Commands stay
+    /// apart: each one says something different.
+    pub fn noun(&self) -> Option<&'static str> {
+        let page = self.tool.contains("page") || self.scene.kind == "web-page";
+        match self.verb {
+            Verb::Read if self.tool.starts_with("get_") => None,
+            Verb::Read | Verb::Edit if page => Some("pages"),
+            Verb::Read | Verb::Edit => Some("files"),
+            Verb::View => Some("images"),
+            Verb::Search => Some("searches"),
+            _ => None,
         }
-        label
+    }
+    pub fn spawns(&self) -> bool {
+        matches!(
+            events::bare_tool(&self.tool).as_str(),
+            "run_subagent" | "run_subagents"
+        )
+    }
+    pub fn seconds(&self) -> Option<u64> {
+        Some((self.ended? - self.started?).max(0) as u64)
+    }
+    /// A short line for a subagent's row: its command, or what it touched.
+    pub fn touched(&self) -> String {
+        self.command
+            .as_deref()
+            .and_then(|s| s.trim().lines().next())
+            .map_or_else(
+                || self.subject.clone(),
+                |line| line.chars().take(160).collect(),
+            )
     }
     pub fn live_detail(&self) -> String {
         self.command
@@ -164,42 +412,6 @@ impl Step {
         } else {
             format!("{} · {}", self.tool, self.target)
         }
-    }
-    pub fn row(&self) -> Div {
-        let (mark, color) = match self.done {
-            Some(true) => ("✓", hig::GREEN),
-            Some(false) => ("×", hig::RED),
-            None => ("•", MUTED),
-        };
-        let mut text = div().flex_1().min_w_0().flex().flex_col().child(
-            div().truncate().text_color(rgb(TEXT)).child(
-                if self
-                    .command
-                    .as_ref()
-                    .is_some_and(|cmd| cmd.trim_start().starts_with(&self.target))
-                {
-                    self.tool.clone()
-                } else {
-                    self.description()
-                },
-            ),
-        );
-        if let Some(command) = &self.command {
-            text = text.child(rich::shell_command(
-                SharedString::from(format!("shell-step-{}", self.id)),
-                command,
-            ));
-        }
-        if !self.summary.is_empty() && self.summary != self.target {
-            text = text.child(div().truncate().child(self.summary.clone()));
-        }
-        div()
-            .flex()
-            .gap_2()
-            .pl_3()
-            .py_1()
-            .child(div().text_color(rgb(color)).child(mark))
-            .child(text)
     }
 }
 
@@ -276,6 +488,26 @@ impl Run {
                 .as_str()
                 .and_then(|v| v.parse::<jiff::Timestamp>().ok())
                 .map(|t| t.as_second());
+            // A subagent's work belongs to its own row, never to its parent's steps.
+            if p["subagent"] == true {
+                if let Some(payload) = p.as_object() {
+                    let at = e["at"]
+                        .as_str()
+                        .and_then(|v| v.parse::<jiff::Timestamp>().ok())
+                        .unwrap_or_else(jiff::Timestamp::now);
+                    lanes::ingest(
+                        self.lanes.entry(turn).or_default(),
+                        e["type"].as_str().unwrap_or_default(),
+                        payload,
+                        at.as_millisecond() as f64 / 1000.,
+                        self.turns
+                            .get(&turn)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default(),
+                    );
+                }
+                continue;
+            }
             if e["type"] == "lifecycle"
                 && let Some(payload) = progress::chat_payload(p)
             {
@@ -315,6 +547,11 @@ impl Run {
                                 text,
                             });
                         }
+                        if step.spawns()
+                            && let Some(lanes) = self.lanes.get_mut(&turn)
+                        {
+                            lanes::adopt(lanes, calls.len());
+                        }
                         calls.push(step);
                     }
                 }
@@ -345,10 +582,13 @@ impl Run {
                         }
                         call.ended = at;
                         call.done = Some(p["is_error"] != true);
-                        let summary = short(p, &["summary", "error", "output"]);
-                        if !summary.is_empty() {
-                            call.summary = summary;
-                        }
+                        call.output = if call.done == Some(false) {
+                            full(p, &["error", "output", "summary"])
+                        } else if call.verb == Verb::Run {
+                            full(p, &["output", "summary"])
+                        } else {
+                            short(p, &["summary", "output"])
+                        };
                     }
                 }
                 _ => {}
@@ -428,7 +668,7 @@ fn classify(tool: &str, input: &Value) -> TaStatusInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{Run, Step};
+    use super::{Run, Step, Verb};
     use serde_json::json;
 
     #[test]
@@ -484,6 +724,105 @@ mod tests {
             assert!(r.turns.is_empty());
         }
     }
+    #[test]
+    fn steps_say_what_they_touched_on_every_harness() {
+        for (tool, input, verb, subject) in [
+            (
+                "Read",
+                json!({"file_path":"/workspace/app/src/log.rs"}),
+                Verb::Read,
+                "src/log.rs",
+            ),
+            (
+                "read_file",
+                json!({"path":"AGENTS.md"}),
+                Verb::Read,
+                "AGENTS.md",
+            ),
+            (
+                "Read",
+                json!({"file_path":"/tmp/shot.PNG"}),
+                Verb::View,
+                "tmp/shot.PNG",
+            ),
+            (
+                "Grep",
+                json!({"pattern":"rail_width","path":"src/shell"}),
+                Verb::Search,
+                "“rail_width” in src/shell",
+            ),
+            (
+                "Bash",
+                json!({"command":"cargo test","description":"Run the tests"}),
+                Verb::Run,
+                "Run the tests",
+            ),
+            (
+                "exec_command",
+                json!({"cmd":"cargo test\nls"}),
+                Verb::Run,
+                "cargo test",
+            ),
+            (
+                "Edit",
+                json!({"file_path":"src/log.rs"}),
+                Verb::Edit,
+                "src/log.rs",
+            ),
+            (
+                "mcp__vesper__read_page",
+                json!({}),
+                Verb::Read,
+                "page",
+            ),
+            (
+                "mcp__vesper__save_memory",
+                json!({"title":"Prefers Rust"}),
+                Verb::Use,
+                "Save memory · Prefers Rust",
+            ),
+            (
+                "mcp__vesper__run_subagent",
+                json!({"role":"Reviewer"}),
+                Verb::Ask,
+                "Reviewer",
+            ),
+        ] {
+            let step = Step::new(&json!({"tool":tool,"input":input}));
+            assert_eq!((step.verb, step.subject.as_str()), (verb, subject), "{tool}");
+        }
+        let edit = Step::new(&json!({"tool":"Edit","input":{
+            "file_path":"a.rs","old_string":"a\nb\nc","new_string":"a\nx\ny\nc"
+        }}));
+        assert_eq!(edit.changed, Some((2, 1)));
+    }
+
+    #[test]
+    fn a_failure_keeps_its_whole_message() {
+        let error = format!("first line\n{}", "long ".repeat(80));
+        let mut run = Run::default();
+        run.ingest(&json!({"events":[
+            {"seq":1,"turn_seq":1,"type":"tool_call","payload":{"id":"a","tool":"Bash","input":{"command":"git status"}}},
+            {"seq":2,"turn_seq":1,"type":"tool_result","payload":{"id":"a","is_error":true,"output":error}}
+        ]}));
+        assert_eq!(run.turns[&1][0].output, error.trim());
+    }
+
+    #[test]
+    fn subagent_work_stays_out_of_the_parents_steps() {
+        let mut run = Run::default();
+        run.ingest(&json!({"events":[
+            {"seq":1,"turn_seq":1,"type":"tool_call","payload":{"id":"p","tool":"mcp__vesper__run_subagents"}},
+            {"seq":2,"turn_seq":1,"type":"lifecycle","payload":{"subagent":true,"subagent_id":"s","state":"subagent_queued"}},
+            {"seq":3,"turn_seq":1,"type":"tool_call","payload":{"subagent":true,"subagent_id":"s","id":"x","tool":"Read"}},
+            {"seq":4,"turn_seq":1,"type":"tool_call","payload":{"subagent":true,"id":"y","tool":"Grep"}},
+            {"seq":5,"turn_seq":1,"type":"tool_result","payload":{"subagent":true,"id":"p"}}
+        ]}));
+        assert_eq!(run.turns[&1].len(), 1);
+        assert_eq!(run.turns[&1][0].done, None);
+        assert_eq!(run.lanes[&1].len(), 1);
+    }
+
     #[test]
     fn short_calls_show_for_one_poll_without_replaying_old_or_failed_work() {
         let mut step = Step::new(&serde_json::json!({"tool":"create_mockup"}));
