@@ -1,4 +1,5 @@
 //! One disclosure per turn, with the same chapter boundaries live and after reload.
+use super::rows::{Row, Unit, live_dot, units};
 use super::*;
 use crate::shell::style as hig;
 use gpui_kit_assets::IconName as Glyph;
@@ -7,7 +8,10 @@ use vesper_client_chat::chat::work_note::{
     CcChatWorkNoteMessageInput, cc_chat_work_note_group_by_reply,
 };
 
-type Key = (String, u64);
+/// Past this a finished log opens as its notes alone.
+const SHOWN: usize = 40;
+
+pub(super) type Key = (String, u64);
 #[derive(Default)]
 pub(super) struct State {
     pub live_collapsed: bool,
@@ -15,7 +19,9 @@ pub(super) struct State {
     folded: HashSet<usize>,
     notes: HashMap<usize, Vec<usize>>,
     chapters: HashMap<(Key, usize), bool>,
-    detail: HashMap<Key, usize>,
+    /// Opened and closed rows, by the first step they cover.
+    pub steps: HashMap<(Key, usize), bool>,
+    pub lanes: HashMap<(Key, String), bool>,
 }
 
 impl Activity {
@@ -93,21 +99,29 @@ struct Chapter<'a> {
 struct Log<'a> {
     key: Key,
     calls: &'a [Step],
+    lanes: &'a [lanes::Lane],
     chapters: Vec<Chapter<'a>>,
     seconds: Option<u64>,
     live: bool,
     row: usize,
 }
 
-fn quantity(n: usize, word: &str) -> String {
+pub(super) fn quantity(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
-fn duration(s: u64) -> String {
+pub(super) fn duration(s: u64) -> String {
     if s < 60 {
         format!("{s}s")
     } else {
         format!("{}m {:02}s", s / 60, s % 60)
     }
+}
+pub(super) fn capitalized(s: &str) -> String {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 fn glyph_for_step(step: &Step) -> (Glyph, u32) {
     match step.scene.kind.as_str() {
@@ -124,6 +138,10 @@ impl<'a> Log<'a> {
     fn from_run(id: &str, seq: u64, run: Option<&'a Run>, live: bool, row: usize) -> Self {
         let calls = run
             .and_then(|r| r.turns.get(&seq))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let lanes = run
+            .and_then(|r| r.lanes.get(&seq))
             .map(Vec::as_slice)
             .unwrap_or_default();
         let chapters = run
@@ -145,6 +163,7 @@ impl<'a> Log<'a> {
         Self {
             key: (id.into(), seq),
             calls,
+            lanes,
             chapters,
             seconds,
             live,
@@ -152,41 +171,48 @@ impl<'a> Log<'a> {
         }
     }
     fn include_opening(&mut self) {
-        if !self.calls.is_empty() && self.chapters.first().is_none_or(|ch| ch.first > 0) {
+        let empty = self.calls.is_empty() && self.lanes.is_empty();
+        if !empty && self.chapters.first().is_none_or(|ch| ch.first > 0) {
             self.chapters.insert(0, Chapter { first: 0, note: "" });
         }
     }
-    fn header(&self) -> String {
-        let mut labels = Vec::new();
-        if self.live {
-            labels.push(
-                self.calls
-                    .iter()
-                    .rev()
-                    .find(|s| s.done.is_none())
-                    .map_or("In progress", |s| s.scene.phrase.as_str())
-                    .to_owned(),
-            );
-            if let Some(s) = self.seconds {
-                labels.push(duration(s))
-            }
-        } else {
-            labels.push(self.seconds.map_or_else(
+    fn title(&self) -> String {
+        if !self.live {
+            return self.seconds.map_or_else(
                 || "Work log".into(),
                 |s| format!("Worked for {}", duration(s)),
-            ));
+            );
         }
-        let notes = self.chapters.iter().filter(|c| !c.note.is_empty()).count();
-        if notes > 0 {
-            labels.push(quantity(notes, "note"))
+        if lanes::working(self.lanes) {
+            return "Coordinating subagents".into();
+        }
+        self.calls
+            .iter()
+            .rev()
+            .find(|s| s.done.is_none())
+            .map_or_else(|| "In progress".into(), |s| capitalized(&s.scene.phrase))
+    }
+    fn info(&self) -> Vec<String> {
+        let mut info = Vec::new();
+        if let Some(s) = self.seconds.filter(|_| self.live) {
+            info.push(duration(s))
         }
         if !self.calls.is_empty() {
-            labels.push(quantity(self.calls.len(), "step"))
+            info.push(quantity(self.calls.len(), "step"))
         }
+        if !self.live && !self.lanes.is_empty() {
+            info.push(quantity(self.lanes.len(), "subagent"))
+        }
+        info
+    }
+    fn failed(&self) -> Option<String> {
         let failed = self.calls.iter().filter(|c| c.done == Some(false)).count();
-        if failed > 0 {
-            labels.push(format!("{failed} failed"))
-        }
+        (failed > 0).then(|| format!("{failed} failed"))
+    }
+    fn header(&self) -> String {
+        let mut labels = vec![self.title()];
+        labels.extend(self.info());
+        labels.extend(self.failed());
         labels.join(" · ")
     }
 }
@@ -318,11 +344,10 @@ impl Workspace {
         };
         let key = log.key.clone();
         let still = self.hub.appearance.still || cx.reduce_motion();
-        let label = log.header();
         let mut head = div()
             .id(("work-header", log.row))
             .role(Role::Button)
-            .aria_label(label.clone())
+            .aria_label(log.header())
             .aria_expanded(open)
             .tab_index(0)
             .focus(|v| v.border_2().border_color(rgb(style::BLUE)))
@@ -352,46 +377,32 @@ impl Workspace {
                 this.pages[i].scroll.invalidate();
                 cx.notify();
             }));
-        if live {
-            let dot = div()
-                .size(px(15.))
-                .rounded_full()
-                .flex()
-                .justify_center()
-                .items_center()
-                .bg(rgb(hig::BLUE).opacity(0.21))
-                .child(div().size(px(7.)).rounded_full().bg(rgb(BLUE)));
-            head = head.child(if still {
-                dot.into_any_element()
-            } else {
-                dot.with_animation(
-                    "pulse",
-                    Animation::new(Duration::from_millis(1500)).repeat(),
-                    |d, t| d.opacity(0.72 + 0.28 * (t * std::f32::consts::TAU).cos()),
-                )
-                .into_any_element()
-            });
+        head = head.child(if live {
+            live_dot("pulse", still)
         } else {
-            let failed = log.calls.iter().any(|s| s.done == Some(false));
-            head = head.child(if failed {
-                icon(Glyph::CircleAlert, RED, 15.)
-            } else {
-                icon(Glyph::CircleCheck, GREEN, 15.)
-            });
-        }
-        let (title, info) = label.split_once(" · ").unwrap_or((&label, ""));
+            icon(Glyph::Check, GREEN, 15.).into_any_element()
+        });
+        let info = log.info().join(" · ");
         head = head
             .child(
                 div()
                     .truncate()
                     .min_w_0()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(if live { TEXT } else { crate::shell::MUTED }))
-                    .child(title.to_owned()),
+                    .text_color(rgb(TEXT))
+                    .child(log.title()),
             )
             .when(!info.is_empty(), |d| {
                 d.child(div().min_w_0().truncate().child(format!("· {info}")))
             })
+            .children(log.failed().map(|failed| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap_2()
+                    .child("·")
+                    .child(div().text_color(rgb(RED)).child(failed))
+            }))
             .when(open || live, |d| d.child(div().flex_1()))
             .child(icon(
                 if open {
@@ -418,24 +429,53 @@ impl Workspace {
         }
         base = base.child(head);
         if !open {
-            return base;
+            return base.when(live && !log.lanes.is_empty(), |d| {
+                d.child(lanes::folded(log.lanes))
+            });
         }
+        let row = Row {
+            page: i,
+            key: &log.key,
+            live,
+            toggles: &a.log.steps,
+        };
+        let agents = |steps| {
+            lanes::list(
+                i,
+                &log.key,
+                log.lanes,
+                steps,
+                (live, still),
+                &a.log.lanes,
+                cx,
+            )
+        };
         let mut content = div()
             .flex()
             .flex_col()
-            .px_4()
-            .py_2()
+            .px(px(8.))
+            .pt(px(6.))
+            .pb(px(10.))
             .border_t_1()
             .border_color(rgb(style::LINE));
         for (index, ch) in log.chapters.iter().enumerate() {
+            let last = index + 1 == log.chapters.len();
             let end = log
                 .chapters
                 .get(index + 1)
                 .map_or(log.calls.len(), |next| next.first);
             let calls = &log.calls[ch.first..end];
-            let current = live && index + 1 == log.chapters.len();
+            let current = live && last;
+            // Subagents whose step never arrived still need a place.
+            let strays = last.then(|| agents(None)).flatten();
+            let foldable = !calls.is_empty() || strays.is_some();
             let chapter_key = (log.key.clone(), index);
-            let expanded = a.log.chapters.get(&chapter_key).copied().unwrap_or(current);
+            let expanded = a
+                .log
+                .chapters
+                .get(&chapter_key)
+                .copied()
+                .unwrap_or(live || log.calls.len() <= SHOWN);
             let (glyph, color) = if current {
                 (Glyph::Sparkles, VIOLET)
             } else {
@@ -443,21 +483,32 @@ impl Workspace {
                     .first()
                     .map_or((Glyph::BookOpen, BLUE), glyph_for_step)
             };
-            let title = calls.first().map_or("Update", |s| s.heading());
+            // The persona's own words head the chapter. A scene phrase only
+            // stands in for steps that came before any.
+            let title = if ch.note.is_empty() {
+                capitalized(calls.first().map_or("Subagents", |s| s.heading()))
+            } else {
+                ch.note.to_owned()
+            };
+            let shut = foldable && !expanded;
+            let words = div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(14.5))
+                .line_height(px(22.));
             let mut heading = div()
                 .id(("chapter", index))
                 .debug_selector(|| format!("chapter-{index}"))
                 .flex()
-                .items_center()
+                .items_start()
                 .gap_2()
-                .py_2()
-                .cursor_pointer()
-                .hover(|v| v.bg(rgb(hig::HOVER)))
-                .rounded_md()
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(8.))
                 .child(
                     div()
-                        .w(px(24.))
-                        .h(px(24.))
+                        .flex_none()
+                        .size(px(24.))
                         .rounded_full()
                         .flex()
                         .items_center()
@@ -465,145 +516,75 @@ impl Workspace {
                         .when(current, |v| v.bg(rgb(hig::VIOLET).opacity(0.13)))
                         .child(icon(glyph, color, 16.)),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(14.))
-                        .text_color(rgb(if current { TEXT } else { crate::shell::TEXT }))
-                        .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .child(title.to_owned()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let d = &mut this.pages[i];
-                    d.activity
-                        .log
-                        .chapters
-                        .insert(chapter_key.clone(), !expanded);
-                    d.scroll.invalidate();
-                    cx.notify();
-                }));
-            if current {
-                heading = heading.child(div().text_color(rgb(VIOLET)).child("Live"))
-            } else if !calls.is_empty() {
-                let mut info = quantity(calls.len(), "step");
-                if let (Some(start), Some(end)) = (
-                    calls.first().and_then(|s| s.started),
-                    calls.iter().filter_map(|s| s.ended).max(),
-                ) {
-                    info.push_str(&format!(" · {}", duration((end - start).max(0) as u64)));
-                }
-                heading =
-                    heading
-                        .child(info)
-                        .child(if calls.iter().any(|s| s.done == Some(false)) {
-                            icon(Glyph::CircleX, RED, 14.)
-                        } else if calls.iter().any(|s| s.done.is_none()) {
-                            icon(Glyph::Clock, MUTED, 14.)
-                        } else {
-                            icon(Glyph::CircleCheck, GREEN, 14.)
-                        });
-            }
-            let mut chapter = div().relative().child(heading.child(icon(
-                if expanded {
-                    Glyph::ChevronDown
+                .child(if shut {
+                    let line = title.lines().next().unwrap_or_default().to_owned();
+                    words.truncate().text_color(rgb(MUTED)).child(line)
                 } else {
-                    Glyph::ChevronRight
-                },
-                MUTED,
-                13.,
-            )));
-            if index + 1 < log.chapters.len() {
-                chapter = chapter.child(
+                    words.text_color(rgb(TEXT)).child(title.clone())
+                });
+            if shut {
+                let failed = calls.iter().any(|s| s.done == Some(false));
+                heading = heading.child(
                     div()
-                        .absolute()
-                        .left(px(11.))
-                        .top(px(32.))
-                        .bottom(px(-8.))
-                        .w(px(1.))
-                        .bg(rgb(BORDER)),
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .h(px(22.))
+                        .text_size(px(12.))
+                        .text_color(rgb(hig::SOFT))
+                        .when(failed, |d| d.child(icon(Glyph::X, RED, 13.)))
+                        .when(!calls.is_empty(), |d| {
+                            d.child(quantity(calls.len(), "step"))
+                        }),
                 );
             }
-            if expanded {
-                let mut body = div()
-                    .pl_8()
-                    .pb_3()
-                    .text_color(rgb(crate::shell::MUTED))
-                    .text_size(px(15.))
-                    .line_height(px(23.));
-                if !ch.note.is_empty() {
-                    body = body.child(div().mb_2().child(ch.note.to_owned()))
+            if foldable {
+                heading = heading
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .aria_expanded(expanded)
+                    .tab_index(0)
+                    .focus(|v| v.bg(rgb(hig::SELECTED)))
+                    .cursor_pointer()
+                    .hover(|v| v.bg(rgb(TEXT).opacity(0.05)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let d = &mut this.pages[i];
+                        d.activity
+                            .log
+                            .chapters
+                            .insert(chapter_key.clone(), !expanded);
+                        d.scroll.invalidate();
+                        cx.notify();
+                    }))
+                    .child(rows::chevron(expanded).mt(px(5.)));
+            }
+            let mut chapter = div()
+                .pt(px(8.))
+                .pb(px(4.))
+                .when(index > 0, |d| {
+                    d.mt(px(6.)).border_t_1().border_color(rgb(style::LINE))
+                })
+                .child(heading);
+            if foldable && expanded {
+                let mut body = div().flex().flex_col();
+                for unit in units(log.calls, ch.first..end, log.lanes) {
+                    body = match unit {
+                        Unit::Step(ix) => body.child(row.step(ix, &log.calls[ix], cx)),
+                        Unit::Group(range) => body.child(row.group(range, log.calls, cx)),
+                        Unit::Agents(range) => {
+                            // The call itself can fail too, with its own reason.
+                            let failed = range
+                                .clone()
+                                .filter(|&ix| log.calls[ix].done == Some(false));
+                            let failed = failed
+                                .map(|ix| row.step(ix, &log.calls[ix], cx))
+                                .collect::<Vec<_>>();
+                            body.children(agents(Some(range))).children(failed)
+                        }
+                    };
                 }
-                let mut chips = div().flex().flex_wrap().gap_2();
-                for (j, step) in calls.iter().enumerate() {
-                    let ix = ch.first + j;
-                    let key = log.key.clone();
-                    let selected = a.log.detail.get(&key) == Some(&ix);
-                    let pending = live && step.done.is_none();
-                    let label = step.label();
-                    let (glyph, color) = glyph_for_step(step);
-                    chips = chips.child(
-                        div()
-                            .id(("step", ix))
-                            .debug_selector(|| format!("step-{ix}"))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .py(px(3.))
-                            .text_size(px(12.))
-                            .line_height(px(19.))
-                            .rounded_md()
-                            .border_1()
-                            .cursor_pointer()
-                            .border_color(rgb(if selected || pending {
-                                hig::VIOLET
-                            } else {
-                                style::LINE
-                            }))
-                            .bg(rgb(if pending || selected {
-                                hig::SELECTED
-                            } else {
-                                BG
-                            }))
-                            .hover(|v| v.bg(rgb(BORDER)))
-                            .child(icon(glyph, color, 14.))
-                            .child(div().truncate().max_w(px(210.)).child(label))
-                            .child(match step.done {
-                                Some(true) => icon(Glyph::Check, GREEN, 12.),
-                                Some(false) => icon(Glyph::CircleX, RED, 13.),
-                                None => icon(Glyph::Clock, VIOLET, 12.),
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let d = &mut this.pages[i];
-                                if selected {
-                                    d.activity.log.detail.remove(&key);
-                                } else {
-                                    d.activity.log.detail.insert(key.clone(), ix);
-                                }
-                                d.scroll.invalidate();
-                                cx.notify();
-                            })),
-                    );
-                }
-                body = body.child(chips);
-                if let Some(&ix) = a
-                    .log
-                    .detail
-                    .get(&log.key)
-                    .filter(|ix| (ch.first..end).contains(ix))
-                {
-                    body = body.child(
-                        div()
-                            .mt_2()
-                            .bg(rgb(BG))
-                            .p_2()
-                            .rounded_md()
-                            .text_xs()
-                            .child(log.calls[ix].row()),
-                    )
-                }
+                body = body.children(strays);
                 chapter =
                     chapter.child(style::enter(("chapter-body", index), body, 150, -3., still));
             }
@@ -612,9 +593,11 @@ impl Workspace {
         base.child(
             div()
                 .id(("log", log.row))
-                .when(live, |d| d.track_scroll(&a.log.scroll))
-                .max_h(px(350.))
-                .overflow_y_scroll()
+                .when(live, |d| {
+                    d.track_scroll(&a.log.scroll)
+                        .max_h(px(440.))
+                        .overflow_y_scroll()
+                })
                 .child(content),
         )
     }
@@ -642,7 +625,7 @@ mod tests {
         run.ingest(&page);
         run.ingest(&page);
         let log = Log::from_run("run", 1, Some(&run), false, 1);
-        assert_eq!(log.header(), "Work log · 1 note · 1 step");
+        assert_eq!(log.header(), "Work log · 1 step");
         assert_eq!(log.chapters[0].note, "Checking the test matrix.");
         assert_eq!(log.chapters[0].first, 0);
         assert!(!run.notes.contains_key(&2));
@@ -671,7 +654,7 @@ mod tests {
     fn finished_log_opens_chapters_and_step_details(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
         let mut workspace = None;
-        let handle = cx.open_window(size(px(760.), px(880.)), |w, cx| {
+        let handle = cx.open_window(size(px(760.), px(1200.)), |w, cx| {
             let view = cx.new(|cx| {
                 let mut ws = Workspace::new(w, cx);
                 ws.reference(true, w, cx);
@@ -687,22 +670,71 @@ mod tests {
         let mut visual = VisualTestContext::from_window(handle.into(), cx);
         visual.run_until_parked();
         assert!(visual.debug_bounds("chapter-0").is_none());
-        for id in ["work-header-1", "chapter-0", "step-0"] {
+        let click = |visual: &mut VisualTestContext, id: &'static str| {
             let bounds = visual
                 .debug_bounds(id)
                 .unwrap_or_else(|| panic!("missing {id}"));
             visual.simulate_click(bounds.center(), Default::default());
             visual.run_until_parked();
-        }
+        };
+        // Opening the log shows its steps at once; each opens its own detail.
+        click(&mut visual, "work-header-1");
+        click(&mut visual, "step-0");
         let view = workspace.unwrap();
         visual.update(|_, cx| {
             let a = &view.read(cx).pages[0].activity;
-            assert_eq!(a.log.detail.get(&("test".to_owned(), 1)), Some(&0));
+            assert_eq!(a.log.steps.get(&(("test".to_owned(), 1), 0)), Some(&true));
         });
+        click(&mut visual, "chapter-0");
+        assert!(visual.debug_bounds("step-0").is_none());
+        assert!(visual.debug_bounds("chapter-1").is_some());
         let close = visual.debug_bounds("work-header-1").unwrap().center();
         visual.simulate_click(close, Default::default());
         visual.run_until_parked();
         assert!(visual.debug_bounds("chapter-0").is_none());
         assert!(visual.debug_bounds("body-1").is_some());
+    }
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn subagents_are_listed_where_the_turn_started_them(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(760.), px(1100.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.pages[0].meta[1]["run_id"] = json!("test");
+                ws.pages[0].meta[1]["turn_seq"] = json!(1);
+                ws.pages[0].activity = Default::default();
+                ws.pages[0].activity.sample_agents(false);
+                ws.hub.appearance.still = true;
+                ws
+            });
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        cx.read(|cx| {
+            let run = &view.read(cx).pages[0].activity.runs["test"];
+            let log = Log::from_run("test", 1, Some(run), false, 1);
+            assert_eq!(log.header(), "Worked for 5m 20s · 4 steps · 4 subagents");
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let header = visual.debug_bounds("work-header-1").unwrap().center();
+        visual.simulate_click(header, Default::default());
+        visual.run_until_parked();
+        // Two reads fold into step 0; the call that started them is the list.
+        assert!(visual.debug_bounds("step-0").is_some());
+        assert!(visual.debug_bounds("step-2").is_none());
+        assert!(visual.debug_bounds("step-3").is_some());
+        let lane = visual.debug_bounds("lane-explorer").unwrap().center();
+        visual.simulate_click(lane, Default::default());
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            let a = &view.read(cx).pages[0].activity;
+            let key = (("test".to_owned(), 1), "explorer".to_owned());
+            assert_eq!(a.log.lanes.get(&key), Some(&true));
+        });
     }
 }
