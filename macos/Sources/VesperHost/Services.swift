@@ -20,6 +20,9 @@ final class Services {
     var items: [InboxItem] = []
     var badgeCount = 0
     var updateInProgress = false
+    var availableUpdate: UpdateInfo?
+    var updateStage = ""
+    var updateBytes: (received: Int64, total: Int64)?
     var exporting = false
     var settings: NativeSettings { preferences.settings }
     let store = QueryStore()

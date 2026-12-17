@@ -143,6 +143,10 @@ public final class StackController {
     public var minFreeDiskGb = 10
     /// RUNNER_MAX_CONCURRENT for the next start (the environment variable still wins). nil: leave the runner's default.
     public var runnerSlotsOverride: Int?
+    /// Snapshot at process launch. Overrides can change while this process still runs.
+    public private(set) var runningSlots: Int?
+    public private(set) var runningMemoryMb: Int?
+    public private(set) var runningCaFiles: [String] = []
     /// RUNNER_MEMORY_MB for the next start (the environment variable still wins). nil: leave the runner's default.
     public var runnerMemoryMbOverride: Int?
     /// RUNNER_EXTRA_CA_FILE paths for the next start (the environment variable still wins). Empty: none.
@@ -319,6 +323,9 @@ public final class StackController {
             throw StackStartError("Couldn't start vesper app: \(error.localizedDescription)")
         }
         process = proc
+        runningSlots = launch.runnerSlots
+        runningMemoryMb = launch.runnerMemoryMb
+        runningCaFiles = launch.extraCaFiles
         isProcessRunning = true
         collector.startReading(stdout.fileHandleForReading, isStderr: false)
         collector.startReading(stderr.fileHandleForReading, isStderr: true)

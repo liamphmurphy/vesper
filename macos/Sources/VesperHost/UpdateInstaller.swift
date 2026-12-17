@@ -37,7 +37,8 @@ enum UpdateInstaller {
         update: UpdateInfo,
         runningTeamID: String,
         targetAppURL: URL = Bundle.main.bundleURL,
-        onProgress: @MainActor @Sendable @escaping (String) -> Void
+        onProgress: @MainActor @Sendable @escaping (String) -> Void,
+        onDownload: @MainActor @Sendable @escaping (Int64, Int64) -> Void = { _, _ in }
     ) async throws -> StagedUpdate {
         guard let dmgRaw = update.dmgURL, let dmgURL = URL(string: dmgRaw),
               let shaRaw = update.sha256URL, let shaURL = URL(string: shaRaw) else {
@@ -78,7 +79,7 @@ enum UpdateInstaller {
         }
 
         await onProgress("Downloading Vesper \(update.version)\u{2026}")
-        let (downloadedTmp, dmgResp) = try await session.download(from: dmgURL)
+        let (downloadedTmp, dmgResp) = try await session.download(from: dmgURL, delegate: TransferProgress(report: onDownload))
         guard let dmgHTTP = dmgResp as? HTTPURLResponse, (200..<300).contains(dmgHTTP.statusCode) else {
             try? FileManager.default.removeItem(at: downloadedTmp)
             throw InstallError("Couldn\u{2019}t download Vesper-\(update.version) DMG.")
@@ -301,5 +302,29 @@ enum UpdateInstaller {
             }
         }
         throw InstallError("Mounted DMG had no readable volume mount point.")
+    }
+}
+
+/// Keep the standard URLSession download and its verification path. Sample the
+/// task at a bounded rate, suppressing percentages for unknown content lengths.
+private final class TransferProgress: NSObject, URLSessionTaskDelegate {
+    let report: @MainActor @Sendable (Int64, Int64) -> Void
+    init(report: @MainActor @Sendable @escaping (Int64, Int64) -> Void) {
+        self.report = report
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        Task { @MainActor [report] in
+            var previous: Int64 = -1
+            while task.state != .completed && task.state != .canceling {
+                let total = task.countOfBytesExpectedToReceive
+                let received = task.countOfBytesReceived
+                if total > 0 && received != previous {
+                    report(received, total)
+                    previous = received
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
     }
 }

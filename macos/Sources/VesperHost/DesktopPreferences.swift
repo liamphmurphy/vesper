@@ -15,12 +15,31 @@ import VesperCore
                 return Date(timeIntervalSince1970: ms / 1000).formatted(date: .abbreviated, time: .shortened)
             }
             let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
-            let failed = state["lastExportError"] != nil ? " The most recent attempt failed." : ""
-            native["status"] = [
-                "update": "Installed Vesper \(version) · Last checked \(last("lastUpdateCheckAt"))",
-                "export": "Last export \(last("lastExportAt")).\(failed)",
+            var status: [String: Any] = [
+                "version": version, "lastChecked": last("lastUpdateCheckAt"),
+                "checking": services.updateInProgress, "updateStage": services.updateStage,
+                "lastExport": last(state["lastBackupAt"] == nil ? "lastExportAt" : "lastBackupAt"),
+                "exportFailed": state["lastExportError"] != nil,
+                "failedAt": last("lastExportFailureAt"),
                 "exporting": services.exporting
-            ] as [String: Any]
+            ]
+            if let path = state["lastExportPath"] as? String {
+                status["lastExportPath"] = path
+                status["lastExportEncrypted"] = state["lastExportEncrypted"]
+                status["lastExportSize"] = state["lastExportSize"]
+            }
+            if let stack = services.stack, stack.isProcessRunning {
+                status["runningSlots"] = stack.runningSlots
+                status["runningMemory"] = stack.runningMemoryMb.map { $0 / 1024 }
+                status["memoryPending"] = stack.runningMemoryMb != stack.runnerMemoryMbOverride
+                status["certificatesPending"] = stack.runningCaFiles != stack.extraCaFilesOverride
+            }
+            status["available"] = services.availableUpdate?.version
+            if let (received, total) = services.updateBytes, total > 0 {
+                status["progress"] = min(1.0, Double(received) / Double(total))
+                status["bytes"] = "\(received / 1_000_000) of \(total / 1_000_000) MB"
+            }
+            native["status"] = status
             native["quickActions"] = QuickActions.isInstalled(in: QuickActions.servicesDirectory())
             native["chat"] = ["suggest": ChatSuggestedPromptsPreference.readEnabled(),
                               "action": ChatSuggestedPromptsPreference.readClickAction().rawValue]
@@ -119,8 +138,52 @@ private struct PreferenceError: LocalizedError {
 }
 
 extension Services {
+    /// A manual export appears in the history but never delays scheduled backups.
+    func rememberBackup(_ file: URL, encrypted: Bool, scheduledAt: Double? = nil) {
+        let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        AppStateFile.update(dataDirectory: directory) {
+            if let scheduledAt { $0["lastExportAt"] = scheduledAt }
+            $0["lastBackupAt"] = Date().timeIntervalSince1970 * 1000
+            $0["lastExportPath"] = file.path
+            $0["lastExportEncrypted"] = encrypted
+            $0["lastExportSize"] = size.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
+            $0.removeValue(forKey: "lastExportError")
+            $0.removeValue(forKey: "lastExportFailureAt")
+        }
+    }
+
+    func rememberBackupFailure(_ error: Error) {
+        AppStateFile.update(dataDirectory: directory) {
+            $0["lastExportError"] = error.localizedDescription
+            $0["lastExportFailureAt"] = Date().timeIntervalSince1970 * 1000
+        }
+    }
+
     func preferenceAction(_ action: String) throws {
         switch action {
+        case "review-restart":
+            guard let stack else { throw PreferenceError("The local stack is unavailable.") }
+            let count = liveRuns.filter(RunLogic.isActive).count
+            let prompt = NSAlert()
+            prompt.alertStyle = .warning
+            prompt.messageText = "Restart the local stack?"
+            prompt.informativeText = "Active runs: \(count). Restarting can interrupt local runs and temporarily disconnect this Mac."
+            prompt.addButton(withTitle: "Restart")
+            prompt.addButton(withTitle: "Cancel")
+            NSApp.activate()
+            if prompt.runModal() == .alertFirstButtonReturn {
+                Task { await stack.restart() }
+            }
+        case "release-notes":
+            if let release = availableUpdate, let url = URL(string: release.url), url.scheme == "https" {
+                NSWorkspace.shared.open(url)
+            }
+        case "reveal-export":
+            guard let path = AppStateFile.read(dataDirectory: directory)["lastExportPath"] as? String,
+                  FileManager.default.fileExists(atPath: path) else {
+                throw PreferenceError("The last export is unavailable. Check the backup drive.")
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         case "test-notification":
             notifications.notice(title: "Vesper", body: "Your desktop notifications are working.", target: .href("/settings/notifications"), silent: !settings.notifications.sound)
         case "test-touch":
@@ -163,13 +226,11 @@ extension Services {
                 }
                 do {
                     let result = try await BackupExporter.export(client: client, folder: exp.folder, keep: exp.keep)
-                    AppStateFile.update(dataDirectory: directory) {
-                        $0["lastExportAt"] = Date().timeIntervalSince1970 * 1000
-                        $0.removeValue(forKey: "lastExportError")
-                    }
+                    rememberBackup(result, encrypted: result.path.hasSuffix(".vesper.enc"),
+                                   scheduledAt: Date().timeIntervalSince1970 * 1000)
                     NSWorkspace.shared.activateFileViewerSelecting([result])
                 } catch {
-                    AppStateFile.update(dataDirectory: directory) { $0["lastExportError"] = error.localizedDescription }
+                    rememberBackupFailure(error)
                     ImportBackupFlow.alert("Export failed", error.localizedDescription)
                 }
             }
