@@ -17,7 +17,8 @@ pub mod store;
 
 pub use parse::{
     ClaudeEvent, Kind, Snapshot, Window, current, from_claude_event, merge,
-    parse_antigravity_usage, parse_claude_usage, parse_codex_rate_limits, sort,
+    normalize_antigravity_window_label, parse_antigravity_usage, parse_claude_usage,
+    parse_codex_rate_limits, sort,
 };
 pub use probe::{PROBE_TIMEOUT, ProbeError, argv, converse, probe};
 pub use service::{Clock, FRESH, HARNESSES, ProbeFn, QUEUED_FRESH, Service};

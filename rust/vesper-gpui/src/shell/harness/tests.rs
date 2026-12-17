@@ -140,3 +140,80 @@ fn usage_opens_beside_needs_you_and_tracks_the_picker(cx: &mut TestAppContext) {
     assert!(ui.debug_bounds("usage-character-claude-code").is_some());
     assert!(ui.debug_bounds("model-character-claude-code").is_some());
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn antigravity_usage_rows_keep_reset_and_percent_inside_popover(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let now = jiff::Timestamp::now();
+    let session_reset = (now + jiff::SignedDuration::from_secs(23 * 3600 + 26 * 60)).to_string();
+    let weekly_reset = (now + jiff::SignedDuration::from_secs(5 * 86400 + 3600)).to_string();
+    let agy_dock = json!({"harnesses":[
+        {"harness":"antigravity","label":"Antigravity","connected":true,"running":0,
+            "usage_available":true,"usage_checking":false,"windows":[
+                {"id":"agy_gemini_5h","kind":"session","label":"Session · Gemini","used_percent":3.1,
+                    "resets_at":session_reset},
+                {"id":"agy_3p_5h","kind":"session","label":"Session · Claude/GPT","used_percent":42.0,
+                    "resets_at":session_reset},
+                {"id":"agy_gemini_weekly","kind":"weekly","label":"Weekly · Gemini","used_percent":9.1,
+                    "resets_at":weekly_reset},
+                {"id":"agy_3p_weekly","kind":"weekly","label":"Weekly · Claude/GPT","used_percent":97.0,
+                    "resets_at":weekly_reset}
+            ]}
+    ]});
+    let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(true, w, cx);
+            ws.client = Some(
+                crate::live::review_fixture_with(cx, move |path| {
+                    assert_eq!(path, "/api/v1/persona-dock");
+                    agy_dock.clone()
+                })
+                .0,
+            );
+            ws.refresh_usage(w, cx);
+            ws
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let trigger = ui.debug_bounds("usage-trigger").unwrap();
+    ui.simulate_click(trigger.center(), Default::default());
+    ui.run_until_parked();
+    for (row_sel, meta_sel, value_sel) in [
+        (
+            "usage-row-antigravity:agy_gemini_5h",
+            "usage-meta-antigravity:agy_gemini_5h",
+            "usage-value-antigravity:agy_gemini_5h",
+        ),
+        (
+            "usage-row-antigravity:agy_3p_5h",
+            "usage-meta-antigravity:agy_3p_5h",
+            "usage-value-antigravity:agy_3p_5h",
+        ),
+        (
+            "usage-row-antigravity:agy_gemini_weekly",
+            "usage-meta-antigravity:agy_gemini_weekly",
+            "usage-value-antigravity:agy_gemini_weekly",
+        ),
+        (
+            "usage-row-antigravity:agy_3p_weekly",
+            "usage-meta-antigravity:agy_3p_weekly",
+            "usage-value-antigravity:agy_3p_weekly",
+        ),
+    ] {
+        let row = ui.debug_bounds(row_sel).expect(row_sel);
+        let meta = ui.debug_bounds(meta_sel).expect(meta_sel);
+        let value = ui.debug_bounds(value_sel).expect(value_sel);
+        assert!(
+            meta.right() <= value.left(),
+            "{row_sel}: meta overlaps value: {meta:?} vs {value:?}"
+        );
+        assert!(
+            value.right() <= row.right() + px(0.5),
+            "{row_sel}: value clipped past row right edge: {value:?} vs {row:?}"
+        );
+    }
+}

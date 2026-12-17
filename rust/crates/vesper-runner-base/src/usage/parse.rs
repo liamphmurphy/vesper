@@ -467,6 +467,140 @@ fn equal_fold(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let split = s.len().checked_sub(suffix.len())?;
+    (s.is_char_boundary(split) && s[split..].eq_ignore_ascii_case(suffix)).then_some(&s[..split])
+}
+
+fn strip_limit_suffix(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        let next = strip_suffix_ci(s, " remaining")
+            .or_else(|| strip_suffix_ci(s, " limit"))
+            .or_else(|| strip_suffix_ci(s, " allowance"))
+            .or_else(|| strip_suffix_ci(s, " quota"));
+        match next {
+            Some(trimmed) => s = trimmed.trim(),
+            None => return s.to_owned(),
+        }
+    }
+}
+
+fn is_agy_window_phrase(part: &str) -> bool {
+    let cleaned = strip_limit_suffix(part).to_ascii_lowercase();
+    matches!(
+        cleaned.as_str(),
+        "" | "session"
+            | "weekly"
+            | "daily"
+            | "5h"
+            | "7d"
+            | "24h"
+            | "limit"
+            | "quota"
+            | "5 hour"
+            | "5-hour"
+            | "five hour"
+            | "five-hour"
+            | "7 day"
+            | "7-day"
+            | "seven day"
+            | "seven-day"
+            | "24 hour"
+            | "24-hour"
+    )
+}
+
+/// Shortens an Antigravity model pool name to match Claude's terse labels:
+/// `"Gemini Models"` -> `"Gemini"`, `"Claude and GPT models"` -> `"Claude/GPT"`,
+/// `"Claude / GPT"` -> `"Claude/GPT"`.
+fn shorten_agy_group(raw: &str) -> String {
+    let mut s = raw.trim();
+    loop {
+        let next = strip_suffix_ci(s, " models").or_else(|| strip_suffix_ci(s, " model"));
+        match next {
+            Some(trimmed) => s = trimmed.trim(),
+            None => break,
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    for tok in s.split_whitespace() {
+        if tok.eq_ignore_ascii_case("and") || tok == "&" || tok == "/" {
+            if !cur.is_empty() {
+                parts.push(cur.join(" "));
+                cur.clear();
+            }
+            continue;
+        }
+        if tok.contains('/') {
+            let mut sub = tok.split('/').peekable();
+            while let Some(piece) = sub.next() {
+                if !piece.is_empty() {
+                    cur.push(piece);
+                }
+                if sub.peek().is_some() && !cur.is_empty() {
+                    parts.push(cur.join(" "));
+                    cur.clear();
+                }
+            }
+        } else {
+            cur.push(tok);
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur.join(" "));
+    }
+    parts.join("/")
+}
+
+/// Shortens an Antigravity usage window label to match Claude's compact
+/// `<Window> · <Pool>` wording (e.g. `"Session · Gemini"`,
+/// `"Weekly · Claude/GPT"`). Idempotent so both newly parsed and previously
+/// stored `provider_usage` rows format identically.
+pub fn normalize_antigravity_window_label(kind: Kind, raw_label: &str) -> String {
+    let mut group: Option<String> = None;
+    let mut extra: Option<String> = None;
+    for raw_part in raw_label.split('·') {
+        let part = raw_part.trim();
+        if part.is_empty() || is_agy_window_phrase(part) {
+            continue;
+        }
+        let cleaned = strip_limit_suffix(part);
+        if cleaned.is_empty() || is_agy_window_phrase(&cleaned) {
+            continue;
+        }
+        let shortened = shorten_agy_group(&cleaned);
+        if shortened.is_empty() {
+            continue;
+        }
+        if group.is_none() {
+            group = Some(shortened);
+        } else if extra.is_none() {
+            extra = Some(shortened);
+        }
+    }
+    let window = match kind {
+        Kind::Session => Some("Session"),
+        Kind::Weekly => Some("Weekly"),
+        Kind::Other => None,
+    };
+    match (window, group, extra) {
+        (Some(w), Some(g), _) => format!("{w} · {g}"),
+        (Some(w), None, _) => w.to_owned(),
+        (None, Some(g), Some(e)) => format!("{g} · {e}"),
+        (None, Some(g), None) => g,
+        (None, None, _) => {
+            let trimmed = strip_limit_suffix(raw_label);
+            if trimmed.is_empty() {
+                "Quota".to_owned()
+            } else {
+                trimmed
+            }
+        }
+    }
+}
+
 /// Reads the JSON payload from `agy -p /usage --output-format stream-json`,
 /// accepting a `command_result` line, a `result` line, or the inner
 /// `command.data` object.
@@ -588,6 +722,8 @@ pub fn parse_antigravity_usage(raw: &Value, now: DateTime<Utc>) -> Snapshot {
             &label,
         ])
         .to_owned();
+        let kind = agy_window_kind(&hint);
+        let label = normalize_antigravity_window_label(kind, &label);
         let mut id = agy_window_id(first_text(&[&e.id, &label]), fallback_id);
         // The counter is bumped under the suffixed id, so a third
         // duplicate gets the same suffix as the second.
@@ -603,7 +739,7 @@ pub fn parse_antigravity_usage(raw: &Value, now: DateTime<Utc>) -> Snapshot {
         ]));
         snap.windows.push(Window {
             id,
-            kind: agy_window_kind(&hint),
+            kind,
             label,
             used_percent: used,
             resets_at: resets,
@@ -891,14 +1027,14 @@ mod tests {
         );
         assert!(
             s.windows[0].kind == Kind::Session
-                && s.windows[0].label == "Gemini"
+                && s.windows[0].label == "Session · Gemini"
                 && (s.windows[0].used_percent + 0.5) as i64 == 38,
             "{:?}",
             s.windows[0]
         );
         assert!(
             s.windows[1].kind == Kind::Weekly
-                && s.windows[1].label == "Claude / GPT · Weekly"
+                && s.windows[1].label == "Weekly · Claude/GPT"
                 && s.windows[1].used_percent == 75.0,
             "{:?}",
             s.windows[1]
@@ -908,6 +1044,65 @@ mod tests {
             now(),
         );
         assert!(!empty.available && empty.windows.is_empty(), "{empty:?}");
+    }
+
+    #[test]
+    fn parse_antigravity_usage_shortens_verbose_cli_labels_like_claude() {
+        let payload = parse(concat!(
+            r#"{"event":"command_result","command":{"name":"usage","data":{"groups":["#,
+            r#"{"name":"Gemini Models","buckets":["#,
+            r#"{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.91,"reset_time":"2026-12-23T05:10:11Z"},"#,
+            r#"{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.97,"reset_time":"2026-12-17T10:50:15Z"}"#,
+            r#"]},"#,
+            r#"{"name":"Claude and GPT models","buckets":["#,
+            r#"{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1},"#,
+            r#"{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1}"#,
+            r#"]}]}}}"#,
+        ));
+        let s = parse_antigravity_usage(&payload, now());
+        assert!(s.available, "{s:?}");
+        let got: Vec<(&str, Kind, &str)> = s
+            .windows
+            .iter()
+            .map(|w| (w.id.as_str(), w.kind, w.label.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("agy_gemini_5h", Kind::Session, "Session · Gemini"),
+                ("agy_3p_5h", Kind::Session, "Session · Claude/GPT"),
+                ("agy_gemini_weekly", Kind::Weekly, "Weekly · Gemini"),
+                ("agy_3p_weekly", Kind::Weekly, "Weekly · Claude/GPT"),
+            ]
+        );
+        // Normalization is idempotent and upgrades legacy verbose stored labels.
+        for (kind, legacy, want) in [
+            (
+                Kind::Session,
+                "Gemini Models · Five Hour Limit Remaining",
+                "Session · Gemini",
+            ),
+            (
+                Kind::Session,
+                "Claude and GPT models · Five Hour Limit Remaining",
+                "Session · Claude/GPT",
+            ),
+            (
+                Kind::Weekly,
+                "Gemini Models · Weekly Limit Remaining",
+                "Weekly · Gemini",
+            ),
+            (
+                Kind::Weekly,
+                "Claude and GPT models · Weekly Limit Remaining",
+                "Weekly · Claude/GPT",
+            ),
+            (Kind::Session, "Five Hour Limit Remaining", "Session"),
+            (Kind::Weekly, "Weekly Limit Remaining", "Weekly"),
+        ] {
+            assert_eq!(normalize_antigravity_window_label(kind, legacy), want);
+            assert_eq!(normalize_antigravity_window_label(kind, want), want);
+        }
     }
 
     #[test]
