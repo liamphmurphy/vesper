@@ -191,7 +191,8 @@ impl Workspace {
         let mut top = row().flex_wrap().child(
             stack()
                 .flex_1()
-                .min_w(px(164.))
+                .min_w(rems(12.))
+                .when(!self.roomy(cx), |v| v.w_full().flex_none())
                 .gap_2()
                 .child(title_text(if self.section(Reports) == 1 {
                     "Highlights"
@@ -366,10 +367,10 @@ impl Workspace {
             stats = stats.child(
                 stack()
                     .flex_1()
-                    .min_w(px(122.))
+                    .min_w(rems(9.))
                     .gap_2()
                     .child(meta(name))
-                    .child(label(value).text_size(rems(1.5))),
+                    .child(label(value).whitespace_nowrap().text_size(rems(1.5))),
             );
         }
         if missing > 0 {
@@ -532,7 +533,7 @@ impl Workspace {
             .child(
                 stack()
                     .flex_1()
-                    .min_w(px(140.))
+                    .min_w(rems(11.))
                     .gap_1()
                     .child(title_text("Scheduled tasks"))
                     .child(meta(
@@ -611,7 +612,8 @@ impl Workspace {
                             stack()
                                 .gap_1()
                                 .flex_1()
-                                .min_w(px(130.))
+                                .min_w(rems(9.))
+                                .when(!wide, |v| v.flex_none().w_full())
                                 .child(label(title(t)))
                                 .child(meta(detail)),
                         )
@@ -1347,12 +1349,18 @@ impl Workspace {
             );
         }
         for (i, b) in stacked.bars.iter().enumerate() {
-            let mut column = stack()
-                .flex_1()
-                .h_full()
-                .justify_end()
-                .min_w_0()
-                .when(selected == i, |v| v.bg(rgb(hig::SELECTED)).rounded_t_md());
+            let mut column =
+                stack()
+                    .flex_1()
+                    .h_full()
+                    .justify_end()
+                    .min_w_0()
+                    .when(selected == i, |v| {
+                        v.bg(rgb(hig::SELECTED))
+                            .border_1()
+                            .border_color(rgb(BLUE))
+                            .rounded_md()
+                    });
             for (j, seg) in b.segments.iter().enumerate() {
                 if seg.cost_micros.0 > 0 {
                     column = column.child(
@@ -1406,18 +1414,25 @@ impl Workspace {
                     })),
             );
         }
-        controls = controls
-            .child(label(sh_ws_reports_format_utc_short_day(day.date.clone())))
-            .child(muted(format!("UTC  ·  {} runs", day.runs.0)))
-            .child(div().flex_1())
-            .child(label(sh_ws_reports_usd(day.total_micros.0)).text_size(px(16.)));
+        controls = controls.child(label(sh_ws_reports_format_utc_short_day(day.date.clone())));
         let names = array(data, "agents")
             .iter()
             .map(|v| (string(v, "key"), string(v, "label")))
             .collect::<HashMap<_, _>>();
         let mut legend = stack().gap_3();
+        let mut series = row().flex_wrap().gap_4();
         for (i, seg) in day.segments.iter().enumerate() {
             let name = sh_ws_reports_series_label(seg.key.clone(), group.into(), names.clone());
+            series = series.child(
+                row()
+                    .child(
+                        div()
+                            .size(px(10.))
+                            .rounded(px(2.))
+                            .bg(rgb(colors[i % colors.len()])),
+                    )
+                    .child(meta(name.clone())),
+            );
             legend = legend.child(
                 row()
                     .gap_1()
@@ -1448,6 +1463,8 @@ impl Workspace {
         let date = day.date.clone();
         let detail = inspector()
             .child(controls)
+            .child(title_text(sh_ws_reports_usd(day.total_micros.0)))
+            .child(meta(format!("{} runs  ·  UTC", day.runs.0)))
             .child(rule())
             .child(legend)
             .child(
@@ -1469,13 +1486,14 @@ impl Workspace {
                     .child(axis)
                     .child(stack().flex_1().gap_2().child(bars).child(dates)),
             )
-            .child(meta("Daily cost in USD   ·   UTC"));
+            .child(meta("Daily cost in USD   ·   UTC"))
+            .child(series);
         panel().overflow_hidden().child(if self.roomy(cx) {
             row()
                 .items_start()
                 .gap_0()
                 .child(chart.flex_1())
-                .child(detail.w(px(320.)).flex_none())
+                .child(detail.w(relative(0.38)).flex_none())
         } else {
             stack().child(chart).child(detail)
         })

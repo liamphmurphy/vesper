@@ -226,6 +226,8 @@ impl Workspace {
         let run = self.sub(Evals);
         let select = |name: &str, current: &str, baseline: bool| {
             stack()
+                .min_w(rems(11.))
+                .max_w_full()
                 .gap_1()
                 .child(meta(name.to_owned()))
                 .child(model_picker(
@@ -363,7 +365,11 @@ impl Workspace {
                                 .child(col(b.clone()))
                                 .child(col(score_change(case)).text_color(rgb(color)))
                         })
-                        .child(col(result.into()).text_color(rgb(color))),
+                        .child(
+                            col(result.into())
+                                .text_color(rgb(color))
+                                .when(!wide, |v| v.w_auto()),
+                        ),
                 )
                 .when(!wide, |v| {
                     v.child(

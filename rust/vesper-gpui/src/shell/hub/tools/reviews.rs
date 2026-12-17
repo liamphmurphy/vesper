@@ -375,6 +375,33 @@ impl Workspace {
                         })),
                 )
             }
+            let stops = array(&v["guide"], "stops");
+            if !stops.is_empty() {
+                d = d.child(sidebar_group("Review guide"));
+                for (i, stop) in stops.iter().enumerate() {
+                    let why = lines(stop, "reasons").join(" · ");
+                    let name = if why.is_empty() {
+                        string(stop, "path")
+                    } else {
+                        why
+                    };
+                    d = d.child(
+                        side_item(
+                            ("guide-stop", i),
+                            format!("L{}  {name}", n(stop, "line")),
+                            pr.stop == Some(i),
+                        )
+                        .icon(hig::icon(Glyph::CircleAlert, GOLD, 15.))
+                        .tooltip(name)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            let rev = &mut s.hub.tools.pr;
+                            rev.panel = "Files";
+                            rev.stop = Some(i);
+                            s.step_guide(0, cx);
+                        })),
+                    );
+                }
+            }
         }
         d
     }
@@ -509,18 +536,31 @@ impl Workspace {
                 .p_5()
                 .child(muted("Waiting for pull request details…"));
         }
-        let mut tabs = strip().child(link("queue", "‹ Queue", cx, |s, w, cx| {
-            s.hub.tools.pr.open(String::new());
-            s.choose_tool(Route::Reviews, w, cx)
-        }));
+        let wide = self.roomy(cx);
+        let mut tabs = strip().when(!self.sidebar_open, |t| {
+            t.child(link("queue", "‹ Queue", cx, |s, w, cx| {
+                s.hub.tools.pr.open(String::new());
+                s.choose_tool(Route::Reviews, w, cx)
+            }))
+        });
         for mode in ["Files", "Review", "Checks", "Threads", "Merge"] {
+            let count = match mode {
+                "Files" => array(p, "files").len(),
+                "Review" => array(&v["active_review"], "comments")
+                    .iter()
+                    .filter(|r| matches!(field(r, "status"), "draft" | "promoted"))
+                    .count(),
+                "Checks" => array(p, "check_runs").len(),
+                "Threads" => array(p, "threads").len(),
+                _ => 0,
+            };
             tabs = tabs.child(
-                strip_tab(mode, mode, mode == rev.panel).on_click(cx.listener(
-                    move |s, _, _, cx| {
+                strip_tab(mode, mode, mode == rev.panel)
+                    .when(count > 0, |b| b.child(meta(count.to_string())))
+                    .on_click(cx.listener(move |s, _, _, cx| {
                         s.hub.tools.pr.panel = mode;
                         cx.notify()
-                    },
-                )),
+                    })),
             )
         }
         let files = n(p, "changed_files");
@@ -531,7 +571,12 @@ impl Workspace {
             .child(
                 row()
                     .flex_wrap()
-                    .child(title_text(string(p, "title")).flex_1().min_w(px(180.)))
+                    .child(
+                        title_text(string(p, "title"))
+                            .flex_1()
+                            .min_w(rems(14.))
+                            .when(!wide, |v| v.flex_none().w_full()),
+                    )
                     .child(status(field(&p["ci"], "state")))
                     .child(
                         link("review-draft", "Review draft…", cx, |s, _, _| {
@@ -544,13 +589,18 @@ impl Workspace {
             .child(
                 row()
                     .flex_wrap()
-                    .child(meta(format!(
-                        "{}   ·   #{}   ·   {} → {}   ·   {files} files",
-                        field(p, "repository"),
-                        n(p, "number"),
-                        field(p, "head_ref"),
-                        field(p, "base_ref")
-                    )))
+                    .child(
+                        meta(format!(
+                            "{}   ·   #{}   ·   {} → {}   ·   {files} files",
+                            field(p, "repository"),
+                            n(p, "number"),
+                            field(p, "head_ref"),
+                            field(p, "base_ref")
+                        ))
+                        .min_w_0()
+                        .max_w_full()
+                        .truncate(),
+                    )
                     .child(meta(format!("+{}", n(p, "additions"))).text_color(rgb(GREEN)))
                     .child(meta(format!("−{}", n(p, "deletions"))).text_color(rgb(RED))),
             )
@@ -562,9 +612,21 @@ impl Workspace {
             "Threads" => body("threads", self.threads(p, cx)),
             _ => body("merge", self.merge_pr(p, cx)),
         };
+        if !wide {
+            return stack().flex_1().child(
+                stack()
+                    .id("compact-pr")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px_3()
+                    .gap_3()
+                    .child(header)
+                    .child(inner.flex_none().h(rems(32.)).min_h(px(560.))),
+            );
+        }
         stack()
             .flex_1()
-            .px(px(if self.roomy(cx) { 28. } else { 12. }))
+            .px(px(28.))
             .pb_4()
             .gap_4()
             .child(header)
@@ -638,17 +700,20 @@ impl Workspace {
                     .flex_1(),
             )
             .child(
-                link("copy-path", "Copy path", cx, {
+                link("copy-path", "", cx, {
                     let path = name.clone();
                     move |s, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
                         s.hub.notice = Some("File path copied".into());
                     }
                 })
+                .icon(Glyph::Copy)
                 .tooltip(name.clone())
                 .accessibility_label(format!("Copy path {name}")),
             )
-            .child(status(field(g, "level")));
+            .when(!field(g, "level").is_empty(), |r| {
+                r.child(meta(format!("{} risk", field(g, "level"))).text_color(rgb(GOLD)))
+            });
         for (delta, text) in [(-1, "‹"), (1, "›")] {
             let next = rev
                 .order

@@ -639,6 +639,18 @@ impl Workspace {
         });
         cx.notify()
     }
+    pub(super) fn console_actions(&self, mut r: Div, cx: &Cx) -> Div {
+        if self.console().is_some() {
+            r = r.child(link("split-display", "Chat alongside", cx, |s, w, cx| {
+                s.chat_with_display(false, w, cx)
+            }));
+            r = r.child(link("detach", "Disconnect", cx, |s, _, cx| {
+                s.detach_console();
+                cx.notify()
+            }));
+        }
+        r
+    }
     pub(super) fn console_panel(&self, cx: &Cx) -> Div {
         let mut tabs = row().flex_wrap();
         for (terminal, label) in [(false, "Display"), (true, "Terminal")] {
@@ -723,13 +735,6 @@ impl Workspace {
                         .disabled(c.frame.is_none()),
                     );
             }
-            tabs = tabs.child(link("split-display", "Chat alongside", cx, |s, w, cx| {
-                s.chat_with_display(false, w, cx)
-            }));
-            tabs = tabs.child(link("detach", "Disconnect", cx, |s, _, cx| {
-                s.detach_console();
-                cx.notify()
-            }));
             let guest = title(self.hub.data("Desktop"));
             let keys = row()
                 .flex_wrap()
@@ -767,6 +772,7 @@ impl Workspace {
                 ));
             stack().gap_2().child(tabs).child(
                 panel()
+                    .when(c.captured, |v| v.border_color(rgb(BLUE)))
                     .overflow_hidden()
                     .when(c.error.is_none(), |d| d.child(keys))
                     .child(c.view(cx))

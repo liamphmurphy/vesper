@@ -425,6 +425,28 @@ impl Workspace {
         }
         d
     }
+    pub(super) fn new_desktop(&mut self, w: &mut Window, cx: &mut Cx) {
+        let f = vec![
+            item("Name", ""),
+            item("Mode · desktop or terminal", "desktop"),
+            item("CPUs", "2"),
+            item("Memory · MB", "4096"),
+            item("Nix packages · comma separated", ""),
+        ];
+        self.form("New Linux desktop", "Create", f, w, cx, |s, f, w, cx| {
+            let data = json!({
+            "name":required(&f["Name"])?,"os":"linux",
+            "default_mode":f["Mode · desktop or terminal"],
+            "cpus":number(&f["CPUs"],1,64)?,
+            "memory_mb":number(&f["Memory · MB"],512,131072)?,
+            "width":1440,"height":900,"scale_x100":100,
+            "nix_packages":parts(&f["Nix packages · comma separated"]),
+            "mirror_host_auth":false,"auto_start":false
+            });
+            s.hub_write(Method::POST, "desktops".into(), Some(data), w, cx);
+            Ok(())
+        })
+    }
     pub(super) fn desktops_page(&self, cx: &Cx) -> Div {
         let id = self.selected(Desktops);
         let cap = &self.hub.data("Desktops")["capabilities"];
@@ -443,29 +465,8 @@ impl Workspace {
                             ))
                         })
                         .child(
-                            link("new", "+ Desktop", cx, |s, w, cx| {
-                                let f = vec![
-                                    item("Name", ""),
-                                    item("Mode · desktop or terminal", "desktop"),
-                                    item("CPUs", "2"),
-                                    item("Memory · MB", "4096"),
-                                    item("Nix packages · comma separated", ""),
-                                ];
-                                s.form("New Linux desktop", "Create", f, w, cx, |s, f, w, cx| {
-                                    let data = json!({
-                                    "name":required(&f["Name"])?,"os":"linux",
-                                    "default_mode":f["Mode · desktop or terminal"],
-                                    "cpus":number(&f["CPUs"],1,64)?,
-                                    "memory_mb":number(&f["Memory · MB"],512,131072)?,
-                                    "width":1440,"height":900,"scale_x100":100,
-                                    "nix_packages":parts(&f["Nix packages · comma separated"]),
-                                    "mirror_host_auth":false,"auto_start":false
-                                    });
-                                    s.hub_write(Method::POST, "desktops".into(), Some(data), w, cx);
-                                    Ok(())
-                                })
-                            })
-                            .disabled(cap["available"] != true),
+                            link("new", "+ Desktop", cx, Self::new_desktop)
+                                .disabled(cap["available"] != true),
                         ),
                 )
                 .child(muted(
@@ -539,21 +540,24 @@ impl Workspace {
             .child(
                 row()
                     .flex_wrap()
-                    .child(title_text(title(v)).flex_1())
-                    .child(status(field(v, "state")))
+                    .child(title_text(title(v)).flex_1().min_w(rems(10.)))
+                    .map(|r| self.console_actions(r, cx))
                     .child(link("desktop-more", "More…", cx, |s, _, _| {
                         s.hub.tools.pages.desktop_more = !s.hub.tools.pages.desktop_more
                     })),
             )
             .child(muted(format!(
-                "{} · {} CPUs · {} MB · {} × {}",
+                "{} · {} CPUs · {} MB · {} × {} · {}",
                 field(v, "os"),
                 n(v, "cpus"),
                 n(v, "memory_mb"),
                 n(v, "width"),
-                n(v, "height")
+                n(v, "height"),
+                field(v, "state")
             )))
-            .child(muted(string(v, "error")))
+            .when(!field(v, "error").is_empty(), |d| {
+                d.child(muted(string(v, "error")))
+            })
             .child(self.console_panel(cx))
             .child(mode.child(meta(match field(v, "control_mode") {
                 "you" => "Only you can see and control this desktop.",
@@ -591,7 +595,7 @@ impl Workspace {
         d.child(clear("delete", path, v, cx))
     }
 }
-fn s_form(
+pub(super) fn s_form(
     s: &mut Workspace,
     w: &mut Window,
     cx: &mut Cx,

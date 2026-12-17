@@ -227,7 +227,8 @@ impl Workspace {
         .tooltip(if playing { "Pause" } else { "Play" })
         .primary()
         .rounded_full()
-        .size(px(36.));
+        .size(rems(2.25))
+        .p_0();
         let count = take
             .levels
             .len()

@@ -306,6 +306,9 @@ impl Workspace {
         }
         let state = &mut self.hub.tools.pages;
         let same = state.selected.get(&p).is_some_and(|s| s == id);
+        if p == Desktops && !same {
+            state.desktop_more = false;
+        }
         state.selected.insert(p, id.into());
         if p != Evals || !same {
             state.sub.remove(&p);
@@ -567,7 +570,7 @@ impl Workspace {
                     Scheduled => "All tasks",
                     Http => "Workspaces",
                     Evals => "All suites",
-                    Desktops => "Fleet",
+                    Desktops => "All desktops",
                     Slides => "All decks",
                     Designs => "All designs",
                     Artifacts => "All artifacts",
@@ -638,20 +641,45 @@ impl Workspace {
                 );
             }
         }
+        if p == Desktops {
+            nav = nav.child(
+                link("add-guest", "+ New desktop…", cx, Self::new_desktop).disabled(
+                    self.hub.data("Desktops")["capabilities"]["available"] != true
+                        || self.hub.tools.form.is_some(),
+                ),
+            );
+        }
         if p == Desktops && !self.selected(p).is_empty() {
             let v = self.hub.data("Desktop");
             if v["id"] == self.selected(p) {
                 nav = nav.child(sidebar_group("Snapshots"));
+                let root = format!("desktops/{}/snapshots", self.selected(p));
                 for (i, snap) in array(v, "snapshots").iter().enumerate() {
+                    let sid = field(snap, "id");
+                    if !valid(sid) {
+                        continue;
+                    }
+                    let path = format!("{root}/{sid}/restore");
+                    let prompt = format!(
+                        "Replace the current state of {} with snapshot {}?",
+                        title(v),
+                        title(snap)
+                    );
                     nav = nav.child(
                         side_item(("desktop-snap", i), title(snap), false)
                             .icon(hig::icon(Glyph::Clock, MUTED, 16.))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.hub.tools.pages.desktop_more = true;
-                                cx.notify()
+                            .tooltip("Restore snapshot…")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.ask(prompt.clone(), Method::POST, path.clone(), None, cx)
                             })),
                     );
                 }
+                nav = nav.child(
+                    link("add-snapshot", "+ New snapshot…", cx, move |s, w, cx| {
+                        studios::s_form(s, w, cx, "New snapshot", &root, "Name", "name")
+                    })
+                    .disabled(self.hub.tools.form.is_some()),
+                );
             }
         }
         if p == Evals {
