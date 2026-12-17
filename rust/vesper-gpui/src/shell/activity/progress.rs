@@ -5,19 +5,30 @@ use vesper_client_store::turn_activity::{
     fold::{TaRunnerNotice, TaRunnerNoticeTone, fold_turn_activity},
 };
 
-pub(super) fn relevant(p: &Value) -> bool {
-    matches!(
-        p["state"].as_str(),
-        Some(
-            "pr_gates"
-                | "context_recalled"
-                | "services_ready"
-                | "services_recovered"
-                | "services_failed"
-                | "services_skipped"
-                | "docker_unavailable"
-        )
-    )
+// Filter infrastructure noise only on the chat path. Keep other test services
+// visible and leave the original event intact for diagnostics.
+pub(super) fn chat_payload(p: &Value) -> Option<String> {
+    match p["state"].as_str()? {
+        "pr_gates" | "context_recalled" | "docker_unavailable" => Some(p.to_string()),
+        "services_ready" | "services_recovered" | "services_failed" | "services_skipped" => {
+            let is_postgres = |s: &str| {
+                s.trim().eq_ignore_ascii_case("postgres")
+                    || s.trim().eq_ignore_ascii_case("postgresql")
+            };
+            let mut payload = p.clone();
+            if let Some(services) = payload["services"].as_array_mut() {
+                let len = services.len();
+                services.retain(|v| !v.as_str().is_some_and(is_postgres));
+                if len > 0 && services.is_empty() {
+                    return None;
+                }
+            } else if p["service"].as_str().is_some_and(is_postgres) {
+                return None;
+            }
+            Some(payload.to_string())
+        }
+        _ => None,
+    }
 }
 
 #[derive(Default)]
@@ -26,7 +37,6 @@ pub(super) struct TurnCards {
     pub memory: Vec<vesper_client_store::turn_activity::TaMemoryDiff>,
     notices: Vec<TaRunnerNotice>,
     recall: Vec<vesper_client_store::turn_activity::TaRecalledContextItem>,
-    expanded: bool,
     saving: bool,
     feedback: Option<String>,
 }
@@ -47,12 +57,12 @@ fn frame() -> Div {
 }
 
 impl TurnCards {
-    pub fn ingest(&mut self, e: &Value, seq: u64) {
+    pub fn ingest(&mut self, e: &Value, seq: u64, payload_json: String) {
         let event = TaRunEvent {
             seq: seq as i64,
             event_type: "lifecycle".into(),
             at: e["at"].as_str().unwrap_or_default().into(),
-            payload_json: e["payload"].to_string(),
+            payload_json,
         };
         let data = fold_turn_activity(
             &[event],
@@ -71,14 +81,7 @@ impl TurnCards {
             self.notices.push(notice);
         }
     }
-    pub fn view(
-        &self,
-        i: usize,
-        run: &str,
-        seq: u64,
-        chat: Option<&str>,
-        cx: &Context<Workspace>,
-    ) -> Div {
+    pub fn view(&self, i: usize, run: &str, seq: u64, still: bool, cx: &Context<Workspace>) -> Div {
         let mut cards = div().flex().flex_col().min_w_0();
         for n in &self.notices {
             let color = match n.tone {
@@ -125,102 +128,156 @@ impl TurnCards {
         }
         if !self.recall.is_empty() {
             let run = run.to_string();
-            let key = run.clone();
-            let mut detail = frame()
-                .child(style::card_header(
-                    gpui_kit_assets::IconName::BookOpen,
-                    style::BLUE,
-                    "Recalled sources",
-                    self.recall.len().to_string(),
-                ))
-                .child(
-                    Button::new(format!("recall-{run}-{seq}"))
-                        .small()
-                        .ghost()
-                        .label(if self.expanded {
-                            "▾ Hide context"
-                        } else {
-                            "▸ Review context"
-                        })
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if let Some(c) = s
-                                .pages
-                                .get_mut(i)
-                                .and_then(|d| d.activity.runs.get_mut(&key))
-                                .and_then(|r| r.cards.get_mut(&seq))
-                            {
-                                c.expanded = !c.expanded;
-                                cx.notify()
-                            }
-                        })),
-                );
-            if self.expanded {
-                for (j, item) in self.recall.iter().enumerate() {
-                    let id = &item.id;
-                    if !valid(id) {
-                        continue;
-                    }
-                    let href = match item.kind.as_str() {
-                        "page" => format!("/knowledge/{id}"),
-                        "chat" => format!("/chat/{id}"),
-                        "library" => format!("/library/{id}"),
-                        "memory" => "/settings/memory".into(),
-                        _ => continue,
-                    };
-                    detail = detail
-                        .child(
-                            Button::new(("source", j))
-                                .small()
-                                .ghost()
-                                .label(format!("{} · {}", item.kind, item.title))
-                                .on_click(cx.listener(move |s, _, w, cx| s.hub_open(&href, w, cx))),
-                        )
-                        .child(div().text_color(rgb(MUTED)).child(item.snippet.clone()));
-                    let Some(chat) = chat.filter(|s| valid(s)) else {
-                        continue;
-                    };
-                    let mut controls = div().flex().flex_wrap().gap_1();
-                    for (caption, mode, local) in [
-                        ("Pin here", "pin", true),
-                        ("Mute here", "mute", true),
-                        ("Pin always", "pin", false),
-                        ("Mute always", "mute", false),
-                        ("Reset here", "", true),
-                        ("Reset globally", "", false),
-                    ] {
-                        let chat = chat.to_owned();
-                        let key = run.clone();
-                        let kind = item.kind.clone();
-                        let id = id.clone();
-                        controls=controls.child(Button::new((caption,j)).small().ghost().disabled(self.saving).label(caption)
-                         .on_click(cx.listener(move|s,_,w,cx|{
-                            let Some(d)=s.pages.get_mut(i).filter(|d|d.existing.as_ref()==Some(&chat)) else{return};
-                            let Some(c)=d.activity.runs.get_mut(&key).and_then(|r|r.cards.get_mut(&seq)) else{return};
-                            if c.saving{return}
-                            c.saving=true;c.feedback=Some("Saving…".into());cx.notify();
-                            let mut path="/api/v1/search/context-preferences".to_string();
-                            let (method,body)=if mode.is_empty(){
-                                path.push_str(&format!("?kind={kind}&id={id}"));
-                                if local{path.push_str(&format!("&chat_id={chat}"))}
-                                (Method::DELETE,None)
-                            }else{(Method::PUT,Some(serde_json::json!({"kind":kind,"id":id,"mode":mode,"chat_id":local.then_some(&chat)})))};
-                            let key=key.clone();
-                            let chat=chat.clone();
-                            s.request(method,path,body,w,cx,move|s,result,_,cx|{
-                                if let Some(c)=s.pages.get_mut(i).filter(|d|d.existing.as_ref()==Some(&chat)).and_then(|d|d.activity.runs.get_mut(&key)).and_then(|r|r.cards.get_mut(&seq)){
-                                    c.saving=false;c.feedback=Some(match result{Ok(_)=>format!("{caption} · saved"),Err(e)=>e.into()});cx.notify()
-                                }
-                            })
-                         })));
-                    }
-                    detail = detail.child(controls);
-                }
-                detail = detail.children(self.feedback.clone());
-            }
-            cards = cards.child(detail)
+            let view = cx.weak_entity();
+            cards = cards.child(div().flex().my_1().child(bubble::Sources {
+                id: format!("recall-{run}-{seq}"),
+                title: "Recalled sources",
+                count: self.recall.len(),
+                still,
+                badges: vec![gpui_kit_assets::IconName::BookOpen],
+                rows: move |state, w, cx| recall_rows(view, i, run, seq, state, w, cx),
+            }))
         }
         cards
     }
+}
+
+fn recall_rows(
+    view: WeakEntity<Workspace>,
+    i: usize,
+    run: String,
+    seq: u64,
+    state: Entity<gpui_base::PopoverState>,
+    w: &mut Window,
+    cx: &App,
+) -> Div {
+    let Some(view) = view.upgrade() else {
+        return div();
+    };
+    let Some(doc) = view.read(cx).pages.get(i) else {
+        return div();
+    };
+    let Some(cards) = doc.activity.runs.get(&run).and_then(|r| r.cards.get(&seq)) else {
+        return div();
+    };
+    let chat = doc.existing.as_deref();
+    let mut detail = div().flex().flex_col().gap_2().p_1();
+    for (j, item) in cards.recall.iter().enumerate() {
+        let id = &item.id;
+        if !valid(id) {
+            continue;
+        }
+        let href = match item.kind.as_str() {
+            "page" => format!("/knowledge/{id}"),
+            "chat" => format!("/chat/{id}"),
+            "library" => format!("/library/{id}"),
+            "memory" => "/settings/memory".into(),
+            _ => continue,
+        };
+        let popup = state.clone();
+        detail = detail
+            .child(
+                Button::new(("source", j))
+                    .small()
+                    .ghost()
+                    .justify_start()
+                    .w_full()
+                    .tooltip(item.title.clone())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("{} · {}", item.kind, item.title)),
+                    )
+                    .on_click(w.listener_for(&view, move |s, _, w, cx| {
+                        bubble::dismiss(&popup, w, cx);
+                        s.hub_open(&href, w, cx)
+                    })),
+            )
+            .child(div().text_color(rgb(MUTED)).child(item.snippet.clone()));
+        let Some(chat) = chat.filter(|s| valid(s)) else {
+            continue;
+        };
+        let mut controls = div().flex().flex_wrap().gap_1();
+        for (caption, mode, local) in [
+            ("Pin here", "pin", true),
+            ("Mute here", "mute", true),
+            ("Pin always", "pin", false),
+            ("Mute always", "mute", false),
+            ("Reset here", "", true),
+            ("Reset globally", "", false),
+        ] {
+            let chat = chat.to_owned();
+            let key = run.clone();
+            let kind = item.kind.clone();
+            let id = id.clone();
+            let action = w.listener_for(&view, move |s, _, w, cx| {
+                let Some(d) = s
+                    .pages
+                    .get_mut(i)
+                    .filter(|d| d.existing.as_ref() == Some(&chat))
+                else {
+                    return;
+                };
+                let Some(c) = d
+                    .activity
+                    .runs
+                    .get_mut(&key)
+                    .and_then(|r| r.cards.get_mut(&seq))
+                else {
+                    return;
+                };
+                if c.saving {
+                    return;
+                }
+                c.saving = true;
+                c.feedback = Some("Saving…".into());
+                cx.notify();
+                let mut path = "/api/v1/search/context-preferences".to_string();
+                let (method, body) = if mode.is_empty() {
+                    path.push_str(&format!("?kind={kind}&id={id}"));
+                    if local {
+                        path.push_str(&format!("&chat_id={chat}"))
+                    }
+                    (Method::DELETE, None)
+                } else {
+                    let body = serde_json::json!({
+                        "kind":kind, "id":id, "mode":mode,
+                        "chat_id":local.then_some(&chat)
+                    });
+                    (Method::PUT, Some(body))
+                };
+                let key = key.clone();
+                let chat = chat.clone();
+                s.request(method, path, body, w, cx, move |s, result, _, cx| {
+                    if let Some(c) = s
+                        .pages
+                        .get_mut(i)
+                        .filter(|d| d.existing.as_ref() == Some(&chat))
+                        .and_then(|d| d.activity.runs.get_mut(&key))
+                        .and_then(|r| r.cards.get_mut(&seq))
+                    {
+                        c.saving = false;
+                        c.feedback = Some(match result {
+                            Ok(_) => format!("{caption} · saved"),
+                            Err(e) => e.into(),
+                        });
+                        cx.notify()
+                    }
+                })
+            });
+            controls = controls.child(
+                Button::new((caption, j))
+                    .small()
+                    .ghost()
+                    .disabled(cards.saving)
+                    .label(caption)
+                    .on_click(action),
+            );
+        }
+        detail = detail.child(controls);
+    }
+    detail.children(cards.feedback.clone())
 }
 
 #[cfg(target_os = "macos")]
@@ -295,7 +352,7 @@ fn lifecycle_cards_survive_without_tool_calls() {
     r.ingest(&events);
     r.ingest(&events);
     let cards = &r.cards[&1];
-    assert_eq!(cards.notices.len(), 1);
+    assert!(cards.notices.is_empty());
     assert_eq!(
         cards.gate.as_ref().unwrap().pipeline.rows[0].name,
         "Compile"
@@ -423,4 +480,23 @@ impl Workspace {
         }
         self.show_sheet(sh, w, cx)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn chat_omits_postgres_but_keeps_other_services() {
+    use serde_json::json;
+    for state in [
+        "services_ready",
+        "services_recovered",
+        "services_failed",
+        "services_skipped",
+    ] {
+        assert!(chat_payload(&json!({"state":state,"service":"PostgreSQL"})).is_none());
+        assert!(chat_payload(&json!({"state":state,"services":["postgres"]})).is_none());
+        let event = json!({"state":state,"services":["Postgres","redis"]});
+        let filtered: Value = serde_json::from_str(&chat_payload(&event).unwrap()).unwrap();
+        assert_eq!(filtered["services"], json!(["redis"]));
+    }
+    assert!(chat_payload(&json!({"state":"pr_gates","detail":"Postgres tests"})).is_some());
 }

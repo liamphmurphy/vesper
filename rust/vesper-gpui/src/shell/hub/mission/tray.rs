@@ -1,5 +1,5 @@
 use super::*;
-use gpui_component::popover::Popover;
+use gpui_base::Popover;
 
 impl Workspace {
     pub(in crate::shell) fn needs_button(&self, cx: &Cx) -> Popover {
@@ -13,12 +13,34 @@ impl Workspace {
             },
         )
         .icon(Icon::new(Glyph::Inbox))
+        .h(px(30.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(if m.tray { hig::SELECTED } else { SURFACE }))
         .accessibility_label("Needs you")
         .tooltip("Needs you · Mission Control")
         .when(m.badge > 0, |v| v.text_color(rgb(BLUE)));
-        let popup = Popover::new("needs-tray")
-            .anchor(Anchor::TopRight)
-            .trigger(trigger)
+        let popup = |tabs: Div, body: Div| {
+            bubble::popup(
+                "needs-tray",
+                false,
+                trigger,
+                self.hub.appearance.still,
+                move |state, w, _| {
+                    stack()
+                        .w((w.viewport_size().width - px(40.)).min(px(338.)))
+                        .gap_1()
+                        .child(bubble::header(tabs, state))
+                        .child(
+                            body.id("inbox-items")
+                                .max_h(
+                                    (w.viewport_size().height - px(140.)).clamp(px(120.), px(480.)),
+                                )
+                                .overflow_y_scroll(),
+                        )
+                },
+            )
             .open(m.tray)
             .on_open_change(cx.listener(|s, open: &bool, w, cx| {
                 s.hub.mission.tray = *open;
@@ -26,23 +48,26 @@ impl Workspace {
                     s.fetch_hub("Inbox", "inbox".into(), w, cx)
                 }
                 cx.notify()
-            }));
+            }))
+        };
         if !m.tray {
-            return popup;
+            return popup(div(), div());
         }
         let needs = !m.updates;
-        let mut body = stack().w(px(338.)).gap_2().child(
-            row().children([(true, "Needs you"), (false, "Updates")].into_iter().map(
-                |(flag, caption)| {
-                    button(caption, caption)
-                        .when(needs == flag, |b| b.bg(rgb(BORDER)))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.hub.mission.updates = !flag;
-                            cx.notify()
-                        }))
-                },
-            )),
-        );
+        let tabs = row().children([(true, "Needs you"), (false, "Updates")].into_iter().map(
+            |(flag, caption)| {
+                button(caption, caption)
+                    .rounded(px(8.))
+                    .when(needs == flag, |b| {
+                        b.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.hub.mission.updates = !flag;
+                        cx.notify()
+                    }))
+            },
+        ));
+        let mut body = stack().px_2().gap_2();
         let queue = self.hub.queue(
             "inbox",
             Some(if needs { "unblock" } else { "later" }),
@@ -59,7 +84,7 @@ impl Workspace {
             }))
         }
         for (i, item) in queue.items.into_iter().take(5).enumerate() {
-            let mut actions = row();
+            let mut actions = row().flex_wrap().gap_1();
             for (key, caption, enabled) in [
                 ("a", "Approve", item.can_approve),
                 ("d", "Deny", item.can_deny),
@@ -82,17 +107,31 @@ impl Workspace {
                 }
             }
             body = body.child(
-                stack()
-                    .gap_1()
-                    .child(label(item.title).truncate())
-                    .child(muted(item.subtitle).truncate())
-                    .child(actions),
+                row()
+                    .items_start()
+                    .py_1()
+                    .flex_none()
+                    .child(hig::tile(Glyph::Inbox, BLUE, 28.))
+                    .child(
+                        stack()
+                            .flex_1()
+                            .gap_1()
+                            .child(
+                                label(item.title)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            )
+                            .child(muted(item.subtitle).truncate())
+                            .child(actions),
+                    ),
             );
         }
-        popup.child(
+        popup(
+            tabs,
             body.child(
                 button("see-queue", "Open Mission Control  →")
-                    .primary()
+                    .text_color(rgb(BLUE))
+                    .flex_none()
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.hub.mission.tray = false;
                         s.show_route(Route::Mission, w, cx);
@@ -201,4 +240,39 @@ impl Workspace {
                 .child(main),
         )
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn inbox_bubble_switches_tabs_and_closes(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(true, w, cx);
+            ws.hub.appearance.still = true;
+            ws.client = Some(
+                crate::live::review_fixture_with(cx, |path| {
+                    assert_eq!(path, "/api/v1/inbox");
+                    json!({"items":[]})
+                })
+                .0,
+            );
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for target in ["hub-", "hub-Updates", "bubble-close"] {
+        let point = ui.debug_bounds(target).expect(target).center();
+        ui.simulate_click(point, Default::default());
+        ui.run_until_parked();
+    }
+    ui.read(|cx| {
+        let m = &view.unwrap().read(cx).hub.mission;
+        assert!(m.updates && !m.tray);
+    });
 }

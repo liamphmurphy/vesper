@@ -208,7 +208,16 @@ fn right_rail_buttons_toggle_chat_inspector(cx: &mut gpui::TestAppContext) {
     ui.simulate_click(outline_btn.center(), Default::default());
     ui.run_until_parked();
     ui.read(|cx| assert!(!view.read(cx).inspector));
-    assert!(ui.debug_bounds("inspector-rail-Outline").is_none());
+    let collapsed = ui
+        .debug_bounds("inspector-rail-Outline")
+        .expect("collapsed rail");
+    assert_eq!(collapsed.center(), outline_btn.center());
+    ui.simulate_click(collapsed.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        assert!(view.read(cx).inspector);
+        assert_eq!(view.read(cx).pages[0].review.panel, Outline);
+    });
 
     // Reopen on Branch (a Turn workbench sub-mode); clicking Turn workbench closes it.
     ui.update(|w, cx| view.update(cx, |s, cx| s.review_branch(w, cx)));

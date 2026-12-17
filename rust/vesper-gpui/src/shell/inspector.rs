@@ -14,6 +14,8 @@ mod panels;
 mod tests;
 mod timeline;
 
+pub(super) const RAIL_WIDTH: f32 = 45.;
+
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum Panel {
     #[default]
@@ -220,7 +222,11 @@ impl Workspace {
             .clone()
             .filter(|s| valid(s) && self.client.is_some())
         else {
-            doc.review = Review::default();
+            doc.review = Review {
+                panel: doc.review.panel,
+                last_mode: doc.review.last_mode,
+                ..Default::default()
+            };
             return;
         };
         let r = &mut doc.review;
@@ -476,46 +482,6 @@ impl Workspace {
             .text_size(px(13.))
             .border_l_1()
             .border_color(rgb(style::LINE));
-        let mut rail = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .w(px(45.))
-            .items_center()
-            .flex_none()
-            .pt(px(7.))
-            .text_color(rgb(MUTED))
-            .border_l_1()
-            .border_color(rgb(style::LINE))
-            .child(
-                tool("Close inspector", IconName::Close)
-                    .text_color(rgb(MUTED))
-                    .on_click(cx.listener(|ws, _, _, cx| ws.close_inspector(cx))),
-            );
-        for (tab, name, icon) in [
-            (r.last_mode, "Turn workbench", Glyph::Activity),
-            (Push, "Push review", Glyph::GitBranch),
-            (Goals, "Goals", Glyph::Target),
-            (Outline, "Outline", Glyph::ListTree),
-            (Threads, "Threads", Glyph::MessagesSquare),
-            (Panel::Usage, "Context", Glyph::Layers),
-        ] {
-            let active = self.inspector && tab.same_rail_tab(p);
-            rail = rail.child(
-                div()
-                    .rounded_md()
-                    .when(active, |d| d.bg(rgb(hig::SELECTED)))
-                    .child(
-                        tool(
-                            name,
-                            style::icon(icon, if active { style::BLUE } else { MUTED }, 16.),
-                        )
-                        .debug_selector(move || format!("inspector-rail-{name}"))
-                        .disabled(!active && (!connected || r.sending || r.prompt.is_some()))
-                        .on_click(cx.listener(move |ws, _, w, cx| ws.toggle_panel(tab, w, cx))),
-                    ),
-            );
-        }
         let mut header = row()
             .h(px(46.))
             .flex_none()
@@ -549,7 +515,24 @@ impl Workspace {
             .disabled(self.client.is_none() || doc.existing.is_none() || r.sending)
             .on_click(cx.listener(move |ws, _, w, cx| ws.refresh_inspector(i, w, cx))),
         );
+        header = header.child(
+            tool("Close inspector", IconName::Close)
+                .text_color(rgb(MUTED))
+                .on_click(cx.listener(|ws, _, _, cx| ws.close_inspector(cx))),
+        );
         let mut body = stack().py_4().px(px(if width < 400. { 12. } else { 16. }));
+        if p == Goals && doc.proposals.has_hidden_goals() {
+            body = body.child(
+                button("restore-goals", "Show hidden goals in chat")
+                    .debug_selector(|| "restore-goals".into())
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        let doc = &mut ws.pages[i];
+                        doc.proposals.show_goals();
+                        doc.scroll.invalidate();
+                        cx.notify();
+                    })),
+            );
+        }
         if !connected {
             body = body.child(muted(if self.client.is_none() {
                 "Inspector unavailable offline."
@@ -605,7 +588,51 @@ impl Workspace {
         if connected && let Some((target, editor)) = &r.prompt {
             main = main.child(r.composer(target, editor, cx));
         }
-        pane.child(main).child(rail)
+        pane.child(main)
+    }
+
+    pub(super) fn inspector_rail(&self, cx: &mut Context<Self>) -> Div {
+        use gpui_kit_assets::IconName as Glyph;
+        let r = &self.pages[self.nav.current()].review;
+        let p = r.panel;
+        let mut rail = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .w(px(RAIL_WIDTH))
+            .h_full()
+            .bg(rgb(SIDE))
+            .items_center()
+            .flex_none()
+            .pt(px(7.))
+            .text_color(rgb(MUTED))
+            .border_l_1()
+            .border_color(rgb(style::LINE));
+        for (tab, name, icon) in [
+            (r.last_mode, "Turn workbench", Glyph::Activity),
+            (Push, "Push review", Glyph::GitBranch),
+            (Goals, "Goals", Glyph::Target),
+            (Outline, "Outline", Glyph::ListTree),
+            (Threads, "Threads", Glyph::MessagesSquare),
+            (Panel::Usage, "Context", Glyph::Layers),
+        ] {
+            let active = self.inspector && tab.same_rail_tab(p);
+            rail = rail.child(
+                div()
+                    .rounded_md()
+                    .when(active, |d| d.bg(rgb(hig::SELECTED)))
+                    .child(
+                        tool(
+                            name,
+                            style::icon(icon, if active { style::BLUE } else { MUTED }, 16.),
+                        )
+                        .debug_selector(move || format!("inspector-rail-{name}"))
+                        .disabled(!tab.same_rail_tab(p) && (r.sending || r.prompt.is_some()))
+                        .on_click(cx.listener(move |ws, _, w, cx| ws.toggle_panel(tab, w, cx))),
+                    ),
+            );
+        }
+        rail
     }
 }
 

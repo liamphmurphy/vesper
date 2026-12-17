@@ -224,7 +224,7 @@ impl Workspace {
                 .children(
                     run.cards
                         .get(&seq)
-                        .map(|c| c.view(i, id, seq, d.existing.as_deref(), cx)),
+                        .map(|c| c.view(i, id, seq, self.hub.appearance.still, cx)),
                 ),
             text,
         )
@@ -301,7 +301,7 @@ impl Workspace {
         self.work_log(i, log, cx).children(gates).children(
             history
                 .and_then(|r| r.cards.get(&seq))
-                .map(|c| c.view(i, id, seq, doc.existing.as_deref(), cx)),
+                .map(|c| c.view(i, id, seq, self.hub.appearance.still, cx)),
         )
     }
 

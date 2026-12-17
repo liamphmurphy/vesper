@@ -6,11 +6,8 @@ mod paste;
 mod people;
 mod start;
 pub(super) use context::ContextPicker;
+use gpui_component::Icon;
 use gpui_component::input::{Escape, IndentInline, MoveDown, MoveUp};
-use gpui_component::{
-    Icon,
-    menu::{DropdownMenu, PopupMenuItem},
-};
 use gpui_kit_assets::IconName as Glyph;
 use std::path::PathBuf;
 
@@ -112,44 +109,65 @@ impl Workspace {
         if items.is_empty() {
             return button.disabled(true).opacity(1.).into_any_element();
         }
-        button
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-                for (n, (title, choice)) in items.iter().cloned().enumerate() {
-                    let view = view.clone();
-                    let active = match &choice {
-                        Choice::Persona(id, _) => *id == selected,
-                        Choice::Repo(url) => *url == repo,
-                        _ => false,
-                    };
-                    let persona = matches!(choice, Choice::Persona(Some(_), _));
-                    let label = title.clone();
-                    let row = PopupMenuItem::element(move |_, cx| {
-                        let content = div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .h(px(26.))
-                            .text_size(px(13.))
-                            .when(persona, |d| d.child(character::badge(&label, &Value::Null)))
-                            .when(active, |d| d.text_color(rgb(style::BLUE)))
-                            .child(label.clone());
-                        style::enter(
-                            ("composer-choice", n),
-                            content,
-                            150,
-                            5.,
-                            still || cx.reduce_motion(),
-                        )
+        let title = match items[0].1 {
+            Choice::Persona(..) => "Persona",
+            Choice::Repo(_) => "Repository",
+            _ => "Attach or configure",
+        };
+        let research = self.pages[i].options.research;
+        let temporary = self.pages[i].options.temporary;
+        let button = button.debug_selector(move || format!("composer-{title}"));
+        bubble::popup((title, i), true, button, still, move |state, w, _| {
+            let mut list = div()
+                .id("choices")
+                .max_h((w.viewport_size().height - px(220.)).clamp(px(80.), px(322.)))
+                .overflow_y_scroll();
+            for (n, (label, choice)) in items.into_iter().enumerate() {
+                let view = view.clone();
+                let popup = state.clone();
+                let (active, glyph) = match &choice {
+                    Choice::Persona(id, _) => (*id == selected, Glyph::User),
+                    Choice::Repo(url) => (*url == repo, Glyph::GitBranch),
+                    Choice::Attach => (false, Glyph::Paperclip),
+                    Choice::Research => (research, Glyph::Globe),
+                    Choice::Temporary => (temporary, Glyph::Clock),
+                };
+                let persona = matches!(choice, Choice::Persona(Some(_), _));
+                let row = Button::new(("composer-choice", n))
+                    .debug_selector(move || format!("choice-{title}-{n}"))
+                    .small()
+                    .ghost()
+                    .w_full()
+                    .h(px(34.))
+                    .rounded(px(9.))
+                    .justify_start()
+                    .accessibility_label(label.clone())
+                    .tooltip(label.clone())
+                    .when(active, |v| {
+                        v.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
                     })
-                    .accessibility_label(title)
-                    .checked(active);
-                    menu = menu.item(row.on_click(move |_, w, cx| {
+                    .when(persona, |v| v.child(character::badge(&label, &Value::Null)))
+                    .when(!persona, |v| {
+                        v.child(hig::icon(
+                            glyph,
+                            if active { hig::BLUE } else { MUTED },
+                            16.,
+                        ))
+                    })
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .when(active, |v| v.child(hig::icon(Glyph::Check, hig::BLUE, 14.)))
+                    .on_click(move |_, w, cx| {
+                        bubble::dismiss(&popup, w, cx);
                         let _ = view.update(cx, |this, cx| this.pick(i, &choice, w, cx));
-                    }));
-                }
-                menu.min_w(px(180.)).scrollable(true)
-            })
-            .into_any_element()
+                    });
+                list = list.child(row);
+            }
+            div()
+                .w(px(236.))
+                .child(bubble::header(title, state))
+                .child(list)
+        })
+        .into_any_element()
     }
 
     pub(super) fn composer_bar(
@@ -519,4 +537,46 @@ impl Workspace {
             .when(!status.is_empty(), |v| v.child(controls))
             .child(panel)
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn composer_bubbles_apply_choices_and_keep_the_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(980.), px(790.)), |w, cx| {
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            ws.hub.appearance.still = true;
+            let d = &mut ws.pages[0];
+            d.existing = None;
+            d.editor.update(cx, |s, cx| s.set_value("Draft", w, cx));
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for (name, choice) in [
+        ("composer-Persona", "choice-Persona-0"),
+        ("composer-Repository", "choice-Repository-0"),
+        (
+            "composer-Attach or configure",
+            "choice-Attach or configure-1",
+        ),
+    ] {
+        for target in [name, choice] {
+            let point = ui.debug_bounds(target).expect(target).center();
+            ui.simulate_click(point, Default::default());
+            ui.run_until_parked();
+        }
+        assert!(ui.debug_bounds("bubble-close").is_none());
+    }
+    ui.read(|cx| {
+        let d = &view.unwrap().read(cx).pages[0];
+        assert!(d.options.research);
+        assert_eq!(d.editor.read(cx).value(), "Draft");
+    });
 }

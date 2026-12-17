@@ -377,7 +377,13 @@ impl Workspace {
             rows: vec![v.clone()],
         };
         let locked = p.busy || d.archived || p.failures.contains(&kind);
-        let expanded = p.expanded.contains(&(kind, id.clone()));
+        // A skipped gate report already has its push summary inline. Approval
+        // eligibility still comes from the ticket, including the staged commit.
+        let skipped_push = kind == Push && v["gate_report"]["status"] == "skipped";
+        let has_preview = kind != Mining && !skipped_push;
+        let expanded = has_preview && p.expanded.contains(&(kind, id.clone()));
+        let needs_review =
+            has_preview && !expanded && matches!(kind, Push | Goal | Connector | Gate);
         let warn = kind == Skill && t.post(&p.chat, Approve, "").is_none();
         let (color, status) = review_status(&t, warn);
         let glyph = match kind {
@@ -420,6 +426,27 @@ impl Workspace {
             ));
         }
         head = head.child(style::review_status(status, color));
+        if kind == Goal {
+            let goal = id.clone();
+            let chat = p.chat.clone();
+            head = head.child(
+                Button::new(format!("hide-{key}"))
+                    .small()
+                    .ghost()
+                    .icon(IconName::Close)
+                    .debug_selector(|| "hide-goal".into())
+                    .tooltip("Hide goal from chat")
+                    .accessibility_label("Hide goal from chat")
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        let d = &mut ws.pages[i];
+                        if d.existing.as_ref() == Some(&chat) && d.proposals.chat == chat {
+                            d.proposals.hide_goal(&goal);
+                            d.scroll.invalidate();
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         let card = style::review_panel(color)
             .max_w(px(self.hub.appearance.column()))
             .child(head);
@@ -607,7 +634,7 @@ impl Workspace {
             panel = panel.child(Input::new(input))
         }
         let mut bar = div().flex().flex_wrap().items_center().gap_2();
-        if matches!(kind, Push | Goal | Connector | Gate) && !expanded {
+        if needs_review {
             panel = panel.child(
                 div()
                     .text_xs()
@@ -676,7 +703,7 @@ impl Workspace {
                     cx.notify()
                 })));
         }
-        if kind != Mining {
+        if has_preview {
             let preview = Button::new(format!("{key}-preview"));
             #[cfg(all(test, feature = "snapshots"))]
             let preview = preview.debug_selector(move || format!("{kind:?}-details"));
@@ -821,9 +848,7 @@ impl Workspace {
                     .disabled(
                         locked
                             || !possible
-                            || (matches!(action, Approve | AlwaysPush)
-                                && matches!(kind, Push | Goal | Connector | Gate)
-                                && !expanded),
+                            || (needs_review && matches!(action, Approve | AlwaysPush)),
                     )
                     .on_click(cx.listener(move |ws, _, w, cx| {
                         ws.decide_card(i, ticket.clone(), action, w, cx)
