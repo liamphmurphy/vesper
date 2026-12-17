@@ -276,8 +276,10 @@ impl Run {
                 .as_str()
                 .and_then(|v| v.parse::<jiff::Timestamp>().ok())
                 .map(|t| t.as_second());
-            if e["type"] == "lifecycle" && progress::relevant(p) {
-                self.cards.entry(turn).or_default().ingest(e, seq);
+            if e["type"] == "lifecycle"
+                && let Some(payload) = progress::chat_payload(p)
+            {
+                self.cards.entry(turn).or_default().ingest(e, seq, payload);
             }
             match e["type"].as_str() {
                 // Only a visible assistant message followed by another tool

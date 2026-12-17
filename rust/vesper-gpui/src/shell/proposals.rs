@@ -53,6 +53,7 @@ pub(super) struct Cards {
     // The server returns the decision time, but doesn't distinguish manual
     // scopes on reload. Only describe a choice observed in this session.
     push_choices: HashMap<String, Decision>,
+    hidden_goals: HashSet<String>,
     goal_editor: Option<goal::Editor>,
     input: Option<(Ticket, Entity<InputState>)>,
 }
@@ -61,6 +62,40 @@ fn settled_receipt(v: &Value) -> bool {
 }
 
 impl Cards {
+    fn visible(&self, kind: Kind, row: &Value) -> bool {
+        kind != Kind::Goal || !self.hidden_goals.contains(field(row, "id"))
+    }
+
+    // Presentation only. Keep receiving server updates, including for active goals.
+    fn hide_goal(&mut self, id: &str) {
+        self.hidden_goals.insert(id.into());
+        self.expanded.remove(&(Kind::Goal, id.into()));
+        if self
+            .goal_editor
+            .as_ref()
+            .is_some_and(|e| e.source.rows[0]["id"] == id)
+        {
+            self.goal_editor = None;
+        }
+        if self
+            .input
+            .as_ref()
+            .is_some_and(|(t, _)| t.kind == Kind::Goal && t.rows[0]["id"] == id)
+        {
+            self.input = None;
+        }
+    }
+
+    pub(super) fn has_hidden_goals(&self) -> bool {
+        self.rows
+            .get(&Kind::Goal)
+            .is_some_and(|rows| rows.iter().any(|v| !self.visible(Kind::Goal, v)))
+    }
+
+    pub(super) fn show_goals(&mut self) {
+        self.hidden_goals.clear();
+    }
+
     fn hide_receipts(&mut self, ids: &[String]) -> bool {
         let Some(vm) = self.rows.get_mut(&Kind::Vm) else {
             return false;
@@ -199,6 +234,7 @@ impl Document {
                     .flatten()
                     .map(move |row| (k, row))
             })
+            .filter(move |(k, v)| self.proposals.visible(*k, v))
             .filter(move |(k, v)| match k {
                 Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm => {
                     self.proposals

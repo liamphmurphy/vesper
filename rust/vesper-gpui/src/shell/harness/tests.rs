@@ -30,6 +30,14 @@ fn dock_preserves_allowance_windows_and_connected_fallbacks() {
     assert_eq!(rows[0].meta.as_ref().unwrap()[1], "Resets in 1h");
     assert_eq!(rows[1].fraction, Some(0.19));
     assert_eq!(usage.displayed().count(), 2);
+    assert_eq!(
+        usage.initial_expansion(Some("claude-code")).as_deref(),
+        Some("codex")
+    );
+    assert_eq!(
+        usage.initial_expansion(Some("antigravity")).as_deref(),
+        Some("antigravity")
+    );
     let badge = |id| compact_badge(usage.active(Some(id)).unwrap().clone());
     assert_eq!(badge("claude-code"), "Offline");
     assert_eq!(badge("antigravity"), "Checking…");
@@ -86,6 +94,21 @@ fn usage_opens_beside_needs_you_and_tracks_the_picker(cx: &mut TestAppContext) {
     assert!(ui.debug_bounds("details-character-codex").is_some());
     assert!(ui.debug_bounds("details-character-antigravity").is_some());
     assert!(ui.debug_bounds("details-character-claude-code").is_none());
+    for (name, expected) in [
+        ("harness-row-antigravity", Some("antigravity")),
+        ("harness-row-antigravity", None),
+        ("harness-row-codex", Some("codex")),
+    ] {
+        let point = ui.debug_bounds(name).unwrap().center();
+        ui.simulate_click(point, Default::default());
+        ui.run_until_parked();
+        ui.read(|cx| {
+            assert_eq!(
+                view.as_ref().unwrap().read(cx).usage.expanded.as_deref(),
+                expected
+            )
+        });
+    }
     ui.simulate_click(trigger.center(), Default::default());
     ui.run_until_parked();
     assert!(ui.debug_bounds("details-character-codex").is_none());

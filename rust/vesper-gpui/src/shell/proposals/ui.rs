@@ -420,6 +420,27 @@ impl Workspace {
             ));
         }
         head = head.child(style::review_status(status, color));
+        if kind == Goal {
+            let goal = id.clone();
+            let chat = p.chat.clone();
+            head = head.child(
+                Button::new(format!("hide-{key}"))
+                    .small()
+                    .ghost()
+                    .icon(IconName::Close)
+                    .debug_selector(|| "hide-goal".into())
+                    .tooltip("Hide goal from chat")
+                    .accessibility_label("Hide goal from chat")
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        let d = &mut ws.pages[i];
+                        if d.existing.as_ref() == Some(&chat) && d.proposals.chat == chat {
+                            d.proposals.hide_goal(&goal);
+                            d.scroll.invalidate();
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         let card = style::review_panel(color)
             .max_w(px(self.hub.appearance.column()))
             .child(head);

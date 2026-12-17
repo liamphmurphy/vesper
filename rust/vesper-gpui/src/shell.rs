@@ -3,6 +3,7 @@ use core::prelude::v1::test;
 mod account;
 mod actions;
 mod activity;
+mod bubble;
 mod character;
 mod composer;
 mod dock_chat;
@@ -503,7 +504,8 @@ impl Render for Workspace {
             toolbar::SIDEBAR
         };
         let chat = route.is_none() && !matches!(index, NOTE | SPACES);
-        let right_width = if width <= 1250. { 386. } else { 416. };
+        let rail_width = if chat { inspector::RAIL_WIDTH } else { 0. };
+        let right_width = if width <= 1250. { 386. } else { 416. } - rail_width;
         let floating = width <= 874.;
         let overlay = self.sidebar_overlays(width);
         let show_side = if overlay {
@@ -530,6 +532,7 @@ impl Render for Workspace {
             window,
         );
         self.pane_width = (width
+            - rail_width
             - (if overlay { 0. } else { side_width * side })
             - (if floating {
                 0.
@@ -774,11 +777,16 @@ impl Render for Workspace {
                         v.child(
                             style::sliding_pane(right_width, right)
                                 .when(floating, |v| {
-                                    v.absolute().right_0().top_0().occlude().shadow_xl()
+                                    v.absolute()
+                                        .right(px(rail_width))
+                                        .top_0()
+                                        .occlude()
+                                        .shadow_xl()
                                 })
                                 .child(self.inspector_pane(right_width, cx)),
                         )
                     })
+                    .when(chat, |v| v.child(self.inspector_rail(cx)))
                     .when(overlay && side > 0., |v| {
                         v.child(
                             style::sliding_pane(side_width, side)
