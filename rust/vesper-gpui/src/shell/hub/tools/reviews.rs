@@ -11,6 +11,7 @@ pub(super) struct Review {
     panel: &'static str,
     file: usize,
     order: Vec<usize>,
+    captions: Vec<String>,
     rows: Vec<DiffRow>,
     paired: Vec<diff_reading::SplitRowIndices>,
     pub(in crate::shell::hub) scroll: UniformListScrollHandle,
@@ -32,6 +33,42 @@ pub(super) fn target(a: &str, b: &str, n: &str) -> bool {
         && n.bytes().all(|b| b.is_ascii_digit())
         && n.parse::<u32>().is_ok_and(|n| n > 0)
 }
+// Disambiguate identical basenames even when the file list is closed.
+fn file_captions(paths: &[String]) -> Vec<String> {
+    // Count suffixes once per diff, outside the render loop.
+    let mut counts = HashMap::new();
+    for path in paths {
+        for (i, _) in path.match_indices('/') {
+            *counts.entry(&path[i + 1..]).or_insert(0) += 1;
+        }
+        *counts.entry(path.as_str()).or_insert(0) += 1;
+    }
+    paths
+        .iter()
+        .map(|path| {
+            let file = path.rsplit('/').next().unwrap_or_default();
+            let suffix = path
+                .rmatch_indices('/')
+                .map(|(i, _)| &path[i + 1..])
+                .find(|s| counts[s] == 1)
+                .unwrap_or(path);
+            match suffix.rsplit_once('/') {
+                Some((dir, _)) => format!("{file} · {dir}"),
+                None => file.to_owned(),
+            }
+        })
+        .collect()
+}
+
+#[core::prelude::v1::test]
+fn identical_filenames_show_the_shortest_distinct_folder() {
+    let names = ["desktop/app/main.rs", "mobile/app/main.rs", "mobile/lib.rs"].map(String::from);
+    assert_eq!(
+        file_captions(&names),
+        ["main.rs · desktop/app", "main.rs · mobile/app", "lib.rs"]
+    );
+}
+
 fn slug(p: &Value) -> String {
     format!(
         "{}/{}/{}",
@@ -49,6 +86,7 @@ impl Review {
             panel: "Files",
             file: 0,
             order: vec![],
+            captions: vec![],
             rows: vec![],
             paired: vec![],
             scroll: UniformListScrollHandle::new(),
@@ -70,6 +108,7 @@ impl Review {
         self.patch_hash.clear();
         self.rows.clear();
         self.order.clear();
+        self.captions.clear();
         self.paired.clear();
         self.scroll = UniformListScrollHandle::new()
     }
@@ -174,6 +213,7 @@ impl Workspace {
             pr.head = string(&d["pr"], "head_sha");
             pr.stop = None;
         }
+        pr.captions = file_captions(&names);
         pr.order = guide::reading_order(&names, g.as_ref());
         let idx = names
             .iter()
@@ -219,7 +259,7 @@ impl Workspace {
             d = d.child(muted("FILES BY RISK").mt_3());
             for &i in &pr.order {
                 let name = string(&v["pr"]["files"][i], "filename");
-                let short = name.rsplit('/').next().unwrap_or_default().to_owned();
+                let short = pr.captions.get(i).unwrap_or(&name).clone();
                 d = d.child(
                     side_item(("pr-file", i), short, i == pr.file)
                         .tooltip(name)
@@ -473,22 +513,54 @@ impl Workspace {
             .flex_wrap()
             .p_2()
             .bg(rgb(SURFACE))
-            .child(label(name.clone()).truncate().flex_1())
+            .child(
+                label(rev.captions.get(rev.file).unwrap_or(&name).clone())
+                    .min_w(px(105.))
+                    .truncate()
+                    .flex_1(),
+            )
+            .child(
+                link("copy-path", "Copy path", cx, {
+                    let path = name.clone();
+                    move |s, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                        s.hub.notice = Some("File path copied".into());
+                    }
+                })
+                .tooltip(name.clone())
+                .accessibility_label(format!("Copy path {name}")),
+            )
             .child(status(field(g, "level")));
         for (delta, text) in [(-1, "‹"), (1, "›")] {
-            bar = bar.child(link(text, text, cx, move |s, _, _| {
-                let pr = &mut s.hub.tools.pr;
-                if let Some(idx) = pr
-                    .order
-                    .iter()
-                    .position(|i| *i == pr.file)
-                    .and_then(|i| i.checked_add_signed(delta))
-                    .and_then(|i| pr.order.get(i))
-                    && let Some(data) = s.hub.data.get("PR detail")
-                {
-                    pr.file_rows(data, *idx)
-                }
-            }))
+            let next = rev
+                .order
+                .iter()
+                .position(|idx| *idx == rev.file)
+                .and_then(|at| at.checked_add_signed(delta))
+                .and_then(|i| rev.order.get(i));
+            let hint = if delta < 0 {
+                "Previous file"
+            } else {
+                "Next file"
+            };
+            bar = bar.child(
+                link(text, text, cx, move |s, _, _| {
+                    let pr = &mut s.hub.tools.pr;
+                    if let Some(idx) = pr
+                        .order
+                        .iter()
+                        .position(|i| *i == pr.file)
+                        .and_then(|i| i.checked_add_signed(delta))
+                        .and_then(|i| pr.order.get(i))
+                        && let Some(data) = s.hub.data.get("PR detail")
+                    {
+                        pr.file_rows(data, *idx)
+                    }
+                })
+                .disabled(next.is_none())
+                .tooltip(hint)
+                .accessibility_label(hint),
+            )
         }
         bar = bar
             .child(link(
@@ -649,7 +721,7 @@ impl Workspace {
         let path = format!("github/prs/{}/comments", pr.target);
         let Some(line) = pr.rows.get(i) else { return };
         self.form(
-            format!("{file} · {no}"),
+            format!("{file} · {} {no}", if side=="LEFT" && line.kind=="deletion" {"Removed line"}else if side=="LEFT"{"Original line"}else{"New line"}),
             "Save comment",
             vec![area("Selected line", line.text.clone()), area("Comment", "")],
             w,

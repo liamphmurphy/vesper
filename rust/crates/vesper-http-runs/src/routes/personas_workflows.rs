@@ -1622,6 +1622,7 @@ struct NewWorkflowReq {
 
 #[derive(Debug, Deserialize)]
 struct WorkflowPatchReq {
+    expected_updated_at: Option<DateTime<Utc>>,
     name: Option<String>,
     description: Option<String>,
     graph: Option<Value>,
@@ -1939,7 +1940,7 @@ async fn update_workflow(
     let graph = req.graph.as_ref().map(parse_workflow_graph).transpose()?;
     let w = state
         .runs
-        .save_workflow(
+        .save_workflow_checked(
             user.workspace_id,
             user.id,
             id,
@@ -1948,6 +1949,7 @@ async fn update_workflow(
                 description: req.description,
                 graph,
             },
+            req.expected_updated_at,
         )
         .await?;
     let dto = to_workflow(&state.pool, &w).await?;

@@ -230,6 +230,19 @@ impl Workspace {
                     )
                 },
             )));
+            d = d.child(
+                row()
+                    .flex_wrap()
+                    .child(muted(format!("{} min", n(l, "minutes"))))
+                    .child(status(field(l, "progress"))),
+            );
+            let prereqs = lines(l, "shaky_prereqs");
+            if !prereqs.is_empty() {
+                d = d.child(label(format!("Review first · {}", prereqs.join(", "))));
+            }
+            for goal in lines(l, "objectives") {
+                d = d.child(lines_view(format!("• {goal}")));
+            }
             for (i, b) in array(l, "body").iter().enumerate() {
                 let text = string(b, "text");
                 d = match field(b, "kind") {
@@ -251,6 +264,28 @@ impl Workspace {
                             .child(lines_view(string(b, "caption")))
                     }
                     _ => d.child(rich::body(900000 + i, &text, false)),
+                };
+                let mut refs = row().flex_wrap();
+                for (j, num) in array(b, "sources").iter().enumerate() {
+                    if let Some(source) = array(course, "sources").iter().find(|s| s["n"] == *num) {
+                        let text = format!("[{num}] {}", title(source));
+                        let url = string(source, "url");
+                        if url::Url::parse(&url)
+                            .is_ok_and(|v| matches!(v.scheme(), "https" | "http"))
+                        {
+                            refs = refs.child(link(
+                                format!("source-{i}-{j}"),
+                                format!("{text} ↗"),
+                                cx,
+                                move |_, _, cx| cx.open_url(&url),
+                            ));
+                        } else {
+                            refs = refs.child(muted(text))
+                        }
+                    }
+                }
+                if !array(b, "sources").is_empty() {
+                    d = d.child(refs)
                 }
             }
             for (i, c) in array(l, "checks").iter().enumerate() {
@@ -260,59 +295,74 @@ impl Workspace {
                 }
                 let submit = format!("{path}/checks/{check}/attempts");
                 let mut q = card().child(label(string(c, "prompt")));
-                for option in lines(c, "options") {
-                    q = q.child(muted(option))
-                }
-                if c["solved"] == true {
-                    q = q
-                        .child(chip("Solved", GREEN))
-                        .child(lines_view(string(&c["reveal"], "explanation")))
-                } else {
-                    let options = lines(c, "options");
-                    q = q.child(link(("answer", i), "Answer…", cx, move |s, w, cx| {
-                        let submit = submit.clone();
-                        s.form(
-                            "Check your understanding",
-                            "Submit answer",
-                            vec![area("Answer · one option per line", ""), item("Confidence · 0–3", "2")],
-                            w,
-                            cx,
-                            move |s, f, w, cx| {
-                                let data = json!({"response":required(&f["Answer · one option per line"])?.lines().collect::<Vec<_>>(),"confidence":number(&f["Confidence · 0–3"],0,3)?});
-                                s.hub_write(Method::POST, submit.clone(), Some(data), w, cx);
-                                Ok(())
-                            },
-                        );
-                        if let Some(form)=&mut s.hub.tools.form{form.answers=options.clone()}
-                    }))
-                }
                 let attempt = field(c, "ungraded_attempt_id");
-                if valid(attempt) {
-                    q = q.child(change(
-                        ("grade", i),
-                        "Grade…",
-                        cx,
-                        "Ask the tutor to grade this answer?".into(),
-                        Method::POST,
-                        format!("{path}/attempts/{attempt}/grade"),
-                        None,
-                    ))
+                let reveal = &c["reveal"];
+                if c["solved"] == true {
+                    q = q.child(chip("Solved", GREEN));
+                } else if c["last_correct"] == false && !valid(attempt) {
+                    q = q.child(label("Not quite · try again"))
                 }
-                d = d.child(q)
+                if valid(attempt) {
+                    q = q.child(lines_view(format!(
+                        "Your answer · {}",
+                        lines(c, "ungraded_response").join(" ")
+                    )));
+                }
+                let answer = lines(reveal, "answer");
+                if !answer.is_empty() {
+                    q = q.child(lines_view(format!("Answer · {}", answer.join(" → "))));
+                }
+                for name in ["rubric", "explanation"] {
+                    if !field(reveal, name).is_empty() {
+                        q = q.child(lines_view(string(reveal, name)));
+                    }
+                }
+                if valid(attempt) {
+                    let mut grades = row()
+                        .flex_wrap()
+                        .child(label("Does your answer meet the rubric?"));
+                    for (correct, caption) in [(true, "Yes"), (false, "Not quite")] {
+                        let grade = format!("{path}/attempts/{attempt}/grade");
+                        grades = grades.child(
+                            link(
+                                format!("grade-{i}-{correct}"),
+                                caption,
+                                cx,
+                                move |s, w, cx| {
+                                    s.hub_write(
+                                        Method::POST,
+                                        grade.clone(),
+                                        Some(json!({"correct":correct})),
+                                        w,
+                                        cx,
+                                    )
+                                },
+                            )
+                            .disabled(self.hub.busy),
+                        );
+                    }
+                    q = q.child(grades)
+                } else if c["solved"] != true {
+                    let options = lines(c, "options");
+                    let name = match field(c, "kind") {
+                        "mcq" => "Choose one",
+                        "order" => "Arrange in order",
+                        _ => "Your answer",
+                    };
+                    let prompt = string(c, "prompt");
+                    q=q.child(link(("answer",i),"Answer…",cx,move|s,w,cx|{
+ let submit=submit.clone();
+ let initial=if name=="Arrange in order"{json!(options).to_string()}else{String::new()};
+ s.form(prompt.clone(),"Submit answer",vec![area(name,initial),item("Confidence","2")],w,cx,move|s,f,w,cx|{
+ let response=if name=="Arrange in order"{serde_json::from_str::<Vec<String>>(&f[name]).map_err(|_|"Check the order")?}else{vec![required(&f[name])?.to_owned()]};
+ let data=json!({"response":response,"confidence":number(&f["Confidence"],0,3)?});
+ s.hub_write(Method::POST,submit.clone(),Some(data),w,cx);Ok(())
+ });
+ if let Some(form)=&mut s.hub.tools.form{form.answers=options.clone();}
+ }).disabled(self.hub.busy));
+                }
+                d = d.child(q);
             }
-            let answer = self.feedback(Learn);
-            if answer["correct"].is_boolean() {
-                d = d
-                    .child(label(if answer["correct"] == true {
-                        "Correct"
-                    } else {
-                        "Try again"
-                    }))
-                    .child(lines_view(string(&answer["reveal"], "explanation")))
-            }
-        }
-        for s in array(course, "sources") {
-            d = d.child(muted(format!("{} · {}", title(s), field(s, "url"))))
         }
         d
     }
@@ -887,3 +937,68 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn lesson_controls_submit_one_choice_ordered_values_and_boolean_grades(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = writes.clone();
+    let handle = cx.open_window(size(px(1300.), px(960.)), |w,cx| {
+        let client = crate::live::documents_fixture(cx, move |method,path,body| {
+            if method == Method::POST {
+                log.borrow_mut().push((path.to_string(),body));
+                return Value::Null;
+            }
+            if path != "/api/v1/learn/courses/demo" {
+                return json!([]);
+            }
+            let mut check = json!({"id":"check","prompt":"Pick a color","options":["Blue","Red"]});
+            match log.borrow().len() {
+                0 => check["kind"] = json!("mcq"),
+                1 => check["kind"] = json!("order"),
+                _ => {
+                    check["kind"] = json!("short");
+                    check["ungraded_attempt_id"] = json!("trial");
+                    check["ungraded_response"] = json!(["Blue"]);
+                    check["reveal"] = json!({"rubric":"Check the color."});
+                }
+            }
+            let lesson = json!({"key":"intro","title":"Introduction","checks":[check]});
+            json!({"summary":{"id":"demo","topic":"Color","state":"ready"},"chat_id":"course-chat","lessons":[lesson]})
+        }, |_| vec![]);
+        let ws = cx.new(|cx| Workspace::new(w,cx));
+        ws.update(cx, |s,cx| {
+            s.client = Some(client);
+            s.hub.appearance.still = true;
+            s.open_page(Learn, "demo", w, cx);
+        });
+        gpui_component::Root::new(ws,w,cx)
+    });
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for cmd in [
+        "hub-Answer…",
+        "hub-Blue",
+        "hub-Red",
+        "hub-Certain",
+        "hub-Submit answer",
+        "hub-Answer…",
+        "hub-Move up",
+        "hub-Submit answer",
+        "hub-Not quite",
+        "hub-Yes",
+    ] {
+        let bounds = ui
+            .debug_bounds(cmd)
+            .unwrap_or_else(|| panic!("Missing {cmd}"));
+        ui.simulate_click(bounds.center(), Default::default());
+        ui.run_until_parked();
+    }
+    let log = writes.borrow();
+    assert_eq!(log[0].1, json!({"response":["Red"],"confidence":3}));
+    assert_eq!(log[1].1["response"], json!(["Red", "Blue"]));
+    assert!(log[2].0.ends_with("/attempts/trial/grade"));
+    assert_eq!(log[2].1, json!({"correct":false}));
+    assert_eq!(log[3].1, json!({"correct":true}));
+}

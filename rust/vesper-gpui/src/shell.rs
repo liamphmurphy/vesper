@@ -376,6 +376,7 @@ impl Workspace {
         self.overlay_sidebar = false;
         self.model_picker = None;
         self.palette = None;
+        self.stop_playback();
         self.detach_console();
         self.sync_split();
         self.strip.scroll_to_item(self.nav.active());

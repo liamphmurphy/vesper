@@ -247,6 +247,9 @@ impl Ticket {
                     .iter()
                     .all(|p| p["status"] == "pending" && p["session_id"] == chat) =>
             {
+                if action != Reject && self.rows.iter().any(super::calendar_unresolved) {
+                    return None;
+                }
                 if action == Batch {
                     (
                         "calendar/proposals/approve-batch".into(),

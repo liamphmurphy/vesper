@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(target_os = "macos")]
+pub(super) mod playback;
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Recording {
     #[serde(skip)]
@@ -292,6 +294,13 @@ impl Workspace {
             },
         )
     }
+    pub(in crate::shell) fn stop_playback(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.hub.tools.pages.playback = None;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
     fn play_recording(&self, id: String, ms: i64, w: &mut Window, cx: &mut Cx) {
         let Some(client) = &self.client else { return };
         let rx = client.recording_audio(id.clone(), None);
@@ -308,21 +317,10 @@ impl Workspace {
             {
                 return;
             }
+            let _ = ms;
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    {
-                        #[cfg(target_os = "macos")]
-                        {
-                            library::reader_at(bytes?, "Meeting.m4a".into(), false, ms)
-                        }
-                        #[cfg(not(target_os = "macos"))]
-                        {
-                            let _ = ms;
-                            library::open_reader(bytes?, "Meeting.m4a".into())
-                        }
-                    }
-                })
+                .spawn(async move { library::open_reader(bytes?, "Meeting.m4a".into()) })
                 .await;
             if let Err(e) = result {
                 let _ = this.update_in(cx, |s, _, cx| {
@@ -480,16 +478,35 @@ impl Workspace {
         let path = format!("recordings/{id}");
         let items = v.clone();
         let edit = path.clone();
+        #[cfg(not(target_os = "macos"))]
         let playback = id.to_string();
         let fields = [
             string(v, "title"),
             string(v, "notes_md"),
             string(v, "summary_md"),
         ];
-        d = d.child(row().child(heading(title(v))).child(status(field(v, "status")))).child(
+        d = d.child(
+            row()
+                .child(heading(title(v)))
+                .child(status(field(v, "status"))),
+        );
+        #[cfg(target_os = "macos")]
+        {
+            d = d.child(self.playback_bar(id, n(v, "audio_size") > 0, cx));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            d = d.child(
+                link("play", "Play", cx, move |s, w, cx| {
+                    s.play_recording(playback.clone(), 0, w, cx)
+                })
+                .disabled(n(v, "audio_size") == 0),
+            );
+        }
+        d = d.child(
             row()
                 .flex_wrap()
-                .child(link("play", "Play", cx, move |s, w, cx| s.play_recording(playback.clone(),0,w,cx)).disabled(n(v, "audio_size") == 0))
+
                 .child(link("edit", "Edit notes…", cx, move |s, w, cx| {
                     let edit = edit.clone();
                     s.form(
@@ -534,11 +551,19 @@ impl Workspace {
                     s.fuse_preview(meeting.clone(), w, cx)
                 })),
         );
+        let mut transcript = stack().gap_2();
         for (i, t) in array(v, "segments").iter().enumerate() {
             let ms = n(t, "start_ms").max(0);
             let key = id.to_owned();
-            d = d.child(
+            #[cfg(not(target_os = "macos"))]
+            let active = false;
+            #[cfg(target_os = "macos")]
+            let active = pages.playback.as_ref().is_some_and(|s| s.active == Some(i));
+            transcript = transcript.child(
                 row()
+                    .when(active, |r| {
+                        r.bg(rgb(hig::ORANGE).opacity(0.14)).rounded_md()
+                    })
                     .items_start()
                     .child(
                         link(
@@ -553,6 +578,18 @@ impl Workspace {
                     .child(lines_view(string(t, "text")).flex_1()),
             );
         }
+        #[cfg(target_os = "macos")]
+        let transcript = if let Some(session) = &pages.playback {
+            transcript
+                .id("playing-transcript")
+                .max_h(px(340.))
+                .overflow_y_scroll()
+                .track_scroll(&session.scroll)
+                .into_any_element()
+        } else {
+            transcript.into_any_element()
+        };
+        d = d.child(transcript);
         for (heading, key) in [
             ("Notes", "notes_md"),
             ("Summary", "summary_md"),

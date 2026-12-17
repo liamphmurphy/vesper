@@ -79,7 +79,43 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
     private var notes: [(PDFPage, String)] = []
 
 
+    // One framed audio buffer, then line-based controls over the same private pipe.
+    private static func playRecording() throws {
+        let input = FileHandle.standardInput
+        func readExactly(_ size: Int) throws -> Data {
+            var buffer = Data()
+            while buffer.count < size {
+                guard let part = try input.read(upToCount: size - buffer.count), !part.isEmpty else { exit(1) }
+                buffer.append(part)
+            }
+            return buffer
+        }
+        let size = try readExactly(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        guard size > 0, size <= 512 * 1024 * 1024 else { exit(1) }
+        let player = try AVAudioPlayer(data: readExactly(Int(size)))
+        while let command = readLine() {
+            switch command {
+            case "pause": player.pause()
+            case "resume":
+                if player.currentTime >= player.duration { player.currentTime = 0 }
+                guard player.play() else { exit(1) }
+            case "status": break
+            default:
+                guard let ms = Int(command) else { exit(1) }
+                player.currentTime = min(player.duration, max(0, Double(ms) / 1000))
+                guard player.play() else { exit(1) }
+            }
+            print(Int(player.currentTime * 1000), Int(player.duration * 1000), player.isPlaying ? 1 : 0)
+            fflush(stdout)
+        }
+        player.stop()
+    }
+
     static func main() throws {
+        if CommandLine.arguments.dropFirst(2).first == "--recording" {
+            try playRecording()
+            return
+        }
         if CommandLine.arguments.dropFirst(2).first == "--desktop-audio" {
             try playRemoteAudio()
             return

@@ -562,7 +562,7 @@ impl Workspace {
                         }
                     }
                     Err(e) => {
-                        if action.starts_with("sheets/") && action.contains("/apply?reviewed_version=") {
+                        if action.starts_with("workflows/") || (action.starts_with("sheets/") && action.contains("/apply?reviewed_version=")) {
                             ws.refresh_hub(w,cx);
                         }
                         ws.hub.notice = Some(e.into());
@@ -590,11 +590,13 @@ impl Workspace {
         let id = parts.next().filter(|s| valid(s));
         match (area, id) {
             _ if Destination::parse(area).is_some() => {
-                if let Some(brief) = brief_or_outline {
+                self.tool_link(path, w, cx);
+                if let Some(brief) = brief_or_outline
+                    && self.has_doc_inspector()
+                {
                     self.hub.tools.pages.pending_brief = Some(brief);
                     self.doc_inspector_open = true;
                 }
-                self.tool_link(path, w, cx);
             }
             ("apps", Some(kind @ ("slides" | "designs" | "sheets")))
                 if parts.clone().next().is_none() =>
@@ -605,11 +607,13 @@ impl Workspace {
                 self.show_route(Route::Home, w, cx)
             }
             ("apps" | "present", Some("slides" | "designs")) => {
-                if let Some(brief) = brief_or_outline {
+                self.tool_link(path, w, cx);
+                if let Some(brief) = brief_or_outline
+                    && self.has_doc_inspector()
+                {
                     self.hub.tools.pages.pending_brief = Some(brief);
                     self.doc_inspector_open = true;
                 }
-                self.tool_link(path, w, cx);
             }
             ("apps", Some("docs")) => {
                 if let Some(cid) = parts.next().filter(|s| valid(s)) {
@@ -793,6 +797,10 @@ impl Workspace {
                             .child(button("confirm-hub", "Confirm").primary().on_click(
                                 cx.listener(|s, _, w, cx| {
                                     if let Some(c) = s.hub.confirmation.take() {
+                                        if let Some(id)=c.path.strip_prefix("workflows/") && let Some(expected)=c.body.as_ref().and_then(|v|v.get("expected_updated_at"))
+                                            && !s.hub.rows("Automation","workflows").iter().any(|v|v["id"]==id && v["updated_at"]==*expected) {
+                                            s.hub.notice=Some("The workflow changed. Review the latest draft before confirming.".into());cx.notify();return;
+                                        }
                                         if c.reviewed.as_ref().is_some_and(|(item,snapshot)|!s.hub.review_current(item,snapshot)){
                                             s.hub.notice=Some("This request changed. Review the updated details before deciding.".into());cx.notify();return;
                                         }

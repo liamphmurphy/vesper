@@ -1239,6 +1239,8 @@ struct CourseCheckDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     ungraded_attempt_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    ungraded_response: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     last_correct: Option<bool>,
     solved: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1269,6 +1271,10 @@ fn to_course_check(k: &LearningCheck, attempts: &[LearningAttempt]) -> CourseChe
         options: check_options(k),
         attempts: attempts.len(),
         ungraded_attempt_id,
+        ungraded_response: attempts
+            .last()
+            .filter(|a| a.correct.is_none())
+            .map(|a| a.response.clone()),
         last_correct,
         solved,
         reveal: to_course_reveal(reveal_check(k, attempts)),

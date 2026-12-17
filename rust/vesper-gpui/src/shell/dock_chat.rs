@@ -170,6 +170,16 @@ impl Workspace {
         if id.is_empty() {
             return None;
         }
+        // The route changes before its request returns. Never pair the new
+        // document ID with a cached title or conversation from another document.
+        let metadata = match kind {
+            hub::Destination::Designs => self.hub.data("Design"),
+            hub::Destination::Sheets => &self.hub.data("Workbook")["workbook"],
+            _ => self.hub.data("Canvas"),
+        };
+        if metadata["id"] != id {
+            return None;
+        }
         let (title, linked_chat_id) = match kind {
             hub::Destination::Designs => {
                 let meta = self.hub.data("Design");
@@ -971,6 +981,11 @@ impl Workspace {
             self.document_dock_host()
         };
 
+        if !for_knowledge && !self.dock_matches(false) {
+            return div()
+                .p_3()
+                .child("Waiting for the selected document. Refresh if loading failed.");
+        }
         let welcome: CcChatDockedWelcome = match &host {
             Some(DockHost::Knowledge {
                 page_title,

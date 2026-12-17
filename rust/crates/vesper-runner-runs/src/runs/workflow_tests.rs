@@ -326,6 +326,20 @@ async fn authoring_a_workflow() {
         .await
         .unwrap();
     assert_eq!(saved.name, "Renamed");
+    let stale = e
+        .svc
+        .save_workflow_checked(
+            ws,
+            user,
+            w.id,
+            WorkflowEdit {
+                graph: Some(new_workflow_graph()),
+                ..Default::default()
+            },
+            Some(w.updated_at),
+        )
+        .await;
+    assert!(matches!(stale, Err(AppError::Conflict { .. })), "{stale:?}");
     assert_eq!(parse_workflow_graph(&saved.draft).unwrap(), gated());
     let r = e
         .svc

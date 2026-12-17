@@ -35,6 +35,7 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
     let v = t.data();
     match a {
         Approve => match t.kind {
+            Calendar if v["kind"] == "delete_event" => "Delete event",
             Skill if skill(v).is_curator_cleanup => "Approve removal",
             Skill => "Approve skill",
             Push => "Push once",
@@ -53,7 +54,30 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
             Goal => "Dismiss",
             _ => "Reject",
         },
-        Batch => return format!("Approve all {} events", t.rows.len()),
+        Batch => {
+            let deletions = t
+                .rows
+                .iter()
+                .filter(|v| v["kind"] == "delete_event")
+                .count();
+            let creates = t
+                .rows
+                .iter()
+                .filter(|v| matches!(field(v, "kind"), "create_event" | "create_reminder"))
+                .count();
+            let edits = t.rows.len() - creates - deletions;
+            let mut actions = vec![];
+            if deletions > 0 {
+                actions.push(format!("Delete {deletions}"));
+            }
+            if creates > 0 {
+                actions.push(format!("Create {creates}"));
+            }
+            if edits > 0 {
+                actions.push(format!("Update {edits}"));
+            }
+            return format!("Review batch · {}", actions.join(" · "));
+        }
         Scope(s) => match s {
             "once" => "Allow once",
             "chat" => "Allow in chat",
@@ -82,30 +106,90 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
     .into()
 }
 
-fn calendar_summary(v: &Value) -> String {
-    let event = payload(v);
-    let mut parts = vec![
-        field(v, "kind").replace('_', " "),
-        first(event, &["title", "summary", "event_id", "reminder_id"]).to_owned(),
-    ];
-    for k in ["start_at", "end_at", "due_at"] {
-        let t = field(event, k);
-        if t.is_empty() {
-            continue;
+pub(in crate::shell) fn all_day_dates(
+    event: &Value,
+) -> Option<(jiff::civil::Date, jiff::civil::Date)> {
+    if event["all_day"] != true {
+        return None;
+    }
+    let zone = jiff::tz::TimeZone::get(field(event, "timezone")).ok();
+    let date = |key| {
+        let raw = field(event, key);
+        if let Some(zone) = &zone
+            && let Ok(ts) = raw.parse::<jiff::Timestamp>()
+        {
+            return Some(ts.to_zoned(zone.clone()).date());
         }
-        let time = t
-            .parse::<jiff::Timestamp>()
-            .map(|ts| {
-                if event["all_day"] == true {
-                    format!("{} · all day", t.get(..10).unwrap_or(t))
-                } else {
+        raw.get(..10)?.parse::<jiff::civil::Date>().ok()
+    };
+    let start = date("start_at")?;
+    let last = date("end_at")
+        .and_then(|d| d.yesterday().ok())
+        .unwrap_or(start)
+        .max(start);
+    Some((start, last))
+}
+
+pub(in crate::shell) fn calendar_unresolved(v: &Value) -> bool {
+    matches!(
+        field(v, "kind"),
+        "delete_event" | "update_event" | "complete_reminder"
+    ) && field(&v["target"], "title").is_empty()
+}
+
+pub(in crate::shell) fn calendar_summary(v: &Value) -> String {
+    let kind = field(v, "kind");
+    let action = match kind {
+        "create_event" => "Create event",
+        "delete_event" => "Delete event",
+        "update_event" => "Update event",
+        "create_reminder" => "Create reminder",
+        "complete_reminder" if payload(v)["completed"] == false => "Reopen reminder",
+        "complete_reminder" => "Complete reminder",
+        _ => "Calendar change",
+    };
+    let mut summary = vec![action.to_string()];
+    if v["target"].is_object() {
+        summary.push(calendar_details(&v["target"]));
+    }
+    if calendar_unresolved(v) {
+        summary.push("Target unavailable · refresh before approval".into());
+    }
+    if !matches!(kind, "delete_event" | "complete_reminder") {
+        let info = calendar_details(payload(v));
+        if kind == "update_event" {
+            summary.push(format!("Change to {info}"))
+        } else {
+            summary.push(info)
+        }
+    }
+    summary.join(" · ")
+}
+fn calendar_details(event: &Value) -> String {
+    let mut parts = vec![first(event, &["title", "summary"]).to_owned()];
+    if let Some((start, last)) = all_day_dates(event) {
+        let range = if start == last {
+            start.to_string()
+        } else {
+            format!("{start} – {last}")
+        };
+        parts.push(format!("{range} · all day"));
+    } else {
+        for k in ["start_at", "end_at", "due_at"] {
+            let t = field(event, k);
+            if t.is_empty() {
+                continue;
+            }
+            let time = t
+                .parse::<jiff::Timestamp>()
+                .map(|ts| {
                     ts.to_zoned(jiff::tz::TimeZone::system())
                         .strftime("%a %b %-d, %-I:%M %p %Z")
                         .to_string()
-                }
-            })
-            .unwrap_or_else(|_| t.into());
-        parts.push(time)
+                })
+                .unwrap_or_else(|_| t.into());
+            parts.push(time);
+        }
     }
     parts.push(
         first(
@@ -115,6 +199,26 @@ fn calendar_summary(v: &Value) -> String {
         .into(),
     );
     parts.push(field(event, "location").into());
+    for key in [
+        "notes",
+        "recurrence_rule",
+        "url",
+        "attendees",
+        "priority",
+        "status",
+        "clear_coords",
+    ] {
+        if let Some(value) = event.get(key).filter(|v| !v.is_null()) {
+            parts.push(format!(
+                "{} · {}",
+                key.replace('_', " "),
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string())
+            ));
+        }
+    }
     parts.retain(|x| !x.is_empty());
     parts.join(" · ")
 }
@@ -594,6 +698,23 @@ impl Workspace {
                 )
             }
             for (name, value) in event {
+                if matches!(
+                    name.as_str(),
+                    "event_id"
+                        | "reminder_id"
+                        | "calendar_id"
+                        | "list_id"
+                        | "start_at"
+                        | "end_at"
+                        | "due_at"
+                        | "timezone"
+                        | "all_day"
+                        | "calendar_name"
+                        | "list_name"
+                        | "location"
+                ) {
+                    continue;
+                }
                 if matches!(name.as_str(), "summary" | "title")
                     && value.as_str() == Some(first(payload(v), &["summary", "title"]))
                 {
@@ -797,6 +918,17 @@ impl Workspace {
                 .border_color(rgb(style::LINE))
                 .pt_3();
         }
+        if kind == Calendar && calendar_unresolved(v) {
+            bar = bar.child(
+                Button::new(format!("refresh-{key}"))
+                    .small()
+                    .label("Refresh target")
+                    .disabled(locked)
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        ws.read_cards(i, [Calendar].into_iter().collect(), w, cx)
+                    })),
+            );
+        }
         let mut choices = actions(&t)
             .into_iter()
             .map(|a| (t.clone(), a))
@@ -885,5 +1017,28 @@ fn review_status_is_explicit_even_without_color() {
         };
         assert_eq!(review_status(&ticket, false), expected);
         assert_eq!(review_status(&ticket, true), (style::RED, "Blocked"));
+    }
+}
+
+#[core::prelude::v1::test]
+fn all_day_calendar_dates_are_civil_and_end_exclusive() {
+    for (zone, start, end) in [
+        (
+            "America/Los_Angeles",
+            "2026-03-08T08:00:00Z",
+            "2026-03-10T07:00:00Z",
+        ),
+        (
+            "Pacific/Auckland",
+            "2026-03-07T11:00:00Z",
+            "2026-03-09T11:00:00Z",
+        ),
+    ] {
+        let (a, b) = all_day_dates(
+            &serde_json::json!({"all_day":true,"timezone":zone,"start_at":start,"end_at":end}),
+        )
+        .unwrap();
+        assert_eq!(a.to_string(), "2026-03-08");
+        assert_eq!(b.to_string(), "2026-03-09");
     }
 }

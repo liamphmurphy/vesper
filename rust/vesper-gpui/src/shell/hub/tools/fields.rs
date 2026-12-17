@@ -173,6 +173,85 @@ impl Workspace {
             "Run context" if f.line("Task kind", cx) != "custom_app" => {
                 select(&["Fresh context", "Keep context", "Separate hidden chat"])
             }
+            "Branch route" => select(&["always", "true", "false", "default", "match"]),
+            "Match value" if f.line("Branch route", cx) != "match" => return div(),
+            "Condition" if self.route() == Some(Route::Workflows) => select(&[
+                "contains",
+                "not_contains",
+                "equals",
+                "matches",
+                "json_field",
+                "check_passed",
+            ]),
+            "Action kind" => select(&[
+                "create_reminder",
+                "append_sheet_row",
+                "propose_mail_draft",
+                "propose_calendar_event",
+                "export_knowledge",
+                "custom_app_sql",
+                "http_webhook",
+            ]),
+            "Step persona" => self
+                .hub
+                .rows("Personas", "personas")
+                .iter()
+                .map(|p| (string(p, "id"), string(p, "name")))
+                .collect(),
+            "Harness override" => self
+                .hub
+                .data("Models")
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|g| (string(g, "harness"), string(g, "harness")))
+                .collect(),
+            "Model override" if self.route() == Some(Route::Workflows) => {
+                let harness = f.line("Harness override", cx);
+                self.hub
+                    .data("Models")
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|g| harness.is_empty() || g["harness"] == harness)
+                    .flat_map(|g| array(g, "models"))
+                    .map(|m| (string(m, "id"), string(m, "label")))
+                    .collect()
+            }
+            "Retry from" | "Required check" if self.route() == Some(Route::Workflows) => {
+                let mut out = vec![];
+                if let Some(flow) = self.hub.rows("Automation", "workflows").iter().find(|v| {
+                    v["id"] == self.hub.tools.flow.workflow.as_deref().unwrap_or_default()
+                }) {
+                    let id = self.hub.tools.flow.node.clone();
+                    let graph = super::flows::as_graph(&flow["draft"]);
+                    let ids = if name == "Retry from" {
+                        vesper_client_scenes::node_graph::workflows::ng_workflow_ancestors(
+                            graph, id,
+                        )
+                    } else {
+                        vesper_client_scenes::node_graph::workflows::ng_workflow_parent_checks(
+                            graph, id,
+                        )
+                    };
+                    for id in ids {
+                        out.push((id.clone(), super::flows::step_name(&flow["draft"], &id)))
+                    }
+                }
+                out
+            }
+            "Review limit" => (0..=5)
+                .map(|v| {
+                    (
+                        v.to_string(),
+                        if v == 0 {
+                            "Default".into()
+                        } else {
+                            v.to_string()
+                        },
+                    )
+                })
+                .collect(),
             "Case sensitive" => select(&["Yes", "No"]),
             "Task kind" => select(&["prompt", "workflow", "custom_app"]),
             "App slug" | "App tool" if f.line("Task kind", cx) != "custom_app" => return div(),
@@ -232,7 +311,11 @@ impl Workspace {
             "Body mode" => select(&["none", "json", "raw", "form_urlencoded", "multipart"]),
             "Assertion" => select(&["exact", "contains", "not_contains", "regex"]),
             "Method" => select(&["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
-            "Confidence · 0–3" => select(&["0", "1", "2", "3"]),
+            "Confidence" => ["Guess", "Unsure", "Fairly sure", "Certain"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, t)| (i.to_string(), t.into()))
+                .collect(),
             "Time zone" if schedule => select(&[&device_zone(), "UTC"]),
             _ => vec![],
         };
@@ -241,6 +324,19 @@ impl Workspace {
         }
         if schedule && matches!(name, "In space" | "Run as") {
             choices.insert(0, (String::new(), "Default".into()))
+        }
+        if self.route() == Some(Route::Workflows)
+            && matches!(
+                name,
+                "Step persona"
+                    | "Model override"
+                    | "Harness override"
+                    | "Retry from"
+                    | "Required check"
+            )
+            && !choices.is_empty()
+        {
+            choices.insert(0, (String::new(), "Default".into()));
         }
         let multiple = name == "Weekdays";
         let known = choices.iter().any(|(v, _)| v == &value);

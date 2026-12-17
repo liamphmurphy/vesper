@@ -2,6 +2,15 @@ use super::*;
 use vesper_client_shell::workspace::reports::*;
 
 fn event_time(v: &Value, zone: &jiff::tz::TimeZone) -> (String, String) {
+    if let Some((start, end)) = crate::shell::proposals::all_day_dates(v) {
+        let first = start.strftime("%a, %b %-d").to_string();
+        let range = if start == end {
+            first
+        } else {
+            format!("{first} – {}", end.strftime("%b %-d"))
+        };
+        return (range, "All day".into());
+    }
     let local = |k| {
         field(v, k)
             .parse::<jiff::Timestamp>()
@@ -616,7 +625,94 @@ impl Workspace {
                     })
                     .child(self.tool_actions(Route::Page(Calendar), cx)),
             )
-            .child(self.page_tabs(Calendar, &["Agenda", "Reminders", "Proposals"], cx));
+            .child(self.page_tabs(
+                Calendar,
+                &["Agenda", "Reminders", "Proposals", "History"],
+                cx,
+            ));
+        if section >= 2 {
+            let pending = section == 2;
+            let mut count = 0;
+            for (i, v) in self
+                .hub
+                .rows("Calendar proposals", "proposals")
+                .iter()
+                .enumerate()
+            {
+                let id = field(v, "id");
+                if !valid(id) || (v["status"] == "pending") != pending {
+                    continue;
+                }
+                count += 1;
+                let deleting = v["kind"] == "delete_event";
+                let summary = crate::shell::proposals::calendar_summary(v);
+                let (action, details) = summary.split_once(" · ").unwrap_or((&summary, ""));
+                let mut c = card()
+                    .gap_2()
+                    .child(
+                        row()
+                            .child(hig::tile(
+                                Glyph::Calendar,
+                                if deleting { RED } else { BLUE },
+                                32.,
+                            ))
+                            .child(label(action.to_string()).flex_1())
+                            .child(status(field(v, "status"))),
+                    )
+                    .child(lines_view(details))
+                    .child(muted(string(v, "reason")));
+                if pending {
+                    let unresolved = crate::shell::proposals::calendar_unresolved(v);
+                    let mut controls = row().flex_wrap();
+                    if unresolved {
+                        controls = controls.child(link(
+                            ("refresh-target", i),
+                            "Refresh target",
+                            cx,
+                            Self::refresh_hub,
+                        ));
+                    }
+                    controls = controls
+                        .child(
+                            change(
+                                ("approve", i),
+                                if deleting {
+                                    "Delete event…"
+                                } else {
+                                    "Approve…"
+                                },
+                                cx,
+                                format!("Confirm this change? {summary}"),
+                                Method::POST,
+                                format!("calendar/proposals/{id}/approve"),
+                                Some(json!({})),
+                            )
+                            .disabled(unresolved || self.hub.busy)
+                            .when(deleting, |b| b.text_color(rgb(RED)))
+                            .when(!deleting, |b| b.primary()),
+                        )
+                        .child(change(
+                            ("reject", i),
+                            "Reject…",
+                            cx,
+                            format!("Reject this proposal? {summary}"),
+                            Method::POST,
+                            format!("calendar/proposals/{id}/reject"),
+                            Some(json!({})),
+                        ));
+                    c = c.child(controls)
+                }
+                d = d.child(c);
+            }
+            if count == 0 && !self.hub.data("Calendar proposals").is_null() {
+                d = d.child(muted(if pending {
+                    "No proposals to review"
+                } else {
+                    "No past decisions"
+                }));
+            }
+            return d;
+        }
         let (key, list) = [
             ("Events", "events"),
             ("Reminders", "reminders"),
@@ -702,21 +798,7 @@ impl Workspace {
                     })
                     .child(info.pl_3().border_l(px(3.)).border_color(rgb(tone))),
             );
-            if section == 2 {
-                let mut actions = row();
-                for act in ["approve", "reject"] {
-                    actions = actions.child(change(
-                        (act, i),
-                        act,
-                        cx,
-                        format!("{} this proposal?", act),
-                        Method::POST,
-                        format!("{path}/{act}"),
-                        Some(json!({})),
-                    ))
-                }
-                c = c.child(muted(string(v, "reason"))).child(actions)
-            } else {
+            {
                 let old = v.clone();
                 let mut actions =
                     row()
