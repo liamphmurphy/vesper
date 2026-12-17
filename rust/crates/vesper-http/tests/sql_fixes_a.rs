@@ -753,19 +753,22 @@ async fn link_previews_read_the_workspace_link_previews_table() {
         format!("/api/v1/link-previews/{preview}/image").as_str()
     );
 
+    assert!(p["saved_id"].is_null());
     // Saved once it's in the person's Library.
-    sqlx::query(
+    let saved_id: Uuid = sqlx::query_scalar(
         "INSERT INTO library_items (workspace_id, user_id, kind, title, filename, content_type, size_bytes, blob_key, url) \
-         VALUES ($1, $2, 'link', 'A page', 'link', '', 0, '', $3)",
+         VALUES ($1, $2, 'link', 'A page', 'link', '', 0, '', $3) RETURNING id",
     )
     .bind(f.ws)
     .bind(f.user)
     .bind(url)
-    .execute(&f.db.pool)
+    .fetch_one(&f.db.pool)
     .await
     .unwrap();
     let (_, out) = call(&app, Method::GET, &path, &cookie, None).await;
     assert_eq!(out["previews"][0]["saved"], true);
+
+    assert_eq!(out["previews"][0]["saved_id"], saved_id.to_string());
 
     let r = send(
         &app,
