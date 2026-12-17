@@ -544,3 +544,67 @@ fn repository_grant_needs_review_confirmation_and_the_same_request(cx: &mut Test
     );
     assert!(requests.is_empty());
 }
+
+#[test]
+fn hidden_goal_survives_refresh_without_stopping_work() {
+    let mut cards = Cards {
+        chat: "c".into(),
+        ..Default::default()
+    };
+    for status in ["paused_needs_you", "running_worker"] {
+        assert!(cards.receive(
+            Goal,
+            Some(json!({"proposals":[],"goal":{"id":"g","chat_id":"c","status":status}}))
+        ));
+        if status == "paused_needs_you" {
+            assert!(cards.needs_attention());
+            cards.hide_goal("g");
+            // Hiding a card must not unblock voice submission during a pending decision.
+            assert!(cards.needs_attention());
+        }
+        assert!(cards.has_hidden_goals());
+        assert!(cards.visible(Goal, &json!({"id":"another"})));
+        assert!(cards.visible(Skill, &json!({"id":"g"})));
+    }
+    assert!(cards.running());
+    cards.show_goals();
+    assert!(!cards.has_hidden_goals());
+    assert!(cards.visible(Goal, &cards.rows[&Goal][0]));
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn goal_can_be_hidden_and_restored_from_the_collapsed_rail(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let handle=cx.open_window(size(px(760.),px(780.)), |w,cx|{
+        let ws=cx.new(|cx|{
+            let mut ws=Workspace::new(w,cx);
+            ws.hub.appearance.still=true;
+            ws.inspector=false;
+            let doc=&mut ws.pages[0];
+            doc.page.messages.clear();
+            doc.existing=Some("c".into());
+            doc.proposals.chat="c".into();
+            doc.proposals.receive(Goal,Some(json!({"proposals":[],"goal":{"id":"g","chat_id":"c","title":"Read notes","status":"running_worker"}})));
+            ws
+        });
+        gpui_component::Root::new(ws,w,cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for name in [
+        "hide-goal",
+        "inspector-rail-Goals",
+        "restore-goals",
+        "inspector-rail-Goals",
+    ] {
+        let pt = ui.debug_bounds(name).expect(name).center();
+        ui.simulate_click(pt, Default::default());
+        ui.run_until_parked();
+        if name == "hide-goal" {
+            assert!(ui.debug_bounds("hide-goal").is_none());
+        }
+    }
+    assert!(ui.debug_bounds("hide-goal").is_some());
+    assert!(ui.debug_bounds("restore-goals").is_none());
+}

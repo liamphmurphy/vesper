@@ -1,7 +1,7 @@
 //! One selection, backed by the server's model catalog. Some harnesses share IDs.
 use super::*;
 use crate::shell::style as hig;
-use gpui_component::popover::Popover;
+use gpui_base::Popover;
 use vesper_client_chat::chat::composer_modes::cc_chat_picker_effort_label;
 
 struct Model<'a> {
@@ -61,20 +61,20 @@ fn effort_hint(e: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-fn option(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Button {
-    choice(id, label, selected, 0)
-}
 fn choice(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     selected: bool,
     level: usize,
+    model: Option<(AnyElement, String)>,
 ) -> Button {
     let label = label.into();
+    let (art, group) = model.unzip();
     Button::new(id)
         .small()
         .ghost()
-        .h(px(32.))
+        .h(px(if art.is_some() { 44. } else { 32. }))
+        .rounded(px(9.))
         .text_size(px(13.))
         .w_full()
         .justify_start()
@@ -84,6 +84,7 @@ fn choice(
                 .text_color(rgb(hig::BLUE))
                 .font_weight(FontWeight::SEMIBOLD)
         })
+        .children(art)
         .when(level > 0, |b| {
             b.child(
                 div()
@@ -113,8 +114,17 @@ fn choice(
                 })
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .child(label),
+                .child(div().truncate().child(label))
+                .when_some(group, |d, g| {
+                    d.child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(MUTED))
+                            .child(g),
+                    )
+                }),
         )
         .when(selected, |v| {
             v.child(Icon::new(IconName::Check).size(px(13.)))
@@ -199,6 +209,7 @@ impl Workspace {
         let ink = if open { style::BLUE } else { MUTED };
         let trigger = Button::new("choose-model")
             .debug_selector(|| "picker-trigger".into())
+            .rounded_full()
             .small()
             .ghost()
             .accessibility_label(format!("Model and reasoning effort · {caption}"))
@@ -222,60 +233,53 @@ impl Workspace {
                     .text_color(rgb(ink)),
             )
             .disabled(rows.is_empty());
-        let popup = Popover::new(("model-effort", i))
-            .appearance(false)
-            .anchor(Anchor::BottomRight)
-            .offset(px(12.))
-            .trigger(trigger)
+        let popup = |body: Div| {
+            bubble::popup(
+                ("model-effort", i),
+                true,
+                trigger,
+                self.hub.appearance.still,
+                move |_, _, _| body,
+            )
             .open(open)
             .on_open_change(cx.listener(move |s, flag: &bool, _, cx| {
                 s.model_picker = flag.then_some(i);
                 cx.notify()
-            }));
+            }))
+        };
         if !open {
-            return popup;
+            return popup(div());
         }
         let automatic = div().child(
-            option("auto-model", "Auto (default)", id.is_none()).on_click(cx.listener(
-                move |s, _, _, cx| {
+            choice("auto-model", "Auto", id.is_none(), 0, None)
+                .icon(Glyph::Sparkles)
+                .on_click(cx.listener(move |s, _, _, cx| {
                     let o = &mut s.pages[i].options;
                     o.harness = None;
                     o.model = None;
                     o.effort = None;
                     cx.notify()
-                },
-            )),
+                })),
         );
-        let mut models = div();
-        let mut previous = None;
+        let mut models = div().child(automatic);
         for (index, m) in rows.iter().enumerate() {
-            if Some(m.harness) != previous {
-                previous = Some(m.harness);
-                models = models.child(
-                    div()
-                        .px_2()
-                        .pt_2()
-                        .pb_1()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(self.harness_character("group", m.harness, 22., false))
-                        .child(m.group.to_owned()),
-                );
-            }
             let model = m.id.to_owned();
             let harness = m.harness.to_owned();
             let preserve = effort.filter(|e| m.efforts.contains(e)).map(str::to_owned);
             let close = m.efforts.is_empty();
             models = models.child(
-                option(
+                choice(
                     ("model-row", index),
                     m.label.to_owned(),
                     selected == Some(index),
+                    0,
+                    Some((
+                        self.harness_character("group", m.harness, 22., false)
+                            .into_any_element(),
+                        m.group.to_owned(),
+                    )),
                 )
+                .tooltip(m.label.to_owned())
                 .on_click(cx.listener(move |s, _, w, cx| {
                     let doc = &mut s.pages[i];
                     let o = &mut doc.options;
@@ -316,6 +320,7 @@ impl Workspace {
                             "xhigh" | "max" => 4,
                             _ => 0,
                         },
+                        None,
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.pages[i].options.effort = Some(value.clone());
@@ -352,23 +357,17 @@ impl Workspace {
             .and_then(effort_hint);
         let surface = div()
             .flex()
-            .p_2()
-            .bg(rgb(crate::shell::SURFACE))
-            .border_1()
-            .border_color(rgb(crate::shell::BORDER))
-            .rounded(px(15.))
-            .shadow_xl()
-            .occlude()
+            .items_start()
             .child(column(
                 "Model",
-                if small { 222. } else { 253. },
-                models.child(automatic),
+                if small { 184. } else { 253. },
+                models,
                 None,
             ))
             .child(
                 column(
-                    "Reasoning effort",
-                    if small { 172. } else { 199. },
+                    "Effort",
+                    if small { 152. } else { 199. },
                     efforts,
                     reset_effort,
                 )
@@ -388,13 +387,7 @@ impl Workspace {
                 .border_l_1()
                 .border_color(rgb(hig::LINE)),
             );
-        popup.child(style::enter(
-            ("model-enter", i),
-            surface,
-            150,
-            7.,
-            self.hub.appearance.still || cx.reduce_motion(),
-        ))
+        popup(surface)
     }
 }
 #[cfg(test)]

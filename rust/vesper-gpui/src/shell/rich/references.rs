@@ -261,14 +261,6 @@ pub(super) fn strip(
         return None;
     }
     let reply = Reply::for_body(id, text, w, cx)?;
-    let expanded = w.use_keyed_state(
-        format!(
-            "sources-{id}-{}",
-            reply.message.as_deref().unwrap_or_default()
-        ),
-        cx,
-        |_, _| false,
-    );
     let owner = reply.owner.upgrade()?;
     let ws = owner.read(cx);
     let d = reply.current(ws)?;
@@ -280,19 +272,39 @@ pub(super) fn strip(
     if refs.is_empty() {
         return None;
     }
-    let mut row = style::chat_panel().my_1().child(style::card_header(
-        Glyph::BookOpen,
-        style::BLUE,
-        "Sources",
-        format!("{}", refs.len()),
-    ));
-    let total = refs.len();
-    let open = *expanded.read(cx);
-    for (n, r) in refs
-        .into_iter()
-        .take(if open { total } else { 3 })
-        .enumerate()
-    {
+    let badges = refs
+        .iter()
+        .take(3)
+        .map(|r| match r.to {
+            Destination::Web(_) => Glyph::Globe,
+            Destination::Page(_) => Glyph::BookOpen,
+            Destination::Local(_) => Glyph::Link,
+        })
+        .collect();
+    Some(div().my_1().flex().items_start().child(bubble::Sources {
+        id: format!(
+            "sources-{id}-{}",
+            reply.message.as_deref().unwrap_or_default()
+        ),
+        count: refs.len(),
+        title: "Sources",
+        still: ws.hub.appearance.still,
+        badges,
+        rows: move |state, w, cx| source_rows(id, refs, reply, state, w, cx),
+    }))
+}
+
+fn source_rows(
+    id: usize,
+    refs: Vec<Reference>,
+    reply: Reply,
+    state: Entity<gpui_base::PopoverState>,
+    w: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let mut row = div();
+    for (n, r) in refs.into_iter().enumerate() {
+        let popup = state.clone();
         let target = reply.clone();
         let key = format!("reference-{id}-{n}");
         let mut label = r.title;
@@ -335,7 +347,9 @@ pub(super) fn strip(
             Destination::Page(s) | Destination::Web(s) | Destination::Local(s) => s.clone(),
         };
         let save = match &to {
-            Destination::Web(url) => reply.save_link(format!("save-reference-{id}-{n}"), url, cx),
+            Destination::Web(url) => {
+                reply.save_button(format!("save-reference-{id}-{n}"), url, true, cx)
+            }
             _ => None,
         };
         let glyph = match &to {
@@ -351,86 +365,58 @@ pub(super) fn strip(
         if label.is_empty() {
             label = hint.clone()
         }
-        let source = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .border_t_1()
-            .border_color(rgb(style::LINE))
-            .min_w_0()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child(format!("{:02}", n + 1)),
-            )
-            .child(style::icon(glyph, badge, 15.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        Button::new(key)
-                            .small()
-                            .ghost()
-                            .w_full()
-                            .justify_start()
-                            .tooltip(hint)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(label),
-                            )
-                            .on_click(move |_, w, cx| {
-                                cx.stop_propagation();
-                                let _ = target.owner.update(cx, |ws, cx| {
-                                    if target.current(ws).is_none() {
-                                        return;
-                                    }
-                                    match &to {
-                                        Destination::Web(url) => cx.open_url(url),
-                                        Destination::Local(href) => ws.hub_open(href, w, cx),
-                                        Destination::Page(path) => {
-                                            let tab = ws.wants_tab(w, cx);
-                                            ws.navigate_to(NOTE, tab, w, cx);
-                                            ws.resolve_wiki(path.clone(), false, w, cx);
-                                        }
-                                    }
-                                });
-                            }),
-                    )
-                    .when(!detail.is_empty(), |v| {
-                        v.child(muted(detail).px_2().truncate())
-                    }),
-            );
-        row = row.child(source.children(save));
-    }
-    if total > 3 {
-        row = row.child(
-            Button::new(("more-sources", id))
+        let arrow = if matches!(to, Destination::Web(_)) {
+            Glyph::ArrowUpRight
+        } else {
+            Glyph::ChevronRight
+        };
+        let source = div().flex().items_center().gap_1().min_w_0().child(
+            Button::new(key)
                 .small()
                 .ghost()
-                .label(if open {
-                    "Show fewer".into()
-                } else {
-                    format!("Show all {total} sources")
-                })
+                .h(px(46.))
+                .flex_1()
+                .min_w_0()
+                .justify_start()
+                .tooltip(hint)
+                .accessibility_label(label.clone())
+                .child(style::tile(glyph, badge, 28.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_color(rgb(TEXT))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(label),
+                        )
+                        .when(!detail.is_empty(), |v| v.child(muted(detail).truncate())),
+                )
+                .child(style::icon(arrow, MUTED, 13.))
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
-                    expanded.update(cx, |v, cx| {
-                        *v = !*v;
-                        cx.notify()
+                    bubble::dismiss(&popup, w, cx);
+                    let _ = target.owner.update(cx, |ws, cx| {
+                        if target.current(ws).is_none() {
+                            return;
+                        }
+                        match &to {
+                            Destination::Web(url) => cx.open_url(url),
+                            Destination::Local(href) => ws.hub_open(href, w, cx),
+                            Destination::Page(path) => {
+                                let tab = ws.wants_tab(w, cx);
+                                ws.navigate_to(NOTE, tab, w, cx);
+                                ws.resolve_wiki(path.clone(), false, w, cx);
+                            }
+                        }
                     });
-                    w.refresh()
                 }),
         );
+        row = row.child(source.children(save));
     }
-    Some(row)
+    row
 }
 
 #[cfg(test)]
@@ -468,6 +454,9 @@ fn references_are_deduplicated_and_inert_in_code() {
 }
 impl Reply {
     pub(super) fn save_link(&self, key: String, url: &str, cx: &App) -> Option<Button> {
+        self.save_button(key, url, false, cx)
+    }
+    fn save_button(&self, key: String, url: &str, compact: bool, cx: &App) -> Option<Button> {
         let message = self.message.clone()?;
         let owner = self.owner.upgrade()?;
         let ws = owner.read(cx);
@@ -491,8 +480,24 @@ impl Reply {
             Button::new(key)
                 .small()
                 .ghost()
-                .label(label.to_owned())
-                .tooltip("Save to Library")
+                .when(!compact, |b| b.label(label.to_owned()))
+                .when(compact, |b| {
+                    b.icon(match label {
+                        "Saved" => Glyph::Check,
+                        "Saving…" => Glyph::Clock,
+                        "Retry" => Glyph::RotateCcw,
+                        _ => Glyph::Bookmark,
+                    })
+                })
+                .accessibility_label(format!("{label} · Library"))
+                .tooltip(
+                    if label == "Save" {
+                        "Save to Library"
+                    } else {
+                        label
+                    }
+                    .to_owned(),
+                )
                 .disabled(matches!(label, "Saving…" | "Saved"))
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
@@ -522,5 +527,45 @@ impl Reply {
                     });
                 }),
         )
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn sources_open_above_or_below_without_moving_the_reply(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let handle=cx.open_window(size(px(760.),px(820.)), |w,cx|{
+        let ws=cx.new(|cx|{
+            let mut ws=Workspace::new(w,cx);
+            ws.reference(true,w,cx);
+            ws.hub.appearance.still=true;
+            let doc=&mut ws.pages[0];
+            doc.meta[1]["citations"]=Value::Array((0..12).map(|i|serde_json::json!({"title":format!("Source {i}"),"target":{"href":format!("https://example.org/{i}")}})).collect());
+            ws
+        });
+        gpui_component::Root::new(ws,w,cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let pill = ui.debug_bounds("sources-pill").unwrap();
+    assert!(pill.size.height <= px(32.));
+    for close in ["bubble-close", "outside"] {
+        assert!(ui.debug_bounds("sources-popup").is_none());
+        ui.simulate_click(pill.center(), Default::default());
+        ui.run_until_parked();
+        let popup = ui.debug_bounds("sources-popup").unwrap();
+        assert!(popup.bottom() < pill.top() || popup.top() > pill.bottom());
+        assert!(popup.top() >= px(0.) && popup.bottom() <= px(820.));
+        assert_eq!(pill, ui.debug_bounds("sources-pill").unwrap());
+        let pt = if close == "outside" {
+            point(px(690.), px(500.))
+        } else {
+            ui.debug_bounds(close)
+                .expect("source close button")
+                .center()
+        };
+        ui.simulate_click(pt, Default::default());
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("sources-popup").is_none());
     }
 }
