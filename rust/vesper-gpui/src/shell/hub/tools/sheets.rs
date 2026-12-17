@@ -2,6 +2,7 @@
 //! The same sheet stays open on failure. A late response cannot close a newer sheet.
 use super::*;
 type Action = Rc<dyn Fn(&mut Workspace, &[String], &mut Window, &mut Cx) -> Result<(), String>>;
+type Cancel = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Cx)>;
 enum Control {
     Line(Entity<InputState>),
     Area(Entity<TextareaState>),
@@ -13,6 +14,7 @@ pub(in crate::shell) struct Sheet {
     detail: String,
     controls: Vec<(String, Control)>,
     actions: Vec<(String, Action)>,
+    cancel: Option<(&'static str, Cancel)>,
     error: Option<String>,
     pub(super) busy: bool,
     pub(super) token: Rc<()>,
@@ -106,6 +108,14 @@ impl Sheet {
         self.swatches = colors;
         self
     }
+    pub(super) fn on_cancel(
+        mut self,
+        label: &'static str,
+        cancel: impl FnOnce(&mut Workspace, &mut Window, &mut Cx) + 'static,
+    ) -> Self {
+        self.cancel = Some((label, Box::new(cancel)));
+        self
+    }
     pub(in crate::shell) fn action(
         mut self,
         name: impl Into<String>,
@@ -129,6 +139,14 @@ impl Workspace {
     }
     pub(in crate::shell) fn close_sheet(&mut self, cx: &mut Cx) {
         self.hub.tools.sheet = None;
+        cx.notify()
+    }
+    fn dismiss_sheet(&mut self, w: &mut Window, cx: &mut Cx) {
+        let cancel = self.hub.tools.sheet.take().and_then(|sh| sh.cancel);
+        w.focus(&self.focus, cx);
+        if let Some((_, cancel)) = cancel {
+            cancel(self, w, cx);
+        }
         cx.notify()
     }
     pub(in crate::shell) fn sheet_error(&mut self, e: impl Into<String>, cx: &mut Cx) {
@@ -317,10 +335,12 @@ impl Workspace {
             };
         }
         let mut footer = row().flex_wrap().child(
-            link("cancel-sheet", "Close", cx, |s, w, cx| {
-                s.close_sheet(cx);
-                w.focus(&s.focus, cx)
-            })
+            link(
+                "cancel-sheet",
+                sh.cancel.as_ref().map_or("Close", |(label, _)| *label),
+                cx,
+                Self::dismiss_sheet,
+            )
             .disabled(sh.busy),
         );
         for (i, (name, _)) in sh.actions.iter().enumerate() {
@@ -349,8 +369,7 @@ impl Workspace {
                     if e.keystroke.key == "escape"
                         && s.hub.tools.sheet.as_ref().is_some_and(|sh| !sh.busy)
                     {
-                        s.close_sheet(cx);
-                        w.focus(&s.focus, cx);
+                        s.dismiss_sheet(w, cx);
                         cx.stop_propagation()
                     }
                 }))

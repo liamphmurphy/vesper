@@ -3,6 +3,7 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 
 mod accounts;
 mod connectors;
+mod credentials;
 mod repositories;
 mod services;
 

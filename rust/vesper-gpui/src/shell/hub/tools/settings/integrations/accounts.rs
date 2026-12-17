@@ -1,12 +1,7 @@
+use super::credentials::HARNESSES;
 use super::*;
 
 use vesper_client_shell::settings::settings_helpers::sh_set_provider_missing_connection_names;
-
-const PROVIDERS: [(&str, &str, &str); 3] = [
-    ("harness:openai", "Codex", "codex"),
-    ("harness:anthropic", "Claude Code", "claude-code"),
-    ("harness:google", "Antigravity", "antigravity"),
-];
 
 fn usage(personas: &[Value], harness: &str) -> Option<String> {
     if harness.is_empty() {
@@ -92,68 +87,74 @@ impl Workspace {
                     secrets.iter().map(|v| string(v, "name")).collect(),
                 );
                 let mut rows = Vec::new();
-                for (name, provider, harness) in PROVIDERS {
+                for provider in HARNESSES {
+                    let name = provider.secret;
                     let meta = known.iter().find(|v| v["name"] == name);
                     let saved = secrets.iter().find(|v| v["name"] == name);
                     if saved.is_some() || meta.is_some() {
-                        rows.push((provider, saved, meta, harness));
+                        rows.push((provider.name, saved, meta, Some(provider)));
                     }
                 }
                 for v in secrets {
-                    if !PROVIDERS.iter().any(|(name, _, _)| v["name"] == *name) {
+                    if !HARNESSES.iter().any(|h| v["name"] == h.secret) {
                         rows.push((
                             field(v, "name"),
                             Some(v),
                             known.iter().find(|k| k["name"] == v["name"]),
-                            "",
+                            None,
                         ));
                     }
                 }
-                for (i, (name, saved, meta, harness)) in rows.iter().enumerate() {
+                for (i, &(name, saved, meta, provider)) in rows.iter().enumerate() {
                     let secret = saved
                         .map(|v| string(v, "name"))
                         .or_else(|| meta.map(|v| string(v, "name")))
                         .unwrap_or_default();
                     let required =
                         data["harness_keys_required"] == true && missing.contains(&secret);
-                    let (state, color, action) = if saved.is_some() {
+                    let host_login = provider.is_some() && data["harness_keys_required"] == false;
+                    let (state, color, action) = if host_login {
+                        ("Host CLI", MUTED, "Manage…")
+                    } else if saved.is_some() {
                         ("Configured", GREEN, "Manage…")
-                    } else if required && data["sign_in_available"] == true {
-                        ("Sign-in required", hig::ORANGE, "Sign in…")
+                    } else if required {
+                        ("Credential required", hig::ORANGE, "Set up…")
                     } else {
                         ("Not configured", MUTED, "Set up…")
                     };
-                    let hint = usage(self.hub.rows("Personas", "personas"), harness)
-                        .or_else(|| meta.map(|m| string(m, "description")))
-                        .or_else(|| saved.map(|v| string(v, "grants_scope")))
-                        .unwrap_or_default();
+                    let hint = usage(
+                        self.hub.rows("Personas", "personas"),
+                        provider.map_or("", |h| h.harness),
+                    )
+                    .or_else(|| meta.map(|m| string(m, "description")))
+                    .or_else(|| saved.map(|v| string(v, "grants_scope")))
+                    .unwrap_or_default();
                     let mut r = list_row(i, 67.)
                         .child(detail(Glyph::KeyRound, name, hint))
                         .child(pref_status(state, color).w(rems(12.)));
-                    let native = crate::shell::host::managed();
-                    if native || saved.is_none() {
+                    if let Some(h) = provider {
                         r = r.child(
                             pref_button(
                                 link(("manage-provider", i), action, cx, move |s, w, cx| {
-                                    if native {
-                                        s.preferences_request(
-                                            json!({"editor":"secrets","destination":secret}),
-                                            cx,
-                                        )
-                                    } else {
-                                        s.secret_form(
-                                            "Provider credentials",
-                                            &secret,
-                                            "secrets",
-                                            w,
-                                            cx,
-                                        )
-                                    }
+                                    s.manage_harness(h, w, cx);
                                 })
-                                .disabled(!can_store && !native),
+                                .accessibility_label(format!("Manage {name} credentials"))
+                                .disabled(!can_store && !host_login),
                             )
                             .when(color == hig::ORANGE, |b| b.primary()),
                         );
+                    } else if crate::shell::host::managed() {
+                        r = r.child(pref_button(link(
+                            ("manage-provider", i),
+                            action,
+                            cx,
+                            move |s, _, cx| {
+                                s.preferences_request(
+                                    json!({"editor":"secrets","destination":secret}),
+                                    cx,
+                                )
+                            },
+                        )));
                     }
                     if let Some(v) = saved {
                         let delete =
