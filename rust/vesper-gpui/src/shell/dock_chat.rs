@@ -735,8 +735,9 @@ impl Workspace {
                     let pages = doc.json["pages"].as_array();
                     let page = pages.and_then(|p| p.get(doc.index));
                     let page_id = page.and_then(|p| p["id"].as_str()).unwrap_or("").to_owned();
-                    let mut selected_ids = Vec::new();
-                    if let Some(sel_idx) = doc.canvas.selected
+                    let mut selected_ids = doc.canvas.selected_ids.clone();
+                    if selected_ids.is_empty()
+                        && let Some(sel_idx) = doc.canvas.selected
                         && let Some(node_id) = page
                             .and_then(|p| p["children"].as_array())
                             .and_then(|c| c.get(sel_idx))
@@ -914,7 +915,7 @@ impl Workspace {
     pub(in crate::shell) fn render_dock_chat(
         &self,
         for_knowledge: bool,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Div {
         let dc = if for_knowledge {
             &self.knowledge.dock_chat
@@ -1256,9 +1257,21 @@ impl Workspace {
                     .document
                     .as_ref()
                     .filter(|d| d.kind == hub::Destination::Designs)
-                    && doc.canvas.selected.is_some()
                 {
-                    chips = chips.child(div().child("1 layer selected"));
+                    let count = if !doc.canvas.selected_ids.is_empty() {
+                        doc.canvas.selected_ids.len()
+                    } else if doc.canvas.selected.is_some() {
+                        1
+                    } else {
+                        0
+                    };
+                    if count > 0 {
+                        chips = chips.child(div().child(if count == 1 {
+                            "1 layer selected".to_owned()
+                        } else {
+                            format!("{count} layers selected")
+                        }));
+                    }
                 }
             }
             Some(DockHost::Document { kind, title, .. }) => {

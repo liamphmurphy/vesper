@@ -517,7 +517,7 @@ impl Render for Workspace {
         let right = self
             .inspector_slide
             .frame(chat && self.inspector, still || !chat, window);
-        let doc_chat_allowed = self.has_doc_inspector();
+        let doc_chat_allowed = self.has_outer_doc_chat_pane();
         let doc_right = self.doc_inspector_slide.frame(
             doc_chat_allowed && self.doc_inspector_open,
             still || !doc_chat_allowed,

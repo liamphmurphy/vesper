@@ -8,8 +8,11 @@ mod author;
 mod layout;
 pub(in crate::shell) mod manipulation;
 mod mockup;
+mod panels;
 mod prototype;
 mod studio;
+#[cfg(all(test, feature = "snapshots"))]
+mod studio_tests;
 
 pub(in crate::shell) struct DocumentView {
     pub(in crate::shell) kind: Destination,
@@ -20,7 +23,11 @@ pub(in crate::shell) struct DocumentView {
     pub(in crate::shell) index: usize,
     images: Artwork,
     image: Option<Arc<RenderImage>>,
-    presenting: bool,
+    thumbs: Vec<Option<Arc<RenderImage>>>,
+    pub(in crate::shell) presenting: bool,
+    presenter_notes: bool,
+    presenter_hud: bool,
+    presenter_started: Option<std::time::Instant>,
     jump: String,
     shortcuts: bool,
     pub(in crate::shell) canvas: manipulation::CanvasState,
@@ -197,12 +204,36 @@ impl DocumentView {
             index
         };
         if index != self.index {
-            self.canvas.selected = None;
+            self.canvas.clear_selection();
+            self.canvas.inline_edit = None;
         }
         self.index = index.min(array(&self.json, page_key(p)).len().saturating_sub(1));
         self.canvas.bounds = self.canvas_bounds();
+        self.refresh_world_boxes();
         self.image = artwork::preview(p, &self.json, self.index, &self.images)
-            .map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+            .map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])));
+        if p == Slides && !self.presenting {
+            self.refresh_thumbnails();
+        }
+    }
+
+    fn refresh_thumbnails(&mut self) {
+        let count = array(&self.json, "slides").len();
+        if count == 0 {
+            self.thumbs.clear();
+            return;
+        }
+        let mut next = Vec::with_capacity(count);
+        for i in 0..count {
+            if i < 24 {
+                let thumb = artwork::preview_max(Slides, &self.json, i, &self.images, 260.)
+                    .map(|pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])));
+                next.push(thumb);
+            } else {
+                next.push(None);
+            }
+        }
+        self.thumbs = next;
     }
 }
 impl Workspace {
@@ -221,6 +252,26 @@ impl Workspace {
             || self.hub.tools.sheet.is_some()
             || self.hub.tools.form.is_some()
         {
+            return;
+        }
+        // Handle active inline on-canvas text editing first so typing never triggers studio shortcuts.
+        if self
+            .hub
+            .tools
+            .pages
+            .document
+            .as_ref()
+            .is_some_and(|d| d.kind == p && d.canvas.inline_edit.is_some())
+        {
+            if e.keystroke.key == "escape" {
+                self.cancel_inline_text_edit(w, cx);
+                cx.stop_propagation();
+            } else if e.keystroke.modifiers.secondary(cx)
+                && matches!(e.keystroke.key.as_str(), "enter" | "return")
+            {
+                self.commit_inline_text_edit(w, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         if e.keystroke.modifiers.secondary(cx) && !e.keystroke.modifiers.alt {
@@ -257,12 +308,53 @@ impl Workspace {
                     }
                     return;
                 }
+                ("d", false) if matches!(p, Slides | Designs) => {
+                    self.duplicate_selected_layers(w, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                ("g", shift) if matches!(p, Slides | Designs) => {
+                    self.group_selected_layers(shift, w, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                ("=" | "+", _) if matches!(p, Slides | Designs) => {
+                    if let Some(doc) = self.hub.tools.pages.document.as_mut() {
+                        let cur = doc.canvas.zoom.unwrap_or(1.0);
+                        doc.canvas.zoom = Some((cur * 1.25).clamp(0.15, 4.0));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
+                ("-", false) if matches!(p, Slides | Designs) => {
+                    if let Some(doc) = self.hub.tools.pages.document.as_mut() {
+                        let cur = doc.canvas.zoom.unwrap_or(1.0);
+                        doc.canvas.zoom = Some((cur / 1.25).clamp(0.15, 4.0));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
+                ("0", false) if matches!(p, Slides | Designs) => {
+                    if let Some(doc) = self.hub.tools.pages.document.as_mut() {
+                        doc.canvas.zoom = Some(1.0);
+                        doc.canvas.pan = (0., 0.);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
                 _ => {}
             }
         }
-        if p == Canvases || e.keystroke.modifiers != Modifiers::default() {
+        if p == Canvases
+            || (e.keystroke.modifiers != Modifiers::default()
+                && e.keystroke.modifiers != Modifiers::shift())
+        {
             return;
         }
+        let shift_held = e.keystroke.modifiers.shift;
         let Some(doc) = self
             .hub
             .tools
@@ -277,24 +369,68 @@ impl Workspace {
             if self.hub.busy || self.hub.confirmation.is_some() {
                 return;
             }
-            let Some(i) = doc.canvas.selected else { return };
-            let unit = if doc.canvas.snap { 8. } else { 1. };
+            if !shift_held && p == Designs {
+                let switched = match e.keystroke.key.as_str() {
+                    "v" => Some(manipulation::CanvasTool::Select),
+                    "h" => Some(manipulation::CanvasTool::Hand),
+                    "f" => Some(manipulation::CanvasTool::Frame),
+                    "r" => Some(manipulation::CanvasTool::Rect),
+                    "o" => Some(manipulation::CanvasTool::Ellipse),
+                    "l" => Some(manipulation::CanvasTool::Line),
+                    "p" => Some(manipulation::CanvasTool::Pen),
+                    "t" => Some(manipulation::CanvasTool::Text),
+                    "s" => Some(manipulation::CanvasTool::Sticky),
+                    "c" => Some(manipulation::CanvasTool::Connector),
+                    _ => None,
+                };
+                if let Some(tool) = switched {
+                    doc.canvas.tool = tool;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            }
+            let ids = doc.canvas.effective_selected_ids(&doc.json, p, doc.index);
+            if ids.is_empty() {
+                return;
+            }
+            let unit = if shift_held || doc.canvas.snap {
+                8.
+            } else {
+                1.
+            };
             match e.keystroke.key.as_str() {
-                "escape" => doc.canvas.selected = None,
-                "left" => {
-                    manipulation::move_layer(doc, i, false, -unit, 0.);
-                    self.schedule_document_autosave(w, cx);
+                "escape" => doc.canvas.clear_selection(),
+                "backspace" | "delete" => {
+                    self.delete_selected_layers(w, cx);
+                    cx.stop_propagation();
+                    return;
                 }
-                "right" => {
-                    manipulation::move_layer(doc, i, false, unit, 0.);
-                    self.schedule_document_autosave(w, cx);
+                "enter" | "return" if ids.len() == 1 => {
+                    let target_id = ids[0].clone();
+                    if self.start_inline_text_edit(target_id, w, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
                 }
-                "up" => {
-                    manipulation::move_layer(doc, i, false, 0., -unit);
-                    self.schedule_document_autosave(w, cx);
-                }
-                "down" => {
-                    manipulation::move_layer(doc, i, false, 0., unit);
+                "left" | "right" | "up" | "down" => {
+                    let (dx, dy) = match e.keystroke.key.as_str() {
+                        "left" => (-unit, 0.),
+                        "right" => (unit, 0.),
+                        "up" => (0., -unit),
+                        _ => (0., unit),
+                    };
+                    if ids.len() == 1
+                        && let Some(i) = doc.canvas.selected
+                        && manipulation::top_level_index(&doc.json, p, doc.index, &ids[0])
+                            == Some(i)
+                    {
+                        manipulation::move_layer(doc, i, false, dx, dy);
+                    } else {
+                        let mut next = doc.json.clone();
+                        manipulation::apply_delta_to_ids(p, &mut next, doc.index, &ids, dx, dy);
+                        doc.stage_structure(next);
+                    }
                     self.schedule_document_autosave(w, cx);
                 }
                 _ => return,
@@ -325,8 +461,12 @@ impl Workspace {
                     doc.show(p, first)
                 }
             }
+            "n" => doc.presenter_notes = !doc.presenter_notes,
             "?" | "/" => doc.shortcuts = !doc.shortcuts,
             "escape" if doc.shortcuts => doc.shortcuts = false,
+            "backspace" if !doc.jump.is_empty() => {
+                doc.jump.pop();
+            }
             key if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() => {
                 if doc.jump.len() < 4 {
                     doc.jump.push_str(key)
@@ -413,9 +553,13 @@ impl Workspace {
             index,
             images: Artwork::new(),
             image: None,
+            thumbs: Vec::new(),
             canvas: manipulation::CanvasState::default(),
             jump: String::new(),
             shortcuts: false,
+            presenter_notes: false,
+            presenter_hud: true,
+            presenter_started: None,
             presenting: old.map_or(self.hub.tools.pages.present, |d| d.presenting),
         };
         let key = (p, d.id.clone());
@@ -1103,110 +1247,126 @@ impl Workspace {
             }
             return d;
         }
-        let pages = array(&doc.json, page_key(p));
-        let idx = doc.index.min(pages.len().saturating_sub(1));
-        let mut bar = row().flex_wrap();
-        for (i, page) in pages.iter().enumerate() {
-            let hidden = p == Slides && page["hidden"] == true;
-            if hidden && doc.presenting {
-                continue;
-            }
-            bar = bar.child(
-                tab(
-                    ("panel", i),
-                    if hidden {
-                        format!("{} · hidden", i + 1)
-                    } else {
-                        (i + 1).to_string()
-                    },
-                    i == idx,
-                )
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    if let Some(d) = &mut s.hub.tools.pages.document {
-                        d.show(p, i)
-                    }
-                    cx.notify()
-                })),
-            )
-        }
-        if !doc.presenting {
-            for (direction, label) in [(-1isize, "Move earlier"), (1, "Move later")] {
-                let target = idx
-                    .checked_add_signed(direction)
-                    .filter(|&v| v < pages.len());
-                bar = bar.child(
-                    link(label, label, cx, move |s, w, cx| {
-                        let Some(dest) = target else { return };
-                        let Some(current) =
-                            s.hub.tools.pages.document.as_mut().filter(|d| d.seq == seq)
-                        else {
-                            return;
-                        };
-                        let mut updated = current.json.clone();
-                        if let Some(pages) = updated[page_key(p)].as_array_mut() {
-                            pages.swap(idx, dest);
-                            current.index = dest;
-                            if let Err(e) = s.save_version(p, seq, updated.to_string(), w, cx) {
-                                s.hub.notice = Some(e)
-                            }
-                        }
-                    })
-                    .disabled(target.is_none() || self.hub.busy),
-                )
-            }
-            bar = bar.child(link(
-                "add-page",
-                if p == Slides { "+ Slide" } else { "+ Page" },
-                cx,
-                move |s, w, cx| s.add_doc_page(p, w, cx),
-            ))
-        }
-        bar = bar.child(link(
-            "present",
+        if p == Slides || p == Designs {
             if doc.presenting {
-                "Exit presentation"
-            } else {
-                "Present"
-            },
-            cx,
-            move |s, w, cx| {
-                if let Some(d) = &mut s.hub.tools.pages.document {
-                    w.focus(&s.focus, cx);
-                    d.presenting ^= true;
-                    d.jump.clear();
-                    d.shortcuts = false;
-                    if p == Slides {
-                        d.show(p, d.index)
-                    }
-                    d.canvas.playback = None;
-                    if d.presenting && p == Designs {
-                        s.prototype_go("restart", cx)
-                    }
+                if let Some(play) = &doc.canvas.playback {
+                    return stack()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_2()
+                        .child(
+                            row()
+                                .px_4()
+                                .py_2()
+                                .bg(rgb(SURFACE))
+                                .border_b_1()
+                                .border_color(rgb(hig::LINE))
+                                .child(label(title(v)).flex_1())
+                                .child(link("exit-proto", "Exit prototype", cx, |s, _, cx| {
+                                    if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                                        d.canvas.playback = None;
+                                        d.presenting = false;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(play.view(width, cx));
                 }
-            },
-        ));
-        if doc.presenting
-            && let Some(play) = &doc.canvas.playback
-        {
-            return d.child(actions).child(play.view(width, cx));
-        }
-        d = d.child(actions).child(bar);
-        let h = ((width - 48.) * 0.5625).clamp(200., if doc.presenting { 690. } else { 440. });
-        if p == Slides && doc.presenting && visible_slide(&doc.json, 0, false).is_none() {
-            return d.child(muted(
-                "Every slide is hidden. Exit presentation to show a slide.",
-            ));
-        }
-        if let Some(image) = &doc.image {
-            if doc.presenting {
-                if p == Slides {
-                    if doc.shortcuts {
-                        d=d.child(muted("Click or → to advance · ← to go back · Home / End · Number then Return to jump · Esc to exit"))
-                    }
-                    if !doc.jump.is_empty() {
-                        d = d.child(label(format!("Go to slide {}", doc.jump)))
-                    }
-                    d = d.child(
+                let pages = array(&doc.json, page_key(p));
+                let visible_indices: Vec<usize> = pages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !(p == Slides && s["hidden"] == true))
+                    .map(|(i, _)| i)
+                    .collect();
+                let pos_in_visible = visible_indices
+                    .iter()
+                    .position(|&i| i == doc.index)
+                    .map_or(1, |i| i + 1);
+                let total_visible = visible_indices.len();
+                let elapsed = doc
+                    .presenter_started
+                    .map(|t| t.elapsed().as_secs())
+                    .unwrap_or(0);
+                let timer_txt = format!("{:02}:{:02}", elapsed / 60, elapsed % 60);
+                let current_notes = pages
+                    .get(doc.index)
+                    .map(|s| field(s, "notes").to_owned())
+                    .unwrap_or_default();
+                let next_slide_label = visible_indices
+                    .get(pos_in_visible)
+                    .map(|&ni| format!("Next: Slide {}", ni + 1))
+                    .unwrap_or_else(|| "End of deck".into());
+
+                let mut pres = div()
+                    .debug_selector(|| "studio-presenter".into())
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .bg(rgb(hig::SUNKEN));
+
+                if p == Slides && visible_indices.is_empty() {
+                    return pres
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .child(muted(
+                            "Every slide is hidden. Exit presentation to show a slide.",
+                        ))
+                        .child(link(
+                            "exit-pres-empty",
+                            "Exit presentation",
+                            cx,
+                            |s, _, cx| {
+                                if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                                    d.presenting = false;
+                                }
+                                cx.notify();
+                            },
+                        ));
+                }
+
+                let stage_h = ((width - 64.) * 0.5625).clamp(260., 680.);
+                let mut stage_row = div().flex().flex_1().min_h_0();
+                let mut main_stage = div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .gap_2()
+                    .when(!doc.jump.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .debug_selector(|| "presenter-jump-badge".into())
+                                .px_3()
+                                .py_1()
+                                .rounded_full()
+                                .bg(rgb(SURFACE))
+                                .border_1()
+                                .border_color(rgb(BLUE))
+                                .child(label(format!("Go to slide {} ↵", doc.jump))),
+                        )
+                    })
+                    .when(doc.shortcuts, |v| {
+                        v.child(
+                            div()
+                                .debug_selector(|| "presenter-shortcuts-overlay".into())
+                                .p_3()
+                                .rounded(px(10.))
+                                .bg(rgb(SURFACE))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .child(muted(
+                                    "Click / → / Space: Next  ·  ←: Previous  ·  Home / End: First / Last  ·  N: Speaker Notes  ·  Digits + Return: Jump  ·  ?: Shortcuts  ·  Esc: Exit",
+                                )),
+                        )
+                    });
+
+                if let Some(img) = &doc.image {
+                    main_stage = main_stage.child(
                         div()
                             .id("advance-slide")
                             .cursor_pointer()
@@ -1214,114 +1374,129 @@ impl Workspace {
                                 w.focus(&s.focus, cx);
                                 if let Some(d) = &mut s.hub.tools.pages.document {
                                     d.show(Slides, d.index + 1);
-                                    cx.notify()
+                                    cx.notify();
                                 }
                             }))
-                            .child(hig::preview(image.clone(), h).bg(rgb(hig::SUNKEN))),
-                    )
-                } else {
-                    d = d.child(hig::preview(image.clone(), h).bg(rgb(hig::SUNKEN)))
+                            .child(hig::preview(img.clone(), stage_h)),
+                    );
                 }
-            } else {
-                d = d.child(self.manipulate_canvas(doc, width, h, cx))
-            }
-        } else {
-            d = d.child(card().child(muted(
-                "Empty page or unsupported preview. Use the layer controls or Source.",
-            )))
-        }
-        if doc.presenting {
-            return d;
-        }
-        if let Some(page) = pages.get(idx) {
-            let key = if p == Slides { "elements" } else { "children" };
-            let items = array(page, key);
-            d = d.child(row().child(label("Layers").flex_1()).child(link(
-                "new-layer",
-                "+ Text",
-                cx,
-                move |s, w, cx| s.layer_form(p, idx, None, w, cx),
-            )));
-            for (i, element) in items.iter().enumerate() {
-                let name = ds::ds_plain_text(element["paragraphs"].to_string());
-                d = d.child(
-                    row()
-                        .child(muted(string(element, "type")))
-                        .child(
-                            label(if name.trim().is_empty() {
-                                title(element)
-                            } else {
-                                name
-                            })
-                            .flex_1()
-                            .truncate(),
-                        )
-                        .when(p == Designs, |r| {
-                            let locked = element["locked"] == true;
-                            r.child(link(
-                                ("lock-layer", i),
-                                if locked { "Unlock" } else { "Lock" },
-                                cx,
-                                move |s, _, cx| {
-                                    if let Some(d) = &mut s.hub.tools.pages.document {
-                                        let mut changed = d.json.clone();
-                                        changed["pages"][idx]["children"][i]["locked"] =
-                                            json!(!locked);
-                                        d.stage_structure(changed);
-                                        cx.notify()
-                                    }
+                stage_row = stage_row.child(main_stage);
+
+                if p == Slides && doc.presenter_notes {
+                    stage_row = stage_row.child(
+                        div()
+                            .id("presenter-notes-drawer")
+                            .debug_selector(|| "presenter-notes-drawer".into())
+                            .flex()
+                            .flex_col()
+                            .w(px(300.))
+                            .flex_shrink_0()
+                            .p_4()
+                            .gap_3()
+                            .bg(rgb(SURFACE))
+                            .border_l_1()
+                            .border_color(rgb(hig::LINE))
+                            .child(label("Speaker Notes"))
+                            .child(div().flex_1().text_size(px(13.)).child(
+                                if current_notes.trim().is_empty() {
+                                    "No speaker notes on this slide.".to_owned()
+                                } else {
+                                    current_notes
                                 },
                             ))
-                        })
-                        .child(
-                            link(("edit-layer", i), "Edit…", cx, move |s, w, cx| {
-                                s.layer_form(p, idx, Some(i), w, cx)
+                            .child(muted(next_slide_label)),
+                    );
+                }
+
+                let hud = div()
+                    .debug_selector(|| "presenter-hud".into())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .py_2()
+                    .bg(rgb(SURFACE))
+                    .border_t_1()
+                    .border_color(rgb(hig::LINE))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(label(format!("Slide {pos_in_visible} / {total_visible}")))
+                            .child(muted(timer_txt)),
+                    )
+                    .child(
+                        row()
+                            .gap_1()
+                            .child(link("pres-prev", "‹ Prev", cx, |s, _, cx| {
+                                if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                                    d.show(Slides, d.index.saturating_sub(1));
+                                }
+                                cx.notify();
+                            }))
+                            .child(link("pres-next", "Next ›", cx, |s, _, cx| {
+                                if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                                    d.show(Slides, d.index + 1);
+                                }
+                                cx.notify();
+                            }))
+                            .when(p == Slides, |r| {
+                                r.child(
+                                    link("pres-notes", "Notes (N)", cx, |s, _, cx| {
+                                        if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                                            d.presenter_notes ^= true;
+                                        }
+                                        cx.notify();
+                                    })
+                                    .when(doc.presenter_notes, |b| b.primary()),
+                                )
                             })
-                            .disabled(element["locked"] == true),
-                        ),
-                )
+                            .child(
+                                link("pres-help", "Shortcuts (?)", cx, |s, _, cx| {
+                                    if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                                        d.shortcuts ^= true;
+                                    }
+                                    cx.notify();
+                                })
+                                .when(doc.shortcuts, |b| b.primary()),
+                            )
+                            .child(link("pres-exit", "Exit (Esc)", cx, |s, _, cx| {
+                                if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                                    d.presenting = false;
+                                }
+                                cx.notify();
+                            })),
+                    );
+
+                pres = pres.child(stage_row).child(hud);
+                return pres;
             }
-        }
-        if p == Designs {
-            for (i, proposal) in self.hub.rows("Proposals", "proposals").iter().enumerate() {
-                let key = field(proposal, "id");
-                if !valid(key) || proposal["status"] != "pending" {
-                    continue;
-                }
-                let mut c = card().child(label(string(proposal, "summary")));
-                let proposal = proposal.clone();
-                let individual = proposal.clone();
-                c = c.child(link(
-                    ("review-ops", i),
-                    "Review changes…",
-                    cx,
-                    move |s, w, cx| s.review_proposal(individual.clone(), w, cx),
-                ));
-                for state in ["accepted", "rejected"] {
-                    let decisions = array(&proposal, "ops")
-                        .iter()
-                        .enumerate()
-                        .map(|(i, _)| json!({"i":i,"state":state}))
-                        .collect::<Vec<_>>();
-                    c = c.child(change(
-                        (state, i),
-                        if state == "accepted" {
-                            "Accept all…"
-                        } else {
-                            "Reject all…"
-                        },
-                        cx,
-                        format!("Mark every change in this proposal {state}?"),
-                        Method::POST,
-                        format!("designs/{id}/proposals/{key}/resolve"),
-                        Some(json!({"decisions":decisions})),
-                    ))
-                }
-                d = d.child(c)
-            }
+
+            // Full 3-Pane Interactive Studio (Left Rail | Center Pan/Zoom Canvas | Right Inspector).
+            let canvas_w = (width - 216. - 320.).max(320.);
+            let canvas_h = 580.0_f32;
+            return div()
+                .debug_selector(|| "studio-3pane".into())
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(self.studio_toolbar(doc, v, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(self.studio_left_pane(doc, cx))
+                        .child(self.manipulate_canvas(doc, canvas_w, canvas_h, cx))
+                        .child(self.studio_right_inspector(doc, cx)),
+                );
         }
         d
     }
+    #[cfg(feature = "snapshots")]
     pub(in crate::shell::hub::tools) fn layer_form(
         &mut self,
         p: Destination,
@@ -1423,9 +1598,13 @@ impl Workspace {
             jump: String::new(),
             shortcuts: false,
             presenting: false,
+            presenter_notes: false,
+            presenter_hud: true,
+            presenter_started: None,
             canvas: Default::default(),
             images: Artwork::new(),
             image: None,
+            thumbs: Vec::new(),
         };
         doc.show(p, 0);
         self.hub.tools.pages.document = Some(doc)
@@ -1527,7 +1706,11 @@ mod tests {
             index: 0,
             images: Artwork::new(),
             image: None,
+            thumbs: Vec::new(),
             presenting: false,
+            presenter_notes: false,
+            presenter_hud: true,
+            presenter_started: None,
             jump: String::new(),
             shortcuts: false,
             canvas: Default::default(),
@@ -1683,7 +1866,11 @@ fn presentation_skips_private_slides() {
         index: 3,
         images: Artwork::new(),
         image: None,
+        thumbs: Vec::new(),
         presenting: true,
+        presenter_notes: false,
+        presenter_hud: true,
+        presenter_started: None,
         jump: String::new(),
         shortcuts: false,
         canvas: Default::default(),
