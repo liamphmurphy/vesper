@@ -6,34 +6,41 @@ use vesper_client_shell::settings::settings_helpers::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct Harness {
+pub(super) struct Provider {
     pub name: &'static str,
     pub secret: &'static str,
-    pub harness: &'static str,
-    provider: &'static str,
+    pub harness: Option<&'static str>,
+    login: &'static str,
     key: Option<&'static str>,
 }
 
-pub(super) const HARNESSES: [Harness; 3] = [
-    Harness {
+pub(super) const PROVIDERS: [Provider; 4] = [
+    Provider {
         name: "Codex",
         secret: "harness:openai",
-        harness: "codex",
-        provider: "codex",
+        harness: Some("codex"),
+        login: "codex",
         key: Some("OpenAI API key"),
     },
-    Harness {
+    Provider {
         name: "Claude Code",
         secret: "harness:anthropic",
-        harness: "claude-code",
-        provider: "claude",
+        harness: Some("claude-code"),
+        login: "claude",
         key: Some("Anthropic API key"),
     },
-    Harness {
+    Provider {
         name: "Antigravity",
         secret: "harness:google",
-        harness: "antigravity",
-        provider: "antigravity",
+        harness: Some("antigravity"),
+        login: "antigravity",
+        key: None,
+    },
+    Provider {
+        name: "GitHub",
+        secret: "git:pat",
+        harness: None,
+        login: "github",
         key: None,
     },
 ];
@@ -51,13 +58,14 @@ fn login_url(provider: &str, link: &str) -> bool {
             ("claude", Some("claude.com" | "claude.ai")) | ("codex", Some("auth.openai.com")) => {
                 true
             }
+            ("github", Some("github.com")) => url.path().trim_end_matches('/') == "/login/device",
             ("antigravity", Some("accounts.google.com")) => url.path().starts_with("/o/oauth2/"),
             _ => false,
         }
 }
 
 struct Session {
-    harness: Harness,
+    provider: Provider,
     id: String,
 }
 
@@ -69,7 +77,7 @@ impl Session {
     fn step(&self, data: &Value) -> Step {
         if !valid(&self.id)
             || data["id"] != self.id
-            || data["provider"] != self.harness.provider
+            || data["provider"] != self.provider.login
             || !matches!(
                 field(data, "status"),
                 "pending" | "running" | "verifying" | "done" | "failed" | "cancelled"
@@ -87,7 +95,7 @@ impl Session {
             data["needs_code"] == true,
         );
         if let Step::Open { url, .. } = &view
-            && !login_url(self.harness.provider, url)
+            && !login_url(self.provider.login, url)
         {
             return Step::Failed {
                 message: "The sign-in link didn’t match this provider.".into(),
@@ -97,7 +105,7 @@ impl Session {
     }
 
     fn show(self: Rc<Self>, data: Value, s: &mut Workspace, w: &mut Window, cx: &mut Cx) {
-        let h = self.harness;
+        let h = self.provider;
         let step = self.step(&data);
         let title = format!("Sign in to {}", h.name);
         let sheet = match &step {
@@ -108,7 +116,7 @@ impl Session {
             Step::Failed { message } => {
                 let sheet = Sheet::new(format!("{} sign-in failed", h.name), message.clone())
                     .action("Back to credentials", move |s, _, w, cx| {
-                        s.manage_harness(h, w, cx);
+                        s.manage_provider(h, w, cx);
                         Ok(())
                     });
                 s.show_sheet(sheet, w, cx);
@@ -121,8 +129,7 @@ impl Session {
                 code,
                 paste_back,
             } => {
-                let mut detail =
-                    sh_set_provider_sign_in_step(h.provider.into()).unwrap_or_default();
+                let mut detail = sh_set_provider_sign_in_step(h.login.into()).unwrap_or_default();
                 if !code.is_empty() {
                     detail.push_str(&format!("\n\nDevice code   {code}"));
                 }
@@ -141,7 +148,7 @@ impl Session {
                 }
                 if *paste_back {
                     let login = self.clone();
-                    let label = if h.provider == "antigravity" {
+                    let label = if h.login == "antigravity" {
                         "Authorization code or callback URL"
                     } else {
                         "Authorization code"
@@ -254,10 +261,10 @@ impl Session {
 }
 
 impl Workspace {
-    pub(super) fn manage_harness(&mut self, h: Harness, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn manage_provider(&mut self, h: Provider, w: &mut Window, cx: &mut Cx) {
         let data = self.hub.data("Credentials");
         let title = format!("{} credentials", h.name);
-        let host_login = data["harness_keys_required"] == false;
+        let host_login = h.harness.is_some() && data["harness_keys_required"] == false;
         if !host_login && data["key_configured"] != true {
             self.show_sheet(
                 Sheet::new(
@@ -272,6 +279,12 @@ impl Workspace {
         let can_sign_in = data["sign_in_available"] == true && !host_login;
         let mut detail = if host_login {
             "This server uses the CLI login on its host. Sign in there, then check the connection here.".to_string()
+        } else if h.login == "github" {
+            if can_sign_in {
+                "Sign in to GitHub or paste a personal access token for repository access.".into()
+            } else {
+                "Paste a personal access token or connect a runner to sign in to GitHub.".into()
+            }
         } else if !can_sign_in {
             "Subscription sign-in needs a connected runner that supports sign-in. Start the runner and refresh to try again.".to_string()
         } else if let Some(key_name) = h.key {
@@ -286,21 +299,21 @@ impl Workspace {
         }
         let mut sheet = Sheet::new(title, detail);
         if can_sign_in {
-            let action = if h.provider == "antigravity" {
-                "Sign in with Google"
-            } else {
-                "Sign in with subscription"
+            let action = match h.login {
+                "antigravity" => "Sign in with Google",
+                "github" => "Sign in with GitHub",
+                _ => "Sign in with subscription",
             };
             sheet = sheet.action(action, move |s, _, w, cx| {
                 s.sheet_request(
                     Method::POST,
                     "/api/v1/sign-ins".into(),
-                    Some(json!({"provider":h.provider})),
+                    Some(json!({"provider":h.login})),
                     w,
                     cx,
                     move |s, v, w, cx| {
                         Rc::new(Session {
-                            harness: h,
+                            provider: h,
                             id: string(&v, "id"),
                         })
                         .show(v, s, w, cx);
@@ -309,7 +322,17 @@ impl Workspace {
                 Ok(())
             });
         }
-        if host_login {
+        if h.harness.is_none() {
+            let scope = array(data, "secrets")
+                .iter()
+                .find(|s| s["name"] == h.secret)
+                .map(|s| string(s, "grants_scope"))
+                .unwrap_or_default();
+            sheet = sheet.action("Use token…", move |s, _, w, cx| {
+                s.replace_credential(h.secret.into(), scope.clone(), w, cx);
+                Ok(())
+            });
+        } else if host_login {
             sheet = sheet.action("Check connection", move |s, _, w, cx| {
                 s.verify_connection(h, None, w, cx);
                 Ok(())
@@ -345,7 +368,7 @@ impl Workspace {
                     cx,
                     move |s, v, w, cx| {
                         s.hub.data.insert("Credentials", v);
-                        s.manage_harness(h, w, cx);
+                        s.manage_provider(h, w, cx);
                     },
                 );
                 Ok(())
@@ -354,7 +377,8 @@ impl Workspace {
         self.show_sheet(sheet, w, cx);
     }
 
-    fn verify_connection(&mut self, h: Harness, key: Option<&str>, w: &mut Window, cx: &mut Cx) {
+    fn verify_connection(&mut self, h: Provider, key: Option<&str>, w: &mut Window, cx: &mut Cx) {
+        let Some(harness) = h.harness else { return };
         let message = if key.is_some() {
             "Saved"
         } else {
@@ -362,7 +386,7 @@ impl Workspace {
         };
         self.sheet_request(
             Method::POST,
-            format!("/api/v1/harness/{}/verify", h.harness),
+            format!("/api/v1/harness/{harness}/verify"),
             key.map(|key| json!({"kind":"api_key","credential":key})),
             w,
             cx,
@@ -379,6 +403,41 @@ impl Workspace {
                 }
             },
         );
+    }
+
+    pub(super) fn replace_credential(
+        &mut self,
+        name: String,
+        scope: String,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let detail =
+            "This replaces the workspace credential. Vesper never displays the saved value.";
+        let sheet = Sheet::new(format!("Update {name}"), detail)
+            .secret("New value", w, cx)
+            .action("Save credential", move |s, fields, w, cx| {
+                let value = &fields[0];
+                if value.trim().is_empty() {
+                    return Err("Enter a new value.".into());
+                }
+                let body = json!({"name": name, "value": value, "grants_scope": scope});
+                s.sheet_request(
+                    Method::PUT,
+                    "/api/v1/secrets".into(),
+                    Some(body),
+                    w,
+                    cx,
+                    |s, _, w, cx| {
+                        s.close_sheet(cx);
+                        w.focus(&s.focus, cx);
+                        s.hub.notice = Some("Saved".into());
+                        s.fetch_hub("Credentials", "secrets".into(), w, cx);
+                    },
+                );
+                Ok(())
+            });
+        self.show_sheet(sheet, w, cx);
     }
 
     fn credential_saved(&mut self, message: &str, w: &mut Window, cx: &mut Cx) {

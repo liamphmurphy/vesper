@@ -194,6 +194,7 @@ impl Workspace {
         let p = &mut self.hub.tools.prefs;
         p.search_result = false;
         p.destination = None;
+        p.target = None;
         p.filter.update(cx, |i, cx| i.focus(w, cx));
         cx.notify()
     }
@@ -411,7 +412,18 @@ impl Workspace {
                     r.child(b.min_h(rems(2.)).px_4().text_size(rems(13. / 16.)))
                 }),
         );
-        let id = SharedString::from(format!("settings-{page}-{}-{palette}", self.pref_tab()));
+        let focus = p.target.as_ref().map_or("", |t| {
+            t.persona_id
+                .as_deref()
+                .or(t.memory_focus_id.as_deref())
+                .or(t.runner_run_id.as_deref())
+                .or(t.secret_id.as_deref())
+                .unwrap_or(&t.secrets_tab)
+        });
+        let id = SharedString::from(format!(
+            "settings-{page}-{}-{palette}-{focus}",
+            self.pref_tab()
+        ));
         stack().flex_1().child(
             div()
                 .id(id)

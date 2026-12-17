@@ -255,3 +255,39 @@ fn overview_shares_the_chat_draft_and_sends_in_the_selected_space(cx: &mut TestA
         assert!(!s.is_inline_draft(draft));
     });
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn settings_manage_opens_only_the_requested_space_after_loading(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let (client, _drafts) = cx.update(crate::live::space_fixture);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1200.), px(840.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.client = Some(client);
+            s.hub_open("/settings/spaces?space=work", w, cx);
+            assert!(s.space_view.form.is_none());
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            assert!(s.space_view.form.is_some());
+            assert_eq!(s.space_view.get("space")["id"], "work");
+            s.manage_space("home".into(), w, cx);
+            s.space_repositories("work".into(), w, cx);
+        })
+    });
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let v = &ws.read(cx).space_view;
+        assert!(v.form.is_none());
+        assert!(v.tab == SharedContext);
+        assert_eq!(v.get("space")["id"], "work");
+    });
+}

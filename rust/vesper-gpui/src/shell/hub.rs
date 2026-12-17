@@ -746,7 +746,23 @@ impl Workspace {
             ("workflows" | "workflow-runs" | "prs" | "war-room", _) => self.tool_link(path, w, cx),
             ("mission" | "inbox", _) => self.show_route(Route::Mission, w, cx),
             ("library", Some(id)) => self.open_library_source(id, None, w, cx),
-            ("library", _) => self.show_route(Route::Library, w, cx),
+            ("library", None) => {
+                if let Some(tab) = query_map.get("tab")
+                    && let Some(&(kind, _)) = library::KINDS
+                        .iter()
+                        .find(|(k, _)| *k == tab || *k == tab.trim_end_matches('s'))
+                {
+                    self.library_choose(kind, false, w, cx);
+                }
+                match query_map.get("item") {
+                    Some(id) if valid(id) => self.open_library_source(id, None, w, cx),
+                    Some(_) => {
+                        self.hub.notice = Some("Invalid Library item.".into());
+                        cx.notify();
+                    }
+                    None => self.show_route(Route::Library, w, cx),
+                }
+            }
             ("spaces", id) => self.show_spaces(id.map(str::to_owned), w, cx),
             ("knowledge" | "wiki", Some(id)) => {
                 self.open_note_with_query(id.into(), query_map, w, cx)
@@ -1063,6 +1079,9 @@ impl Workspace {
             self.library_choose("recent", false, w, cx);
         }
         self.show_route(Route::Library, w, cx);
+        // A later link, gallery selection or dismissal supersedes this request.
+        self.hub.library.close_detail();
+        let generation = self.hub.library.detail_generation;
         let id = id.to_owned();
         self.request(
             Method::GET,
@@ -1071,7 +1090,9 @@ impl Workspace {
             w,
             cx,
             move |s, res, w, cx| {
-                if s.route() != Some(Route::Library) {
+                if s.route() != Some(Route::Library)
+                    || generation != s.hub.library.detail_generation
+                {
                     return;
                 }
                 match res {

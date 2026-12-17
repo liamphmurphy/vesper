@@ -4,6 +4,8 @@ use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 mod accounts;
 mod connectors;
 mod credentials;
+mod oauth;
+use oauth::{OAuth, sign_in_button};
 mod repositories;
 mod services;
 

@@ -130,8 +130,11 @@ fn remote(v: &Value) -> Option<Hit> {
         "workflow" => ("Workflow", format!("/workflows/{id}")),
         "course" => ("Learn", format!("/learn/{id}")),
         "scheduled" => ("Scheduled", format!("/scheduled/{id}")),
+        "people" if field("kind") == "persona" => {
+            ("Settings", format!("/settings/personas?persona={id}"))
+        }
         "people" => ("Settings", "/settings/personas".into()),
-        "memory" => ("Settings", "/settings/memory".into()),
+        "memory" => ("Settings", format!("/settings/memory?id={id}")),
         _ if field("kind") == "page" || field("href").starts_with("/knowledge/") => {
             ("Knowledge", format!("/knowledge/{id}"))
         }
@@ -723,6 +726,8 @@ mod tests {
         assert_eq!(chat.preview, "hit");
         for (kind, path) in [
             ("page", "/knowledge/1"),
+            ("memory", "/settings/memory?id=1"),
+            ("persona", "/settings/personas?persona=1"),
             ("space", "/spaces/1"),
             ("library", "/library/1"),
             ("chat", "/chat/1"),

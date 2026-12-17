@@ -301,7 +301,8 @@ fn resolve_settings_query(
         }
         if section == "memory" {
             let mut d = ShSetSettingsDestination::pane("memory");
-            d.memory_focus_id = non_empty(query_value("id", items));
+            d.memory_focus_id = non_empty(query_value("id", items))
+                .or_else(|| non_empty(query_value("focus", items)));
             return d;
         }
         if section == "personas" {

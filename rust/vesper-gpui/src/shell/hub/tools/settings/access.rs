@@ -158,6 +158,29 @@ impl Workspace {
             .iter()
             .filter(|v| valid(field(v, "id")) && self.matches_setting(field(v, "name"), cx))
             .collect::<Vec<_>>();
+        if let Some(id) = self
+            .hub
+            .tools
+            .prefs
+            .target
+            .as_ref()
+            .and_then(|t| t.persona_id.as_deref())
+            && !self
+                .hub
+                .rows("Personas", "personas")
+                .iter()
+                .any(|p| p["id"] == id)
+        {
+            return pref_row()
+                .child(meta(if self.hub.pending.contains_key("Personas") {
+                    "Opening persona…"
+                } else {
+                    "This persona is unavailable."
+                }))
+                .child(link("all-personas", "All personas", cx, |s, w, cx| {
+                    s.settings_page("personas", w, cx)
+                }));
+        }
         let selected = list
             .iter()
             .copied()
@@ -209,6 +232,8 @@ impl Workspace {
                             ),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
+                        s.hub.tools.prefs.target = None;
+                        s.hub.tools.prefs.destination = None;
                         let p = &mut s.hub.tools.prefs.personal;
                         p.persona = id.clone();
                         p.expanded = false;
@@ -321,6 +346,7 @@ impl Workspace {
                 }));
             }
 
+            let persona_path = format!("/settings/personas?persona={}", field(v, "id"));
             let voice = v["voice"].clone();
             let rev = n(v, "revision");
             let path = base.clone();
@@ -355,7 +381,12 @@ impl Workspace {
                             "native-persona",
                             "Persona editor ↗",
                             cx,
-                            |s, _, cx| s.pref_editor("personas", cx),
+                            move |s, _, cx| {
+                                s.preferences_request(
+                                    json!({"editor":"personas","destination":persona_path}),
+                                    cx,
+                                )
+                            },
                         ))
                     })
                     .child(remove_button(

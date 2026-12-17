@@ -7,6 +7,10 @@ impl Workspace {
     }
     pub(super) fn set_pref_tab(&mut self, i: usize, cx: &mut Cx) {
         let p = &mut self.hub.tools.prefs;
+        if p.tabs.get(p.page).copied().unwrap_or_default() != i {
+            p.target = None;
+            p.destination = None;
+        }
         p.tabs.insert(p.page, i);
         cx.notify()
     }

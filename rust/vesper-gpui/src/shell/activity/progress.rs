@@ -209,7 +209,7 @@ fn recall_rows(
             "page" => format!("/knowledge/{id}"),
             "chat" => format!("/chat/{id}"),
             "library" => format!("/library/{id}"),
-            "memory" => "/settings/memory".into(),
+            "memory" => format!("/settings/memory?id={id}"),
             _ => continue,
         };
         let popup = state.clone();

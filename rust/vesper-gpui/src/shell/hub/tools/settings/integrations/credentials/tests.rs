@@ -172,7 +172,7 @@ fn callback_survives_poll_and_cancel_stops_the_runner(cx: &mut TestAppContext) {
 #[test]
 fn claude_only_accepts_its_own_login_and_session() {
     let login = Session {
-        harness: HARNESSES[1],
+        provider: PROVIDERS[1],
         id: "current".into(),
     };
     let mut value = json!({"id":"current","provider":"claude","status":"running","needs_code":true,"url":"https://claude.ai/oauth/authorize"});
@@ -281,4 +281,52 @@ fn runner_reconnect_enables_claude_code_submission(cx: &mut TestAppContext) {
         assert!(!ws.read(cx).sheet_open());
         assert_eq!(ws.read(cx).models[0]["harness"], "claude-code");
     });
+}
+
+#[gpui::test]
+fn manage_github_offers_token_and_device_sign_in(cx: &mut TestAppContext) {
+    let (_, mut ui) = settings(cx, move |method, path, body| match (method, path) {
+        (Method::GET, "/api/v1/secrets") => credentials(true, "git:pat"),
+        (Method::POST, "/api/v1/sign-ins") => {
+            assert_eq!(body, json!({"provider":"github"}));
+            json!({"id":"dev","provider":"github","status":"running","url":"https://github.com/login/device","user_code":"EXAMPLE"})
+        }
+        (Method::DELETE, "/api/v1/sign-ins/dev") => Value::Null,
+        _ => panic!("Unexpected {path}"),
+    });
+    click(&mut ui, "hub-Manage…");
+    assert!(ui.debug_bounds("hub-Use token…").is_some());
+    click(&mut ui, "hub-Sign in with GitHub");
+    assert!(ui.debug_bounds("hub-Copy code").is_some());
+    click(&mut ui, "hub-Cancel sign-in");
+    assert!(!login_url(
+        "github",
+        "https://github.com/login/device-other"
+    ));
+}
+
+#[gpui::test]
+fn manage_custom_credential_keeps_name_and_scope(cx: &mut TestAppContext) {
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = writes.clone();
+    let (ws, mut ui) = settings(cx, move |method, path, body| match (method, path) {
+        (Method::GET, "/api/v1/secrets") => {
+            let mut data = credentials(false, "db:staging");
+            data["secrets"][0]["grants_scope"] = json!("db:migrate");
+            data
+        }
+        (Method::PUT, "/api/v1/secrets") => {
+            recorded.borrow_mut().push(body);
+            json!({})
+        }
+        _ => panic!("Unexpected {path}"),
+    });
+    click(&mut ui, "hub-Manage…");
+    ui.simulate_input("example");
+    click(&mut ui, "hub-Save credential");
+    assert_eq!(
+        *writes.borrow(),
+        vec![json!({"name":"db:staging","grants_scope":"db:migrate","value":"example"})]
+    );
+    ui.read(|cx| assert!(!ws.read(cx).sheet_open()));
 }
