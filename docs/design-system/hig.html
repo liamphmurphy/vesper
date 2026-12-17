@@ -71,7 +71,7 @@
   .tag { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 5px; vertical-align: middle; margin-left: 6px; }
   .tag.code { color: var(--state-done); background: color-mix(in srgb, var(--state-done) 7%, transparent); }
   .tag.prop { color: var(--state-human); background: color-mix(in srgb, var(--state-human) 12%, transparent); }
-  .tag.moved { color: var(--text-tertiary); background: var(--surface-raised); }
+  .tag.review { color: var(--text-tertiary); background: var(--surface-raised); }
 
   .card { background: var(--surface); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 16px; }
   .grid { display: grid; gap: 12px; }
@@ -224,7 +224,7 @@
   .plat li { font-size: 13px; }
   .plat h4 { margin: 0 0 6px; font-size: 14px; display: flex; gap: 8px; align-items: center; }
 
-  .moved li { margin: 6px 0; }
+  .release li { margin: 6px 0; }
   .check { list-style: none; padding: 0; margin: 8px 0 0; }
   .check li label { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }
   .check li:last-child { border-bottom: 0; }
@@ -352,7 +352,7 @@
       <a href="#chat"><span class="n">14</span>Chat</a>
       <a href="#platforms"><span class="n">15</span>Platforms</a>
       <a href="#review"><span class="n">16</span>Reviewing a change</a>
-      <a href="#moved"><span class="n">—</span>Moved to the tracker</a>
+      <a href="#release"><span class="n">17</span>Release criteria</a>
     </nav>
     <main>
       <div class="doc">
@@ -362,12 +362,12 @@
           <span class="pill muted">palette.rs · style.rs</span>
         </div>
         <h1>Vesper Human Interface Guidelines</h1>
-        <p class="lead">How Vesper looks and behaves on the desktop. Every view, state and overlay conforms to this page. The <a href="vesper://page/01a27db0-6742-7e4a-97a8-dfa9fd08dcd4">Home and Chat references</a> take precedence over earlier explorations. Use the <a href="#moved">tracker</a> for release decisions and evidence.</p>
+        <p class="lead">Use these guidelines for every desktop view, state and overlay. Start with the <a href="#home">Home</a> and <a href="#chat">Chat</a> examples. Before shipping, work through the <a href="#review">review checklist</a> and <a href="#release">release criteria</a>.</p>
         <div class="toolrow" style="margin-top:14px">
           <span>Sources</span>
           <span><span class="tag code" style="margin:0">from code</span> value read from the GPUI shell</span>
           <span><span class="tag prop" style="margin:0">proposed</span> design proposal</span>
-          <span><span class="tag moved" style="margin:0">moved</span> relocated to the tracker</span>
+          <span><span class="tag review" style="margin:0">review</span> verify in the running app</span>
         </div>
 
         <h2 id="principles"><span class="n">01</span>Principles</h2>
@@ -538,7 +538,7 @@
         </div>
 
         <h2 id="home"><span class="n">13</span>Reference view · Home</h2>
-        <p>These frames show structure. Use the Home and Chat PNGs in <a href="vesper://page/01a27db0-6742-7e4a-97a8-dfa9fd08dcd4">Designs / Vesper Human Interface Guidelines</a> for pixel comparisons. Open the <a href="vesper://chat/01a27d6d-d783-747d-8a28-a2a005c2a609">original interactive study</a> to compare behavior.</p>
+        <p>Use these frames to check hierarchy and placement. Compare a populated Home at 1280 × 825 pt with a 760 pt window. Keep the composer first and decisions reachable as the layout narrows.</p>
         <div class="ref">
           <div class="frame">
             <div class="fchrome"></div>
@@ -589,25 +589,26 @@
         <p>Vesper owns its content and its design language. The host owns the window frame, system dialogs and conventions people already know. Respect the host for genuine host actions and don't imitate it elsewhere.</p>
         <div class="plat">
           <div class="card"><h4>macOS <span class="pill muted">GPUI</span></h4><ul><li>Host owns traffic lights, the menu bar, native sheets for files and printing, Keychain and notification prompts.</li><li>Vesper owns the 52 pt chrome below the title bar, the rail, inspector, command palette and every in-content control.</li><li>Points, SF typefaces, the system appearance by default, the user's palette on top.</li></ul></div>
-          <div class="card"><h4>Linux <span class="tag prop">Qt 6 · proposed</span></h4><ul><li>Host owns the window decorations, the system color scheme signal and the file portal.</li><li>Vesper owns everything inside the frame. Map the same roles to Breeze and keep the shared layout.</li><li>Logical pixels, the system UI font, Breeze Dark or Light following the desktop. See the Qt Home mockup page for the reference study.</li></ul></div>
+          <div class="card"><h4>Linux <span class="tag prop">Qt 6 · proposed</span></h4><ul><li>Host owns the window decorations, the system color scheme signal and the file portal.</li><li>Vesper owns everything inside the frame. Map the same roles to Breeze and keep the shared layout.</li><li>Logical pixels, the system UI font, Breeze Dark or Light following the desktop. Use the Home and Chat examples above for layout.</li></ul></div>
         </div>
 
         <h2 id="review"><span class="n">16</span>Reviewing a change</h2>
         <p>Use this checklist during a review. Checks reset when you reload the page.</p>
         <ul class="check">
-          <li><label><input class="box" type="checkbox">Capture the current state first, populated with real content, in both appearances.</label></li>
+          <li><label><input class="box" type="checkbox">Capture the current state first, using representative sample content in light and dark modes.</label></li>
           <li><label><input class="box" type="checkbox">Compare against the reference view and the pattern it uses. Name the roles, sizes and radii you see.</label></li>
-          <li><label><input class="box" type="checkbox">Exercise the workflow with the keyboard, reduced motion, zoom, high contrast, light mode, another palette and a narrow window.</label></li>
+          <li><label><input class="box" type="checkbox">Exercise the workflow with the keyboard, reduced motion, 175% text, high contrast, another palette and a narrow window.</label></li>
           <li><label><input class="box" type="checkbox">Leave and come back. Focus, selection, draft and scroll must be where you left them.</label></li>
-          <li><label><input class="box" type="checkbox">Record the IDs, build, route, state, expected and observed behavior and captures separately for macOS and Linux. Leave missing checks open.</label></li>
+          <li><label><input class="box" type="checkbox">Include the build, platform, route, state, expected behavior, observed behavior and captures in the pull request. List any checks you could not run.</label></li>
         </ul>
 
         <hr>
-        <h2 id="moved"><span class="n">—</span>Moved to the tracker <span class="tag moved">moved</span></h2>
-        <p><a href="vesper://page/01a27d9f-d66c-75f7-832a-d3ba8440cddf">Roadmap / Vesper v1.0 GPUI design language and release tracker</a></p><ul class="rules moved">
-          <li><strong>The two release gates</strong> and the "blocks release regardless of priority" rule. Still true, still binding, and owned by the release tracker where the blockers are actually named.</li>
-          <li><strong>"Use SwiftUI to recover lost information"</strong> and the SwiftUI and GPUI baselines. Migration-era guidance with an expiry date.</li>
-          <li><strong>The implementation log, V and S IDs, and evidence links.</strong> Keep build-specific observations and verification status in the tracker.</li>
+        <h2 id="release"><span class="n">17</span>Release criteria <span class="tag review">review</span></h2>
+        <p>A confirmed guideline violation blocks release regardless of priority. Keep unverified checks open. Items marked proposed remain optional until adopted.</p>
+        <ul class="rules release">
+          <li><strong>Across the app.</strong> Compare populated views with the approved design. Exercise the workflow, including failure and recovery. Check that people can find each action and see what it affects before committing. Resolve violations and review the release build.</li>
+          <li><strong>Interactive results in Chat.</strong> People must be able to use the complete result in its original reply. Check every view, keyboard control, normal and enlarged layouts, retry and reopening the conversation. Keep user uploads and ordinary HTML snippets inert.</li>
+          <li><strong>Review evidence.</strong> Attach comparable before and after captures with sample data. Explain deliberate differences from an approved mockup. Automated checks cover only part of the review.</li>
         </ul>
         <footer>Dusk values verified against <code>rust/vesper-gpui/src/shell/palette.rs</code> and <code>style.rs</code>. Items marked proposed have no code behind them yet. Names, requests and numbers are examples. The controls on this page only affect the examples.</footer>
       </div>
