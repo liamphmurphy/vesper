@@ -911,7 +911,7 @@ impl Workspace {
                                         }
                                         if c.path == "moments/selection"
                                             || c.path == "library/bulk-delete"
-                                                && s.hub.library.kind == "link"
+                                                && (s.hub.library.kind == "link" || s.hub.library.includes_link())
                                         {
                                             s.schedule_removal(
                                                 c.path == "moments/selection",
@@ -1012,6 +1012,9 @@ impl Workspace {
     ) {
         if !valid(id) {
             return;
+        }
+        if self.hub.library.projects || self.hub.library.kind == "moment" {
+            self.library_choose("recent", false, w, cx);
         }
         self.show_route(Route::Library, w, cx);
         let id = id.to_owned();
