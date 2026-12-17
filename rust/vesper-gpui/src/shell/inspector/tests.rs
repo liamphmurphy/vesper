@@ -307,3 +307,46 @@ fn right_rail_buttons_toggle_chat_inspector(cx: &mut gpui::TestAppContext) {
     ui.run_until_parked();
     ui.read(|cx| assert!(!view.read(cx).inspector));
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn results_select_and_pin_the_exact_sibling(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, VisualTestContext};
+    cx.update(gpui_component::init);
+    let mut fixture = None;
+    let handle=cx.open_window(size(px(1440.),px(950.)),|w,cx|{
+        let (client,requests)=crate::live::review_fixture_with(cx,|_|json!({"result-pins":[]}));
+        let view=cx.new(|cx|{
+            let mut ws=Workspace::new(w,cx);
+            ws.hub.appearance.still=true;
+            ws.client=Some(client);
+            let d=&mut ws.pages[0];
+            d.existing=Some("chat-1".into());
+            d.space_id=Some("space-1".into());
+            d.meta=vec![json!({"id":"answer","role":"assistant","body_md":"- [ ] First\n\nA break\n\n- [ ] Second"})];
+            d.items=d.meta.iter().filter_map(vesper_app_core::api::parse_chat_message).collect();
+            d.rebuild();
+            assert_eq!(d.results.entries.len(),2);
+            ws.show_results(w,cx);
+            ws
+        });
+        fixture=Some((view.clone(),requests));
+        gpui_component::Root::new(view,w,cx)
+    });
+    let (view, requests) = fixture.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for button in ["result-1", "pin-result"] {
+        let bounds = ui.debug_bounds(button).expect("result control");
+        ui.simulate_click(bounds.center(), Default::default());
+        ui.run_until_parked();
+    }
+    let (path, body) = requests.try_recv().expect("pin request");
+    assert_eq!(path, "/api/v1/chat-spaces/space-1/result-pins");
+    assert_eq!(body["pinned"], true);
+    ui.read(|cx| {
+        let d = &view.read(cx).pages[0];
+        assert!(d.results.entries[1].matches(&body));
+        assert!(!d.results.entries[0].matches(&body));
+    });
+}

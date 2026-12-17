@@ -70,15 +70,19 @@ bypass the regular startup profile.
 space edits and deletions use the account that approved the connection. Use
 the disposable server below to evaluate destructive actions or test credentials.
 
-- Open **Spaces** for the directory. Select a space to see its overview, chat
-  history, tasks, branches, shared context, sources, memory and settings. Use
-  the overview composer to write directly in a space. Switching spaces
+- Open **Spaces** and select a space. **Overview** groups decisions that
+  need your attention, work in progress and pinned results. Choose **Chats**
+  for chat history and the space composer. Switching spaces
   preserves each draft. **New chat** opens a separate conversation using
   the space defaults.
 - In Chat, Return sends and Shift-Return inserts a newline. File drops stage
   up to five files for upload on send. The sidebar filters local titles.
   **Search messages** sends the query to the server. Select a result to
   open its chat and load older pages until the message is visible.
+- Choose **Results** in the chat header or open **Outline** and switch
+  from **Messages** to **Results**. Select a result to jump to its reply.
+  In a space chat, pin it below the reply and reopen it from **Overview**.
+  Use **Load earlier replies** to include older results.
 - Click the model name to choose a model and its supported reasoning effort.
   Auto clears the draft override. A model switch keeps a compatible effort.
   The waveform stays in place while typing. Live Voice requires an idle chat
@@ -128,6 +132,15 @@ WebKit session. Review each request for access before approving it.
 
 Home also opens Calendar, Scheduled tasks, Reports, Recorder, Learn, Eval
 Studio, HTTP Client, Desktops, Artifacts and Canvas.
+
+In **Calendar**, switch between **Week** and **Agenda** while reviewing a
+meeting move. **Preview free time** selects another slot on your calendar
+without changing the event. Suggestions use half-hour starts between 9 AM
+and 5 PM local time on the proposed day. Confirm the move to apply it.
+**Undo move** checks that the event is unchanged and the original slot is
+still free. Recurring meetings, all-day events and changes to other fields
+use the full **Proposals** review.
+
 Choose **Artifacts** to filter by title, summary, type or display ID.
 Choose **Canvas** to browse the 100 most recently changed canvases or start
 a text canvas. Edit Markdown or SVG, preview your draft, then choose **Save

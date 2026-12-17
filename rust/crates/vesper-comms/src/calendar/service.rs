@@ -186,6 +186,8 @@ pub struct CreateEventInput {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct UpdateEventInput {
+    /// Set when restoring a reviewed time. Reject a stale or newly busy slot.
+    pub expected_updated_at: Option<DateTime<Utc>>,
     pub calendar_name: Option<String>,
     pub calendar_color: Option<String>,
     pub title: Option<String>,

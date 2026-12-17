@@ -77,6 +77,21 @@ impl Workspace {
                         })),
                 )
             })
+            .when(!d.results.entries.is_empty(), |v| {
+                let label = format!("{} results", d.results.entries.len());
+                v.child(
+                    Button::new("open-results")
+                        .small()
+                        .ghost()
+                        .text_color(rgb(hig::BLUE))
+                        .bg(rgb(hig::SELECTED))
+                        .icon(Glyph::LayoutGrid)
+                        .tooltip(label.clone())
+                        .accessibility_label(label.clone())
+                        .when(!narrow, |b| b.label(label))
+                        .on_click(cx.listener(|ws, _, w, cx| ws.show_results(w, cx))),
+                )
+            })
             .when(!d.canvases.is_empty(), |v| {
                 v.child(
                     Button::new("canvases")
@@ -86,10 +101,15 @@ impl Workspace {
                         .icon(Glyph::Layers)
                         .tooltip("Canvases")
                         .when(!narrow, |v| {
-                            v.label(format!("Canvases · {}", d.canvases.len()))
+                            v.when(d.results.entries.is_empty(), |b| {
+                                b.label(format!("Canvases · {}", d.canvases.len()))
+                            })
                         })
                         .disabled(d.existing.is_none())
-                        .on_click(cx.listener(|this, _, w, cx| this.inspect_chat(false, w, cx))),
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.pages[i].results.showing = false;
+                            this.inspect_chat(false, w, cx)
+                        })),
                 )
             })
     }
@@ -408,6 +428,7 @@ impl Workspace {
         }
         row.children(self.message_cards(i, meta["id"].as_str().unwrap_or_default(), cx))
             .child(self.research_controls(i, n, cx))
+            .children(self.result_action(i, n, cx))
             .child(
                 actions
                     .child(self.media_actions(i, n, cx))

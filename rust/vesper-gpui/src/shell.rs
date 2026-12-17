@@ -20,6 +20,7 @@ mod permissions;
 mod proposals;
 mod research;
 mod restore;
+mod results;
 mod rich;
 mod spaces;
 mod transcript;
@@ -96,6 +97,8 @@ struct Document {
     meta: Vec<Value>,
     more: bool,
     review: inspector::Review,
+    results: results::Results,
+    card_states: rich::CardStates,
     activity: activity::Activity,
     permissions: permissions::Permissions,
     proposals: proposals::Cards,
@@ -158,6 +161,8 @@ impl Document {
             meta: vec![],
             more: false,
             review: Default::default(),
+            results: Default::default(),
+            card_states: Default::default(),
             activity: Default::default(),
             permissions: Default::default(),
             proposals: Default::default(),
@@ -388,6 +393,9 @@ impl Workspace {
         self.sync_split();
         self.strip.scroll_to_item(self.nav.active());
         let index = self.nav.current();
+        if index == SPACES {
+            self.refresh_overview(window, cx);
+        }
         if let Some(route) = self.pages[index].route {
             self.enter_route(route, window, cx);
             return;

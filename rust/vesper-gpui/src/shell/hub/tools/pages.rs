@@ -8,6 +8,7 @@ mod learning;
 mod recorder;
 mod spreadsheets;
 mod studios;
+mod week;
 use Destination::*;
 
 macro_rules! destinations {
@@ -51,6 +52,7 @@ pub(in crate::shell) struct State {
     edit_new_canvas: bool,
     sub: HashMap<Destination, String>,
     section: HashMap<Destination, usize>,
+    week: week::Week,
     pin: Option<(String, f32, f32)>,
     zoom_mockup: bool,
     http_views: HashMap<String, studios::ResponseView>,
@@ -227,7 +229,7 @@ impl Workspace {
             .section
             .get(&p)
             .copied()
-            .unwrap_or_default()
+            .unwrap_or(if p == Calendar { 4 } else { 0 })
     }
     fn feedback(&self, p: Destination) -> &Value {
         self.hub
@@ -341,6 +343,9 @@ impl Workspace {
     pub(super) fn page_keys(&self, p: Destination) -> Keys {
         let (key, path, _) = p.index();
         let mut keys = vec![(key, path.to_owned())];
+        if p == Calendar && self.section(p) == 4 {
+            keys[0].1 = self.hub.tools.pages.week.path();
+        }
         let id = self.selected(p);
         match p {
             Reports => return self.report_keys(),
@@ -440,6 +445,9 @@ impl Workspace {
         _w: &mut Window,
         _cx: &mut Cx,
     ) {
+        if p == Calendar {
+            self.record_meeting_change(path, v);
+        }
         if p == Learn && path.ends_with("/tutor") {
             let id = string(self.hub.data("Course"), "chat_id");
             if valid(&id) {
@@ -771,7 +779,7 @@ impl Workspace {
         }
         let content = match p {
             Scheduled => self.schedules(cx),
-            Calendar => self.calendar_page(cx),
+            Calendar => self.calendar_page(width, cx),
             Reports => self.report_page(cx),
             Learn => self.learn_page(cx),
             Evals => self.evals_page(cx),

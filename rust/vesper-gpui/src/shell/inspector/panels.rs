@@ -804,3 +804,218 @@ impl Workspace {
         cx.notify();
     }
 }
+
+impl Review {
+    fn pins(&self) -> &[Value] {
+        list(self.get("result-pins"), "result-pins")
+    }
+    pub(super) fn outline_tabs(
+        &self,
+        ws: &Workspace,
+        doc: &Document,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
+        let selected = doc.results.showing;
+        let i = ws.nav.current();
+        let mut tabs = row()
+            .p(px(3.))
+            .rounded_md()
+            .bg(rgb(hig::SUNKEN))
+            .flex_wrap();
+        for (on, label) in [
+            (false, "Messages".into()),
+            (true, format!("Results  {}", doc.results.entries.len())),
+        ] {
+            tabs = tabs.child(
+                button(
+                    if on {
+                        "outline-results"
+                    } else {
+                        "outline-messages"
+                    },
+                    label,
+                )
+                .ghost()
+                .flex_1()
+                .when(on == selected, |b| {
+                    b.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                })
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    ws.pages[i].results.showing = on;
+                    ws.pages[i].scroll.invalidate();
+                    cx.notify();
+                })),
+            );
+        }
+        let mut view = stack().child(tabs);
+        if !selected {
+            return view.child(self.outline(doc, cx));
+        }
+        if doc.results.entries.is_empty() {
+            view = view.child(muted("No results in the loaded replies."));
+        }
+        for (n, item) in doc.results.entries.iter().enumerate() {
+            let active = doc
+                .results
+                .selected
+                .as_ref()
+                .map_or(n == 0, |(m, k)| m == &item.message && k == &item.key);
+            let selected_key = (item.message.clone(), item.key.clone());
+            let mut kind = item.kind.replace('-', " ");
+            if let Some(initial) = kind.get_mut(..1) {
+                initial.make_ascii_uppercase()
+            }
+            let label = if item.date.is_empty() {
+                kind
+            } else {
+                format!("{kind} · {}", item.date)
+            };
+            let pin = self.pins().iter().any(|p| item.matches(p));
+            view = view.child(
+                row()
+                    .id(("result", n))
+                    .debug_selector(move || format!("result-{n}"))
+                    .tab_index(0)
+                    .role(Role::Button)
+                    .aria_label(format!("Go to {}", item.title))
+                    .cursor_pointer()
+                    .gap_3()
+                    .p_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(if active { hig::BLUE } else { hig::LINE }))
+                    .when(active, |d| d.bg(rgb(hig::SELECTED)))
+                    .hover(|v| v.bg(rgb(hig::HOVER)))
+                    .focus_visible(|v| v.border_color(rgb(TEXT)))
+                    .child(item.preview())
+                    .child(
+                        stack()
+                            .gap_1()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(item.title.clone()),
+                            )
+                            .child(muted(label)),
+                    )
+                    .when(pin, |v| {
+                        v.child(hig::icon(gpui_kit_assets::IconName::Pin, hig::BLUE, 15.))
+                    })
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        let d = &mut ws.pages[i];
+                        d.results.selected = Some(selected_key.clone());
+                        d.jump = Some(selected_key.0.clone());
+                        d.scroll.invalidate();
+                        ws.reveal_match(i, w, cx);
+                        if w.viewport_size().width < px(800.) {
+                            ws.inspector = false;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        if doc.more {
+            view = view.child(
+                button("older-results", "Load earlier replies")
+                    .disabled(doc.loading_more)
+                    .on_click(cx.listener(move |ws, _, w, cx| ws.older(i, w, cx))),
+            );
+        }
+        if let Some(id) = doc.space_id.clone() {
+            let name = ws
+                .spaces
+                .iter()
+                .find(|s| s.id == id)
+                .map_or("Space", |s| s.name.as_str());
+            view = view.child(
+                stack()
+                    .mt_3()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(hig::icon(gpui_kit_assets::IconName::Layers, hig::BLUE, 16.))
+                            .child(title(format!("Pinned to {name}")).flex_1())
+                            .child(title(self.pins().len().to_string()).text_color(rgb(hig::BLUE))),
+                    )
+                    .child(
+                        button("open-results-space", "Open Space →")
+                            .ghost()
+                            .text_color(rgb(hig::BLUE))
+                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                ws.show_spaces(Some(id.clone()), w, cx)
+                            })),
+                    ),
+            );
+        }
+        view
+    }
+}
+impl Workspace {
+    pub(in crate::shell) fn result_action(
+        &self,
+        i: usize,
+        n: usize,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let d = self.pages.get(i)?;
+        if !d.results.showing || d.review.panel != Outline {
+            return None;
+        }
+        let id = d.space_id.clone()?;
+        let item = match &d.results.selected {
+            Some((msg, key)) => d
+                .results
+                .entries
+                .iter()
+                .find(|o| o.message == *msg && o.key == *key),
+            None => d.results.entries.first(),
+        }?
+        .clone();
+        if d.items.get(n)?.id != item.message {
+            return None;
+        }
+        let pinned = d.review.pins().iter().any(|p| item.matches(p));
+        let name = self
+            .spaces
+            .iter()
+            .find(|s| s.id == id)
+            .map_or("Space", |s| s.name.as_str());
+        let label = if pinned {
+            format!("Unpin from {name}")
+        } else {
+            format!("Pin to {name}")
+        };
+        Some(
+            row()
+                .w_full()
+                .max_w(px(self.hub.appearance.column()))
+                .flex_wrap()
+                .justify_between()
+                .child(muted(format!(
+                    "Original reply · {} of {} · {}",
+                    n + 1,
+                    d.items.len(),
+                    item.title
+                )))
+                .child(
+                    button(("pin-result", n), label)
+                        .icon(gpui_kit_assets::IconName::Pin)
+                        .debug_selector(|| "pin-result".into())
+                        .when(!pinned, |b| b.primary())
+                        .disabled(
+                            self.space_view.pinning.is_some()
+                                || !d.review.get("result-pins")["result-pins"].is_array(),
+                        )
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            ws.set_result_pin(id.clone(), item.clone(), !pinned, w, cx)
+                        })),
+                ),
+        )
+    }
+}

@@ -17,6 +17,16 @@ use super::service::{
     SetFocusStateInput, UpdateEventInput, db_err,
 };
 
+/// A reviewed single-event move. The caller must have seen this target revision.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ReviewedMove {
+    pub start_at: DateTime<Utc>,
+    pub end_at: DateTime<Utc>,
+    pub expected_updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub allow_overlap: bool,
+}
+
 const PROPOSAL_COLUMNS: &str = "id, workspace_id, user_id, session_id, persona_id, kind, payload_json, \
     reason, status, applied_event_id, applied_reminder_id, created_at, decided_at";
 
@@ -128,6 +138,19 @@ impl Service {
         session_id: Option<Uuid>,
         limit: i64,
     ) -> Result<Vec<CalendarProposal>, AppError> {
+        self.list_proposals_scoped(ws, user, status, session_id, None, limit)
+            .await
+    }
+
+    pub async fn list_proposals_scoped(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        status: &str,
+        session_id: Option<Uuid>,
+        space_id: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<CalendarProposal>, AppError> {
         let limit = if limit <= 0 {
             DEFAULT_PROPOSAL_LIMIT
         } else {
@@ -143,6 +166,15 @@ impl Service {
         }
         if let Some(sid) = session_id.filter(|s| !s.is_nil()) {
             qb.push(" AND session_id = ").push_bind(sid);
+        }
+        if let Some(space) = space_id {
+            qb.push(" AND session_id IN (SELECT id FROM chat_sessions WHERE space_id=")
+                .push_bind(space)
+                .push(" AND workspace_id=")
+                .push_bind(ws)
+                .push(" AND created_by=")
+                .push_bind(user)
+                .push(" AND NOT hidden AND NOT temporary)");
         }
         qb.push(" ORDER BY created_at DESC LIMIT ").push_bind(limit);
         qb.build_query_as::<CalendarProposal>()
@@ -196,8 +228,18 @@ impl Service {
         user: Uuid,
         id: Uuid,
     ) -> Result<ApproveProposalResult, AppError> {
+        self.approve_reviewed(ws, user, id, None).await
+    }
+
+    pub async fn approve_reviewed(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        id: Uuid,
+        choice: Option<ReviewedMove>,
+    ) -> Result<ApproveProposalResult, AppError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        let p = sqlx::query_as::<_, CalendarProposal>(sqlx::AssertSqlSafe(format!(
+        let mut p = sqlx::query_as::<_, CalendarProposal>(sqlx::AssertSqlSafe(format!(
             "SELECT {PROPOSAL_COLUMNS}
 		FROM calendar_proposals
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
@@ -215,6 +257,49 @@ impl Service {
                 "proposal is already {}",
                 p.status
             )));
+        }
+
+        if let Some(choice) = choice {
+            if p.kind != "update_event" {
+                return Err(AppError::conflict("Only meeting moves can be rescheduled"));
+            }
+            let raw: UpdateEventPayload = serde_json::from_value(p.payload_json.clone())
+                .map_err(|e| payload_err("update_event", e))?;
+            let event = require_id(raw.event_id, "event_id", "update_event")?;
+            let (Some(start), Some(end)) = (raw.update.start_at, raw.update.end_at) else {
+                return Err(AppError::conflict("Refresh the meeting times"));
+            };
+            if end <= start
+                || choice.end_at - choice.start_at != end - start
+                || raw.update.all_day == Some(true)
+                || raw
+                    .update
+                    .recurrence_rule
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty())
+            {
+                return Err(AppError::conflict(
+                    "Review the meeting duration and recurrence",
+                ));
+            }
+            // Serialize overlapping decisions for this calendar, then re-read both
+            // the original meeting and availability within the approval transaction.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(user.to_string())
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            sqlx::query("SELECT id FROM calendar_events WHERE id=$1 AND workspace_id=$2 AND user_id=$3
+                AND updated_at=$4 AND NOT all_day AND recurrence_rule='' AND status<>'cancelled' FOR UPDATE")
+                .bind(event).bind(ws).bind(user).bind(choice.expected_updated_at)
+                .fetch_optional(&mut *tx).await.map_err(db_err)?.ok_or_else(||AppError::conflict("The meeting changed. Refresh before reviewing."))?;
+            if (!choice.allow_overlap || choice.start_at!=start) && sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT 1 FROM calendar_events
+                 WHERE workspace_id=$1 AND user_id=$2 AND id<>$3 AND status<>'cancelled' AND start_at<$4 AND end_at>$5)")
+                 .bind(ws).bind(user).bind(event).bind(choice.end_at).bind(choice.start_at).fetch_one(&mut *tx).await.map_err(db_err)? {
+                return Err(AppError::conflict("That time is now busy. Refresh and choose another time."))
+            }
+            p.payload_json["start_at"] = serde_json::json!(choice.start_at);
+            p.payload_json["end_at"] = serde_json::json!(choice.end_at);
         }
 
         let mut applied_event_id: Option<Uuid> = None;
@@ -278,7 +363,7 @@ impl Service {
 
         let updated = sqlx::query_as::<_, CalendarProposal>(sqlx::AssertSqlSafe(format!(
             "UPDATE calendar_proposals
-		SET status = 'approved', applied_event_id = $4, applied_reminder_id = $5, decided_at = now()
+		SET status = 'approved', applied_event_id = $4, applied_reminder_id = $5, decided_at = now(), payload_json=$6
 		WHERE id = $1 AND workspace_id = $2 AND user_id = $3
 		RETURNING {PROPOSAL_COLUMNS}"
         )))
@@ -287,6 +372,7 @@ impl Service {
         .bind(user)
         .bind(applied_event_id)
         .bind(applied_reminder_id)
+        .bind(&p.payload_json)
         .fetch_one(&mut *tx)
         .await
         .map_err(db_err)?;

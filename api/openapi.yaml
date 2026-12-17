@@ -2670,6 +2670,44 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /chat-spaces/{id}/result-pins:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listSpaceResultPins
+      summary: List pinned results from conversations currently in this space
+      responses:
+        "200":
+          description: Most recent pins first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceResultPins" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setSpaceResultPin
+      summary: Pin or unpin one assistant output in its original space
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message_id, result_key, pinned, title, kind]
+              properties:
+                message_id: { type: string, format: uuid }
+                result_key: { type: string, pattern: '^[a-f0-9]{64}$' }
+                pinned: { type: boolean }
+                title: { type: string, maxLength: 120 }
+                kind: { type: string, maxLength: 64 }
+                samples: { type: array, maxItems: 32, items: { type: number } }
+      responses:
+        "200":
+          description: Updated pins
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SpaceResultPins" }
+        default: { $ref: "#/components/responses/Error" }
+
   /chats/{id}/messages/{messageId}/bookmark:
     parameters:
       - { $ref: "#/components/parameters/ChatId" }
@@ -10672,6 +10710,23 @@ components:
         message_id: { type: string, format: uuid }
         bookmarked: { type: boolean }
         bookmarked_at: { type: string, format: date-time }
+    SpaceResultPins:
+      type: object
+      required: [result-pins]
+      properties:
+        result-pins:
+          type: array
+          items:
+            type: object
+            required: [message_id, chat_id, archived, result_key, title, kind, samples]
+            properties:
+              message_id: { type: string, format: uuid }
+              chat_id: { type: string, format: uuid }
+              archived: { type: boolean }
+              result_key: { type: string }
+              title: { type: string }
+              kind: { type: string }
+              samples: { type: array, items: { type: number } }
     ChatChecklistUpdate:
       type: object
       required: [index, checked]

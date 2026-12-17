@@ -10,6 +10,20 @@ use vesper_client_rich_blocks::{
     tabletop,
 };
 
+// Keep inspection and parameter state with the document when a virtualized
+// row leaves the screen. Duplicate blocks in one reply have distinct offsets.
+type StateKey = (String, usize, u64);
+#[derive(Default)]
+pub(super) struct CardStates(
+    std::cell::RefCell<std::collections::HashMap<StateKey, Entity<controls::State>>>,
+);
+impl CardStates {
+    pub(super) fn retain_messages(&mut self, ids: &std::collections::HashSet<&str>) {
+        self.0
+            .get_mut()
+            .retain(|(msg, _, _), _| ids.contains(msg.as_str()));
+    }
+}
 mod actions;
 mod briefing;
 mod card;
@@ -463,11 +477,15 @@ impl RenderOnce for Body {
                 div()
                     .id(("fence", hash.finish() as usize))
                     .min_w_0()
-                    .children(
-                        node.data::<Arc<card::Card>>()
-                            .cloned()
-                            .map(|card| card::View(card, reply.clone())),
-                    )
+                    .children(node.data::<Arc<card::Card>>().cloned().map(|card| {
+                        card::View(
+                            card,
+                            reply.clone().map(|mut r| {
+                                r.offset = offset;
+                                r
+                            }),
+                        )
+                    }))
             });
         div()
             .flex()

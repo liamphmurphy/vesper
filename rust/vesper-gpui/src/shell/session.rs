@@ -12,6 +12,7 @@ impl Document {
             self.last_activity = Some(time);
         }
         self.scroll.invalidate();
+        self.index_results();
         self.activity.group_notes(&self.meta);
         self.proposals.place(&self.meta, self.more);
         self.page.messages = self

@@ -873,6 +873,14 @@ impl Workspace {
                 c.method == Method::DELETE && c.path.strip_prefix("workflows/").is_some_and(valid);
             let confirm = if delete_workflow {
                 button("confirm-hub", "Delete workflow").danger()
+            } else if c.path.starts_with("calendar/proposals/") && c.path.ends_with("/reschedule") {
+                button("confirm-hub", "Move meeting").primary()
+            } else if c.path.starts_with("calendar/events/")
+                && c.body
+                    .as_ref()
+                    .is_some_and(|v| v["expected_updated_at"].is_string())
+            {
+                button("confirm-hub", "Restore time").primary()
             } else {
                 button("confirm-hub", "Confirm").primary()
             };

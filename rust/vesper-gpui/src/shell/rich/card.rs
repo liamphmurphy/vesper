@@ -161,7 +161,31 @@ impl RenderOnce for View {
         use Content::*;
         let card = &self.0;
         let reply = self.1.as_ref();
-        let state = window.use_state(cx, |_, _| controls::State::default());
+        let state = reply
+            .and_then(|r| {
+                let owner = r.owner.upgrade()?;
+                let mut hash = DefaultHasher::new();
+                (&card.kind, &card.source).hash(&mut hash);
+                let key = (r.message.clone()?, r.offset, hash.finish());
+                let cached = r
+                    .current(owner.read(cx))?
+                    .card_states
+                    .0
+                    .borrow()
+                    .get(&key)
+                    .cloned();
+                if let Some(entity) = cached {
+                    return Some(entity);
+                }
+                let entity = cx.new(|_| controls::State::default());
+                r.current(owner.read(cx))?
+                    .card_states
+                    .0
+                    .borrow_mut()
+                    .insert(key, entity.clone());
+                Some(entity)
+            })
+            .unwrap_or_else(|| window.use_state(cx, |_, _| controls::State::default()));
         let s = state.read(cx).clone();
         let header = || {
             let chart = if let Ok(Chart(v, _)) = &card.content {
