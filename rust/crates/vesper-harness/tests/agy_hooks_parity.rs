@@ -553,6 +553,7 @@ struct Scenario {
     args: Vec<String>,
     acp: bool,
     agy_on_path: bool,
+    policy_timeout_secs: Option<&'static str>,
 }
 
 struct Launched {
@@ -650,6 +651,9 @@ async fn launch(native: bool, sc: &Scenario) -> Launched {
     env.push(("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())));
     if sc.acp {
         env.push(("VESPER_AGY_ACP".into(), "1".into()));
+    }
+    if let Some(secs) = sc.policy_timeout_secs {
+        env.push(("VESPER_POLICY_TIMEOUT_SECS".into(), secs.into()));
     }
     let mut out = run(&argv, &env, b"", &ws).await;
     out.stdout = normalize(&out.stdout, &root);
@@ -754,6 +758,7 @@ async fn launcher_matches_python() {
         args: args(a),
         acp,
         agy_on_path: true,
+        policy_timeout_secs: None,
     };
     let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
     let cfg_rel = leak(cfg_path.clone());
@@ -926,6 +931,7 @@ async fn invalid_config_json_fails_in_both_with_its_own_message() {
         args: args(&["agy"]),
         acp: false,
         agy_on_path: true,
+        policy_timeout_secs: None,
     };
     let py = launch(false, &sc).await;
     let native = launch(true, &sc).await;
@@ -953,4 +959,46 @@ async fn invalid_config_json_fails_in_both_with_its_own_message() {
         native.out.stdout
     );
     assert_eq!(native.tree, py.tree);
+}
+
+/// Host turns pass `VESPER_POLICY_TIMEOUT_SECS` (600 s) so the policy hook
+/// stays alive while the person answers an approval card. Both launchers
+/// must write `wait + 15` (else 20) into `hooks.json` so agy doesn't kill
+/// `agy-policy.py` after 20 s and auto-deny the tool call.
+#[tokio::test(flavor = "multi_thread")]
+async fn launcher_honors_policy_timeout_env() {
+    if python().is_none() {
+        eprintln!("python3 not found; skipping parity test");
+        return;
+    }
+    let (cfg_path, cfg) = adapter_config("");
+    let cfg_rel: &'static str = Box::leak(cfg_path.into_boxed_str());
+    for (raw, want) in [
+        (None, 20),
+        (Some(""), 20),
+        (Some("0"), 20),
+        (Some("-5"), 20),
+        (Some("junk"), 20),
+        (Some(" 600 "), 615),
+        (Some("30"), 45),
+    ] {
+        let sc = Scenario {
+            workspace: vec![(cfg_rel, cfg.clone())],
+            home: base_home(),
+            args: args(&["agy", "-p", "hi"]),
+            acp: false,
+            agy_on_path: true,
+            policy_timeout_secs: raw,
+        };
+        let l = same_launch(&sc).await;
+        assert_eq!(l.out.code, 0, "raw={raw:?}: {}", l.out.stderr);
+        let hooks_entry = &l.tree["home/.gemini/config/hooks.json"];
+        let hooks_json = hooks_entry
+            .split_once('\n')
+            .map(|(_, body)| body)
+            .unwrap_or(hooks_entry);
+        let hooks: Value = parse_json(hooks_json);
+        let got = hooks["vesper-policy"]["PreToolUse"][0]["hooks"][0]["timeout"].as_u64();
+        assert_eq!(got, Some(want), "raw={raw:?}: hooks={hooks}");
+    }
 }
