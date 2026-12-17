@@ -49,83 +49,99 @@ fn request_auth(old: &Value, f: &Values) -> Result<Value, String> {
 
 mod collections;
 use collections::*;
-fn response(v: &Value, raw_mode: bool, idx: usize, cx: &Cx) -> Div {
-    let copy = |id: &str, title: &str, value: String| {
-        link(
-            format!("response-{idx}-{id}"),
-            title,
-            cx,
-            move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(value.clone())),
-        )
-    };
+mod response;
+pub(super) use response::ResponseView;
+use response::response;
 
-    let raw = field(v, "response_body");
-    let code = n(v, "status_code");
-    let body = if !raw_mode
-        && raw.len() < 64 * 1024
-        && let Ok(v) = read_json(raw)
-    {
-        let formatted = serde_json::to_string_pretty(&v).unwrap_or_default();
-        div().min_w_0().text_sm().child(hig::json_text(formatted))
-    } else {
-        lines_view(raw.chars().take(65536).collect::<String>())
-    };
-    card()
-        .child(
-            row()
-                .child(chip(
-                    format!("{code} {}", field(v, "status_text")),
-                    if (200..400).contains(&code) {
-                        GREEN
-                    } else {
-                        RED
-                    },
-                ))
-                .child(muted(format!(
-                    "{} ms    ·    {} B",
-                    n(v, "duration_ms"),
-                    n(v, "size_bytes")
-                ))),
-        )
-        .child(muted(safe_url(field(v, "resolved_url"))).truncate())
-        .child(label("Sent request"))
-        .child(lines_view(sent_request(v)))
-        .child(label("Response headers"))
-        .children(
-            headers(&v["response_headers"])
-                .lines()
-                .enumerate()
-                .map(|(n, h)| {
-                    let value = h.split_once(" · ").map_or(h, |p| p.1);
-                    row()
-                        .flex_wrap()
-                        .child(lines_view(h.to_owned()).flex_1())
-                        .child(copy(&format!("value-{n}"), "Copy value", value.into()))
-                        .child(copy(&format!("line-{n}"), "Copy line", h.into()))
-                }),
-        )
-        .child(
-            row()
-                .flex_wrap()
-                .child(link(
-                    ("format-response", idx),
-                    if raw_mode { "Pretty" } else { "Raw" },
-                    cx,
-                    |s, _, cx| {
-                        let p = &mut s.hub.tools.pages;
-                        p.raw_http = !p.raw_http;
-                        cx.notify()
-                    },
-                ))
-                .child(copy("body", "Copy body", raw.into())),
-        )
-        .child(lines_view(string(v, "error")).text_color(rgb(RED)))
-        .child(body.font_family("Menlo"))
-        .when(v["response_truncated"] == true || raw.len() >= 65536, |c| {
-            c.child(muted("Response preview truncated."))
-        })
+fn active_environment(bundle: &Value) -> Option<&Value> {
+    let id = bundle["workspace"]["active_environment_id"].as_str()?;
+    array(bundle, "environments")
+        .iter()
+        .find(|env| env["id"] == id)
 }
+
+// Preview the origin only. Never interpolate secret references or expose
+// userinfo, paths or query values from environment variables.
+fn destination(bundle: &Value, raw: &str) -> String {
+    let env = active_environment(bundle);
+    let name = env.map(title).unwrap_or_else(|| {
+        if bundle["workspace"]["active_environment_id"].is_string() {
+            "Unknown environment".into()
+        } else {
+            "No environment".into()
+        }
+    });
+    if !raw.contains("{{")
+        && let Ok(url) = url::Url::parse(raw)
+        && matches!(url.scheme(), "http" | "https")
+    {
+        return format!("{name} · {}", safe_url(raw));
+    }
+    let mut resolved = String::new();
+    let mut rest = raw;
+    while let Some((prefix, token)) = rest.split_once("{{") {
+        resolved.push_str(prefix);
+        let Some((key, suffix)) = token.split_once("}}") else {
+            return format!("{name} · Unresolved destination");
+        };
+        let variable = array(&bundle["workspace"], "default_vars")
+            .iter()
+            .chain(env.into_iter().flat_map(|e| array(e, "variables")))
+            .rev()
+            .find(|v| v["enabled"] == true && field(v, "key").trim() == key.trim());
+        let Some(var) =
+            variable.filter(|v| field(v, "secret_handle").is_empty() && !protected(key.trim()))
+        else {
+            return format!("{name} · Unresolved destination");
+        };
+        resolved.push_str(field(var, "value"));
+        rest = suffix;
+    }
+    resolved.push_str(rest);
+    let origin = url::Url::parse(&resolved)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_else(|| "Unresolved destination".into());
+    format!("{name} · {origin}")
+}
+
+fn send_prompt(bundle: &Value, request: &Value) -> String {
+    format!(
+        "Send {} “{}” once? {}",
+        field(request, "method"),
+        title(request),
+        destination(bundle, field(request, "url"))
+    )
+}
+
 impl Workspace {
+    pub(in crate::shell::hub) fn http_send_current(
+        &self,
+        path: &str,
+        prompt: &str,
+        body: Option<&Value>,
+    ) -> bool {
+        let Some(id) = path
+            .strip_prefix("http/requests/")
+            .and_then(|path| path.strip_suffix("/run"))
+        else {
+            return true;
+        };
+        let bundle = self.hub.data("Collection");
+        body.is_some_and(|b| b["environment_id"] == bundle["workspace"]["active_environment_id"])
+            && array(bundle, "requests")
+                .iter()
+                .any(|r| r["id"] == id && send_prompt(bundle, r) == prompt)
+    }
+
+    pub(in crate::shell::hub::tools) fn http_draft_target(&self, url: &str) -> String {
+        destination(self.hub.data("Collection"), url)
+    }
+    pub(in crate::shell::hub::tools) fn draft_execution(&self, v: &Value, cx: &Cx) -> Div {
+        response(v, &self.hub.tools.pages, 0, cx)
+    }
+
     pub(in crate::shell::hub::tools) fn collection_form(&mut self, w: &mut Window, cx: &mut Cx) {
         s_form(
             self,
@@ -219,7 +235,7 @@ impl Workspace {
                 s.hub_write(
                     Method::POST,
                     format!("{path}/run"),
-                    Some(json!({"override":data})),
+                    Some(json!({"override":data,"environment_id":s.hub.data("Collection")["workspace"]["active_environment_id"]})),
                     w,
                     cx,
                 );
@@ -268,7 +284,7 @@ impl Workspace {
             .child(self.page_tabs(Http, &["Requests", "Environments", "History"], cx));
         if self.section(Http) == 2 {
             for (idx, v) in self.hub.rows("History", "executions").iter().enumerate() {
-                d = d.child(response(v, self.hub.tools.pages.raw_http, idx, cx))
+                d = d.child(response(v, &self.hub.tools.pages, idx, cx))
             }
             return d;
         }
@@ -315,7 +331,40 @@ impl Workspace {
                     ),
                 )
             }
-            return d.child(clear("delete", root, space, cx));
+            let warning = format!(
+                "Delete “{}” and all its contents? This permanently removes {} folders, {} requests, {} environments and all execution history.",
+                title(space),
+                array(b, "folders").len(),
+                array(b, "requests").len(),
+                array(b, "environments").len()
+            );
+            return d.child(
+                link("delete", "Delete workspace…", cx, move |s, w, cx| {
+                    let path = format!("/api/v1/{root}");
+                    s.show_sheet(
+                        Sheet::new("Delete HTTP workspace?", warning.clone()).action(
+                            "Delete workspace",
+                            move |s, _, w, cx| {
+                                s.sheet_request(
+                                    Method::DELETE,
+                                    path.clone(),
+                                    None,
+                                    w,
+                                    cx,
+                                    |s, _, w, cx| {
+                                        s.close_sheet(cx);
+                                        s.open_page(Http, "", w, cx);
+                                    },
+                                );
+                                Ok(())
+                            },
+                        ),
+                        w,
+                        cx,
+                    );
+                })
+                .text_color(rgb(RED)),
+            );
         }
         d = d.child(
             row()
@@ -331,12 +380,7 @@ impl Workspace {
                 })),
         );
         if self.feedback(Http).is_object() {
-            d = d.child(response(
-                self.feedback(Http),
-                self.hub.tools.pages.raw_http,
-                0,
-                cx,
-            ))
+            d = d.child(response(self.feedback(Http), &self.hub.tools.pages, 0, cx))
         }
         for (i, r) in array(b, "requests").iter().enumerate() {
             let id = string(r, "id");
@@ -350,6 +394,7 @@ impl Workspace {
                 card()
                     .child(
                         row()
+                            .flex_wrap()
                             .child(chip(string(r, "method"), GREEN))
                             .child(label(title(r)).flex_1())
                             .child(link(
@@ -366,20 +411,16 @@ impl Workspace {
                                     ("send", i),
                                     "Send…",
                                     cx,
-                                    format!(
-                                        "Send {} {} using the active environment?",
-                                        field(r, "method"),
-                                        safe_url(field(r, "url"))
-                                    ),
+                                    send_prompt(b, r),
                                     Method::POST,
                                     format!("{path}/run"),
-                                    None,
+                                    Some(json!({"environment_id":space["active_environment_id"]})),
                                 )
                                 .primary(),
                             )
                             .child(clear(("delete", i), path, r, cx)),
                     )
-                    .child(muted(safe_url(field(r, "url"))).truncate()),
+                    .child(label(destination(b, field(r, "url")))),
             )
         }
         d
@@ -589,4 +630,97 @@ fn request_editor_keeps_short_timeouts_and_defaults(cx: &mut TestAppContext) {
         });
         gpui_component::Root::new(ws, w, cx)
     });
+}
+
+#[cfg(test)]
+#[test]
+fn destination_uses_active_environment_without_leaking_secrets() {
+    let mut b = json!({"workspace":{"active_environment_id":"prod","default_vars":[{"enabled":true,"key":"base","value":"https://staging.test"}]},"environments":[{"id":"prod","name":"Production","variables":[{"enabled":true,"key":"base","value":"https://user:pw@example.org/private"}]}]});
+    assert_eq!(
+        destination(&b, "{{base}}/v1?key=secret"),
+        "Production · https://example.org"
+    );
+    b["environments"][0]["variables"][0]["secret_handle"] = json!("private");
+    assert_eq!(
+        destination(&b, "{{base}}/v1"),
+        "Production · Unresolved destination"
+    );
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn draft_send_preserves_edits_for_resend(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let sends = Rc::new(std::cell::Cell::new(0));
+    let saves = Rc::new(std::cell::Cell::new(0));
+    let (sent, saved) = (sends.clone(), saves.clone());
+    let handle = cx.open_window(size(px(1080.), px(845.)), |w, cx| {
+        let client = crate::live::documents_fixture_result(
+            cx,
+            move |method, path, body| {
+                if method == Method::POST {
+                    assert_eq!(path, "/api/v1/http/requests/req/run");
+                    assert_eq!(body["override"]["body"], "EDITED");
+                    assert_eq!(body["environment_id"], "prod");
+                    sent.set(sent.get() + 1);
+                    if sent.get() == 2 {
+                        return Err("offline");
+                    }
+                    return Ok(json!({"status_code":200,"response_body":"OK"}));
+                }
+                if method == Method::PUT {
+                    assert_eq!(path, "/api/v1/http/requests/req");
+                    assert_eq!(body["body"], "EDITED");
+                    saved.set(saved.get() + 1);
+                }
+                Ok(json!({}))
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.hub.appearance.still = true;
+            s.open_page(Http, "demo", w, cx);
+            s.client = Some(client);
+            let bundle = json!({"workspace":{"active_environment_id":"prod"}});
+            s.hub.data.insert("Collection", bundle);
+            let request = json!({"id":"req","method":"POST","url":"https://example.org",
+                "name":"Test","body_mode":"text","body":"SAVED"});
+            s.request_form(request, w, cx);
+            for (k, e) in &s.hub.tools.form.as_ref().unwrap().fields {
+                if *k == "Body"
+                    && let Editor::Area(i) = e
+                {
+                    i.update(cx, |s, cx| s.set_value("EDITED", w, cx));
+                }
+            }
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for attempt in 1..=3 {
+        let pos = ui.debug_bounds("hub-Send without saving").unwrap().center();
+        ui.simulate_click(pos, Default::default());
+        ui.run_until_parked();
+        assert_eq!(sends.get(), attempt);
+        assert_eq!(saves.get(), 0);
+        ui.read(|cx| {
+            let s = ws.read(cx);
+            let f = s.hub.tools.form.as_ref().expect("draft should remain open");
+            if attempt == 2 {
+                assert!(f.error.as_ref().unwrap().contains("offline"));
+            } else {
+                assert_eq!(f.execution.as_ref().unwrap()["status_code"], 200);
+            }
+            assert_ne!(s.hub.notice.as_deref(), Some("Saved"));
+        });
+    }
+    let pos = ui.debug_bounds("hub-Save").unwrap().center();
+    ui.simulate_click(pos, Default::default());
+    ui.run_until_parked();
+    assert_eq!(saves.get(), 1);
 }

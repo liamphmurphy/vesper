@@ -496,3 +496,157 @@ fn studio_fills_viewport_centers_unclipped_artboard_and_keeps_inspector_tabs_on_
         }
     }
 }
+
+#[gpui::test]
+fn duplicate_during_save_survives_refresh_and_history_crosses_saves(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, VisualTestContext};
+
+    cx.update(gpui_component::init);
+    {
+        let kind = HubDest::Slides;
+        let mut view = None;
+        let handle = cx.open_window(size(px(1440.), px(900.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.hub.appearance.still = true;
+                ws.show_route(Route::Page(kind), w, cx);
+                ws.document_fixture(kind);
+                ws
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+
+        let mut sent = Value::Null;
+        ui.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let doc = ws.hub.tools.pages.document.as_mut().unwrap();
+                sent = doc.json.clone();
+                sent["slides"][0]["notes"] = json!("First edit");
+                doc.stage_structure(sent.clone());
+                ws.hub.busy = true;
+                cx.notify()
+            })
+        });
+        ui.run_until_parked();
+        let b = ui.debug_bounds("hub-Dup").unwrap();
+        ui.simulate_click(b.center(), Default::default());
+        ui.run_until_parked();
+        ui.update(|w, cx| {
+            view.update(cx, |ws, cx| {
+                let doc = ws.hub.tools.pages.document.as_ref().unwrap();
+                assert_eq!(array(&doc.json, "slides").len(), 2);
+                ws.hub.busy = false;
+                ws.accept_version(
+                    (Slides, "fixture".into(), 1, sent.clone()),
+                    &json!({"seq":2}),
+                    w,
+                    cx,
+                );
+                assert_eq!(ws.creative_drafts().len(), 1);
+                ws.hub.data.insert(
+                    "Document version",
+                    json!({"seq":2,"id":"fixture","body":sent.to_string()}),
+                );
+                ws.document_loaded("Document version", w, cx);
+                let doc = ws.hub.tools.pages.document.as_ref().unwrap();
+                assert_eq!(array(&doc.json, "slides").len(), 2);
+                let latest = doc.json.clone();
+                ws.accept_version(
+                    (Slides, "fixture".into(), 2, latest.clone()),
+                    &json!({"seq":3}),
+                    w,
+                    cx,
+                );
+                assert!(ws.creative_drafts().is_empty());
+                let doc = ws.hub.tools.pages.document.as_mut().unwrap();
+                doc.undo_layer();
+                assert_eq!(doc.json, sent);
+                assert!(doc.dirty());
+                ws.accept_version(
+                    (Slides, "fixture".into(), 3, sent),
+                    &json!({"seq":4}),
+                    w,
+                    cx,
+                );
+                let doc = ws.hub.tools.pages.document.as_mut().unwrap();
+                doc.redo_layer();
+                assert_eq!(doc.json, latest);
+                assert!(doc.dirty());
+            })
+        });
+    }
+}
+
+#[gpui::test]
+fn design_auto_saves_newer_edit_against_acknowledged_revision(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, VisualTestContext};
+    cx.update(gpui_component::init);
+    let clock = cx.executor();
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = writes.clone();
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(820.)), |w, cx| {
+        let client = crate::live::documents_fixture(
+            cx,
+            move |method, path, body| {
+                if method == Method::POST {
+                    assert_eq!(path, "/api/v1/designs/fixture/versions");
+                    let mut log = recorded.borrow_mut();
+                    log.push(body.clone());
+                    return json!({"seq":log.len()+1,"body":body["body"]});
+                }
+                if path == "/api/v1/designs/fixture" {
+                    return json!({"id":"fixture","seq":recorded.borrow().len()+1});
+                }
+                if path.starts_with("/api/v1/designs/fixture/versions/") {
+                    let log = recorded.borrow();
+                    return json!({"seq":log.len()+1,"body":log.last().unwrap()["body"]});
+                }
+                json!({})
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.hub.appearance.still = true;
+            s.show_route(Route::Page(Designs), w, cx);
+            s.document_fixture(Designs);
+            s.client = Some(client);
+            s.desktop.offline = false;
+            let mut next = s.hub.tools.pages.document.as_ref().unwrap().json.clone();
+            next["pages"][0]["name"] = json!("Submitted");
+            s.save_version(Designs, 1, next.to_string(), w, cx).unwrap();
+            next["pages"][0]["name"] = json!("Newer");
+            s.hub
+                .tools
+                .pages
+                .document
+                .as_mut()
+                .unwrap()
+                .stage_structure(next);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    assert_eq!(writes.borrow().len(), 1);
+    clock.advance_clock(std::time::Duration::from_millis(950));
+    ui.run_until_parked();
+    let log = writes.borrow();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[1]["base_seq"], 2);
+    let latest = read_json(field(&log[1], "body")).unwrap();
+    assert_eq!(latest["pages"][0]["name"], "Newer");
+    ui.read(|cx| {
+        let doc = ws.read(cx).hub.tools.pages.document.as_ref().unwrap();
+        assert_eq!(doc.seq, 3);
+        assert!(!doc.dirty());
+        assert_eq!(doc.canvas.undo.len(), 2);
+    });
+}

@@ -49,7 +49,7 @@ pub(in crate::shell) struct State {
     section: HashMap<Destination, usize>,
     pin: Option<(String, f32, f32)>,
     zoom_mockup: bool,
-    pub(super) raw_http: bool,
+    http_views: HashMap<String, studios::ResponseView>,
     baseline: Option<(String, String)>,
     period: usize,
     report_persona: String,
@@ -289,7 +289,7 @@ impl Workspace {
             self.hub.tools.pages.present = false;
             let pages = &mut self.hub.tools.pages;
             if let Some(doc) = pages.document.take()
-                && !doc.canvas.undo.is_empty()
+                && doc.dirty()
             {
                 pages.canvas_drafts.insert((doc.kind, doc.id.clone()), doc);
             }
@@ -394,6 +394,7 @@ impl Workspace {
                 }
                 Desktops => keys.push(("Desktop", format!("desktops/{id}"))),
                 Evals => {
+                    keys.push(("Personas", "personas".into()));
                     keys.push(("Suite", format!("evals/suites/{id}")));
                     keys.push(("Evaluations", format!("evals/suites/{id}/runs")));
                     let run = self.sub(p);
@@ -404,6 +405,7 @@ impl Workspace {
                             && valid(base)
                             && base != run
                         {
+                            keys.push(("Baseline evaluation", format!("evals/runs/{base}")));
                             keys.push((
                                 "Evaluation comparison",
                                 format!("evals/compare?baseline={base}&candidate={run}"),
@@ -444,9 +446,10 @@ impl Workspace {
             self.hub.data.remove("Study queue");
         }
         let (_, root, _) = p.index();
-        if path.ends_with("/versions")
+        if p == Canvases
+            && path.ends_with("/versions")
             && let Some(doc) = self.hub.tools.pages.document.as_mut()
-            && doc.kind == p
+            && doc.kind == Canvases
         {
             doc.canvas.undo.clear()
         }
@@ -481,25 +484,9 @@ impl Workspace {
         cx: &Cx,
     ) -> Div {
         let mut nav = stack();
-        for &p in Destination::ALL {
-            if selected.is_none()
-                && matches!(
-                    p,
-                    Scheduled | Reports | Recorder | Learn | Evals | Http | Desktops
-                )
-                && !self.visible_home_tool(&format!("/{}", p.slug()))
-            {
-                continue;
-            }
-            if p == Calendar && selected.is_none() {
-                continue;
-            }
-            if matches!(p, Scheduled | Artifacts | Evals) {
-                nav = nav.child(sidebar_group(match p {
-                    Scheduled => "PERSONAL",
-                    Artifacts => "DOCUMENTS",
-                    _ => "DEVELOPER",
-                }))
+        for (group, p) in visible_destination_links(selected, |href| self.visible_home_tool(href)) {
+            if let Some(title) = group {
+                nav = nav.child(sidebar_group(title));
             }
             nav = nav.child(
                 side_item(p.name(), p.name(), Some(p) == selected)
@@ -881,6 +868,62 @@ impl Workspace {
             _ => json!({(list):[row]}),
         };
         self.hub.data.insert(key, v);
+    }
+}
+
+fn visible_destination_links(
+    selected: Option<Destination>,
+    show_home_tool: impl Fn(&str) -> bool,
+) -> Vec<(Option<&'static str>, Destination)> {
+    let mut out = Vec::new();
+    let mut active_group = None;
+    for &p in Destination::ALL {
+        if selected.is_none()
+            && matches!(p, Scheduled | Reports | Recorder | Evals | Http | Desktops)
+            && !show_home_tool(&format!("/{}", p.slug()))
+        {
+            continue;
+        }
+        if matches!(p, Calendar | Learn) && selected.is_none() {
+            continue;
+        }
+        let next_group = match p {
+            Scheduled | Reports | Recorder | Learn => Some("PERSONAL"),
+            Artifacts | Canvases | Slides | Designs | Sheets => Some("DOCUMENTS"),
+            Evals | Http | Desktops => Some("DEVELOPER"),
+            Calendar => None,
+        };
+        let header = if next_group.is_some() && next_group != active_group {
+            active_group = next_group;
+            next_group
+        } else {
+            None
+        };
+        out.push((header, p));
+    }
+    out
+}
+
+#[cfg(test)]
+mod destination_link_tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn home_destination_links_omit_promoted_learn_and_keep_group_headers() {
+        let default_home = visible_destination_links(None, |_| false);
+        assert!(
+            !default_home
+                .iter()
+                .any(|(_, p)| matches!(p, Calendar | Learn)),
+            "Calendar and Learn live in Home's top navigation instead of secondary destination_links"
+        );
+        assert_eq!(default_home[0], (Some("DOCUMENTS"), Artifacts));
+
+        let pinned_recorder = visible_destination_links(None, |href| href == "/recorder");
+        assert_eq!(pinned_recorder[0], (Some("PERSONAL"), Recorder));
+
+        let browse = visible_destination_links(Some(Reports), |_| false);
+        assert!(browse.iter().any(|(_, p)| *p == Learn));
     }
 }
 
