@@ -810,3 +810,9 @@ mod tests {
 
 #[cfg(test)]
 mod delivery_tests;
+
+// Synthetic model IDs deliberately collide across adapters.
+#[cfg(test)]
+pub(crate) fn chat_catalog_fixture() -> Value {
+    serde_json::from_str(include_str!("../../../protocol/chat-harnesses.json")).unwrap()
+}

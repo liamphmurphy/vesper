@@ -1,0 +1,6 @@
+[
+  {"harness":"claude-code","available":true,"models":[{"id":"shared-model","efforts":["high"]}]},
+  {"harness":"codex","available":true,"models":[{"id":"shared-model","efforts":["medium","high"]}]},
+  {"harness":"antigravity","available":true,"models":[{"id":"shared-model","efforts":["high"]}]},
+  {"harness":"local","available":true,"models":[{"id":"shared-model","efforts":[]}]}
+]

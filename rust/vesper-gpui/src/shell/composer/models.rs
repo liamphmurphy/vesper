@@ -444,6 +444,19 @@ impl Workspace {
 mod tests {
     use super::*;
     #[test]
+    fn shared_model_and_effort_stay_with_each_registered_harness() {
+        let data = crate::live::chat_catalog_fixture();
+        let rows = catalog(&data);
+        for group in data.as_array().unwrap() {
+            let harness = group["harness"].as_str().unwrap();
+            let choice = &group["models"][0];
+            let index = resolve(&rows, Some(harness), choice["id"].as_str()).unwrap();
+            assert_eq!(rows[index].harness, harness);
+            assert_eq!(serde_json::json!(rows[index].efforts), choice["efforts"]);
+        }
+    }
+
+    #[test]
     fn shared_ids_resolve_in_the_selected_harness() {
         let data = serde_json::json!([
             {"available":false,"harness":"off","models":[{"id":"default"}]},
