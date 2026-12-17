@@ -135,6 +135,80 @@ pub fn em_mockup_can_send(changes_requested: bool, note: String) -> bool {
     !changes_requested || !note.trim().is_empty()
 }
 
+/// The version a chat mockup card is showing, as the card's footer and
+/// change line need it. Times arrive already formatted in the viewer's zone.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EmMockupShown {
+    pub label: String,
+    /// The author's note on what this version changed.
+    pub note: String,
+    /// The oldest version has nothing to compare against.
+    pub is_first: bool,
+    pub review: EmMockupReview,
+    /// "you" for the signed-in person, otherwise the reviewer's name.
+    pub reviewer: Option<String>,
+    pub reviewed_at: Option<String>,
+    pub pins: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EmMockupChange {
+    pub heading: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EmMockupCardText {
+    pub status: EmReviewPill,
+    pub change: Option<EmMockupChange>,
+    pub comments: Option<String>,
+}
+
+#[uniffi::export]
+pub fn em_mockup_card_text(shown: EmMockupShown) -> EmMockupCardText {
+    let reviewer = shown.reviewer.filter(|v| !v.trim().is_empty());
+    let reviewed_at = shown.reviewed_at.filter(|v| !v.trim().is_empty());
+    let decided = |verb: &str| {
+        let mut label = verb.to_string();
+        if let Some(who) = &reviewer {
+            label.push_str(&format!(" by {who}"));
+        }
+        if let Some(at) = &reviewed_at {
+            label.push_str(&format!(" · {at}"));
+        }
+        label
+    };
+    let status = match shown.review {
+        EmMockupReview::Pending => EmReviewPill {
+            label: "Waiting for you".into(),
+            tone: "review".into(),
+        },
+        EmMockupReview::Approved => EmReviewPill {
+            label: decided("Approved"),
+            tone: "done".into(),
+        },
+        EmMockupReview::ChangesRequested => EmReviewPill {
+            label: decided("Changes requested"),
+            tone: "human".into(),
+        },
+    };
+    let note = shown.note.trim();
+    let change = (!shown.is_first && !note.is_empty()).then(|| EmMockupChange {
+        heading: format!("What changed in {}", shown.label),
+        note: note.to_string(),
+    });
+    let comments = match shown.pins {
+        0 => None,
+        1 => Some("1 comment".into()),
+        n => Some(format!("{n} comments")),
+    };
+    EmMockupCardText {
+        status,
+        change,
+        comments,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,3 +267,7 @@ mod tests {
         assert!(em_mockup_can_send(true, "Bigger button".into()));
     }
 }
+
+#[cfg(test)]
+#[path = "mockup_card_tests.rs"]
+mod card_text_tests;
