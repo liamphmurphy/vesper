@@ -63,7 +63,7 @@ pub(super) fn canvas(reply: Reply, id: &str, ws: &Workspace) -> Div {
 }
 
 fn item_present(ws: &Workspace, id: &str) -> bool {
-    ws.pages[ws.nav.current()]
+    ws.pages[ws.visible_chat()]
         .canvases
         .iter()
         .any(|v| v["id"] == id)
@@ -72,6 +72,10 @@ fn item_present(ws: &Workspace, id: &str) -> bool {
 // Window-local element state is keyed by the message and target. A stale read
 // cannot redirect a later message, and no arbitrary URL receives credentials.
 pub(super) fn metadata(path: String, reply: &Reply, w: &mut Window, cx: &mut App) -> Value {
+    lookup(path, reply, 0, w, cx)
+}
+
+fn lookup(path: String, reply: &Reply, attempt: usize, w: &mut Window, cx: &mut App) -> Value {
     let Some(client) = reply
         .owner
         .upgrade()
@@ -80,7 +84,7 @@ pub(super) fn metadata(path: String, reply: &Reply, w: &mut Window, cx: &mut App
         return Value::Null;
     };
     let mut hash = DefaultHasher::new();
-    (reply, &path).hash(&mut hash);
+    (reply, &path, attempt).hash(&mut hash);
     let state = w.use_keyed_state(("chat-reference", hash.finish() as usize), cx, |w, cx| {
         let page = path.starts_with("/api/v1/wiki/page?");
         let rx = client.request(Method::GET, path, None);
@@ -93,7 +97,12 @@ pub(super) fn metadata(path: String, reply: &Reply, w: &mut Window, cx: &mut App
                 .unwrap_or_else(|| serde_json::json!({"unavailable":true}));
             // Retain only the card metadata, never an entire Knowledge document.
             if page && let Some(map) = data.as_object_mut() {
-                map.retain(|k, _| matches!(k.as_str(), "title" | "updated_at" | "path" | "id"));
+                map.retain(|k, _| {
+                    matches!(
+                        k.as_str(),
+                        "title" | "updated_at" | "path" | "id" | "unavailable"
+                    )
+                });
             }
             let _ = this.update_in(cx, |state, w, cx| {
                 *state = data;
@@ -153,6 +162,7 @@ enum Destination {
     Local(String),
 }
 struct Reference {
+    number: Option<i64>,
     title: String,
     to: Destination,
 }
@@ -171,6 +181,7 @@ fn collect(text: &mut String, citations: &[Value]) -> Vec<Reference> {
         }
         for CcChatEntityRef::Page { ref_path } in cc_chat_entity_ref_extract(text.clone()) {
             refs.push(Reference {
+                number: None,
                 title: ref_path.clone(),
                 to: Destination::Page(ref_path),
             });
@@ -184,6 +195,7 @@ fn collect(text: &mut String, citations: &[Value]) -> Vec<Reference> {
                 continue;
             };
             refs.push(Reference {
+                number: source.number,
                 title: source.title,
                 to,
             });
@@ -210,13 +222,18 @@ fn collect(text: &mut String, citations: &[Value]) -> Vec<Reference> {
             .find(|s| !s.is_empty())
             .unwrap_or("Source");
         refs.push(Reference {
+            number: c["number"].as_i64(),
             title: title.to_owned(),
             to,
         });
     }
+    refs.sort_by_key(|r| r.number.is_none());
     let mut unique = Vec::new();
     for r in refs {
-        if !unique.iter().any(|o: &Reference| o.to == r.to) {
+        if !unique
+            .iter()
+            .any(|o: &Reference| o.to == r.to && (r.number.is_none() || o.number == r.number))
+        {
             unique.push(r)
         }
     }
@@ -256,7 +273,7 @@ pub(super) fn strip(
     streaming: bool,
     w: &mut Window,
     cx: &mut App,
-) -> Option<Div> {
+) -> Option<(Div, Entity<Option<i64>>)> {
     if streaming {
         return None;
     }
@@ -272,6 +289,19 @@ pub(super) fn strip(
     if refs.is_empty() {
         return None;
     }
+    let preview = w.use_keyed_state(
+        format!(
+            "citation-{id}-{}",
+            reply.message.as_deref().unwrap_or_default()
+        ),
+        cx,
+        |_, _| None::<i64>,
+    );
+    let selected = *preview.read(cx);
+    *text = vesper_client_store::chat_stream::transcript::cs_link_citations(
+        std::mem::take(text),
+        refs.iter().filter_map(|r| r.number).collect(),
+    );
     let badges = refs
         .iter()
         .take(3)
@@ -281,32 +311,54 @@ pub(super) fn strip(
             Destination::Local(_) => Glyph::Link,
         })
         .collect();
-    Some(div().my_1().flex().items_start().child(bubble::Sources {
-        id: format!(
-            "sources-{id}-{}",
-            reply.message.as_deref().unwrap_or_default()
-        ),
-        count: refs.len(),
-        title: "Sources",
-        still: ws.hub.appearance.still,
-        badges,
-        rows: move |state, w, cx| source_rows(id, refs, reply, state, w, cx),
-    }))
+    Some((
+        div().my_1().flex().items_start().child(bubble::Sources {
+            citation: Some(preview.clone()),
+            id: format!(
+                "sources-{id}-{}",
+                reply.message.as_deref().unwrap_or_default()
+            ),
+            count: refs.len(),
+            title: "Sources",
+            still: ws.hub.appearance.still,
+            badges,
+            rows: move |state, w, cx| source_rows(id, refs, reply, state, selected, w, cx),
+        }),
+        preview,
+    ))
 }
 
 fn source_rows(
     id: usize,
-    refs: Vec<Reference>,
+    mut refs: Vec<Reference>,
     reply: Reply,
     state: Entity<gpui_base::PopoverState>,
+    selected: Option<i64>,
     w: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let numbered = refs.iter().filter(|r| r.number.is_some()).count();
+    if let Some(number) = selected {
+        refs.sort_by_key(|r| r.number != Some(number));
+    }
     let mut row = div();
     for (n, r) in refs.into_iter().enumerate() {
         let popup = state.clone();
         let target = reply.clone();
-        let key = format!("reference-{id}-{n}");
+        let key = format!("reference-{id}-{:?}-{n}", r.number);
+        if n == numbered && r.number.is_none() {
+            row = row.child(muted("Related references".into()));
+        }
+        let attempts = w.use_keyed_state(
+            format!(
+                "{key}-retry-{}",
+                reply.message.as_deref().unwrap_or_default()
+            ),
+            cx,
+            |_, _| 0usize,
+        );
+        let attempt = *attempts.read(cx);
+        let mut failed = false;
         let mut label = r.title;
         let mut badge = style::BLUE;
         let mut to = r.to;
@@ -316,7 +368,13 @@ fn source_rows(
             let query = url::form_urlencoded::Serializer::new(String::new())
                 .append_pair("ref", path)
                 .finish();
-            let info = metadata(format!("/api/v1/knowledge/resolve?{query}"), &reply, w, cx);
+            let info = lookup(
+                format!("/api/v1/knowledge/resolve?{query}"),
+                &reply,
+                attempt,
+                w,
+                cx,
+            );
             let link = &info["links"][0]["target"];
             if matches!(field(link, "kind"), "artifact" | "section")
                 && !field(link, "id").is_empty()
@@ -326,7 +384,7 @@ fn source_rows(
                     let query = url::form_urlencoded::Serializer::new(String::new())
                         .append_pair("path", path)
                         .finish();
-                    metadata(format!("/api/v1/wiki/page?{query}"), &reply, w, cx)
+                    lookup(format!("/api/v1/wiki/page?{query}"), &reply, attempt, w, cx)
                 } else {
                     Value::Null
                 };
@@ -334,10 +392,18 @@ fn source_rows(
                 if !title.is_empty() {
                     label = title;
                 }
-                detail = meta;
+                failed = page["unavailable"] == true;
+                detail = if failed {
+                    "Page details unavailable".into()
+                } else if attempt > 0 && !page.is_null() {
+                    format!("Restored · {meta}")
+                } else {
+                    meta
+                };
             } else if info.is_null() {
                 detail = "Loading…".into();
             } else if info["unavailable"] == true {
+                failed = true;
                 detail = "Unavailable".into();
             } else {
                 detail = "Not found".into();
@@ -365,6 +431,10 @@ fn source_rows(
         if label.is_empty() {
             label = hint.clone()
         }
+        let highlighted = r.number.is_some() && r.number == selected;
+        if let Some(number) = r.number {
+            label = format!("[{number}] {label}");
+        }
         let arrow = if matches!(to, Destination::Web(_)) {
             Glyph::ArrowUpRight
         } else {
@@ -379,7 +449,7 @@ fn source_rows(
                 .min_w_0()
                 .justify_start()
                 .tooltip(hint)
-                .accessibility_label(label.clone())
+                .accessibility_label(format!("{label} · {detail}"))
                 .child(style::tile(glyph, badge, 28.))
                 .child(
                     div()
@@ -414,7 +484,22 @@ fn source_rows(
                     });
                 }),
         );
-        row = row.child(source.children(save));
+        row = row.child(
+            source
+                .when(highlighted, |v| v.bg(rgb(style::SELECTED)).rounded_md())
+                .children(save)
+                .when(failed, |v| {
+                    v.child(
+                        Button::new(("source-retry", n))
+                            .small()
+                            .label("Retry")
+                            .on_click(move |_, w, cx| {
+                                attempts.update(cx, |count, _| *count += 1);
+                                w.refresh();
+                            }),
+                    )
+                }),
+        );
     }
     row
 }
@@ -445,12 +530,19 @@ fn references_are_deduplicated_and_inert_in_code() {
         &[serde_json::json!({"target":{"href":"file:///bad"}})],
     );
     assert_eq!(refs.len(), 2);
-    assert_eq!(refs[0].to, Destination::Page("Roadmap".into()));
+    assert_eq!(refs[1].to, Destination::Page("Roadmap".into()));
     assert_eq!(
-        refs[1].to,
+        refs[0].to,
         Destination::Web("https://example.com/docs".into())
     );
     assert!(!text.contains("Sources:"));
+    assert_eq!(refs[1].number, Some(2));
+    let mut text="See [[Plan]] and [7].\n\nSources:\n4. [One](https://example.org)\n7. [Two](https://example.org)".to_owned();
+    let refs = collect(&mut text, &[]);
+    assert_eq!(
+        refs.iter().map(|r| r.number).collect::<Vec<_>>(),
+        [Some(4), Some(7), None]
+    );
 }
 impl Reply {
     pub(super) fn save_link(&self, key: String, url: &str, cx: &App) -> Option<Button> {

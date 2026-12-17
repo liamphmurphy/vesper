@@ -237,19 +237,15 @@ impl RenderOnce for View {
                     &state,
                     |s| s.expanded = Some(!s.expanded.unwrap_or(false)),
                 ))
-                .when(
-                    s.expanded != Some(true)
-                        && matches!(&card.content, Ok(Chart(_,Some(g))) if g.axis.is_some()),
-                    |h| {
-                        h.child(controls::chip(
-                            "expand-chart",
-                            if s.large { "Fit" } else { "Enlarge" },
-                            false,
-                            &state,
-                            |s| s.large = !s.large,
-                        ))
-                    },
-                )
+                .when(s.expanded != Some(true), |h| {
+                    h.child(controls::chip(
+                        "expand-chart",
+                        if s.large { "Fit" } else { "Enlarge" },
+                        false,
+                        &state,
+                        |s| s.large = !s.large,
+                    ))
+                })
             })
             .child(controls::chip("source", "Source", s.source, &state, |s| {
                 s.source = !s.source
@@ -260,6 +256,45 @@ impl RenderOnce for View {
             && s.expanded != Some(true)
         {
             header = header.child(inspection::copy_plot(graph, &state, &s));
+        }
+        if chart.is_some() && !s.source {
+            for graphic in [false, true] {
+                let card = self.0.clone();
+                let label = if graphic { "SVG" } else { "CSV" };
+                header = header.child(
+                    Button::new(label)
+                        .small()
+                        .ghost()
+                        .label(label)
+                        .accessibility_label(if graphic {
+                            "Export labeled chart as SVG"
+                        } else {
+                            "Export chart data as CSV"
+                        })
+                        .tooltip(if graphic {
+                            "Save graphic with values"
+                        } else {
+                            "Save all data"
+                        })
+                        .on_click(move |_, w, cx| {
+                            let Ok(Chart(v, diagram)) = &card.content else {
+                                return;
+                            };
+                            let Some(owner) =
+                                w.root::<gpui_component::Root>().flatten().and_then(|root| {
+                                    root.read(cx).view().clone().downcast::<Workspace>().ok()
+                                })
+                            else {
+                                return;
+                            };
+                            let data = displays::chart_export(v, diagram.as_ref(), graphic);
+                            let filename = format!("Chart.{}", label.to_lowercase());
+                            owner.update(cx, |ws, cx| {
+                                ws.export_artwork(filename, data.into_bytes(), w, cx)
+                            });
+                        }),
+                );
+            }
         }
         let base = panel().child(header);
         let content = if s.source {
@@ -447,6 +482,15 @@ mod coverage {
             let fixture = samples::fixture(kind);
             let (tag, body) = fixture.trim_matches('`').split_once('\n').unwrap();
             let card = parse(tag, None, body.trim()).unwrap();
+            if let Ok(Content::Chart(v, graph)) = &card.content {
+                let svg = displays::chart_export(v, graph.as_ref(), true);
+                assert!(svg.contains("<text"), "{kind}");
+                usvg::Tree::from_data(svg.as_bytes(), &usvg::Options::default()).unwrap();
+                assert!(
+                    displays::chart_export(v, graph.as_ref(), false).contains("\r\n"),
+                    "{kind}"
+                );
+            }
             match card.content {
                 Ok(Content::Diagram(_) | Content::Timeline(_) | Content::Chart(_, Some(_))) => {}
                 Ok(Content::Chart(c, None))

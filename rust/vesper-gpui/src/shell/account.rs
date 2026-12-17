@@ -67,7 +67,9 @@ impl Workspace {
                 && path.ends_with("/approve")
                 && self.requires_touch("run_approvals"))
                 || (path.starts_with("/api/v1/push-requests/")
-                    && body.as_ref().is_some_and(|b| b["decision"] == "push")
+                    && body.as_ref().is_some_and(|b| {
+                        matches!(b["decision"].as_str(), Some("push" | "always"))
+                    })
                     && self.requires_touch("push_requests")));
         let client = self.client.clone();
         cx.spawn_in(w, async move |this, cx| {
@@ -262,6 +264,8 @@ impl Workspace {
                 // drafts are already saved under their own encrypted scope.
                 view.hub = hub::Hub::new(w, cx);
                 if !reauth {
+                    view.knowledge.dock_chat = dock_chat::DockChatState::new(w, cx);
+                    view.doc_chat = dock_chat::DockChatState::new(w, cx);
                     for doc in view.pages.iter_mut().filter(|d| d.route.is_some()) {
                         doc.editor.update(cx, |s, cx| s.set_value("", w, cx));
                         doc.options = Default::default();

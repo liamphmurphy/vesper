@@ -8,7 +8,7 @@ use std::{
 use vesper_transport::Method;
 mod contract;
 mod goal;
-mod push;
+pub(super) mod push;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -291,7 +291,7 @@ impl Workspace {
             .into_iter()
             .filter(|kind| topics.contains(&"reset") || topics.contains(&kind.topic()))
             .collect();
-        self.read_cards(self.nav.current(), kinds, w, cx);
+        self.read_cards(self.visible_chat(), kinds, w, cx);
     }
 
     fn read_cards(
@@ -378,7 +378,7 @@ impl Workspace {
                             cx.spawn_in(w, async move |this, cx| {
                                 cx.background_executor().timer(Duration::from_secs(5)).await;
                                 let _ = this.update_in(cx, |ws, w, cx| {
-                                    if ws.current_cards(i, &epoch) && ws.nav.current() == i {
+                                    if ws.current_cards(i, &epoch) && ws.visible_chat() == i {
                                         ws.sync_cards(i, w, cx)
                                     }
                                 });
@@ -409,7 +409,7 @@ impl Workspace {
     // status when it answers, and a first click may land before the window is
     // key. The button click plus the confirmation are the user's gesture.
     fn card_allowed(&self, i: usize, t: &Ticket) -> bool {
-        self.nav.current() == i
+        self.visible_chat() == i
             && self.client.is_some()
             && self.pages.get(i).is_some_and(|d| {
                 let p = &d.proposals;
@@ -565,7 +565,7 @@ impl Workspace {
     ) {
         if t.kind == Kind::Connector
             && a == Decision::Approve
-            && self.nav.current() == i
+            && self.visible_chat() == i
             && let Some(url) = v["authorize_url"].as_str().filter(|url| {
                 url::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.has_host())
             })

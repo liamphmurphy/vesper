@@ -1083,12 +1083,14 @@ impl Workspace {
             }));
         };
         let seq = doc.seq;
-        let mut d = stack().gap_3();
-        let mut actions = row()
-            .flex_wrap()
-            .child(heading(title(v)).truncate())
-            .child(chip(format!("v{seq}"), BLUE))
-            .child(chat(string(v, "chat_id"), cx));
+        let mut d = stack().gap_3().child(
+            row()
+                .w_full()
+                .child(heading(title(v)).flex_1().min_w_0())
+                .child(chip(format!("v{seq}"), BLUE).flex_shrink_0()),
+        );
+        let mut actions = row().flex_wrap().child(chat(string(v, "chat_id"), cx));
+        let compact = width < 840.;
         if let Some(remote) = self.hub.tools.pages.incoming.get(&(p, id.to_string())) {
             let local = doc.json.clone();
             let incoming = remote.clone();
@@ -1129,12 +1131,53 @@ impl Workspace {
             );
         }
         if !doc.presenting && matches!(p, Slides | Designs) {
-            actions = actions.child(link(
-                "scene-options",
-                "Document tools…",
-                cx,
-                Self::scene_tools,
-            ));
+            if compact {
+                use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+                let owner = cx.weak_entity();
+                let key = doc.id.clone();
+                actions = actions.child(
+                    Button::new("document-tools")
+                        .small()
+                        .label("Tools ▾")
+                        .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                            type Tool = fn(&mut Workspace, &mut Window, &mut Cx);
+                            let tools: [(&str, Tool); 3] = if p == Slides {
+                                [
+                                    ("Document tools…", Self::scene_tools),
+                                    ("Insert & arrange…", Self::arrange_slide),
+                                    ("Notes & layout…", Self::slide_format),
+                                ]
+                            } else {
+                                [
+                                    ("Document tools…", Self::scene_tools),
+                                    ("Interactions…", Self::prototype_links),
+                                    ("Organize…", Self::organize_design),
+                                ]
+                            };
+                            for (name, action) in tools {
+                                let owner = owner.clone();
+                                let key = key.clone();
+                                menu = menu.item(PopupMenuItem::new(name).on_click(
+                                    move |_, w, cx| {
+                                        let _ = owner.update(cx, |ws, cx| {
+                                            if ws.selected(p) == key {
+                                                action(ws, w, cx);
+                                            }
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
+                );
+            } else {
+                actions = actions.child(link(
+                    "scene-options",
+                    "Document tools…",
+                    cx,
+                    Self::scene_tools,
+                ));
+            }
             if p == Designs {
                 let settings = &v["settings"];
                 actions = actions.child(muted(if settings["persona_paused"] == true {
@@ -1146,7 +1189,7 @@ impl Workspace {
                 }))
             }
         }
-        if !doc.presenting && p == Slides {
+        if !doc.presenting && !compact && p == Slides {
             actions = actions
                 .child(link(
                     "arrange",
@@ -1161,7 +1204,7 @@ impl Workspace {
                     Self::slide_format,
                 ))
         }
-        if !doc.presenting && p == Designs {
+        if !doc.presenting && !compact && p == Designs {
             actions = actions
                 .child(link("wire", "Interactions…", cx, Self::prototype_links))
                 .child(link(

@@ -40,21 +40,51 @@ pub(in crate::shell) struct DockChatState {
     pub preferred_persona_id: Option<String>,
     pub primary_chats: Vec<Value>,
     pub secondary_chats: Vec<Value>,
-    pub messages: Vec<vesper_app_core::ChatMessageItem>,
-    pub live_partial: Option<String>,
-    pub running: bool,
+    drafts: std::collections::HashMap<(String, Option<String>), String>,
+    sending: Option<(String, String)>,
     pub creating: bool,
     pub updating_settings: bool,
     pub error: Option<String>,
     pub attach_error: Option<String>,
     pub composer: Entity<InputState>,
-    pub commands: Option<async_channel::Sender<Intent>>,
-    pub connected_chat_id: Option<String>,
-    pub generation: u64,
-    pub pending_send: Option<(String, Vec<Value>)>,
+    generation: u64,
 }
 
 impl DockChatState {
+    fn switch(
+        &mut self,
+        scope: String,
+        chat: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        if self.scope == scope && self.active_chat_id == chat {
+            return;
+        }
+        let draft = self.composer.read(cx).value().to_string();
+        if !draft.is_empty() {
+            self.drafts
+                .insert((self.scope.clone(), self.active_chat_id.clone()), draft);
+        }
+        let next = self
+            .drafts
+            .remove(&(scope.clone(), chat.clone()))
+            .unwrap_or_default();
+        self.composer.update(cx, |s, cx| s.set_value(next, w, cx));
+        if self.scope != scope {
+            self.primary_chats.clear();
+            self.secondary_chats.clear();
+        }
+        self.scope = scope;
+        self.active_chat_id = chat;
+        self.generation += 1;
+        self.creating = false;
+        self.sending = None;
+        self.updating_settings = false;
+        self.error = None;
+        self.attach_error = None;
+    }
+
     pub(in crate::shell) fn new(w: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let composer = cx.new(|cx| InputState::new(w, cx).placeholder("Ask a persona…"));
         cx.subscribe_in(&composer, w, |ws, entity, ev: &InputEvent, w, cx| {
@@ -74,18 +104,14 @@ impl DockChatState {
             preferred_persona_id: None,
             primary_chats: Vec::new(),
             secondary_chats: Vec::new(),
-            messages: Vec::new(),
-            live_partial: None,
-            running: false,
+            drafts: Default::default(),
+            sending: None,
             creating: false,
             updating_settings: false,
             error: None,
             attach_error: None,
             composer,
-            commands: None,
-            connected_chat_id: None,
             generation: 0,
-            pending_send: None,
         }
     }
 }
@@ -190,17 +216,8 @@ impl Workspace {
         };
 
         let dc = &mut self.knowledge.dock_chat;
-        if dc.scope != scope {
-            dc.scope = scope.clone();
-            dc.active_chat_id = linked;
-            dc.primary_chats.clear();
-            dc.messages.clear();
-            dc.live_partial = None;
-            dc.running = false;
-            dc.error = None;
-            dc.attach_error = None;
-        } else if dc.active_chat_id.is_none() && linked.is_some() {
-            dc.active_chat_id = linked;
+        if dc.scope != scope || (!dc.creating && dc.active_chat_id.is_none() && linked.is_some()) {
+            dc.switch(scope.clone(), linked, w, cx);
         }
         let target_chat = dc.active_chat_id.clone();
         self.fetch_dock_scope_chats(true, scope.clone(), w, cx);
@@ -233,22 +250,23 @@ impl Workspace {
             format!("canvas:{doc_id}")
         };
         let dc = &mut self.doc_chat;
-        if dc.scope != scope {
-            dc.scope = scope.clone();
-            dc.active_chat_id = linked_chat_id.clone();
-            dc.primary_chats.clear();
-            dc.secondary_chats.clear();
-            dc.messages.clear();
-            dc.live_partial = None;
-            dc.running = false;
-            dc.error = None;
-            dc.attach_error = None;
-        } else if dc.active_chat_id.is_none() && linked_chat_id.is_some() {
-            dc.active_chat_id = linked_chat_id;
+        if dc.scope != scope
+            || (!dc.creating && dc.active_chat_id.is_none() && linked_chat_id.is_some())
+        {
+            dc.switch(scope.clone(), linked_chat_id, w, cx);
         }
         if let Some(brief) = prefill_brief.filter(|b| !b.trim().is_empty()) {
             dc.composer.update(cx, |s, cx| {
-                s.set_value(brief, w, cx);
+                let prior = s.value();
+                s.set_value(
+                    if prior.is_empty() {
+                        brief
+                    } else {
+                        format!("{prior}\n{brief}")
+                    },
+                    w,
+                    cx,
+                );
                 s.focus(w, cx);
             });
         }
@@ -269,6 +287,7 @@ impl Workspace {
         if self.client.is_none() {
             return;
         }
+        let stamp = self.dock(for_knowledge).generation;
         let qs = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("scope", &scope)
             .finish();
@@ -286,9 +305,13 @@ impl Workspace {
                 } else {
                     &mut ws.doc_chat
                 };
+                if dc.generation != stamp {
+                    return;
+                }
                 if dc.scope == scope {
                     dc.primary_chats = chats;
-                    if dc.active_chat_id.is_none()
+                    if !dc.creating
+                        && dc.active_chat_id.is_none()
                         && let Some(first_id) = dc
                             .primary_chats
                             .first()
@@ -296,7 +319,7 @@ impl Workspace {
                             .filter(|s| !s.is_empty())
                             .map(str::to_owned)
                     {
-                        dc.active_chat_id = Some(first_id.clone());
+                        dc.switch(scope, Some(first_id.clone()), w, cx);
                         ws.connect_dock_stream(for_knowledge, first_id, w, cx);
                         return;
                     }
@@ -315,139 +338,154 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dc = if for_knowledge {
+        if self.client.is_none() || !self.dock_matches(for_knowledge) {
+            return;
+        }
+        let i = self
+            .pages
+            .iter()
+            .position(|p| p.existing.as_ref() == Some(&chat_id))
+            .unwrap_or_else(|| {
+                let mut d = Document::new(Page::chat("Companion chat"), false, w, cx);
+                d.existing = Some(chat_id);
+                self.pages.push(d);
+                self.pages.len() - 1
+            });
+        if self.pages[i].deleted {
+            return;
+        }
+        if self.pages[i].session.is_none() {
+            self.attach_chat(i, w, cx);
+        }
+        self.sync_permissions(i, w, cx);
+        self.sync_cards(i, w, cx);
+        self.sync_activity(i, w, cx);
+    }
+
+    fn dock(&self, knowledge: bool) -> &DockChatState {
+        if knowledge {
+            &self.knowledge.dock_chat
+        } else {
+            &self.doc_chat
+        }
+    }
+
+    fn dock_mut(&mut self, knowledge: bool) -> &mut DockChatState {
+        if knowledge {
             &mut self.knowledge.dock_chat
         } else {
             &mut self.doc_chat
-        };
-        if dc.connected_chat_id.as_deref() == Some(chat_id.as_str()) && dc.commands.is_some() {
-            return;
         }
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        dc.generation += 1;
-        let stamp = dc.generation;
-        dc.connected_chat_id = Some(chat_id.clone());
-        dc.messages.clear();
-        dc.live_partial = None;
-        dc.error = None;
+    }
 
-        // Also issue a direct GET /api/v1/chats/{id}/messages so lightweight test fixtures
-        // that mock `Work::Request` populate messages immediately alongside live SSE streams.
-        let msg_chat_id = chat_id.clone();
-        self.request(
-            Method::GET,
-            format!("/api/v1/chats/{msg_chat_id}/messages?limit=100"),
-            None,
-            w,
-            cx,
-            move |ws, res, _, cx| {
-                let dc = if for_knowledge {
-                    &mut ws.knowledge.dock_chat
-                } else {
-                    &mut ws.doc_chat
-                };
-                if dc.generation != stamp {
-                    return;
-                }
-                if let Ok(val) = res
-                    && dc.messages.is_empty()
-                    && let Ok(parsed) = crate::live::Transcript::parse(&val)
-                {
-                    dc.messages = parsed.items;
-                    cx.notify();
-                }
-            },
-        );
-
-        let (tx, rx) = client.conversation(Some(chat_id));
-        let dc = if for_knowledge {
-            &mut self.knowledge.dock_chat
+    fn dock_matches(&self, knowledge: bool) -> bool {
+        if knowledge {
+            self.nav.current() == NOTE
+                && self.knowledge.dock_chat.scope
+                    == self
+                        .knowledge
+                        .id
+                        .as_ref()
+                        .filter(|id| !id.is_empty())
+                        .map_or_else(|| "app:knowledge".into(), |id| format!("page:{id}"))
+        } else if let Some(DockHost::Document { kind, doc_id, .. }) = self.document_dock_host() {
+            let prefix = if kind == hub::Destination::Sheets {
+                "sheet"
+            } else {
+                "canvas"
+            };
+            self.doc_chat.scope == format!("{prefix}:{doc_id}")
         } else {
-            &mut self.doc_chat
-        };
-        dc.commands = Some(tx.clone());
-        if let Some((text, refs)) = dc.pending_send.take() {
-            self.dispatch_dock_message(for_knowledge, text, refs, w, cx);
+            false
         }
+    }
 
-        let epoch = self.account.epoch;
-        cx.spawn_in(w, async move |this, cx| {
-            while let Ok(update) = rx.recv().await {
-                let keep = this
-                    .update_in(cx, |ws, w, cx| {
-                        if ws.account.epoch != epoch {
-                            return false;
-                        }
-                        let dc = if for_knowledge {
-                            &mut ws.knowledge.dock_chat
-                        } else {
-                            &mut ws.doc_chat
-                        };
-                        if dc.generation != stamp {
-                            return false;
-                        }
-                        match update {
-                            Update::Opened(summary) => {
-                                dc.running = summary.active_run_id.is_some();
-                                if let Some(pid) = summary.persona_id {
-                                    dc.preferred_persona_id = Some(pid);
-                                }
-                            }
-                            Update::Accepted(text, _) => {
-                                dc.running = true;
-                                dc.error = None;
-                                dc.messages.push(vesper_app_core::ChatMessageItem {
-                                    id: format!("local-{}", dc.messages.len()),
-                                    role: "user".into(),
-                                    body_md: text,
-                                    persona_name: None,
-                                    run_id: None,
-                                    created_at: String::new(),
-                                });
-                            }
-                            Update::Partial(text) => {
-                                dc.running = true;
-                                dc.live_partial = Some(text);
-                            }
-                            Update::Running => {
-                                dc.running = true;
-                            }
-                            Update::Settled(transcript, _) => {
-                                let was_running = dc.running || dc.live_partial.is_some();
-                                dc.running = false;
-                                dc.live_partial = None;
-                                dc.messages = transcript.items;
-                                if was_running {
-                                    if for_knowledge {
-                                        ws.sync_knowledge(w, cx);
-                                    } else {
-                                        ws.refresh_hub(w, cx);
-                                    }
-                                }
-                            }
-                            Update::Invalidated => {
-                                if let Some(cmd) = &dc.commands {
-                                    let _ = cmd.try_send(Intent::Refresh);
-                                }
-                            }
-                            Update::Failed(err) => {
-                                dc.running = false;
-                                dc.error = Some(err.into());
-                            }
-                            _ => {}
-                        }
-                        cx.notify();
-                        true
-                    })
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
+    fn dock_page(&self, knowledge: bool) -> Option<usize> {
+        let id = self.dock(knowledge).active_chat_id.as_ref()?;
+        self.pages
+            .iter()
+            .position(|p| !p.deleted && p.existing.as_ref() == Some(id))
+    }
+
+    pub(super) fn visible_chat(&self) -> usize {
+        let current = self.nav.current();
+        let k = current == NOTE;
+        if (if k {
+            self.knowledge_chat_visible()
+        } else {
+            self.doc_inspector_open
+        }) && self.dock_matches(k)
+            && let Some(i) = self.dock_page(k)
+        {
+            i
+        } else {
+            current
+        }
+    }
+
+    pub(super) fn receive_dock(
+        &mut self,
+        i: usize,
+        update: &Update,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for k in [true, false] {
+            if self.dock_page(k) != Some(i) {
+                continue;
             }
-        })
-        .detach();
+            let dc = self.dock_mut(k);
+            match update {
+                Update::Accepted(text, _)
+                    if dc.sending.as_ref().is_some_and(|(sent, _)| sent == text) =>
+                {
+                    if let Some((_, raw)) = dc.sending.take()
+                        && raw == dc.composer.read(cx).value().as_ref()
+                    {
+                        dc.composer.update(cx, |s, cx| s.set_value("", w, cx));
+                    }
+                }
+                Update::Failed(_) => dc.sending = None,
+                Update::Settled(..)
+                    if self.pages[i].session.as_ref().is_some_and(|s| s.busy)
+                        && self.dock_matches(k) =>
+                {
+                    if k {
+                        self.sync_knowledge(w, cx)
+                    } else {
+                        self.refresh_hub(w, cx)
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn dock_reply(
+        &mut self,
+        text: &str,
+        send: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let k = self.nav.current() == NOTE;
+        let dc = self.dock_mut(k);
+        if !dc.composer.read(cx).value().is_empty() {
+            dc.error = Some("Finish your draft before adding a reply.".into());
+            cx.notify();
+            return;
+        }
+        dc.composer.update(cx, |s, cx| {
+            s.set_value(text.to_owned(), w, cx);
+            s.focus(w, cx)
+        });
+        if send {
+            if k {
+                self.submit_knowledge_dock_chat(None, w, cx)
+            } else {
+                self.submit_document_dock_chat(None, w, cx)
+            }
+        }
     }
 
     pub(in crate::shell) fn select_dock_chat(
@@ -457,8 +495,12 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.dock_matches(for_knowledge) {
+            return;
+        }
+        let dc = self.dock_mut(for_knowledge);
+        dc.switch(dc.scope.clone(), Some(chat_id.clone()), w, cx);
         if for_knowledge {
-            self.knowledge.dock_chat.active_chat_id = Some(chat_id.clone());
             self.knowledge.dock_chat.attach_error = None;
             if let Some(page_id) = self.knowledge.id.clone().filter(|s| !s.is_empty()) {
                 self.attach_chat_to_knowledge_page(page_id, chat_id.clone(), w, cx);
@@ -468,7 +510,7 @@ impl Workspace {
             }
         } else {
             let scope = self.doc_chat.scope.clone();
-            self.doc_chat.active_chat_id = Some(chat_id.clone());
+
             if !scope.is_empty() {
                 self.pin_dock_chat(false, scope, chat_id.clone(), w, cx);
             }
@@ -484,6 +526,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let stamp = self.knowledge.dock_chat.generation;
         self.note_request(
             Method::PUT,
             format!("/api/v1/knowledge/pages/{page_id}/chat"),
@@ -491,6 +534,9 @@ impl Workspace {
             w,
             cx,
             move |ws, res, w, cx| {
+                if ws.knowledge.dock_chat.generation != stamp || !ws.dock_matches(true) {
+                    return;
+                }
                 match res {
                     Ok(updated) => {
                         if ws.knowledge.id.as_deref() == Some(page_id.as_str())
@@ -540,6 +586,20 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.create_dock_chat(for_knowledge, None, w, cx)
+    }
+
+    fn create_dock_chat(
+        &mut self,
+        for_knowledge: bool,
+        pending: Option<(String, Vec<Value>, Option<String>)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dock_matches(for_knowledge) {
+            return;
+        }
+        let stamp = self.dock(for_knowledge).generation;
         let (creating, persona_id, title) = if for_knowledge {
             let dc = &self.knowledge.dock_chat;
             let pid = dc
@@ -591,6 +651,13 @@ impl Workspace {
             w,
             cx,
             move |ws, res, w, cx| {
+                if ws.dock(for_knowledge).generation != stamp {
+                    return;
+                }
+                if !ws.dock_matches(for_knowledge) {
+                    ws.dock_mut(for_knowledge).creating = false;
+                    return;
+                }
                 if for_knowledge {
                     ws.knowledge.dock_chat.creating = false;
                 } else {
@@ -600,7 +667,16 @@ impl Workspace {
                     Ok(val) => {
                         let chat = val.get("chat").unwrap_or(&val);
                         if let Some(id) = chat["id"].as_str().filter(|s| !s.is_empty()) {
+                            let draft =
+                                ws.dock(for_knowledge).composer.read(cx).value().to_string();
+                            let old_key = (ws.dock(for_knowledge).scope.clone(), None);
                             ws.select_dock_chat(for_knowledge, id.to_owned(), w, cx);
+                            if let Some((text, refs, raw)) = pending {
+                                let dc = ws.dock_mut(for_knowledge);
+                                dc.drafts.remove(&old_key);
+                                dc.composer.update(cx, |s, cx| s.set_value(draft, w, cx));
+                                ws.dispatch_dock_message(for_knowledge, text, refs, raw, cx);
+                            }
                         } else {
                             let dc = if for_knowledge {
                                 &mut ws.knowledge.dock_chat
@@ -631,6 +707,13 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.dock_matches(true)
+            || self.knowledge.dock_chat.creating
+            || self.knowledge.dock_chat.sending.is_some()
+        {
+            return;
+        }
+        let from_editor = override_prompt.is_none();
         let raw = override_prompt.unwrap_or_else(|| {
             self.knowledge
                 .dock_chat
@@ -643,11 +726,6 @@ impl Workspace {
         if trimmed.is_empty() {
             return;
         }
-        self.knowledge
-            .dock_chat
-            .composer
-            .update(cx, |s, cx| s.set_value("", w, cx));
-
         let k = &self.knowledge;
         let page_id = k.id.clone().filter(|s| !s.is_empty());
         let page_title = page_id
@@ -685,11 +763,11 @@ impl Workspace {
         if let Some(pid) = page_id {
             refs.push(json!({ "id": pid, "kind": "page" }));
         }
+        let draft = from_editor.then_some(raw);
         if self.knowledge.dock_chat.active_chat_id.is_none() {
-            self.knowledge.dock_chat.pending_send = Some((prepared, refs));
-            self.start_new_dock_chat(true, w, cx);
+            self.create_dock_chat(true, Some((prepared, refs, draft)), w, cx);
         } else {
-            self.dispatch_dock_message(true, prepared, refs, w, cx);
+            self.dispatch_dock_message(true, prepared, refs, draft, cx);
         }
     }
 
@@ -699,16 +777,16 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.dock_matches(false) || self.doc_chat.creating || self.doc_chat.sending.is_some() {
+            return;
+        }
+        let from_editor = override_prompt.is_none();
         let raw =
             override_prompt.unwrap_or_else(|| self.doc_chat.composer.read(cx).value().to_string());
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return;
         }
-        self.doc_chat
-            .composer
-            .update(cx, |s, cx| s.set_value("", w, cx));
-
         let Some(DockHost::Document {
             kind,
             doc_id,
@@ -792,90 +870,43 @@ impl Workspace {
             _ => {}
         }
 
+        let draft = from_editor.then_some(raw);
         if self.doc_chat.active_chat_id.is_none() {
-            self.doc_chat.pending_send = Some((prepared, refs));
-            self.start_new_dock_chat(false, w, cx);
+            self.create_dock_chat(false, Some((prepared, refs, draft)), w, cx);
         } else {
-            self.dispatch_dock_message(false, prepared, refs, w, cx);
+            self.dispatch_dock_message(false, prepared, refs, draft, cx);
         }
     }
 
     fn dispatch_dock_message(
         &mut self,
-        for_knowledge: bool,
+        k: bool,
         text: String,
         context_refs: Vec<Value>,
-        w: &mut Window,
+        draft: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let (chat_id, persona, commands) = {
-            let dc = if for_knowledge {
-                &mut self.knowledge.dock_chat
-            } else {
-                &mut self.doc_chat
-            };
-            (
-                dc.active_chat_id.clone(),
-                dc.preferred_persona_id.clone(),
-                dc.commands.clone(),
-            )
-        };
-        let Some(chat_id) = chat_id else {
-            return;
-        };
-        let mut opts = Choices {
-            persona,
-            context_refs: context_refs.clone(),
-            ..Default::default()
-        };
-        if let Some(cmd) = commands
-            && cmd
-                .try_send(Intent::Send {
-                    text: text.clone(),
-                    options: Box::new(opts.clone()),
-                    edit: false,
-                })
-                .is_ok()
-        {
+        let Some(i) = self.dock_page(k) else { return };
+        let persona = self.dock(k).preferred_persona_id.clone();
+        let d = &mut self.pages[i];
+        let Some(s) = d.session.as_mut() else { return };
+        if d.archived || d.mutating || s.busy || s.proposal.is_some() {
             return;
         }
-        // Fallback direct POST for test fixtures where background `Work::Open` isn't active.
-        opts.files.clear();
-        let mut payload = json!({ "body": text });
-        if !context_refs.is_empty() {
-            payload["context_refs"] = json!(context_refs);
-        }
-        let dc = if for_knowledge {
-            &mut self.knowledge.dock_chat
-        } else {
-            &mut self.doc_chat
-        };
-        dc.messages.push(vesper_app_core::ChatMessageItem {
-            id: format!("local-{}", dc.messages.len()),
-            role: "user".into(),
-            body_md: text.clone(),
-            persona_name: None,
-            run_id: None,
-            created_at: String::new(),
+        s.enqueue(Intent::Send {
+            text: text.clone(),
+            options: Box::new(Choices {
+                persona,
+                context_refs,
+                ..Default::default()
+            }),
+            edit: false,
         });
-        self.request(
-            Method::POST,
-            format!("/api/v1/chats/{chat_id}/messages"),
-            Some(payload),
-            w,
-            cx,
-            move |ws, res, _, cx| {
-                if let Err(e) = res {
-                    let dc = if for_knowledge {
-                        &mut ws.knowledge.dock_chat
-                    } else {
-                        &mut ws.doc_chat
-                    };
-                    dc.error = Some(e.into());
-                    cx.notify();
-                }
-            },
-        );
+        if s.busy {
+            let dc = self.dock_mut(k);
+            dc.error = None;
+            dc.sending = draft.map(|raw| (text, raw));
+        }
         cx.notify();
     }
 
@@ -1193,7 +1224,7 @@ impl Workspace {
             .py(px(5.))
             .border_b_1()
             .border_color(rgb(hig::LINE))
-            .text_size(px(11.))
+            .text_size(px(12.))
             .text_color(rgb(MUTED));
 
         match &host {
@@ -1326,10 +1357,19 @@ impl Workspace {
             );
         }
 
-        let visible_msgs: Vec<&vesper_app_core::ChatMessageItem> =
-            dc.messages.iter().filter(|m| m.role != "system").collect();
-
-        if visible_msgs.is_empty() && dc.live_partial.is_none() && !dc.running {
+        let page = self
+            .dock_page(for_knowledge)
+            .filter(|_| self.dock_matches(for_knowledge));
+        let session = page.and_then(|i| self.pages[i].session.as_ref());
+        let running = session.is_some_and(|s| s.busy);
+        if let Some(error) = session.and_then(|s| s.error) {
+            body = body.child(div().text_color(rgb(hig::BLUE)).child(error));
+        }
+        if page.is_none_or(|i| {
+            self.pages[i].page.messages.is_empty() && self.pages[i].card_count() == 0
+        }) && !running
+            && session.is_none_or(|s| s.proposal.is_none())
+        {
             let mut card = div()
                 .p_3()
                 .rounded(px(8.))
@@ -1383,76 +1423,30 @@ impl Workspace {
                 );
             }
             body = body.child(card);
-        } else {
-            for (idx, msg) in visible_msgs.into_iter().enumerate() {
-                let is_user = msg.role == "user";
-                body = body.child(
-                    div()
-                        .p_2()
-                        .rounded(px(8.))
-                        .bg(rgb(if is_user { hig::SELECTED } else { BG }))
-                        .border_1()
-                        .border_color(rgb(hig::LINE))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(if is_user { hig::BLUE } else { MUTED }))
-                                .child(if is_user {
-                                    "You".to_owned()
-                                } else {
-                                    msg.persona_name
-                                        .as_deref()
-                                        .filter(|s| !s.is_empty())
-                                        .unwrap_or("Persona")
-                                        .to_owned()
-                                }),
-                        )
-                        .child(
-                            TextView::markdown(
-                                (
-                                    "dock-msg-md",
-                                    idx + if for_knowledge { 10_000 } else { 20_000 },
-                                ),
-                                msg.body_md.clone(),
-                            )
-                            .selectable(true),
-                        ),
-                );
+        }
+        if let Some(i) = page {
+            body = body
+                .child(self.activity_strip(i, cx))
+                .child(self.permission_cards(i, cx))
+                .child(self.rail(i, cx));
+            if let Some(s) = session
+                && let Some(p) = &s.proposal
+            {
+                body = body.child(self.approval(s, p, cx));
             }
-            if let Some(partial) = &dc.live_partial {
+            if let Some(prompt) = self.pages[i].prompt {
+                body = body.child(self.confirmation(i, prompt, cx));
+            }
+            if running {
                 body = body.child(
-                    div()
-                        .p_2()
-                        .rounded(px(8.))
-                        .bg(rgb(BG))
-                        .border_1()
-                        .border_color(rgb(hig::BLUE))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(hig::BLUE))
-                                .child("Responding…"),
-                        )
-                        .child(
-                            TextView::markdown("dock-msg-partial", partial.clone())
-                                .selectable(true),
-                        ),
-                );
-            } else if dc.running {
-                body = body.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(hig::BLUE))
-                        .px_2()
-                        .child("Working…"),
+                    Button::new("companion-stop")
+                        .small()
+                        .label("Stop turn")
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            if ws.visible_chat() == i {
+                                ws.intervene(i, "cancel", w, cx)
+                            }
+                        })),
                 );
             }
         }
@@ -1487,7 +1481,9 @@ impl Workspace {
                     }
                 })
                 .icon(Icon::new(Glyph::ArrowUp).size(px(13.)))
-                .disabled(dc.creating || dc.running)
+                .accessibility_label("Send message")
+                .tooltip("Send message")
+                .disabled(dc.creating || running || dc.sending.is_some())
                 .on_click(cx.listener(move |ws, _, w, cx| {
                     if for_knowledge {
                         ws.submit_knowledge_dock_chat(None, w, cx);
@@ -1513,7 +1509,8 @@ impl Workspace {
             .bg(rgb(SURFACE))
             .child(top_bar)
             .child(chips)
-            .child(body)
+            .when_some(page, |v, i| v.child(self.history(i, cx)))
+            .child(body.when(page.is_some(), |v| v.flex_initial().max_h(px(218.))))
             .child(composer_bar)
     }
 }

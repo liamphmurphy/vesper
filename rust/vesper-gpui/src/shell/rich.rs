@@ -274,6 +274,15 @@ fn markdown_view(
     text: String,
     extensions: MarkdownExtensions,
 ) -> TextView {
+    linked_view(id, text, extensions, None)
+}
+fn linked_view(
+    id: impl Into<ElementId>,
+    text: String,
+    extensions: MarkdownExtensions,
+    preview: Option<Entity<Option<i64>>>,
+) -> TextView {
+    let cites = preview.is_some();
     TextView::markdown(id, text)
         .style(
             text_style(),
@@ -281,11 +290,15 @@ fn markdown_view(
         .selectable(true)
         .markdown_extensions(extensions)
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-        .link(|link, _| safe_link(&link.url).then(|| link.clone()))
+        .link(move |link, _| (safe_link(&link.url)|| (cites && link.url.starts_with("cite:"))).then(|| link.clone()))
         .link_tooltip(|url, window, cx| {
             gpui_component::tooltip::Tooltip::new(url.clone()).build(window, cx)
         })
-        .on_link_click(|url, _, w, cx| {
+        .on_link_click(move |url, _, w, cx| {
+            if let Some(state)=&preview && let Some(number)=url.strip_prefix("cite:").and_then(|v|v.parse().ok()) {
+                state.update(cx,|v,_| *v=if *v==Some(number){None}else{Some(number)});
+                w.refresh();return;
+            }
             if safe_link(url) {
                 if !w.modifiers().alt && let Some(path)=vesper_client_workbenches::engineering::pr::workbench::en_pr_wb_path_from_github_url(url.to_string())
                     && let Some(root)=w.root::<gpui_component::Root>().flatten()
@@ -429,7 +442,13 @@ impl RenderOnce for Body {
             .min_w_0()
             .gap_2()
             .when(!text.is_empty(), |v| {
-                let view = markdown_view(("message", id), text, extensions).stream_fade(streaming);
+                let view = linked_view(
+                    ("message", id),
+                    text,
+                    extensions,
+                    references.as_ref().map(|(_, v)| v.clone()),
+                )
+                .stream_fade(streaming);
                 v.child(if let Some(tasks) = checklist {
                     view.on_task_toggle(move |event, w, cx| {
                         cx.stop_propagation();
@@ -439,7 +458,7 @@ impl RenderOnce for Body {
                     view
                 })
             })
-            .children(references)
+            .children(references.map(|(card, _)| card))
             .children(pending.map(|p| {
                 let label = streaming::rb_streaming_placeholder_label(p.kind);
                 panel()

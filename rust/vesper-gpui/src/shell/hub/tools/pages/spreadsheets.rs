@@ -5,6 +5,8 @@ use crate::shell::style as hig;
 use gpui_component::input::InputEvent;
 use vesper_client_workbenches::personal::sheets::pe_sheets_call;
 
+type CellKey = (String, String, String);
+
 #[derive(Default)]
 pub(in crate::shell::hub::tools) struct SpreadsheetState {
     pub workbook_id: String,
@@ -16,8 +18,24 @@ pub(in crate::shell::hub::tools) struct SpreadsheetState {
     pub undo: Vec<(String, String, String)>, // (sheet_name, cell_ref, previous_raw)
     pub redo: Vec<(String, String, String)>, // (sheet_name, cell_ref, next_raw)
     pub show_proposals: bool,
-    pub local_overrides: HashMap<(String, String), String>,
+    local_overrides: HashMap<CellKey, String>,
+    loaded: Option<(CellKey, String)>,
+    saving: bool,
+    serial: u64,
+
     pub conflict_version: Option<i64>,
+}
+
+impl SpreadsheetState {
+    fn capture(&mut self, cx: &App) {
+        if let (Some((key, last)), Some(input)) = (&mut self.loaded, &self.formula) {
+            let raw = input.read(cx).value().to_string();
+            if raw != *last {
+                self.local_overrides.insert(key.clone(), raw.clone());
+                *last = raw;
+            }
+        }
+    }
 }
 
 pub(in crate::shell) fn col_label(index: usize) -> String {
@@ -91,6 +109,23 @@ fn live_formula_preview(raw: &str, sheet: &Value) -> Option<String> {
 }
 
 impl Workspace {
+    #[cfg(all(test, feature = "snapshots"))]
+    pub(in crate::shell) fn exercise_sheet_drafts(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Entity<InputState> {
+        let input = self.hub.tools.pages.spreadsheet.formula.clone().unwrap();
+        input.update(cx, |s, cx| s.set_value("A1 unsaved", w, cx));
+        self.select_spreadsheet_cell(1, 0, w, cx);
+        self.select_spreadsheet_cell(0, 0, w, cx);
+        assert_eq!(input.read(cx).value().as_ref(), "A1 unsaved");
+        input.update(cx, |s, cx| s.set_value("Changed", w, cx));
+        self.commit_spreadsheet_cell(w, cx);
+        self.select_spreadsheet_cell(1, 0, w, cx);
+        input.update(cx, |s, cx| s.set_value("B1 in progress", w, cx));
+        input
+    }
     pub(in crate::shell) fn sheets_companion_context(&self, doc_id: &str, title: &str) -> String {
         let st = &self.hub.tools.pages.spreadsheet;
         let detail = self.hub.data("Workbook");
@@ -122,6 +157,7 @@ impl Workspace {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     ws.commit_spreadsheet_cell(w, cx);
                 } else if matches!(ev, InputEvent::Change) {
+                    ws.hub.tools.pages.spreadsheet.capture(cx);
                     cx.notify();
                 }
             })
@@ -136,7 +172,11 @@ impl Workspace {
             st.loaded_cell_key.clear();
             st.undo.clear();
             st.redo.clear();
-            st.local_overrides.clear();
+            st.capture(cx);
+            st.loaded = None;
+            st.saving = false;
+            st.serial += 1;
+            st.show_proposals = false;
             st.conflict_version = None;
         }
         self.sync_spreadsheet_formula_bar(w, cx);
@@ -150,7 +190,7 @@ impl Workspace {
         let (ver, sheet_count, resolved_sheet_idx, sheet_name, cell_raw) = {
             let detail = self.hub.data("Workbook");
             let wb = &detail["workbook"];
-            if wb.is_null() {
+            if wb.is_null() || wb["id"] != self.hub.tools.pages.spreadsheet.workbook_id {
                 return;
             }
             let sheets = array(wb, "sheets");
@@ -177,12 +217,18 @@ impl Workspace {
         if st.loaded_cell_key == key {
             return;
         }
+        st.capture(cx);
         st.loaded_cell_key = key;
+        let address = (st.workbook_id.clone(), sheet_name, a1);
+        if st.local_overrides.get(&address) == Some(&cell_raw) && !st.saving {
+            st.local_overrides.remove(&address);
+        }
         let raw = st
             .local_overrides
-            .get(&(sheet_name, a1))
+            .get(&address)
             .cloned()
             .unwrap_or(cell_raw);
+        st.loaded = Some((address, raw.clone()));
         if let Some(input) = &st.formula {
             input.update(cx, |s, cx| s.set_value(raw, w, cx));
         }
@@ -233,6 +279,12 @@ impl Workspace {
             .as_str()
             .unwrap_or("")
             .to_owned();
+        st.capture(cx);
+        if st.saving || st.workbook_id != id {
+            self.hub.notice = Some("Saving previous change. Press Return again when saved.".into());
+            cx.notify();
+            return;
+        }
         if prev == raw {
             return;
         }
@@ -242,7 +294,7 @@ impl Workspace {
         }
         st.redo.clear();
         st.local_overrides
-            .insert((sheet_name.clone(), a1.clone()), raw.clone());
+            .insert((id.clone(), sheet_name.clone(), a1.clone()), raw.clone());
         let base_version = n(wb, "version");
         let op = if raw.trim().is_empty() {
             json!({ "op": "clear_cell", "sheet": sheet_name, "cell": a1 })
@@ -267,6 +319,10 @@ impl Workspace {
         let base_version = n(wb, "version");
         let sheets = array(wb, "sheets");
         let st = &mut self.hub.tools.pages.spreadsheet;
+        if st.saving || st.workbook_id != id {
+            return;
+        }
+        st.capture(cx);
         let entry = if redo { st.redo.pop() } else { st.undo.pop() };
         let Some((sheet_name, a1, target_raw)) = entry else {
             return;
@@ -286,8 +342,10 @@ impl Workspace {
             st.selected_col = c;
             st.selected_row = r;
         }
-        st.local_overrides
-            .insert((sheet_name.clone(), a1.clone()), target_raw.clone());
+        st.local_overrides.insert(
+            (id.clone(), sheet_name.clone(), a1.clone()),
+            target_raw.clone(),
+        );
         st.loaded_cell_key.clear();
         let op = if target_raw.trim().is_empty() {
             json!({ "op": "clear_cell", "sheet": sheet_name, "cell": a1 })
@@ -305,7 +363,26 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        let st = &mut self.hub.tools.pages.spreadsheet;
+        if st.saving || st.workbook_id != id {
+            self.hub.notice = Some("Wait for the previous save to finish.".into());
+            cx.notify();
+            return;
+        }
+        st.saving = true;
+        st.serial += 1;
+        let serial = st.serial;
         let wb_id = id.to_owned();
+        let acknowledged = ops
+            .iter()
+            .filter(|op| matches!(field(op, "op"), "set_cell" | "clear_cell"))
+            .map(|op| {
+                (
+                    (wb_id.clone(), string(op, "sheet"), string(op, "cell")),
+                    string(op, "raw"),
+                )
+            })
+            .collect::<Vec<_>>();
         self.request(
             Method::POST,
             format!("/api/v1/sheets/{wb_id}/mutate"),
@@ -313,9 +390,30 @@ impl Workspace {
             w,
             cx,
             move |ws, res, w, cx| {
+                let st = &mut ws.hub.tools.pages.spreadsheet;
+                if st.serial != serial || st.workbook_id != wb_id {
+                    return;
+                }
+                st.saving = false;
+                st.capture(cx);
+                if ws.selected(Sheets) != wb_id {
+                    return;
+                }
                 match res {
                     Ok(updated) => {
-                        ws.hub.tools.pages.spreadsheet.local_overrides.clear();
+                        if updated["workbook"]["id"] != wb_id
+                            || n(&updated["workbook"], "version")
+                                < n(&ws.hub.data("Workbook")["workbook"], "version")
+                        {
+                            ws.fetch_hub("Workbook", format!("sheets/{wb_id}"), w, cx);
+                            return;
+                        }
+                        let st = &mut ws.hub.tools.pages.spreadsheet;
+                        for (key, raw) in acknowledged {
+                            if st.local_overrides.get(&key) == Some(&raw) {
+                                st.local_overrides.remove(&key);
+                            }
+                        }
                         ws.hub.tools.pages.spreadsheet.conflict_version = None;
                         ws.hub.tools.pages.spreadsheet.loaded_cell_key.clear();
                         ws.hub.data.insert("Workbook", updated);
@@ -617,7 +715,8 @@ impl Workspace {
                                 "Use server version",
                                 cx,
                                 move |ws, w, cx| {
-                                    ws.hub.tools.pages.spreadsheet.local_overrides.clear();
+                                    let st=&mut ws.hub.tools.pages.spreadsheet;
+                                    if let Some((key,_))=st.loaded.take(){st.local_overrides.remove(&key);}
                                     ws.hub.tools.pages.spreadsheet.conflict_version = None;
                                     ws.hub.tools.pages.spreadsheet.loaded_cell_key.clear();
                                     ws.fetch_hub("Workbook", format!("sheets/{wb_id_reload}"), w, cx);
@@ -634,6 +733,23 @@ impl Workspace {
             .and_then(|f| live_formula_preview(&f.read(cx).value(), active_sheet));
 
         let mut formula_row = row()
+            .id("formula-navigation")
+            .on_key_down(cx.listener(|ws, event: &KeyDownEvent, w, cx| {
+                if !event.keystroke.modifiers.alt {
+                    return;
+                }
+                let st = &ws.hub.tools.pages.spreadsheet;
+                let (c, r) = (st.selected_col, st.selected_row);
+                let (c, r) = match event.keystroke.key.as_str() {
+                    "left" => (c.saturating_sub(1), r),
+                    "right" => ((c + 1).min(51), r),
+                    "up" => (c, r.saturating_sub(1)),
+                    "down" => (c, (r + 1).min(199)),
+                    _ => return,
+                };
+                cx.stop_propagation();
+                ws.select_spreadsheet_cell(c, r, w, cx);
+            }))
             .p_2()
             .rounded(px(8.))
             .bg(rgb(SURFACE))
@@ -659,7 +775,7 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w(px(180.))
-                    .child(Input::new(formula_input).small()),
+                    .child(Input::new(formula_input).aria_label(format!("{sheet_name} {a1}, {}. Option arrows move between cells. Return saves.",formula_input.read(cx).value())).small()),
             );
         }
         if let Some(preview_val) = live_preview {
@@ -733,7 +849,7 @@ impl Workspace {
         root = root.child(formula_row);
 
         // Proposals drawer
-        if st.show_proposals || !pending_proposals.is_empty() {
+        if st.show_proposals {
             for (p_idx, prop) in pending_proposals.iter().enumerate() {
                 let pid = string(prop, "id");
                 let summary = string(prop, "summary");
@@ -747,36 +863,55 @@ impl Workspace {
                         .flex_1(),
                     ),
                 );
-                for diff in array(prop, "diff").iter().take(8) {
-                    p_card = p_card.child(muted(format!(
-                        "{}!{}: {} → {}",
-                        field(diff, "sheet"),
-                        field(diff, "cell"),
-                        field(diff, "old_display"),
-                        field(diff, "new_display")
-                    )));
+                let count = array(prop, "ops").len();
+                let cells = array(prop, "diff").len();
+                let actor = ["persona_name", "persona_id", "session_id", "user_id"]
+                    .iter()
+                    .map(|key| field(prop, key))
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("Unknown");
+                let summary = format!(
+                    "{} · v{ver} · {count} operations · {cells} cell changes",
+                    field(wb, "title")
+                );
+                p_card = p_card.child(label(summary.clone())).child(muted(format!(
+                    "Requested by {actor} · Proposed at v{}",
+                    n(prop, "base_version")
+                )));
+                let mut detail = div()
+                    .id(("sheet-diff", p_idx))
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_2();
+                for (idx, op) in array(prop, "ops").iter().enumerate() {
+                    detail =
+                        detail.child(lines_view(format!("{}. {}", idx + 1, op)).flex_shrink_0());
+                }
+                for diff in array(prop, "diff") {
+                    detail = detail.child(
+                        lines_view(format!(
+                            "{}!{} · {} → {} ({} → {})",
+                            field(diff, "sheet"),
+                            field(diff, "cell"),
+                            field(diff, "old_display"),
+                            field(diff, "new_display"),
+                            field(diff, "old_raw"),
+                            field(diff, "new_raw")
+                        ))
+                        .flex_shrink_0(),
+                    );
                 }
                 let wb_apply = wb_id.clone();
                 let pid_apply = pid.clone();
                 let wb_reject = wb_id.clone();
                 let pid_reject = pid;
-                p_card = p_card.child(
+                p_card = p_card.child(detail).child(
                     row()
                         .child(
-                            link(
-                                ("sheet-prop-apply", p_idx),
-                                "Apply proposal",
-                                cx,
-                                move |ws, w, cx| {
-                                    ws.hub_write(
-                                        Method::POST,
-                                        format!("sheets/{wb_apply}/proposals/{pid_apply}/apply"),
-                                        Some(json!({})),
-                                        w,
-                                        cx,
-                                    );
-                                },
-                            )
+                            change(("sheet-prop-apply",p_idx),format!("Apply {count} operations…"),cx,format!("Apply the reviewed edits to {summary}?"),Method::POST,
+                                format!("sheets/{wb_apply}/proposals/{pid_apply}/apply?reviewed_version={ver}"),Some(json!({}))).disabled(count==0 || st.saving)
                             .primary(),
                         )
                         .child(link(
@@ -861,7 +996,7 @@ impl Workspace {
                 let selected = c == st.selected_col && r == st.selected_row;
                 let raw_val = st
                     .local_overrides
-                    .get(&(sheet_name.clone(), cell_id.clone()))
+                    .get(&(wb_id.clone(), sheet_name.clone(), cell_id.clone()))
                     .map(String::as_str)
                     .unwrap_or_else(|| {
                         active_sheet["cells"][&cell_id]["raw"]
@@ -869,10 +1004,11 @@ impl Workspace {
                             .unwrap_or("")
                     });
                 let eval_cell = &active_eval["cells"][&cell_id];
-                let display = if st
-                    .local_overrides
-                    .contains_key(&(sheet_name.clone(), cell_id.clone()))
-                {
+                let display = if st.local_overrides.contains_key(&(
+                    wb_id.clone(),
+                    sheet_name.clone(),
+                    cell_id.clone(),
+                )) {
                     live_formula_preview(raw_val, active_sheet)
                         .unwrap_or_else(|| raw_val.to_owned())
                 } else {
@@ -889,7 +1025,12 @@ impl Workspace {
 
                 line = line.child(
                     div()
-                        .id(("sheet-cell", r * 64 + c))
+                        .id(SharedString::from(format!("sheet-cell-{cell_id}")))
+                        .aria_label(format!(
+                            "{sheet_name} {cell_id}, {display}{}{}",
+                            if selected { ", selected" } else { "" },
+                            if is_err { ", error" } else { "" }
+                        ))
                         .w(px(108.))
                         .h(px(28.))
                         .px_2()
@@ -911,7 +1052,7 @@ impl Workspace {
                         .when(is_formula && !selected, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(9.))
+                                    .text_size(px(12.))
                                     .text_color(rgb(hig::VIOLET))
                                     .child("ƒ"),
                             )

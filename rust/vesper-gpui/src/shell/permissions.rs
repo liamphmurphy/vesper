@@ -141,7 +141,7 @@ impl Workspace {
                     {
                         return false;
                     }
-                    if !retry && (this.nav.current() != i || !w.is_window_active()) {
+                    if !retry && (this.visible_chat() != i || !w.is_window_active()) {
                         return true;
                     }
                     this.sync_permissions(i, w, cx);
@@ -164,10 +164,12 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.visible_chat() != i {
+            return;
+        }
         let d = &mut self.pages[i];
         let p = &mut d.permissions;
         if self.client.is_none()
-            || self.nav.current() != i
             || d.deleted
             || d.archived
             || d.existing.as_ref() != Some(&p.chat)
@@ -276,7 +278,7 @@ impl Workspace {
     // status when it answers, so the chat window is not yet active here.
     fn can_grant(&self, i: usize, card: &Card) -> bool {
         let d = &self.pages[i];
-        self.nav.current() == i
+        self.visible_chat() == i
             && !d.archived
             && !d.permissions.dirty
             && d.permissions.contains(card, &d.execution)

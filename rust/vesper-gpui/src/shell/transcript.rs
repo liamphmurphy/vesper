@@ -17,17 +17,19 @@ impl Workspace {
             })
             .when_some(d.extra["context_tokens"].as_u64(), |v, t| {
                 if narrow {
+                    let text = format!("{t} context tokens in this conversation. Open details.");
                     return v.child(
-                        div()
-                            .size(px(14.))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(rgb(BORDER))
-                            .id("compact-context")
-                            .tooltip(move |w, cx| {
-                                gpui_component::tooltip::Tooltip::new(format!("{t} context tokens"))
-                                    .build(w, cx)
-                            }),
+                        Button::new("compact-context")
+                            .small()
+                            .ghost()
+                            .label(if t >= 1000 {
+                                format!("{}k tokens", t / 1000)
+                            } else {
+                                format!("{t} tokens")
+                            })
+                            .accessibility_label(text.clone())
+                            .tooltip(text)
+                            .on_click(cx.listener(|ws, _, w, cx| ws.inspect_chat(false, w, cx))),
                     );
                 }
                 let label = |n: u64| {
@@ -218,6 +220,11 @@ impl Workspace {
                 self.hub.appearance,
                 self.turn_steps(i, n, cx),
             ));
+        if self.nav.current() != i {
+            return row
+                .children(self.message_cards(i, meta["id"].as_str().unwrap_or_default(), cx))
+                .child(self.reply_controls(i, n, cx));
+        }
         if live {
             let source = d.items[n].id.clone();
             let key = source.clone();
@@ -455,6 +462,7 @@ impl Workspace {
     pub(super) fn rail(&self, i: usize, cx: &mut Context<Self>) -> Div {
         let d = &self.pages[i];
         let mut bar = div()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .items_center()
@@ -497,7 +505,8 @@ impl Workspace {
         if d.existing.is_some() && !d.page.messages.is_empty() && !d.scroll.at_end() {
             bar = bar.child(
                 Button::new("latest")
-                    .mb(px(22.))
+                    .my_1()
+                    .flex_shrink_0()
                     .rounded(px(14.))
                     .small()
                     .icon(IconName::ArrowDown)

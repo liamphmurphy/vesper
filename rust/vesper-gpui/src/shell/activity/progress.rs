@@ -130,6 +130,7 @@ impl TurnCards {
             let run = run.to_string();
             let view = cx.weak_entity();
             cards = cards.child(div().flex().my_1().child(bubble::Sources {
+                citation: None,
                 id: format!("recall-{run}-{seq}"),
                 title: "Recalled sources",
                 count: self.recall.len(),

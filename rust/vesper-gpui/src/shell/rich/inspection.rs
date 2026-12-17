@@ -60,7 +60,7 @@ pub(super) fn copy_plot(graph: &visual::Diagram, state: &Entity<State>, s: &Stat
         .label(match s.export {
             Some(true) => "Copied",
             Some(false) => "Retry copy",
-            None => "Copy plot",
+            None => "Copy PNG",
         })
         .tooltip(
             "Copy plot geometry as a 1280 × 480 PNG. Use Data for the complete labeled values.",

@@ -251,6 +251,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.receive_dock(page, &update, window, cx);
         let tab = &mut self.pages[page];
         if tab.deleted {
             return;
@@ -497,7 +498,8 @@ impl Workspace {
         session.busy
     }
     pub(super) fn decide(&mut self, approve: bool, cx: &mut Context<Self>) {
-        if let Some(session) = &mut self.pages[self.nav.current()].session
+        let i = self.visible_chat();
+        if let Some(session) = &mut self.pages[i].session
             && let Some(p) = &session.proposal
         {
             session.submit(Intent::Decide {
@@ -523,6 +525,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_2()
+            .flex_wrap()
             .child(character::nova(usize::MAX - 1, false, true))
             .child(
                 div()

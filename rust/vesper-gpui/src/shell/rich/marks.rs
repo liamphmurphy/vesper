@@ -87,6 +87,7 @@ pub(super) fn inspect(base: Div, graph: &visual::Diagram, state: &Entity<State>,
     let keys = state.clone();
     let move_hit = nearest.clone();
     let plot = visual::surface(&graph.image(None))
+        .when(s.large, |v| v.aspect_ratio(1.55))
         .child(
             canvas(move |b, _, _| area.set(b), |_, _, _, _| {})
                 .absolute()

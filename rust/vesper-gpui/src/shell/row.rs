@@ -1,6 +1,72 @@
 use super::*;
 use crate::shell::style as hig;
 
+#[derive(IntoElement)]
+struct TurnDetails(usize, String);
+impl RenderOnce for TurnDetails {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let open = w.use_keyed_state(("turn-details", self.0), cx, |_, _| false);
+        let shown = *open.read(cx);
+        div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .items_start()
+            .child(
+                Button::new(("turn-info", self.0))
+                    .ghost()
+                    .small()
+                    .label(if shown {
+                        "Hide details"
+                    } else {
+                        "Turn details"
+                    })
+                    .accessibility_label(self.1.clone())
+                    .on_click(move |_, w, cx| {
+                        open.update(cx, |v, _| *v = !*v);
+                        w.refresh();
+                    }),
+            )
+            .when(shown, |v| {
+                v.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .font_weight(FontWeight::NORMAL)
+                        .child(self.1),
+                )
+            })
+    }
+}
+fn turn_details(meta: &Value) -> String {
+    let mut facts = Vec::new();
+    for key in ["harness", "model", "effort", "git_branch", "git_commit_sha"] {
+        if let Some(value) = meta[key].as_str().filter(|s| !s.is_empty()) {
+            facts.push(value.to_owned());
+        }
+    }
+    let backend = meta["execution"]["backend"]
+        .as_str()
+        .or_else(|| meta["backend"].as_str())
+        .unwrap_or("unknown");
+    facts.push(format!("Execution {backend}"));
+    for (key, label) in [
+        ("input_tokens", "Input"),
+        ("output_tokens", "Output"),
+        ("cached_input_tokens", "Cached"),
+        ("context_tokens", "Context"),
+    ] {
+        let value = meta[key]
+            .as_u64()
+            .map_or_else(|| "unknown".into(), |v| format!("{v} tokens"));
+        facts.push(format!("{label} {value}"));
+    }
+    if let Some(cost) = meta["cost_usd"].as_f64() {
+        facts.push(format!("${cost:.4}"));
+    }
+    facts.join(" · ")
+}
+
 pub(super) fn message(
     id: usize,
     author: &str,
@@ -23,6 +89,7 @@ pub(super) fn message(
         .flex()
         .items_center()
         .gap_2()
+        .flex_wrap()
         .child(author.to_owned())
         .when_some(
             meta["created_at"]
@@ -44,6 +111,9 @@ pub(super) fn message(
                 )
             },
         );
+    let name = name.when(!streaming && meta["role"] == "assistant", |v| {
+        v.child(TurnDetails(id, turn_details(meta)))
+    });
     let text = div()
         .debug_selector(|| format!("body-{id}"))
         .child(rich::body(id, body, streaming));
