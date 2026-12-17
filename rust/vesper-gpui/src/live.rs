@@ -168,7 +168,7 @@ pub(crate) fn review_fixture_with(
                     post.try_send((path, body.unwrap_or_default())).unwrap();
                     reply.try_send(Ok(Value::Null)).unwrap();
                 }
-                Work::Preview(_, false, reply) => {
+                Work::Preview(_, media::PreviewKind::Image, reply) => {
                     let png = resvg::tiny_skia::Pixmap::new(20, 20)
                         .unwrap()
                         .encode_png()
@@ -293,12 +293,25 @@ impl Client {
     }
     pub fn preview(&self, path: String) -> Receiver<Result<media::Preview>> {
         let (tx, rx) = async_channel::bounded(1);
-        let _ = self.0.try_send(Work::Preview(path, false, tx));
+        let _ = self
+            .0
+            .try_send(Work::Preview(path, media::PreviewKind::Image, tx));
+        rx
+    }
+    pub fn source_image(&self, url: String) -> Receiver<Result<media::Preview>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::Preview(
+            "/api/v1/link-previews/source-image".into(),
+            media::PreviewKind::Source(url),
+            tx,
+        ));
         rx
     }
     pub fn html_preview(&self, path: String) -> Receiver<Result<media::Preview>> {
         let (tx, rx) = async_channel::bounded(1);
-        let _ = self.0.try_send(Work::Preview(path, true, tx));
+        let _ = self
+            .0
+            .try_send(Work::Preview(path, media::PreviewKind::Html, tx));
         rx
     }
     pub fn recording_audio(&self, id: String, data: Option<Vec<u8>>) -> Receiver<Result<Vec<u8>>> {

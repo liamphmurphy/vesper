@@ -51,12 +51,28 @@ pub fn assistant_html(file: &Value, role: &str) -> Option<String> {
     .then(|| attachment_path(file))?
 }
 
-pub(super) async fn preview(app: &VesperAppRuntime, path: &str, html: bool) -> Result<Preview> {
+pub(super) enum PreviewKind {
+    Image,
+    Html,
+    Source(String),
+}
+
+pub(super) async fn preview(
+    app: &VesperAppRuntime,
+    path: &str,
+    kind: PreviewKind,
+) -> Result<Preview> {
+    let html = matches!(kind, PreviewKind::Html);
     let max = if html { MAX_HTML } else { 25 * 1024 * 1024 };
     let client = app.http();
     let auth = api_auth_header(client.auth().ok_or("Not signed in")?.clone());
     let url = format!("{}{path}", client.base_url().trim_end_matches('/'));
-    let request = if path
+    let request = if let PreviewKind::Source(raw) = kind {
+        client
+            .raw_client()
+            .post(url)
+            .json(&serde_json::json!({"url":raw}))
+    } else if path
         .strip_prefix("/api/v1/desktops/")
         .and_then(|p| p.strip_suffix("/screenshot"))
         .is_some_and(|id| {
@@ -64,7 +80,8 @@ pub(super) async fn preview(app: &VesperAppRuntime, path: &str, html: bool) -> R
                 && id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        }) {
+        })
+    {
         client.raw_client().post(url)
     } else {
         client.raw_client().get(url)

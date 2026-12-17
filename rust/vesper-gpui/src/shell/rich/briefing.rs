@@ -27,7 +27,7 @@ pub(super) fn accent(token: Option<&str>) -> u32 {
     }
 }
 
-fn identifier(s: &str) -> bool {
+pub(super) fn identifier(s: &str) -> bool {
     !s.is_empty() && s.len() <= 80 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -45,12 +45,16 @@ pub(super) fn picture(story: &Story, previews: &Value, meta: &[Value]) -> Option
         .filter(|url| safe_link(url))
         .find_map(|url| {
             let row = rows.iter().find(|p| p["url"] == url)?;
-            let id = row["image_url"]
-                .as_str()?
-                .strip_prefix("/api/v1/link-previews/")?
-                .strip_suffix("/image")?;
-            identifier(id).then(|| format!("/api/v1/link-previews/{id}/image"))
+            preview_path(row)
         })
+}
+
+pub(super) fn preview_path(row: &Value) -> Option<String> {
+    let id = row["image_url"]
+        .as_str()?
+        .strip_prefix("/api/v1/link-previews/")?
+        .strip_suffix("/image")?;
+    identifier(id).then(|| format!("/api/v1/link-previews/{id}/image"))
 }
 
 // Scope requests and decoded artwork to the authenticated row, card and account.
@@ -106,22 +110,31 @@ impl Artwork {
 
     fn image(&self, index: usize, window: &mut Window, cx: &mut App) -> Option<Arc<Image>> {
         let path = self.paths[index].as_ref()?;
-        let key = format!("briefing-image-{}-{index}-{path}", self.epoch);
-        let data = window.use_keyed_state(key, cx, |w, cx| {
-            let rx = self.client.preview(path.clone());
-            cx.spawn_in(w, async move |this, cx| {
-                if let Ok(Ok(crate::live::media::Preview::Png(bytes))) = rx.recv().await {
-                    let _ = this.update_in(cx, |slot, _, cx| {
-                        *slot = Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
-                        cx.notify();
-                    });
-                }
-            })
-            .detach();
-            None
-        });
-        data.read(cx).clone()
+        preview_image(&self.client, self.epoch, path, window, cx)
     }
+}
+pub(super) fn preview_image(
+    client: &crate::live::Client,
+    epoch: u64,
+    path: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<Image>> {
+    let key = format!("preview-image-{epoch}-{path}");
+    let data = window.use_keyed_state(key, cx, |w, cx| {
+        let rx = client.preview(path.to_owned());
+        cx.spawn_in(w, async move |this, cx| {
+            if let Ok(Ok(crate::live::media::Preview::Png(bytes))) = rx.recv().await {
+                let _ = this.update_in(cx, |slot, _, cx| {
+                    *slot = Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        None
+    });
+    data.read(cx).clone()
 }
 
 #[cfg(target_os = "macos")]
