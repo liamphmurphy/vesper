@@ -531,7 +531,7 @@ impl Workspace {
                 .receipt
                 .as_ref()
                 .and_then(|(_, event)| Slot::read(event))
-                .is_some_and(|s| s.date() >= first + Span::new().days(5));
+                .is_some_and(|s| s.date() >= first + Span::new().days(5) && s.date() < last);
         let weekend = week.weekend || force_weekend;
         let days = if weekend { 7 } else { 5 };
         let mut header = row()
@@ -543,6 +543,8 @@ impl Workspace {
                     ws.hub.tools.pages.week = Week {
                         start: (delta != 0).then(|| first + Span::new().days(delta)),
                         weekend: ws.hub.tools.pages.week.weekend,
+                        agenda: ws.hub.tools.pages.week.agenda,
+                        receipt: ws.hub.tools.pages.week.receipt.take(),
                         ..Default::default()
                     };
                     ws.choose_tool(Route::Page(Calendar), w, cx)
@@ -620,6 +622,18 @@ impl Workspace {
                 .iter()
                 .filter(|v| v["status"] != "cancelled")
                 .filter_map(|v| Some((Slot::read(v)?, v, false)))
+                .filter(|(slot, v, _)| {
+                    let (begin, end) =
+                        crate::shell::proposals::all_day_dates(v).unwrap_or_else(|| {
+                            (
+                                slot.date(),
+                                (slot.end - Span::new().seconds(1))
+                                    .to_zoned(TimeZone::system())
+                                    .date(),
+                            )
+                        });
+                    begin < first + Span::new().days(days) && end >= first
+                })
                 .collect::<Vec<_>>();
             if let Some((_, _, choice, _, _)) = preview {
                 list.push((choice, &Value::Null, true))
@@ -1022,4 +1036,37 @@ mod tests {
         p["status"] = json!("approved");
         assert!(meeting(&p).is_none());
     }
+}
+
+#[gpui::test]
+fn agenda_survives_next_week(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1200.), px(860.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.show_route(Route::Page(Calendar), w, cx);
+            s.hub.data.insert("Events", json!({"events":[]}));
+            s.hub
+                .data
+                .insert("Calendar proposals", json!({"proposals":[]}));
+            s.hub.tools.pages.week.agenda = true;
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let b = ui.debug_bounds("hub-›").expect("next week");
+    ui.simulate_click(b.center(), Default::default());
+    ui.run_until_parked();
+    ui.update(|_, cx| {
+        let week = &view.read(cx).hub.tools.pages.week;
+        println!(
+            "AUDIT next week date={:?} agenda={}",
+            week.start, week.agenda
+        );
+        assert!(week.start.is_some() && week.agenda)
+    });
 }

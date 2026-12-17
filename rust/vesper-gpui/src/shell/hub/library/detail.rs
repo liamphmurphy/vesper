@@ -273,6 +273,33 @@ impl Workspace {
             )
         }
         body = body.child(tools);
+        let next = field(self.hub.data("Highlights"), "next");
+        let failed = self.hub.failed.contains(&"Highlights");
+        if failed || valid(next) {
+            let cursor = if valid(next) {
+                format!("&before={next}")
+            } else {
+                String::new()
+            };
+            let path = format!(
+                "reader/annotations?source_kind={}&source_id={id}&limit=200{cursor}",
+                reader_kind(it)
+            );
+            body = body.child(
+                button(
+                    "more-highlights",
+                    if failed {
+                        "Retry highlights"
+                    } else {
+                        "Older highlights"
+                    },
+                )
+                .disabled(self.hub.pending.contains_key("Highlights"))
+                .on_click(
+                    cx.listener(move |s, _, w, cx| s.fetch_hub("Highlights", path.clone(), w, cx)),
+                ),
+            );
+        }
         for (i, a) in self
             .hub
             .rows("Highlights", "annotations")

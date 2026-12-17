@@ -459,6 +459,7 @@ impl Workspace {
         self.hub.serial += 1;
         let token = self.hub.serial;
         self.hub.pending.insert(key, token);
+        let append = key == "Highlights" && path.contains("&before=");
         self.request(
             Method::GET,
             format!("/api/v1/{path}"),
@@ -472,7 +473,12 @@ impl Workspace {
                 ws.hub.pending.remove(key);
                 ws.hub.failed.retain(|k| *k != key);
                 match result {
-                    Ok(data) => {
+                    Ok(mut data) => {
+                        if append {
+                            let mut items = ws.hub.rows("Highlights", "annotations").to_vec();
+                            items.extend_from_slice(array(&data, "annotations"));
+                            data["annotations"] = Value::Array(items);
+                        }
                         if key == "App" {
                             ws.app_loaded(data, w, cx);
                         } else {
@@ -490,7 +496,9 @@ impl Workspace {
                     }
                     Err(_) => {
                         ws.hub.failed.push(key);
-                        ws.hub.data.remove(key);
+                        if !append {
+                            ws.hub.data.remove(key);
+                        }
                         if key == "App" {
                             ws.close_custom_app();
                         }

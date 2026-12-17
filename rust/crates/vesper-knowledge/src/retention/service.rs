@@ -260,6 +260,17 @@ impl Service {
         user_id: Uuid,
         filter: &AnnotationFilter,
     ) -> Result<Vec<Annotation>, AppError> {
+        self.annotation_page(ws, user_id, filter, None, None).await
+    }
+
+    pub async fn annotation_page(
+        &self,
+        ws: Uuid,
+        user_id: Uuid,
+        filter: &AnnotationFilter,
+        before: Option<Uuid>,
+        id: Option<Uuid>,
+    ) -> Result<Vec<Annotation>, AppError> {
         let limit = if filter.limit <= 0 {
             50
         } else {
@@ -280,8 +291,10 @@ impl Service {
 		  AND ($3 = '' OR source_kind = $3)
 		  AND ($4 = '' OR source_id = $4)
 		  AND ($5 = '' OR quote ILIKE '%' || $5 || '%' OR note ILIKE '%' || $5 || '%' OR source_title ILIKE '%' || $5 || '%')
-		ORDER BY created_at DESC
-		LIMIT $6"
+		  AND ($7::uuid IS NULL OR (created_at,id) < (SELECT created_at,id FROM reader_annotations WHERE id=$7 AND workspace_id=$1 AND user_id=$2))
+          AND ($8::uuid IS NULL OR id=$8)
+        ORDER BY created_at DESC, id DESC
+        LIMIT $6"
         )))
         .bind(ws)
         .bind(user_id)
@@ -289,6 +302,8 @@ impl Service {
         .bind(source_id)
         .bind(q)
         .bind(limit)
+        .bind(before)
+        .bind(id)
         .fetch_all(&self.pool)
         .await
         .map_err(internal)?;
