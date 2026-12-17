@@ -122,7 +122,7 @@ impl Workspace {
             .child(div().w(px(1.)).h(px(16.)).bg(rgb(hig::LINE)))
             .child(label(name.clone()).text_size(px(14.)).min_w_0().truncate())
             .child(chip(format!("v{seq}"), BLUE).flex_shrink_0());
-        if !doc.canvas.undo.is_empty() {
+        if doc.dirty() {
             header_left = header_left
                 .child(chip("Unsaved", hig::ORANGE).flex_shrink_0())
                 .child(
@@ -331,30 +331,62 @@ impl Workspace {
                     s.scene_tools(w, cx)
                 }));
         } else {
+            use gpui_kit_assets::IconName as Glyph;
             let design_tools = [
-                ("tool-select", "V", "Select", CanvasTool::Select),
-                ("tool-hand", "H", "Hand", CanvasTool::Hand),
-                ("tool-frame", "F", "Frame", CanvasTool::Frame),
-                ("tool-rect", "R", "Rect", CanvasTool::Rect),
-                ("tool-ellipse", "O", "Ellipse", CanvasTool::Ellipse),
-                ("tool-line", "L", "Line", CanvasTool::Line),
-                ("tool-pen", "P", "Pen", CanvasTool::Pen),
-                ("tool-text", "T", "Text", CanvasTool::Text),
-                ("tool-sticky", "S", "Sticky", CanvasTool::Sticky),
-                ("tool-section", "Sec", "Section", CanvasTool::Section),
-                ("tool-connector", "C", "Connector", CanvasTool::Connector),
+                (
+                    "tool-select",
+                    Glyph::MousePointer2,
+                    "Select · V",
+                    CanvasTool::Select,
+                ),
+                ("tool-hand", Glyph::Hand, "Pan · H", CanvasTool::Hand),
+                ("tool-frame", Glyph::Frame, "Frame · F", CanvasTool::Frame),
+                (
+                    "tool-rect",
+                    Glyph::Square,
+                    "Rectangle · R",
+                    CanvasTool::Rect,
+                ),
+                (
+                    "tool-ellipse",
+                    Glyph::Circle,
+                    "Ellipse · O",
+                    CanvasTool::Ellipse,
+                ),
+                ("tool-line", Glyph::Minus, "Line · L", CanvasTool::Line),
+                ("tool-pen", Glyph::PenTool, "Pen · P", CanvasTool::Pen),
+                ("tool-text", Glyph::Type, "Text · T", CanvasTool::Text),
+                (
+                    "tool-sticky",
+                    Glyph::StickyNote,
+                    "Sticky note · S",
+                    CanvasTool::Sticky,
+                ),
+                ("tool-section", Glyph::Group, "Section", CanvasTool::Section),
+                (
+                    "tool-connector",
+                    Glyph::Spline,
+                    "Connector · C",
+                    CanvasTool::Connector,
+                ),
             ];
-            for (id, short, _tip, tool) in design_tools {
+            for (id, icon, name, tool) in design_tools {
                 let is_active = active_tool == tool;
                 tools_row = tools_row.child(
-                    link(id, short, cx, move |s, _, cx| {
-                        if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                            d.canvas.tool = tool;
-                        }
-                        cx.notify();
-                    })
-                    .debug_selector(move || format!("studio-{id}"))
-                    .when(is_active, |b| b.primary()),
+                    Button::new(id)
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(icon))
+                        .accessibility_label(name)
+                        .tooltip(name)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                                d.canvas.tool = tool;
+                            }
+                            cx.notify();
+                        }))
+                        .debug_selector(move || format!("studio-{id}"))
+                        .when(is_active, |b| b.primary()),
                 );
             }
         }
