@@ -109,40 +109,6 @@ impl Workspace {
         );
     }
 
-    pub(super) fn toggle_bookmark(
-        &mut self,
-        i: usize,
-        n: usize,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let doc = &self.pages[i];
-        let (Some(chat), Some(item)) = (&doc.existing, doc.items.get(n)) else {
-            return;
-        };
-        let id = item.id.clone();
-        let path = format!("/api/v1/chats/{chat}/messages/{id}/bookmark");
-        let desired = doc.meta[n]["bookmarked"] != true;
-        self.request(
-            Method::PATCH,
-            path,
-            Some(json!({"bookmarked":desired})),
-            w,
-            cx,
-            move |this, result, _, _| {
-                let d = &mut this.pages[i];
-                match result {
-                    Ok(v) => {
-                        if let Some(m) = d.meta.iter_mut().find(|m| m["id"] == id) {
-                            m["bookmarked"] = v["bookmarked"].clone();
-                        }
-                    }
-                    Err(e) => d.notice = Some(e.into()),
-                }
-            },
-        );
-    }
-
     pub(super) fn change_chat(
         &mut self,
         i: usize,
@@ -237,20 +203,7 @@ impl Workspace {
                 let archive = !doc.archived;
                 self.change_chat(i, json!({"archived":archive}), w, cx);
             }
-            Some(Prompt::Retry) => {
-                if let Some(m) = doc.items.iter().rev().find(|m| m.role == "user")
-                    && let Some(s) = &mut doc.session
-                {
-                    let mut options = doc.options.clone();
-                    options.files.clear();
-                    s.submit(Intent::Send {
-                        delivery: None,
-                        text: m.body_md.clone(),
-                        options: Box::new(options),
-                        edit: true,
-                    });
-                }
-            }
+            Some(Prompt::Retry) => self.ask_retry(i, w, cx),
             Some(p @ (Prompt::Remove | Prompt::Compact)) => {
                 doc.mutating = true;
                 let delete = p == Prompt::Remove;
@@ -299,10 +252,7 @@ impl Workspace {
         let archived = doc.archived;
         let spaces = self.spaces.clone();
         let weak = cx.weak_entity();
-        let can_retry = ready
-            && doc.outgoing.is_none()
-            && !archived
-            && doc.items.iter().any(|m| m.role == "user");
+        let can_retry = doc.retry_target().is_some();
         tool("Conversation actions", Glyph::Ellipsis).dropdown_menu_with_anchor(
             Anchor::TopRight,
             move |mut menu, _, _| {
@@ -353,6 +303,10 @@ impl Workspace {
                     menu = menu.item(PopupMenuItem::new(name).disabled(!enabled).on_click(
                         move |_, w, cx| {
                             let _ = view.update(cx, |this, cx| {
+                                if kind == Prompt::Retry {
+                                    this.ask_retry(i, w, cx);
+                                    return;
+                                }
                                 let doc = &mut this.pages[i];
                                 if kind == Prompt::Rename {
                                     doc.name.update(cx, |s, cx| {

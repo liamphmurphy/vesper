@@ -288,3 +288,84 @@ fn github_push_retry_confirms_in_the_original_chat_without_losing_a_draft(cx: &m
     assert!(!text.contains(reason));
     assert!(options.files.is_empty() && requests.is_empty());
 }
+
+#[gpui::test]
+fn retry_rechecks_the_target_and_keeps_an_unrelated_draft_on_every_harness(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_component::init);
+    for h in crate::live::chat_catalog_fixture().as_array().unwrap() {
+        let harness = h["harness"].as_str().unwrap();
+        let mut view = None;
+        let (commands, requests) = async_channel::unbounded();
+        let handle = cx.open_window(size(px(760.), px(940.)), |w, cx| {
+            let v = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.hub.appearance.still = true;
+                let d = &mut ws.pages[0];
+                d.session = Some(Session {
+                    commands,
+                    ..Session::fixture()
+                });
+                d.options.harness = Some(harness.into());
+                d.options.files.push("later.md".into());
+                d.options
+                    .context_refs
+                    .push(json!({"type":"page","id":"private"}));
+                d.options.research = true;
+                d.editor
+                    .update(cx, |e, cx| e.set_value("Draft for later", w, cx));
+                ws
+            });
+            view = Some(v.clone());
+            Root::new(v, w, cx)
+        });
+        let view = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let b = ui.debug_bounds("reply-retry").unwrap();
+        ui.simulate_click(b.center(), Default::default());
+        ui.run_until_parked();
+        ui.update(|w, cx| {
+            view.update(cx, |ws, cx| {
+                assert!(ws.sheet_open());
+                ws.pages[0].items[1].id = "new".into();
+                ws.submit_sheet(0, w, cx);
+                assert!(requests.is_empty());
+                ws.close_sheet(cx);
+                ws.ask_retry(0, w, cx);
+                ws.submit_sheet(0, w, cx);
+                ws.ask_retry(0, w, cx);
+                assert!(!ws.sheet_open());
+                let d = &ws.pages[0];
+                let Intent::Send {
+                    options,
+                    text,
+                    edit: true,
+                    ..
+                } = requests.try_recv().unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(text, d.items[0].body_md);
+                assert_eq!(options.harness.as_deref(), Some(harness));
+                assert!(
+                    options.files.is_empty()
+                        && options.context_refs.is_empty()
+                        && !options.research
+                );
+                assert_eq!(d.editor.read(cx).value().as_ref(), "Draft for later");
+                assert_eq!(
+                    (
+                        d.options.files.len(),
+                        d.options.context_refs.len(),
+                        d.options.research
+                    ),
+                    (1, 1, true)
+                );
+                assert!(requests.is_empty());
+            })
+        });
+    }
+}

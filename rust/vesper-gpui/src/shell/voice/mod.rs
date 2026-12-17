@@ -114,7 +114,7 @@ impl Workspace {
             let recording = self.voice.recording.is_some() || self.voice.live.is_some();
             #[cfg(target_os = "linux")]
             let recording = false;
-            if !recording {
+            if !recording && (playing || d.existing.is_none()) {
                 #[cfg(target_os = "macos")]
                 if playing
                     && let Some(play) = self.voice.reading.as_ref().and_then(|r| r.play.as_ref())
@@ -170,6 +170,11 @@ impl Workspace {
                 })));
             }
         }
+        actions
+    }
+    pub(super) fn chat_link_for_reply(&self, n: usize) -> Option<String> {
+        let d = &self.pages[self.nav.current()];
+        let item = d.items.get(n);
         // Native vesper:// URLs only address the chat. A ?message= query
         // works for in-app navigation but makes the external URL invalid.
         if let Some(chat) = &d.existing
@@ -179,15 +184,42 @@ impl Workspace {
             && d.extra["temporary"] != true
             && let Some(link) = sh_br_deep_link_href_to_vesper(format!("/chat/{chat}"))
         {
-            actions = actions.child(button("Copy chat link", Glyph::Link).on_click(
-                move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                },
-            ));
+            return Some(link);
         }
-        actions
+        None
     }
-
+    pub(super) fn can_read(&self, i: usize, n: usize) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.voice.live.is_some() || self.voice.recording.is_some() {
+            return false;
+        }
+        synthesizer().is_some()
+            && self.pages[i]
+                .page
+                .messages
+                .get(n)
+                .is_some_and(|m| !m.body.trim().is_empty())
+            && !self
+                .voice
+                .reading
+                .as_ref()
+                .is_some_and(|r| r.page == i && r.row == n)
+    }
+    pub(super) fn start_reading(
+        &mut self,
+        i: usize,
+        n: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_read(i, n)
+            && let Some(program) = synthesizer()
+        {
+            self.voice.reading = None;
+            self.read_message(i, n, program, w, cx);
+            cx.notify()
+        }
+    }
     fn read_message(
         &mut self,
         i: usize,

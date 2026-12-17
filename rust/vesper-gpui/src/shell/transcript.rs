@@ -125,29 +125,44 @@ impl Workspace {
         }
         let meta = d.meta.get(n).unwrap_or(&Value::Null);
         let live = d.items.get(n).is_some() && d.existing.is_some();
-        let editable = live
-            && d.outgoing.is_none()
-            && !d.archived
-            && !d.mutating
-            && d.session
-                .as_ref()
-                .is_some_and(|s| s.ready() && s.proposal.is_none());
-        let last_user = editable
-            && d.items[n].role == "user"
-            && !d.items[n + 1..].iter().any(|it| it.role == "user");
-        let mut actions = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .w_full()
-            .max_w(px(self.hub.appearance.column()))
-            .text_xs()
-            .text_color(rgb(MUTED))
-            .when(m.author == "You", |v| v.justify_end())
-            .when(m.author != "You", |v| {
-                v.pl(px(self.hub.appearance.diameter() + 10.))
-            });
-        let text = m.body.clone();
+        let is_assistant = meta["role"] == "assistant";
+        let turn_key = meta["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| n.to_string(), str::to_owned);
+        let details_open = is_assistant && d.open_turn_details.contains(&turn_key);
+        let details_label = if details_open {
+            "Hide turn details"
+        } else {
+            "Turn details"
+        };
+        let details = if is_assistant {
+            let a11y = format!(
+                "{details_label} · {} · {}",
+                row::turn_summary(meta),
+                row::turn_details(meta)
+            );
+            Some(
+                Button::new(("turn-details", n))
+                    .small()
+                    .ghost()
+                    .label(details_label)
+                    .text_color(rgb(MUTED))
+                    .tooltip(details_label)
+                    .accessibility_label(a11y)
+                    .when(details_open, |b| b.text_color(rgb(hig::BLUE)))
+                    .debug_selector(move || format!("turn-details-btn-{n}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let open = &mut this.pages[i].open_turn_details;
+                        if !open.remove(&turn_key) {
+                            open.insert(turn_key.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
+        } else {
+            None
+        };
         let action = |label: &'static str| {
             Button::new((label, n))
                 .small()
@@ -155,74 +170,6 @@ impl Workspace {
                 .tooltip(label)
                 .accessibility_label(label)
         };
-        actions = actions.child(action("Copy message").icon(IconName::Copy).on_click(
-            move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
-        ));
-        if live {
-            actions = actions.child(
-                action("Message actions")
-                    .icon(Glyph::Ellipsis)
-                    .on_click(cx.listener(move |s, _, w, cx| s.message_actions(i, n, w, cx))),
-            );
-            if meta["role"] == "assistant" {
-                actions = actions.child(
-                    action("Promote to Eval")
-                        .icon(Glyph::Target)
-                        .on_click(cx.listener(move |s, _, w, cx| s.capture_eval(i, n, w, cx))),
-                );
-            }
-            let bookmarked = meta["bookmarked"] == true;
-            actions = actions
-                .child(
-                    action(if bookmarked {
-                        "Remove bookmark"
-                    } else {
-                        "Bookmark message"
-                    })
-                    .icon(Glyph::Bookmark)
-                    .when(bookmarked, |v| v.text_color(rgb(hig::BLUE)))
-                    .on_click(cx.listener(move |this, _, w, cx| this.toggle_bookmark(i, n, w, cx))),
-                )
-                .child(
-                    action("Save to Knowledge")
-                        .icon(Glyph::BookOpen)
-                        .on_click(cx.listener(move |s, _, w, cx| s.share_chat(i, Some(n), w, cx))),
-                )
-                .child(
-                    action("Second opinion")
-                        .icon(Glyph::MessagesSquare)
-                        .disabled(!editable)
-                        .on_click(
-                            cx.listener(move |s, _, w, cx| s.second_opinion(i, Some(n), w, cx)),
-                        ),
-                )
-                .child(
-                    action("Fork conversation here")
-                        .icon(Glyph::GitBranch)
-                        .disabled(!editable)
-                        .on_click(cx.listener(move |this, _, w, cx| this.fork_at(i, n, w, cx))),
-                )
-                .when(last_user, |v| {
-                    v.child(
-                        action("Edit last message")
-                            .label("Edit")
-                            .on_click(cx.listener(move |this, _, w, cx| this.edit_last(i, w, cx))),
-                    )
-                })
-                .when(
-                    editable && n + 1 == d.items.len() && d.items[n].role == "assistant",
-                    |v| {
-                        v.child(
-                            action("Retry turn")
-                                .icon(Glyph::RotateCcw)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pages[i].prompt = Some(actions::Prompt::Retry);
-                                    cx.notify();
-                                })),
-                        )
-                    },
-                );
-        }
         let mut row = div()
             .group("chat-message")
             .when(m.author == "You", |v| v.mb(px(-1.)))
@@ -238,7 +185,7 @@ impl Workspace {
                 None,
                 meta,
                 self.hub.appearance,
-                self.turn_steps(i, n, cx),
+                (self.turn_steps(i, n, cx), details),
             ));
         if self.nav.current() != i {
             return row
@@ -443,53 +390,10 @@ impl Workspace {
                     ),
             );
         }
-        let is_assistant = meta["role"] == "assistant";
-        let turn_key = meta["id"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| n.to_string(), str::to_owned);
-        let details_open = is_assistant && d.open_turn_details.contains(&turn_key);
-        let details_label = if details_open {
-            "Hide turn details"
-        } else {
-            "Turn details"
-        };
         row.children(self.message_cards(i, meta["id"].as_str().unwrap_or_default(), cx))
             .child(self.research_controls(i, n, cx))
             .children(self.result_action(i, n, cx))
-            .child(
-                actions
-                    .child(self.media_actions(i, n, cx))
-                    .when(is_assistant, |v| {
-                        let a11y = format!(
-                            "{details_label} · {} · {}",
-                            row::turn_summary(meta),
-                            row::turn_details(meta)
-                        );
-                        v.child(
-                            Button::new(("turn-details", n))
-                                .small()
-                                .ghost()
-                                .icon(Glyph::Info)
-                                .tooltip(details_label)
-                                .accessibility_label(a11y)
-                                .when(details_open, |b| b.text_color(rgb(hig::BLUE)))
-                                .debug_selector(move || format!("turn-details-btn-{n}"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let open = &mut this.pages[i].open_turn_details;
-                                    if !open.remove(&turn_key) {
-                                        open.insert(turn_key.clone());
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(m.author == "You", |v| {
-                        v.opacity(0.)
-                            .group_hover("chat-message", |v| v.opacity(1.))
-                            .in_focus(|v| v.opacity(1.))
-                    }),
-            )
+            .child(self.reply_bar(i, n, m, cx))
             .when(details_open, |v| {
                 let mut list = div()
                     .flex()

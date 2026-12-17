@@ -568,7 +568,7 @@ impl Workspace {
             Target::Retry => {
                 let doc = &mut self.pages[self.nav.current()];
                 if doc.review.retry_available(doc) {
-                    doc.prompt = Some(actions::Prompt::Retry);
+                    self.ask_retry(self.nav.current(), w, cx);
                 }
             }
             Target::Page(i) => self.navigate(i, w, cx),

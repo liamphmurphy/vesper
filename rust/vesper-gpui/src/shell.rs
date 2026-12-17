@@ -22,6 +22,7 @@ mod knowledge;
 mod media;
 mod permissions;
 mod proposals;
+mod reply_actions;
 mod research;
 mod restore;
 mod results;
@@ -126,6 +127,7 @@ struct Document {
     generation: u64,
     mutating: bool,
     prompt: Option<actions::Prompt>,
+    feedback: reply_actions::Feedback,
     open_turn_details: std::collections::HashSet<String>,
 }
 
@@ -195,6 +197,7 @@ impl Document {
             mutating: false,
             prompt: None,
             open_turn_details: Default::default(),
+            feedback: Default::default(),
         }
     }
 }

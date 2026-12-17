@@ -430,7 +430,10 @@ impl Workspace {
                     tab.options.research = false;
                 }
                 tab.dismissed = false;
-                let submitted = tab.pending_command.take().filter(|(_, body)| body == &text);
+                let submitted = (!retry)
+                    .then(|| tab.pending_command.take())
+                    .flatten()
+                    .filter(|(_, body)| body == &text);
                 let original = submitted
                     .as_ref()
                     .map_or(text.as_str(), |(draft, _)| draft.as_str());

@@ -363,8 +363,8 @@ impl Workspace {
                                     .editor
                                     .update(cx, |s, cx| s.set_value("Keep this unsent", w, cx));
                                 view.pages[i].options.files.push("README.md".into());
-                                view.pages[i].prompt = Some(actions::Prompt::Retry);
-                                view.confirm(i, w, cx);
+                                view.ask_retry(i,w,cx);
+                                view.submit_sheet(0,w,cx);
                             }
                             21 => {
                                 let i = view.nav.current();

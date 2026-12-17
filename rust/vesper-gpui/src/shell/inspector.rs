@@ -1057,3 +1057,22 @@ impl Workspace {
         cx.notify();
     }
 }
+
+impl Workspace {
+    pub(super) fn start_reply_thread(
+        &mut self,
+        id: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let i = self.nav.current();
+        if self.pages[i].review.sending {
+            return;
+        }
+        self.show_threads(w, cx);
+        let r = &mut self.pages[i].review;
+        r.select_thread(None, w, cx);
+        r.picking = true;
+        self.start_prompt(Target::Thread(id), w, cx)
+    }
+}

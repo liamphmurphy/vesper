@@ -194,7 +194,7 @@ pub(super) fn message(
     live: Option<rich::Live>,
     meta: &Value,
     appearance: hub::Appearance,
-    log: Div,
+    (log, details): (Div, Option<Button>),
 ) -> impl IntoElement + use<> {
     let streaming = live.is_some();
     let avatar = character::avatar(
@@ -233,6 +233,31 @@ pub(super) fn message(
                 )
             },
         );
+    let name = name.when_some(details, |v, b| {
+        let environment = environment_of(meta);
+        v.when(environment != "not recorded", |v| {
+            v.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(hig::SOFT))
+                    .child(environment.to_owned()),
+            )
+        })
+        .when_some(
+            meta["context_tokens"].as_u64().filter(|n| *n > 0),
+            |v, t| {
+                v.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(hig::SOFT))
+                        .font_weight(FontWeight::NORMAL)
+                        .child(format!("{} tokens", compact_tokens(t))),
+                )
+            },
+        )
+        .child(b)
+    });
     let text = div()
         .debug_selector(|| format!("body-{id}"))
         .child(rich::message_body(id, body, live));

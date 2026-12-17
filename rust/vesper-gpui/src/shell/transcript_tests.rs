@@ -26,7 +26,7 @@ fn turn_details_formats_recorded_and_missing_fields() {
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
-fn turn_details_lives_in_action_bar_and_toggles_on_click(cx: &mut TestAppContext) {
+fn turn_details_lives_in_message_header_and_toggles_on_click(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
     let handle = cx.open_window(size(px(760.), px(1200.)), |w, cx| {
         let view = cx.new(|cx| {
@@ -53,11 +53,11 @@ fn turn_details_lives_in_action_bar_and_toggles_on_click(cx: &mut TestAppContext
         .debug_bounds("turn-details-btn-1")
         .expect("missing turn-details-btn-1");
     assert!(
-        button.top() >= body.bottom(),
-        "turn details button should sit below the message body in the action bar"
+        button.bottom() <= body.top(),
+        "turn details button should sit in the byline above the message body"
     );
 
-    // Clicking the action-bar button reveals the turn details panel below it.
+    // Clicking the byline button reveals the turn details panel below it.
     visual.simulate_click(button.center(), Default::default());
     visual.run_until_parked();
     let panel = visual
@@ -72,4 +72,57 @@ fn turn_details_lives_in_action_bar_and_toggles_on_click(cx: &mut TestAppContext
     visual.simulate_click(button.center(), Default::default());
     visual.run_until_parked();
     assert!(visual.debug_bounds("turn-details-panel-1").is_none());
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn copy_and_bookmark_recovery_are_local_to_the_reply(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(1080.)), |w, cx| {
+        let mut first = true;
+        let client = crate::live::documents_fixture_result(
+            cx,
+            move |_, path, body| {
+                if path.ends_with("reply/bookmark") {
+                    assert_eq!(body, json!({"bookmarked":true}));
+                    if std::mem::take(&mut first) {
+                        return Err("offline");
+                    }
+                    return Ok(json!({"message_id":"reply","bookmarked":true}));
+                }
+                Ok(json!({}))
+            },
+            |_| vec![],
+        );
+        let v = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(true, w, cx);
+            ws.client = Some(client);
+            ws.hub.appearance.still = true;
+            ws
+        });
+        view = Some(v.clone());
+        gpui_component::Root::new(v, w, cx)
+    });
+    let view = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for key in ["reply-copy-1", "reply-bookmark-1", "bookmark-retry-1"] {
+        let b = ui
+            .debug_bounds(key)
+            .unwrap_or_else(|| panic!("missing {key}"));
+        ui.simulate_click(b.center(), Default::default());
+        ui.run_until_parked();
+    }
+    ui.update(|_, cx| {
+        let d = &view.read(cx).pages[0];
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            d.page.messages[1].body
+        );
+        assert_eq!(d.meta[1]["bookmarked"], true);
+        assert!(d.meta[0]["bookmarked"].is_null());
+    });
+    assert!(ui.debug_bounds("bookmark-retry-1").is_none());
 }
