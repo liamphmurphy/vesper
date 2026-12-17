@@ -1,0 +1,406 @@
+use super::*;
+use crate::shell::hub::{Destination as HubDest, Route};
+use std::{cell::RefCell, rc::Rc};
+
+#[gpui::test]
+fn slides_studio_three_pane_thumbnails_shapes_inline_text_theme_and_presenter(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{AppContext, VisualTestContext};
+
+    cx.update(gpui_component::init);
+    let mut deck = sample(Slides);
+    append_page(Slides, &mut deck).unwrap();
+    deck["slides"][0]["notes"] = json!("Opening hook for keynote.");
+    deck["slides"][1]["notes"] = json!("Second slide talking points.");
+    let deck_str = deck.to_string();
+
+    let mut view = None;
+    let handle = cx.open_window(size(px(1440.), px(900.)), |w, cx| {
+        let deck_cl = deck_str.clone();
+        let client = crate::live::documents_fixture(
+            cx,
+            move |method, path, _body| match (method, path) {
+                (Method::GET, "/api/v1/slides") => json!({
+                    "decks": [{"id": "deck-s1", "title": "Keynote", "chat_id": "chat-s1"}]
+                }),
+                (Method::GET, "/api/v1/slides/deck-s1")
+                | (Method::GET, "/api/v1/canvases/deck-s1") => json!({
+                    "id": "deck-s1",
+                    "title": "Keynote",
+                    "chat_id": "chat-s1",
+                    "kind": "deck",
+                    "seq": 1
+                }),
+                (Method::GET, "/api/v1/chats/chat-s1/canvases/deck-s1") => json!({
+                    "id": "deck-s1",
+                    "title": "Keynote",
+                    "chat_id": "chat-s1",
+                    "kind": "deck",
+                    "seq": 1,
+                    "body": deck_cl.clone(),
+                    "versions": [{"seq": 1}]
+                }),
+                (Method::GET, "/api/v1/chats/chat-s1/canvases/deck-s1/versions") => json!({
+                    "id": "deck-s1",
+                    "seq": 1,
+                    "body": deck_cl.clone(),
+                    "versions": [{"seq": 1}]
+                }),
+                _ => json!({"chats": [], "messages": [], "has_more": false}),
+            },
+            |_| Vec::new(),
+        );
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.hub.appearance.still = true;
+            ws.client = Some(client);
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+
+    ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/slides/deck-s1", w, cx)));
+    ui.run_until_parked();
+
+    // 1. 3-Pane Studio renders visual slide thumbnails, pan/zoom artboard, and Properties inspector.
+    assert!(ui.debug_bounds("studio-3pane").is_some());
+    assert!(ui.debug_bounds("slide-thumb-strip").is_some());
+    assert!(ui.debug_bounds("slide-thumb-0").is_some());
+    assert!(ui.debug_bounds("slide-thumb-1").is_some());
+    assert!(ui.debug_bounds("studio-artboard").is_some());
+    assert!(ui.debug_bounds("studio-props-panel").is_some());
+
+    // 2. Open the 21-shape picker palette and verify it renders.
+    let shapes_btn = ui
+        .debug_bounds("studio-shapes-toggle")
+        .expect("Shapes dropdown toggle");
+    ui.simulate_click(shapes_btn.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("studio-shapes-palette").is_some());
+
+    // 3. Select first text element -> verify all 8 resize handles render -> open inline text editor and commit.
+    let first_el_id = ui.read(|cx| {
+        let s = view.read(cx);
+        let d = s.hub.tools.pages.document.as_ref().unwrap();
+        d.json["slides"][0]["elements"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    ui.update(|_w, cx| {
+        view.update(cx, |ws, cx| {
+            let d = ws.hub.tools.pages.document.as_mut().unwrap();
+            d.canvas
+                .select_single(first_el_id.clone(), &d.json, Slides, 0);
+            cx.notify();
+        })
+    });
+    ui.run_until_parked();
+    for handle in manipulation::Handle8::ALL {
+        assert!(
+            ui.debug_bounds(handle.id()).is_some(),
+            "missing resize handle {}",
+            handle.id()
+        );
+    }
+
+    let edit_text_btn = ui
+        .debug_bounds("studio-prop-edit-text")
+        .expect("Inline text edit button");
+    ui.simulate_click(edit_text_btn.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("studio-inline-text").is_some());
+
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            let ed = ws
+                .hub
+                .tools
+                .pages
+                .document
+                .as_ref()
+                .unwrap()
+                .canvas
+                .inline_edit
+                .as_ref()
+                .unwrap()
+                .editor
+                .clone();
+            ed.update(cx, |s, cx| s.set_value("Updated Keynote Title", w, cx));
+            ws.commit_inline_text_edit(w, cx);
+        })
+    });
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("studio-inline-text").is_none());
+    ui.read(|cx| {
+        let s = view.read(cx);
+        let d = s.hub.tools.pages.document.as_ref().unwrap();
+        assert!(d.json.to_string().contains("Updated Keynote Title"));
+    });
+
+    // 4. Switch to Theme tab -> verify 7-color Theme Editor and live contrast audit render.
+    let theme_tab = ui
+        .debug_bounds("studio-inspector-Theme")
+        .expect("Theme inspector tab");
+    ui.simulate_click(theme_tab.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("studio-theme-panel").is_some());
+    assert!(ui.debug_bounds("studio-contrast-audit").is_some());
+
+    // 5. Enter Presenter mode -> verify HUD, toggle Speaker Notes drawer (N) & Shortcuts (?), and jump to slide 2.
+    let present_btn = ui.debug_bounds("studio-present").expect("Present button");
+    ui.simulate_click(present_btn.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("studio-presenter").is_some());
+    assert!(ui.debug_bounds("presenter-hud").is_some());
+
+    ui.simulate_keystrokes("n");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("presenter-notes-drawer").is_some());
+
+    ui.simulate_keystrokes("?");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("presenter-shortcuts-overlay").is_some());
+
+    ui.simulate_keystrokes("2 enter");
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let s = view.read(cx);
+        assert_eq!(s.hub.tools.pages.document.as_ref().unwrap().index, 1);
+    });
+}
+
+#[gpui::test]
+fn designs_studio_layer_tree_nested_select_prototype_inspect_and_review(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{AppContext, VisualTestContext};
+
+    cx.update(gpui_component::init);
+    let design = json!({
+        "schema": 1,
+        "assets": {},
+        "mode": "dark",
+        "links": [],
+        "token_sets": {},
+        "pages": [{
+            "id": "p1",
+            "name": "Checkout",
+            "children": [
+                {
+                    "id": "frame-1",
+                    "type": "frame",
+                    "name": "Card Screen",
+                    "x": 40, "y": 40, "w": 360, "h": 420,
+                    "fill": "#1c1c27",
+                    "children": [{
+                        "id": "btn-1",
+                        "type": "shape",
+                        "shape": "rect",
+                        "name": "Pay Button",
+                        "x": 32, "y": 320, "w": 296, "h": 48,
+                        "fill": "#7155cf",
+                        "radius": 10
+                    }]
+                },
+                {
+                    "id": "frame-2",
+                    "type": "frame",
+                    "name": "Receipt Screen",
+                    "x": 480, "y": 40, "w": 360, "h": 420,
+                    "fill": "#1c1c27",
+                    "children": []
+                }
+            ]
+        }]
+    });
+    let design_str = design.to_string();
+    let writes: Rc<RefCell<Vec<(Method, String, Value)>>> = Rc::new(RefCell::new(Vec::new()));
+    let writes_cl = writes.clone();
+
+    let mut view = None;
+    let handle = cx.open_window(size(px(1440.), px(900.)), |w, cx| {
+        let des_cl = design_str.clone();
+        let client = crate::live::documents_fixture(
+            cx,
+            move |method, path, body| {
+                if method != Method::GET {
+                    writes_cl
+                        .borrow_mut()
+                        .push((method.clone(), path.to_owned(), body.clone()));
+                }
+                match (method, path) {
+                    (Method::GET, "/api/v1/designs") => json!({
+                        "designs": [{"id": "des-s1", "title": "Checkout", "seq": 1}]
+                    }),
+                    (Method::GET, "/api/v1/designs/des-s1") => json!({
+                        "id": "des-s1",
+                        "title": "Checkout",
+                        "settings": {"direct_edit": false},
+                        "seq": 1
+                    }),
+                    (Method::GET, "/api/v1/designs/des-s1/versions") => json!({
+                        "versions": [{"seq": 1}]
+                    }),
+                    (Method::GET, "/api/v1/designs/des-s1/versions/1") => json!({
+                        "seq": 1,
+                        "body": des_cl.clone()
+                    }),
+                    (Method::GET, "/api/v1/designs/des-s1/proposals") => json!({
+                        "proposals": [{
+                            "id": "prop-1",
+                            "status": "pending",
+                            "summary": "Accent primary button",
+                            "ops": [{
+                                "op": "update",
+                                "id": "btn-1",
+                                "patch": {"fill": "#4ba3ff"}
+                            }]
+                        }]
+                    }),
+                    _ => json!({"chats": [], "messages": [], "has_more": false}),
+                }
+            },
+            |_| Vec::new(),
+        );
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.hub.appearance.still = true;
+            ws.client = Some(client);
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+
+    ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/designs/des-s1", w, cx)));
+    ui.run_until_parked();
+
+    ui.read(|cx| {
+        assert_eq!(view.read(cx).route(), Some(Route::Page(HubDest::Designs)));
+    });
+    assert!(ui.debug_bounds("studio-3pane").is_some());
+    assert!(ui.debug_bounds("design-layer-tree").is_some());
+    assert!(ui.debug_bounds("layer-tree-frame-1").is_some());
+    assert!(ui.debug_bounds("layer-tree-btn-1").is_some());
+
+    // 1. Collapse & expand parent frame in the recursive layer tree.
+    let fold_btn = ui
+        .debug_bounds("layer-fold-frame-1")
+        .expect("Frame collapse chevron");
+    ui.simulate_click(fold_btn.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("layer-tree-btn-1").is_none());
+    let fold_btn = ui
+        .debug_bounds("layer-fold-frame-1")
+        .expect("Frame expand chevron");
+    ui.simulate_click(fold_btn.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("layer-tree-btn-1").is_some());
+
+    // 2. Toggle visibility (eye) and lock flags on nested child `btn-1`, then restore so it's selectable.
+    let eye_btn = ui.debug_bounds("layer-eye-btn-1").expect("Eye toggle");
+    ui.simulate_click(eye_btn.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let d = view.read(cx).hub.tools.pages.document.as_ref().unwrap();
+        assert_eq!(
+            d.json["pages"][0]["children"][0]["children"][0]["visible"],
+            false
+        );
+    });
+    let eye_btn = ui.debug_bounds("layer-eye-btn-1").expect("Eye restore");
+    ui.simulate_click(eye_btn.center(), Default::default());
+    ui.run_until_parked();
+
+    let lock_btn = ui.debug_bounds("layer-lock-btn-1").expect("Lock toggle");
+    ui.simulate_click(lock_btn.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let d = view.read(cx).hub.tools.pages.document.as_ref().unwrap();
+        assert_eq!(
+            d.json["pages"][0]["children"][0]["children"][0]["locked"],
+            true
+        );
+    });
+    let lock_btn = ui.debug_bounds("layer-lock-btn-1").expect("Lock restore");
+    ui.simulate_click(lock_btn.center(), Default::default());
+    ui.run_until_parked();
+
+    // 3. Select nested `btn-1` -> verify 8 resize handles + Inspect tab CSS/Tailwind/React codegen.
+    let btn_row = ui.debug_bounds("layer-tree-btn-1").expect("btn-1 row");
+    ui.simulate_click(btn_row.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("handle-nw").is_some());
+    assert!(ui.debug_bounds("handle-se").is_some());
+
+    let inspect_tab = ui
+        .debug_bounds("studio-inspector-Inspect")
+        .expect("Inspect tab");
+    ui.simulate_click(inspect_tab.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("studio-inspect-panel").is_some());
+    assert!(ui.debug_bounds("studio-inspect-code").is_some());
+    let tw_tab = ui
+        .debug_bounds("studio-inspect-tailwind")
+        .expect("Tailwind target");
+    ui.simulate_click(tw_tab.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("studio-inspect-code").is_some());
+
+    // 4. Switch to Prototype tab and add an interactive wire from `btn-1`.
+    let proto_tab = ui
+        .debug_bounds("studio-inspector-Prototype")
+        .expect("Prototype tab");
+    ui.simulate_click(proto_tab.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("studio-prototype-panel").is_some());
+    let add_wire = ui
+        .debug_bounds("studio-proto-add-wire")
+        .expect("Add prototype wire button");
+    ui.simulate_click(add_wire.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let d = view.read(cx).hub.tools.pages.document.as_ref().unwrap();
+        assert_eq!(d.json["links"].as_array().map(Vec::len), Some(1));
+    });
+
+    // 5. Switch to Review tab -> verify numbered canvas diff badge + Overlay/After/Before + Apply POST.
+    let review_tab = ui
+        .debug_bounds("studio-inspector-Review")
+        .expect("Review tab");
+    ui.simulate_click(review_tab.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("studio-review-panel").is_some());
+    assert!(ui.debug_bounds("review-badge-1").is_some());
+
+    let after_mode = ui
+        .debug_bounds("studio-review-mode-After")
+        .expect("After review mode");
+    ui.simulate_click(after_mode.center(), Default::default());
+    ui.run_until_parked();
+
+    let apply_btn = ui
+        .debug_bounds("studio-review-apply")
+        .expect("Apply proposal review button");
+    ui.simulate_click(apply_btn.center(), Default::default());
+    ui.run_until_parked();
+    assert!(writes.borrow().iter().any(|(m, p, _)| {
+        *m == Method::POST && p == "/api/v1/designs/des-s1/proposals/prop-1/resolve"
+    }));
+
+    // 6. Switch to Chat tab inside Studio Inspector -> verify Companion Chat & Suggests/Direct toggle.
+    let chat_tab = ui.debug_bounds("studio-inspector-Chat").expect("Chat tab");
+    ui.simulate_click(chat_tab.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("document-docked-chat").is_some());
+    assert!(ui.debug_bounds("design-direct-toggle").is_some());
+}

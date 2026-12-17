@@ -153,12 +153,41 @@ impl Workspace {
             .is_empty()
     }
 
+    pub(in crate::shell) fn has_outer_doc_chat_pane(&self) -> bool {
+        if !self.has_doc_inspector() {
+            return false;
+        }
+        // Slides and Designs embed Companion Chat inside their persistent 3-pane Studio Inspector
+        // once the document is loaded (not presenting).
+        if let Some(Route::Page(p @ (Slides | Designs))) = self.route()
+            && self
+                .hub
+                .tools
+                .pages
+                .document
+                .as_ref()
+                .is_some_and(|d| d.kind == p && !d.presenting)
+        {
+            return false;
+        }
+        true
+    }
+
     pub(in crate::shell) fn toggle_doc_inspector(
         &mut self,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.doc_inspector_open = !self.doc_inspector_open;
+        if let Some(d) = self.hub.tools.pages.document.as_mut()
+            && matches!(d.kind, Slides | Designs)
+        {
+            d.canvas.inspector_tab = if self.doc_inspector_open {
+                documents::manipulation::InspectorTab::Chat
+            } else {
+                documents::manipulation::InspectorTab::Properties
+            };
+        }
         if self.doc_inspector_open {
             let brief = self.hub.tools.pages.pending_brief.take();
             self.sync_document_dock_chat(brief, w, cx);

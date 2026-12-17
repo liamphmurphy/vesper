@@ -308,11 +308,21 @@ pub(super) fn preview(
     index: usize,
     images: &Artwork,
 ) -> Option<image::RgbaImage> {
+    preview_max(p, doc, index, images, 1600.)
+}
+
+pub(super) fn preview_max(
+    p: Destination,
+    doc: &Value,
+    index: usize,
+    images: &Artwork,
+    max_dim: f32,
+) -> Option<image::RgbaImage> {
     let tree = scene(p, doc, index, images)?;
     let size = tree.size();
-    let scale = (1600. / size.width().max(size.height())).min(3.);
-    let w = (size.width() * scale).ceil() as u32;
-    let h = (size.height() * scale).ceil() as u32;
+    let scale = (max_dim / size.width().max(size.height()).max(1.)).min(3.);
+    let w = (size.width() * scale).ceil().max(1.) as u32;
+    let h = (size.height() * scale).ceil().max(1.) as u32;
     let mut canvas = resvg::tiny_skia::Pixmap::new(w, h)?;
     resvg::render(
         &tree,

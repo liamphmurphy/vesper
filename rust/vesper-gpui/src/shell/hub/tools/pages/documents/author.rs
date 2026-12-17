@@ -1,7 +1,7 @@
 use super::*;
 use sl::layout::{SlReviewDecision, SlReviewDecisionEntry};
 
-fn duplicate_slide(body: &mut Value, index: usize) -> Result<(), String> {
+pub(super) fn duplicate_slide(body: &mut Value, index: usize) -> Result<(), String> {
     let slides = body["slides"].as_array_mut().ok_or("Missing slides.")?;
     let mut slide = slides.get(index).ok_or("Select a slide.")?.clone();
     slide["id"] = json!(sl::sl_new_id("s".into()));

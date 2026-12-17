@@ -287,14 +287,11 @@ impl Workspace {
         let doc = d.json.clone();
         let index = d.index;
         let images = d.images.clone();
-        let mut formats = if p == Slides {
-            vec!["PPTX"]
+        let formats = if p == Slides {
+            vec!["PPTX", "PDF", "SVG", "PNG 1×", "PNG 2×"]
         } else {
-            vec!["SVG", "PNG 1×", "PNG 2×"]
+            vec!["SVG", "PNG 1×", "PNG 2×", "PDF"]
         };
-        if cfg!(target_os = "macos") {
-            formats.push("PDF")
-        }
         let sh = Sheet::new("Export", name.clone())
             .pick("Format", &formats, formats[0])
             .pick("Destination", &["Save as…", "Library"], "Save as…");
@@ -427,51 +424,172 @@ fn encode(
                 if format == "PNG 1×" { 1. } else { 2. },
             )?,
         )),
-        "PDF" => {
-            use base64::{Engine, engine::general_purpose::STANDARD};
-            use std::{
-                io::Write,
-                process::{Command, Stdio},
-            };
-            let mut pages = vec![];
-            let mut total = 0;
-            for i in 0..array(doc, page_key(p)).len() {
-                let bytes = png(p, doc, i, images, 1.)?;
-                total += bytes.len();
-                if total > 96 * 1024 * 1024 {
-                    return Err("PDF exceeds the export memory limit.");
-                }
-                pages.push(STANDARD.encode(bytes))
-            }
-            if pages.is_empty() {
-                return Err("Empty document.");
-            }
-            let mut child = Command::new(
-                std::env::current_exe()
-                    .map_err(|_| "Missing bundle")?
-                    .with_file_name("VesperReader"),
-            )
-            .env_clear()
-            .args(["Studio", "--export-images"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|_| "Open the Mac bundle to export PDF.")?;
-            let written = child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(json!(pages).to_string().as_bytes());
-            let out = child
-                .wait_with_output()
-                .map_err(|_| "PDF export interrupted")?;
-            if written.is_err() || !out.status.success() || !out.stdout.starts_with(b"%PDF-") {
-                return Err("PDF creation failed.");
-            }
-            Ok(("pdf", out.stdout))
-        }
+        "PDF" => Ok(("pdf", encode_pdf(p, doc, images)?)),
         _ => Err("Unknown format"),
     }
+}
+
+/// Pure-Rust cross-platform multi-page PDF exporter using `/DCTDecode` JPEG streams.
+/// Automatically skips `hidden == true` slides on Slides decks and preserves exact page aspect ratios.
+pub(super) fn encode_pdf(
+    p: Destination,
+    doc: &Value,
+    images: &Artwork,
+) -> Result<Vec<u8>, &'static str> {
+    use image::codecs::jpeg::JpegEncoder;
+    let pages = array(doc, page_key(p));
+    let mut rendered: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+    let mut total_bytes = 0usize;
+    for (i, page) in pages.iter().enumerate() {
+        if p == Slides && page["hidden"] == true {
+            continue;
+        }
+        let scene = artwork::scene(p, doc, i, images).ok_or("Unable to render page for PDF.")?;
+        let w = (scene.size().width().ceil() as u32).clamp(1, 3840);
+        let h = (scene.size().height().ceil() as u32).clamp(1, 3840);
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or("Invalid page size.")?;
+        resvg::render(
+            &scene,
+            resvg::tiny_skia::Transform::identity(),
+            &mut pixmap.as_mut(),
+        );
+        // Convert premultiplied RGBA pixmap to opaque RGB bytes for JPEG encoding.
+        let src = pixmap.data();
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for px in src.as_chunks::<4>().0 {
+            let a = u16::from(px[3]);
+            if a == 255 {
+                rgb.extend_from_slice(&px[..3]);
+            } else if a == 0 {
+                rgb.extend_from_slice(&[255, 255, 255]);
+            } else {
+                // Unpremultiply against white background.
+                let inv = 255 - a;
+                let r = ((u16::from(px[0]) + inv).min(255)) as u8;
+                let g = ((u16::from(px[1]) + inv).min(255)) as u8;
+                let b = ((u16::from(px[2]) + inv).min(255)) as u8;
+                rgb.extend_from_slice(&[r, g, b]);
+            }
+        }
+        let mut jpeg = Vec::new();
+        let mut enc = JpegEncoder::new_with_quality(&mut jpeg, 92);
+        enc.encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
+            .map_err(|_| "Could not encode PDF page image.")?;
+        total_bytes += jpeg.len();
+        if total_bytes > 96 * 1024 * 1024 {
+            return Err("PDF exceeds the export memory limit.");
+        }
+        rendered.push((w, h, jpeg));
+    }
+    if rendered.is_empty() {
+        return Err("No visible pages to export.");
+    }
+
+    // Assemble a valid `%PDF-1.4` multi-page document.
+    // Object IDs: 1 = Catalog, 2 = Pages, then for each page k (0..N):
+    //   page_obj = 3 + k*3, img_obj = 4 + k*3, content_obj = 5 + k*3.
+    let mut pdf = Vec::with_capacity(total_bytes + rendered.len() * 512);
+    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+    let mut offsets: Vec<usize> = vec![0]; // 1-indexed xref entries
+
+    let mut push_obj = |id: usize, body: &[u8]| {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    };
+
+    push_obj(1, b"<< /Type /Catalog /Pages 2 0 R >>");
+    let kids: Vec<String> = (0..rendered.len())
+        .map(|k| format!("{} 0 R", 3 + k * 3))
+        .collect();
+    let pages_dict = format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        rendered.len()
+    );
+    push_obj(2, pages_dict.as_bytes());
+
+    for (k, (w, h, jpeg)) in rendered.iter().enumerate() {
+        let page_id = 3 + k * 3;
+        let img_id = 4 + k * 3;
+        let content_id = 5 + k * 3;
+        // Scale to 72pt-per-inch friendly dimensions (max 792pt wide for standard deck aspect).
+        let pt_w = (*w as f32).min(960.0);
+        let pt_h = pt_w * (*h as f32) / (*w as f32).max(1.0);
+
+        let page_dict = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pt_w:.2} {pt_h:.2}] \
+             /Resources << /XObject << /Im0 {img_id} 0 R >> >> /Contents {content_id} 0 R >>"
+        );
+        push_obj(page_id, page_dict.as_bytes());
+
+        let mut img_body = Vec::with_capacity(jpeg.len() + 160);
+        img_body.extend_from_slice(
+            format!(
+                "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} \
+                 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+                jpeg.len()
+            )
+            .as_bytes(),
+        );
+        img_body.extend_from_slice(jpeg);
+        img_body.extend_from_slice(b"\nendstream");
+        push_obj(img_id, &img_body);
+
+        let stream_cmd = format!("q {pt_w:.2} 0 0 {pt_h:.2} 0 0 cm /Im0 Do Q");
+        let content_dict = format!(
+            "<< /Length {} >>\nstream\n{stream_cmd}\nendstream",
+            stream_cmd.len()
+        );
+        push_obj(content_id, content_dict.as_bytes());
+    }
+
+    let xref_pos = pdf.len();
+    let count = offsets.len();
+    pdf.extend_from_slice(format!("xref\n0 {count}\n0000000000 65535 f \n").as_bytes());
+    for off in &offsets[1..] {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n")
+            .as_bytes(),
+    );
+    Ok(pdf)
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[core::prelude::v1::test]
+fn studio_exports_svg_png_pdf_skipping_hidden_slides_and_pptx() {
+    let mut deck = sample(Slides);
+    let mut hidden_slide = deck["slides"][0].clone();
+    hidden_slide["id"] = json!("s_hidden");
+    hidden_slide["hidden"] = json!(true);
+    let mut visible_slide_2 = deck["slides"][0].clone();
+    visible_slide_2["id"] = json!("s_vis_2");
+    deck["slides"].as_array_mut().unwrap().push(hidden_slide);
+    deck["slides"].as_array_mut().unwrap().push(visible_slide_2);
+
+    let images = Artwork::new();
+    let (ext_svg, svg_bytes) = encode(Slides, &deck, 0, &images, "SVG").unwrap();
+    assert_eq!(ext_svg, "svg");
+    assert!(std::str::from_utf8(&svg_bytes).unwrap().contains("<svg"));
+
+    let (ext_png1, png1) = encode(Slides, &deck, 0, &images, "PNG 1×").unwrap();
+    let (ext_png2, png2) = encode(Slides, &deck, 0, &images, "PNG 2×").unwrap();
+    assert_eq!((ext_png1, ext_png2), ("png", "png"));
+    assert!(png2.len() > png1.len());
+
+    let (ext_pdf, pdf_bytes) = encode(Slides, &deck, 0, &images, "PDF").unwrap();
+    assert_eq!(ext_pdf, "pdf");
+    assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
+    // 3 slides total, 1 hidden -> PDF must contain exactly `/Count 2`.
+    let pdf_latin = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_latin.contains("/Count 2"));
+
+    let (ext_pptx, pptx_bytes) = encode(Slides, &deck, 0, &images, "PPTX").unwrap();
+    assert_eq!(ext_pptx, "pptx");
+    assert!(pptx_bytes.starts_with(b"PK"));
 }
 
 #[cfg(all(test, feature = "snapshots"))]
