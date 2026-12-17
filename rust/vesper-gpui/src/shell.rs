@@ -124,6 +124,7 @@ struct Document {
     generation: u64,
     mutating: bool,
     prompt: Option<actions::Prompt>,
+    open_turn_details: std::collections::HashSet<String>,
 }
 
 impl Document {
@@ -190,6 +191,7 @@ impl Document {
             generation: 0,
             mutating: false,
             prompt: None,
+            open_turn_details: Default::default(),
         }
     }
 }
