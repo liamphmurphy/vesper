@@ -97,6 +97,7 @@ impl Appearance {
 }
 pub(super) struct Hub {
     pub(super) appearance: Appearance,
+    pub(super) source_images: HashMap<(u64, String, String), std::sync::Arc<gpui::Image>>,
     pub(super) link_receipts: HashMap<String, String>,
     pub(super) quiz_receipts: HashMap<(String, u64), String>,
     pub(in crate::shell) tools: Tools,
@@ -129,6 +130,7 @@ impl Hub {
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
             appearance: Appearance::default(),
+            source_images: HashMap::new(),
             link_receipts: HashMap::new(),
             quiz_receipts: HashMap::new(),
             tools: Tools::new(w, cx),
@@ -779,6 +781,24 @@ impl Workspace {
         } else {
             Route::Home
         };
+        if matches!(r, Route::Page(Destination::Slides | Destination::Designs))
+            && let Some(studio_nav) = self.studio_sidebar(cx)
+        {
+            return stack().gap_1().flex_1().min_h_0().child(studio_nav).when(
+                self.client.is_none(),
+                |v| {
+                    v.child(
+                        button("hub-connect", "Connect to Vesper").on_click(cx.listener(
+                            |ws, _, w, cx| {
+                                ws.account.showing = true;
+                                ws.account.url.update(cx, |s, cx| s.focus(w, cx));
+                                cx.notify()
+                            },
+                        )),
+                    )
+                },
+            );
+        }
         let base = stack()
             .gap_1()
             .flex_1()

@@ -257,10 +257,17 @@ pub(super) fn scene(
     // Convert editor text to paths before handing the scene to GPUI. Its SVG
     // renderer has no font database. Re-serializing the parsed tree also keeps
     // raw document attributes and external image references out of exports.
+    // Designs use an open transparent canvas unless the page explicitly defines
+    // a background color, so gaps between mockup frames show the stage grid.
+    let svg_bg = match p {
+        Designs => bg.as_deref(),
+        Slides => Some(bg.as_deref().unwrap_or("#ffffff")),
+        _ => bg.as_deref(),
+    };
     let raw = ds::edit_export::export_svg_with_images(
         bounds.into(),
         &ops.into_iter().map(Into::into).collect::<Vec<_>>(),
-        Some(bg.as_deref().unwrap_or("#ffffff")),
+        svg_bg,
         |key| {
             let image = images.get(key)?;
             Some((key.to_string(), image.width, image.height))

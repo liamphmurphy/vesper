@@ -2003,6 +2003,28 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /link-previews/source-image:
+    post:
+      operationId: previewSourceImage
+      summary: Preview a user-supplied public HTTPS raster image without saving it
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, format: uri }
+      responses:
+        "200":
+          description: Raster image
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        default: { $ref: "#/components/responses/Error" }
+
   /link-previews/{id}/image:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }

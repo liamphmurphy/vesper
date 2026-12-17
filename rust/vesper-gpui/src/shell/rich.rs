@@ -27,6 +27,7 @@ mod references;
 mod replies;
 #[cfg(any(test, feature = "snapshots"))]
 pub(super) mod samples;
+mod source_editor;
 mod special;
 mod story;
 mod visual;

@@ -109,17 +109,25 @@ impl Workspace {
                 menu
             });
 
-        let mut header_left = row()
-            .flex_1()
-            .min_w_0()
-            .gap_2()
-            .child(link(
-                "back-index",
-                format!("‹ {}", p.name()),
-                cx,
-                move |s, w, cx| s.open_page(p, "", w, cx),
-            ))
-            .child(div().w(px(1.)).h(px(16.)).bg(rgb(hig::LINE)))
+        let mut header_left = row().flex_1().min_w_0().gap_2();
+        if !self.sidebar_open {
+            header_left = header_left
+                .child(
+                    link(
+                        "back-index",
+                        format!("‹ {}", p.name()),
+                        cx,
+                        move |s, w, cx| s.open_page(p, "", w, cx),
+                    )
+                    .tooltip(if p == Slides {
+                        "Back to all decks"
+                    } else {
+                        "Back to all designs"
+                    }),
+                )
+                .child(div().w(px(1.)).h(px(16.)).bg(rgb(hig::LINE)));
+        }
+        header_left = header_left
             .child(label(name.clone()).text_size(px(14.)).min_w_0().truncate())
             .child(chip(format!("v{seq}"), BLUE).flex_shrink_0());
         if doc.dirty() {
@@ -226,18 +234,21 @@ impl Workspace {
                         "studio-rail",
                         if p == Slides { "Slides" } else { "Layers" },
                         cx,
-                        |s, _, cx| {
-                            if let Some(doc) = s.hub.tools.pages.document.as_mut() {
-                                doc.canvas.compact_rail = !doc.canvas.compact_rail;
-                                doc.canvas.compact_inspector = false;
-                                s.doc_inspector_open = false;
+                        |s, w, cx| {
+                            if s.sidebar_overlays(f32::from(w.viewport_size().width)) {
+                                s.overlay_sidebar ^= true;
+                            } else {
+                                s.sidebar_open ^= true;
                             }
                             cx.notify();
                         },
                     )
-                    .when(doc.canvas.compact_rail && !self.doc_inspector_open, |v| {
-                        v.primary()
-                    }),
+                    .tooltip(if p == Slides {
+                        "Toggle slides sidebar"
+                    } else {
+                        "Toggle pages & layers sidebar"
+                    })
+                    .when(self.overlay_sidebar, |v| v.primary()),
                 )
                 .child(
                     link("studio-inspector", "Inspector", cx, |s, _, cx| {
@@ -252,6 +263,7 @@ impl Workspace {
                         }
                         cx.notify();
                     })
+                    .tooltip("Toggle inspector panel")
                     .when(
                         doc.canvas.compact_inspector || self.doc_inspector_open,
                         |v| v.primary(),
@@ -262,35 +274,75 @@ impl Workspace {
         // Undo / Redo controls.
         top = top
             .child(
-                link("studio-undo", "Undo", cx, |s, w, cx| {
-                    if let Some(d) = &mut s.hub.tools.pages.document {
-                        d.undo_layer();
-                        s.schedule_document_autosave(w, cx);
-                    }
-                    cx.notify();
-                })
-                .disabled(self.hub.busy || doc.canvas.undo.is_empty()),
+                Button::new("studio-undo")
+                    .ghost()
+                    .small()
+                    .w(px(28.))
+                    .h(px(26.))
+                    .icon(Icon::new(Glyph::Undo2).size(px(14.)))
+                    .tooltip("Undo (⌘Z)")
+                    .accessibility_label("Undo")
+                    .disabled(self.hub.busy || doc.canvas.undo.is_empty())
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if let Some(d) = &mut s.hub.tools.pages.document {
+                            d.undo_layer();
+                            s.schedule_document_autosave(w, cx);
+                        }
+                        cx.notify();
+                    })),
             )
             .child(
-                link("studio-redo", "Redo", cx, |s, w, cx| {
-                    if let Some(d) = &mut s.hub.tools.pages.document {
-                        d.redo_layer();
-                        s.schedule_document_autosave(w, cx);
-                    }
-                    cx.notify();
-                })
-                .disabled(self.hub.busy || doc.canvas.redo.is_empty()),
+                Button::new("studio-redo")
+                    .ghost()
+                    .small()
+                    .w(px(28.))
+                    .h(px(26.))
+                    .icon(Icon::new(Glyph::Redo2).size(px(14.)))
+                    .tooltip("Redo (⇧⌘Z)")
+                    .accessibility_label("Redo")
+                    .disabled(self.hub.busy || doc.canvas.redo.is_empty())
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        if let Some(d) = &mut s.hub.tools.pages.document {
+                            d.redo_layer();
+                            s.schedule_document_autosave(w, cx);
+                        }
+                        cx.notify();
+                    })),
             )
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(rgb(hig::LINE)));
 
         // Creation tool palette.
-        let mut tools_row = row().gap_1().when(compact, |r| r.flex_wrap());
+        let mut tools_row = row().gap(px(2.)).when(compact, |r| r.flex_wrap());
         if p == Slides {
-            for (id, label_txt, tool) in [
-                ("tool-select", "Select", CanvasTool::Select),
-                ("tool-hand", "Hand", CanvasTool::Hand),
-                ("tool-text", "+ Text", CanvasTool::Text),
-                ("tool-line", "+ Line", CanvasTool::Line),
+            for (id, glyph, label_txt, tip, tool) in [
+                (
+                    "tool-select",
+                    Glyph::MousePointer2,
+                    "Select",
+                    "Select and move layers",
+                    CanvasTool::Select,
+                ),
+                (
+                    "tool-hand",
+                    Glyph::Hand,
+                    "Hand",
+                    "Pan canvas",
+                    CanvasTool::Hand,
+                ),
+                (
+                    "tool-text",
+                    Glyph::Type,
+                    "Text",
+                    "Insert text box",
+                    CanvasTool::Text,
+                ),
+                (
+                    "tool-line",
+                    Glyph::Slash,
+                    "Line",
+                    "Insert line",
+                    CanvasTool::Line,
+                ),
             ] {
                 let is_active = active_tool == tool;
                 tools_row = tools_row.child(
@@ -308,6 +360,8 @@ impl Workspace {
                         }
                         cx.notify();
                     })
+                    .icon(Icon::new(glyph).size(px(13.)))
+                    .tooltip(tip)
                     .debug_selector(move || format!("studio-{id}"))
                     .when(is_active, |b| b.primary()),
                 );
@@ -321,72 +375,93 @@ impl Workspace {
                         }
                         cx.notify();
                     })
+                    .icon(Icon::new(Glyph::Shapes).size(px(13.)))
+                    .tooltip("Insert shape")
                     .debug_selector(|| "studio-shapes-toggle".into())
                     .when(
                         shapes_open || matches!(active_tool, CanvasTool::SlideShape(_)),
                         |b| b.primary(),
                     ),
                 )
-                .child(link("tool-image", "+ Image", cx, |s, w, cx| {
-                    s.scene_tools(w, cx)
-                }));
+                .child(
+                    link("tool-image", "Image", cx, |s, w, cx| s.scene_tools(w, cx))
+                        .icon(Icon::new(Glyph::Image).size(px(13.)))
+                        .tooltip("Insert image"),
+                );
         } else {
             use gpui_kit_assets::IconName as Glyph;
             let design_tools = [
                 (
                     "tool-select",
                     Glyph::MousePointer2,
-                    "Select · V",
+                    "Select (V)",
                     CanvasTool::Select,
                 ),
-                ("tool-hand", Glyph::Hand, "Pan · H", CanvasTool::Hand),
-                ("tool-frame", Glyph::Frame, "Frame · F", CanvasTool::Frame),
+                (
+                    "tool-hand",
+                    Glyph::Hand,
+                    "Hand — pan canvas (H)",
+                    CanvasTool::Hand,
+                ),
+                ("tool-frame", Glyph::Frame, "Frame (F)", CanvasTool::Frame),
                 (
                     "tool-rect",
                     Glyph::Square,
-                    "Rectangle · R",
+                    "Rectangle (R)",
                     CanvasTool::Rect,
                 ),
                 (
                     "tool-ellipse",
                     Glyph::Circle,
-                    "Ellipse · O",
+                    "Ellipse (O)",
                     CanvasTool::Ellipse,
                 ),
-                ("tool-line", Glyph::Minus, "Line · L", CanvasTool::Line),
-                ("tool-pen", Glyph::PenTool, "Pen · P", CanvasTool::Pen),
-                ("tool-text", Glyph::Type, "Text · T", CanvasTool::Text),
+                ("tool-line", Glyph::Slash, "Line (L)", CanvasTool::Line),
+                (
+                    "tool-pen",
+                    Glyph::PenTool,
+                    "Pen / Path (P)",
+                    CanvasTool::Pen,
+                ),
+                ("tool-text", Glyph::Type, "Text (T)", CanvasTool::Text),
                 (
                     "tool-sticky",
                     Glyph::StickyNote,
-                    "Sticky note · S",
+                    "Sticky Note (S)",
                     CanvasTool::Sticky,
                 ),
-                ("tool-section", Glyph::Group, "Section", CanvasTool::Section),
+                (
+                    "tool-section",
+                    Glyph::SquareDashed,
+                    "Section",
+                    CanvasTool::Section,
+                ),
                 (
                     "tool-connector",
                     Glyph::Spline,
-                    "Connector · C",
+                    "Connector (C)",
                     CanvasTool::Connector,
                 ),
             ];
-            for (id, icon, name, tool) in design_tools {
+            for (id, glyph, tip, tool) in design_tools {
                 let is_active = active_tool == tool;
                 tools_row = tools_row.child(
                     Button::new(id)
-                        .small()
                         .ghost()
-                        .icon(Icon::new(icon))
-                        .accessibility_label(name)
-                        .tooltip(name)
+                        .small()
+                        .w(px(28.))
+                        .h(px(26.))
+                        .icon(Icon::new(glyph).size(px(14.)))
+                        .tooltip(tip)
+                        .accessibility_label(tip)
+                        .debug_selector(move || format!("studio-{id}"))
+                        .when(is_active, |b| b.primary())
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if let Some(d) = s.hub.tools.pages.document.as_mut() {
                                 d.canvas.tool = tool;
                             }
                             cx.notify();
-                        }))
-                        .debug_selector(move || format!("studio-{id}"))
-                        .when(is_active, |b| b.primary()),
+                        })),
                 );
             }
         }
@@ -397,42 +472,49 @@ impl Workspace {
             .flex_shrink_0()
             .gap_1()
             .ml_auto()
-            .child(link("zoom-out", "−", cx, |s, _, cx| {
-                if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                    let cur = d.canvas.zoom.unwrap_or(1.0);
-                    d.canvas.zoom = Some((cur / 1.25).clamp(0.15, 4.0));
-                }
-                cx.notify();
-            }))
-            .child(link("zoom-fit", format!("{zoom_pct}%"), cx, |s, _, cx| {
-                if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                    d.canvas.zoom = Some(1.0);
-                    d.canvas.pan = (0., 0.);
-                }
-                cx.notify();
-            }))
-            .child(link("zoom-in", "+", cx, |s, _, cx| {
-                if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                    let cur = d.canvas.zoom.unwrap_or(1.0);
-                    d.canvas.zoom = Some((cur * 1.25).clamp(0.15, 4.0));
-                }
-                cx.notify();
-            }))
-            .child(link("zoom-sel", "Sel", cx, |s, _, cx| {
-                s.zoom_to_selection(cx)
-            }))
             .child(
-                link(
-                    "studio-snap",
-                    if doc.canvas.snap { "✓ Snap" } else { "Snap" },
-                    cx,
-                    |s, _, cx| {
-                        if let Some(d) = s.hub.tools.pages.document.as_mut() {
-                            d.canvas.snap ^= true;
-                        }
-                        cx.notify();
-                    },
-                )
+                link("zoom-out", "−", cx, |s, _, cx| {
+                    if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                        let cur = d.canvas.zoom.unwrap_or(1.0);
+                        d.canvas.zoom = Some((cur / 1.25).clamp(0.15, 4.0));
+                    }
+                    cx.notify();
+                })
+                .tooltip("Zoom out"),
+            )
+            .child(
+                link("zoom-fit", format!("{zoom_pct}%"), cx, |s, _, cx| {
+                    if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                        d.canvas.zoom = Some(1.0);
+                        d.canvas.pan = (0., 0.);
+                    }
+                    cx.notify();
+                })
+                .tooltip("Reset zoom and center canvas"),
+            )
+            .child(
+                link("zoom-in", "+", cx, |s, _, cx| {
+                    if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                        let cur = d.canvas.zoom.unwrap_or(1.0);
+                        d.canvas.zoom = Some((cur * 1.25).clamp(0.15, 4.0));
+                    }
+                    cx.notify();
+                })
+                .tooltip("Zoom in"),
+            )
+            .child(
+                link("zoom-sel", "Sel", cx, |s, _, cx| s.zoom_to_selection(cx))
+                    .tooltip("Zoom to selection"),
+            )
+            .child(
+                link("studio-snap", "Snap", cx, |s, _, cx| {
+                    if let Some(d) = s.hub.tools.pages.document.as_mut() {
+                        d.canvas.snap ^= true;
+                    }
+                    cx.notify();
+                })
+                .icon(Icon::new(Glyph::Magnet).size(px(12.)))
+                .tooltip("Toggle smart alignment guides")
                 .when(doc.canvas.snap, |b| b.primary()),
             );
 
@@ -476,23 +558,58 @@ impl Workspace {
         top
     }
 
-    pub(super) fn studio_left_pane(&self, doc: &DocumentView, cx: &Cx) -> Stateful<Div> {
+    pub(in crate::shell::hub) fn studio_sidebar(&self, cx: &Cx) -> Option<Stateful<Div>> {
+        let Some(Route::Page(p @ (Slides | Designs))) = self.route() else {
+            return None;
+        };
+        let selected_id = self.selected(p);
+        if selected_id.is_empty() {
+            return None;
+        }
+        let doc = self
+            .hub
+            .tools
+            .pages
+            .document
+            .as_ref()
+            .filter(|d| d.id == selected_id && d.kind == p)?;
+        Some(self.studio_left_pane(doc, cx))
+    }
+
+    fn studio_left_pane(&self, doc: &DocumentView, cx: &Cx) -> Stateful<Div> {
         let p = doc.kind;
         let pages = array(&doc.json, page_key(p));
         let idx = doc.index.min(pages.len().saturating_sub(1));
+
+        let back_row = div()
+            .flex_shrink_0()
+            .pb_1()
+            .mb_1()
+            .border_b_1()
+            .border_color(rgb(hig::LINE))
+            .child(
+                side_item(
+                    "studio-back-all",
+                    if p == Slides {
+                        "All decks"
+                    } else {
+                        "All designs"
+                    },
+                    false,
+                )
+                .icon(hig::icon(Glyph::ChevronLeft, MUTED, 14.))
+                .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx))),
+            );
 
         let mut rail = div()
             .id("studio-left-pane")
             .debug_selector(|| "studio-left-pane".into())
             .flex()
             .flex_col()
-            .w(px(STUDIO_RAIL_W))
-            .flex_shrink_0()
-            .h_full()
+            .w_full()
+            .flex_1()
             .min_h_0()
-            .bg(rgb(SURFACE))
-            .border_r_1()
-            .border_color(rgb(hig::LINE));
+            .child(back_row);
 
         if p == Slides {
             let layouts_open = doc.canvas.show_slide_layouts;
@@ -501,11 +618,10 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .h(px(36.))
+                    .h(px(32.))
                     .flex_shrink_0()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(rgb(hig::LINE))
+                    .px_1()
+                    .pb_1()
                     .child(label(format!("Slides ({})", pages.len())).text_size(px(12.)))
                     .child(
                         link("new-slide-menu", "+ Slide", cx, |s, _, cx| {
@@ -514,6 +630,7 @@ impl Workspace {
                             }
                             cx.notify();
                         })
+                        .tooltip("Add a new slide")
                         .debug_selector(|| "studio-new-slide-btn".into())
                         .primary(),
                     ),
@@ -525,8 +642,10 @@ impl Workspace {
                     .flex_wrap()
                     .gap_1()
                     .p_2()
+                    .mb_1()
+                    .rounded(px(6.))
                     .bg(rgb(BG))
-                    .border_b_1()
+                    .border_1()
                     .border_color(rgb(hig::LINE));
                 for (li, &(layout_kind, _, layout_name)) in SLIDE_LAYOUTS.iter().enumerate() {
                     picker = picker.child(link(
@@ -561,7 +680,7 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p_2()
+                .pt_1()
                 .gap_2();
 
             for (i, slide) in pages.iter().enumerate() {
@@ -657,21 +776,26 @@ impl Workspace {
             return rail.child(strip);
         }
 
-        // Designs Left Pane: Pages switcher + Recursive Collapsible Layer Tree.
+        // Designs Sidebar Content: Pages switcher + Recursive Collapsible Layer Tree.
         let mut page_bar = div()
             .flex()
             .flex_col()
+            .flex_shrink_0()
             .gap_1()
-            .p_2()
+            .px_1()
+            .pb_2()
             .border_b_1()
             .border_color(rgb(hig::LINE))
             .child(
                 row()
                     .justify_between()
-                    .child(label(format!("Pages ({})", pages.len())))
-                    .child(link("des-add-page", "+ Page", cx, |s, w, cx| {
-                        s.add_doc_page(Designs, w, cx)
-                    })),
+                    .child(label(format!("Pages ({})", pages.len())).text_size(px(12.)))
+                    .child(
+                        link("des-add-page", "+ Page", cx, |s, w, cx| {
+                            s.add_doc_page(Designs, w, cx)
+                        })
+                        .tooltip("Add a new page"),
+                    ),
             );
         let mut page_chips = row().flex_wrap().gap_1();
         for (i, pg) in pages.iter().enumerate() {
@@ -703,10 +827,12 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p_2()
-            .gap_1()
+            .pt_2()
+            .gap(px(2.))
             .child(
                 muted("LAYERS")
+                    .px_1()
+                    .pb_1()
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD),
             );
