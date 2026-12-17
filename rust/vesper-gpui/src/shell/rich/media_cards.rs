@@ -219,9 +219,14 @@ fn photo(image: Option<Arc<Image>>, index: usize, fit: ObjectFit) -> Div {
 // color of the product. Bin a small sample by hue, then soften the winner.
 fn product_tint(image: &image::RgbaImage) -> Option<(u32, u32)> {
     let mut bins = [[0u32; 4]; 64];
+    let mut opaque = 0;
     for pixel in image.pixels().step_by((image.len() / 4 / 4096).max(1)) {
         let [r, g, b, a] = pixel.0;
-        if a < 150 || r.max(g).max(b) - r.min(g).min(b) < 24 {
+        if a < 150 {
+            continue;
+        }
+        opaque += 1;
+        if r.max(g).max(b) - r.min(g).min(b) < 24 {
             continue;
         }
         let i = ((r >> 6) << 4) | ((g >> 6) << 2) | (b >> 6);
@@ -231,7 +236,8 @@ fn product_tint(image: &image::RgbaImage) -> Option<(u32, u32)> {
         }
     }
     let [r, g, b, count] = bins.into_iter().max_by_key(|v| v[3])?;
-    if count == 0 {
+    // Ignore small accents such as a gold connector on an otherwise neutral GPU.
+    if count == 0 || count * 20 < opaque {
         return None;
     }
     let blend = |base: u32, percent: u32| {
@@ -949,6 +955,10 @@ mod tests {
         pixels.put_pixel(0, 0, image::Rgba([255, 0, 0, 0]));
         assert_eq!(product_tint(&pixels), None);
         pixels.put_pixel(1, 0, image::Rgba([0, 100, 220, 255]));
+        assert_eq!(product_tint(&pixels), None);
+        for x in 2..8 {
+            pixels.put_pixel(x, 0, image::Rgba([0, 100, 220, 255]));
+        }
         let (light, dark) = product_tint(&pixels).unwrap();
         assert!(light > dark && (light & 255) > (light >> 16));
     }
