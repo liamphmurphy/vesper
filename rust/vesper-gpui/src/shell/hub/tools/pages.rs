@@ -76,6 +76,7 @@ pub(in crate::shell) struct State {
     pub(in crate::shell) pending_brief: Option<String>,
     pub(super) present: bool,
     console: Option<console::Console>,
+    desktop_more: bool,
     capture: bool,
     #[cfg(target_os = "linux")]
     stop_capture: Option<std::sync::mpsc::Sender<()>>,
@@ -603,6 +604,22 @@ impl Workspace {
                     })
                     .disabled(self.hub.tools.form.is_some()),
                 );
+            }
+        }
+        if p == Desktops && !self.selected(p).is_empty() {
+            let v = self.hub.data("Desktop");
+            if v["id"] == self.selected(p) {
+                nav = nav.child(sidebar_group("Snapshots"));
+                for (i, snap) in array(v, "snapshots").iter().enumerate() {
+                    nav = nav.child(
+                        side_item(("desktop-snap", i), title(snap), false)
+                            .icon(hig::icon(Glyph::Clock, MUTED, 16.))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.hub.tools.pages.desktop_more = true;
+                                cx.notify()
+                            })),
+                    );
+                }
             }
         }
         if p == Evals {

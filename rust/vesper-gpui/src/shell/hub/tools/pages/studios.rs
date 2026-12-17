@@ -509,7 +509,7 @@ impl Workspace {
         actions = actions.child(link("snapshot", "New snapshot…", cx, move |s, w, cx| {
             s_form(s, w, cx, "New snapshot", &snap, "Name", "name")
         }));
-        let mut mode = row().flex_wrap().child(label("Control"));
+        let mut mode = row().flex_wrap().child(label("Agent access"));
         for (key, name, text) in [
             ("you", "You", "Keep this desktop private?"),
             ("watch", "Watch", "Allow the agent to see this desktop?"),
@@ -524,19 +524,26 @@ impl Workspace {
                     key,
                     name,
                     cx,
-                    text.into(),
+                    format!("{} · {text}", title(v)),
                     Method::PATCH,
                     format!("{path}/control"),
                     Some(json!({"control_mode":key})),
                 )
+                .when(v["control_mode"] == key, |b| {
+                    b.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))
+                })
                 .disabled(v["control_mode"] == key),
             )
         }
         d = d
             .child(
                 row()
-                    .child(heading(title(v)))
-                    .child(status(field(v, "state"))),
+                    .flex_wrap()
+                    .child(title_text(title(v)).flex_1())
+                    .child(status(field(v, "state")))
+                    .child(link("desktop-more", "More…", cx, |s, _, _| {
+                        s.hub.tools.pages.desktop_more = !s.hub.tools.pages.desktop_more
+                    })),
             )
             .child(muted(format!(
                 "{} · {} CPUs · {} MB · {} × {}",
@@ -547,15 +554,22 @@ impl Workspace {
                 n(v, "height")
             )))
             .child(muted(string(v, "error")))
-            .child(actions)
-            .child(mode)
             .child(self.console_panel(cx))
-            .child(self.preview_card(
-                "View current screen".into(),
-                format!("/api/v1/{path}/screenshot"),
-                false,
-                cx,
-            ));
+            .child(mode.child(meta(match field(v, "control_mode") {
+                "you" => "Only you can see and control this desktop.",
+                "watch" => "The agent can see this desktop. You control it.",
+                "co_pilot" => "The agent can see and control this desktop.",
+                _ => "Access unknown",
+            })));
+        if !self.hub.tools.pages.desktop_more && v["state"] == "running" {
+            return d;
+        }
+        d = d.child(actions).child(self.preview_card(
+            "View current screen".into(),
+            format!("/api/v1/{path}/screenshot"),
+            false,
+            cx,
+        ));
         for (i, snapshot) in array(v, "snapshots").iter().enumerate() {
             let sid = field(snapshot, "id");
             if valid(sid) {
@@ -563,7 +577,11 @@ impl Workspace {
                     ("restore", i),
                     "Restore…",
                     cx,
-                    format!("Replace the current state with {}?", title(snapshot)),
+                    format!(
+                        "Replace the current state of {} with snapshot {}?",
+                        title(v),
+                        title(snapshot)
+                    ),
                     Method::POST,
                     format!("{path}/snapshots/{sid}/restore"),
                     None,
