@@ -146,13 +146,10 @@ extension Services {
                 DesktopPreferences.publish(preferences, services: self)
             }
             do {
-                _ = try await BackupExporter.export(client: client, folder: exp.folder, keep: exp.keep)
-                AppStateFile.update(dataDirectory: directory) {
-                    $0["lastExportAt"] = now
-                    $0.removeValue(forKey: "lastExportError")
-                }
+                let result = try await BackupExporter.export(client: client, folder: exp.folder, keep: exp.keep)
+                rememberBackup(result, encrypted: result.path.hasSuffix(".vesper.enc"), scheduledAt: now)
             } catch {
-                AppStateFile.update(dataDirectory: directory) { $0["lastExportError"] = error.localizedDescription }
+                rememberBackupFailure(error)
             }
         }
         if settings.updates.checkEnabled, Updates.isCheckDue(lastCheckedAt: AppStateFile.millis(state, "lastUpdateCheckAt"), now: now) {
@@ -164,15 +161,21 @@ extension Services {
         guard let client, !exporting else { return }
         NSApp.activate()
         exporting = true
-        defer { exporting = false }
+        DesktopPreferences.publish(preferences, services: self)
+        defer {
+            exporting = false
+            DesktopPreferences.publish(preferences, services: self)
+        }
         do {
             let encrypted = try await BackupEncryptionAPI.status(client: client).enabled
             let panel = NSSavePanel()
             panel.nameFieldStringValue = Backups.exportFileName(Date(), encrypted: encrypted)
             guard panel.runModal() == .OK, let url = panel.url else { return }
             let result = try await BackupExporter.exportToFile(client: client, destination: url)
+            rememberBackup(result.url, encrypted: result.encrypted)
             NSWorkspace.shared.activateFileViewerSelecting([result.url])
         } catch {
+            rememberBackupFailure(error)
             ImportBackupFlow.alert("Couldn’t export Vesper", error.localizedDescription)
         }
     }
@@ -180,8 +183,11 @@ extension Services {
     func checkForUpdates(manual: Bool) async {
         guard !updateInProgress else { return }
         updateInProgress = true
+        DesktopPreferences.publish(preferences, services: self)
         defer {
             updateInProgress = false
+            updateBytes = nil
+            updateStage = ""
             DesktopPreferences.publish(preferences, services: self)
         }
         let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -189,6 +195,7 @@ extension Services {
             let info = try await UpdateCheck.fetch(feedURL: settings.updates.feedUrl, currentVersion: current)
             let state = AppStateFile.read(dataDirectory: directory)
             AppStateFile.update(dataDirectory: directory) { $0["lastUpdateCheckAt"] = Date().timeIntervalSince1970 * 1000 }
+            availableUpdate = info
             guard let info else {
                 if manual { ImportBackupFlow.alert("You’re up to date", "Vesper \(current)") }
                 return
@@ -207,7 +214,20 @@ extension Services {
                 if let url = URL(string: info.url), url.scheme == "https" { NSWorkspace.shared.open(url) }
                 return
             }
-            let staged = try await UpdateInstaller.downloadAndStage(update: info, runningTeamID: team, onProgress: { _ in })
+            let staged = try await UpdateInstaller.downloadAndStage(
+                update: info, runningTeamID: team,
+                onProgress: { [weak self] stage in
+                    guard let self else { return }
+                    self.updateStage = stage
+                    self.updateBytes = nil
+                    DesktopPreferences.publish(self.preferences, services: self)
+                },
+                onDownload: { [weak self] received, total in
+                    guard let self, self.updateInProgress, self.updateStage.hasPrefix("Downloading") else { return }
+                    self.updateBytes = (received, total)
+                    DesktopPreferences.publish(self.preferences, services: self)
+                }
+            )
             guard await prepareToQuit() else { return }
             try UpdateInstaller.installAndRelaunch(staged)
         } catch {

@@ -4,66 +4,84 @@ use vesper_client_shell::settings::settings_helpers::*;
 impl Workspace {
     pub(super) fn workspace_settings(&self, cx: &Cx) -> Div {
         let runner = self.hub.data("Runner");
-        let mut panel = stack().gap_3();
-        if runner.is_object() {
-            let busy = self.saving_setting("Runner");
-            let limit = n(runner, "max_concurrent_subagents");
-            let routing = runner["subagent_tier_routing"] != false;
-            let choices = (1..=16).map(|i| (i.to_string(), i.to_string())).collect();
-            panel = panel.child(self.compaction_card(runner, cx)).child(
-                card()
-                    .child(
-                        row()
-                            .child(setting(
-                                "Concurrent subagents",
-                                "Maximum helpers and explorers per active turn.",
-                            ))
-                            .child(models::picker(
-                                "concurrency".into(),
-                                "Concurrent subagents".into(),
-                                &limit.to_string(),
-                                choices,
-                                busy,
-                                cx,
-                                |s, value, w, cx| {
-                                    if let Ok(n) = number(&value, 1, 16) {
-                                        s.hub_write(
-                                            Method::PUT,
-                                            "runner/settings".into(),
-                                            Some(json!({"max_concurrent_subagents":n})),
-                                            w,
-                                            cx,
-                                        )
-                                    }
-                                },
-                            )),
-                    )
-                    .child(
-                        row()
-                            .child(setting(
-                                "Subagent tier routing",
-                                if routing {
-                                    "On  ·  Deep, Standard and Fast"
-                                } else {
-                                    "Off  ·  Parent model and effort"
-                                },
-                            ))
-                            .child(link("go-tiers", "Configure in Runners", cx, |s, w, cx| {
-                                s.settings_page("runners", w, cx)
-                            })),
-                    ),
-            );
-        } else {
-            panel = panel.child(muted(if self.hub.pending.contains_key("Runner") {
+        let d = pref_body()
+            .gap(px(16.))
+            .child(self.pref_tabs(&["Setup & limits", "Media providers", "Web search"], cx));
+        match self.pref_tab() {
+            1 => return d.child(self.media_defaults(cx)),
+            2 => return d.child(self.web_search_card(cx)),
+            _ => {}
+        }
+        let d = d.child(self.setup_checklist(cx));
+        if !runner.is_object() {
+            return d.child(meta(if self.hub.pending.contains_key("Runner") {
                 "Loading workspace settings…"
             } else {
                 "Workspace limits unavailable. Refresh to retry."
-            }))
+            }));
         }
-        panel
-            .child(self.media_defaults(cx))
-            .child(self.web_search_card(cx))
-            .child(self.setup_checklist(cx))
+        let routing = runner["subagent_tier_routing"] != false;
+        let limit = n(runner, "max_concurrent_subagents");
+        let choices = (1..=16)
+            .map(|i| (i.to_string(), format!("{i} per turn")))
+            .collect();
+        let limits = pref_group()
+            .child(self.compaction_card(runner, cx))
+            .child(rule())
+            .child(
+                pref_row()
+                    .min_h(px(70.))
+                    .child(setting(
+                        "Concurrent subagents",
+                        "Maximum helpers and explorers per active turn.",
+                    ))
+                    .child(models::picker(
+                        "concurrency".into(),
+                        "Concurrent subagents".into(),
+                        &limit.to_string(),
+                        choices,
+                        self.saving_setting("Runner"),
+                        cx,
+                        |s, value, w, cx| {
+                            if let Ok(n) = number(&value, 1, 16) {
+                                s.hub_write(
+                                    Method::PUT,
+                                    "runner/settings".into(),
+                                    Some(json!({"max_concurrent_subagents":n})),
+                                    w,
+                                    cx,
+                                )
+                            }
+                        },
+                    )),
+            );
+        d.child(
+            stack()
+                .gap_3()
+                .child(pref_header("Chat limits"))
+                .child(limits),
+        )
+        .child(
+            row()
+                .flex_wrap()
+                .child(hig::icon(Glyph::GitBranch, BLUE, 15.))
+                .child(
+                    meta(if routing {
+                        "Automatic model routing is on."
+                    } else {
+                        "Automatic model routing is off."
+                    })
+                    .text_color(rgb(BLUE))
+                    .flex_1(),
+                )
+                .child(
+                    link("go-tiers", "Configure in Runners ›", cx, |s, w, cx| {
+                        s.settings_page("runners", w, cx);
+                        s.set_pref_tab(0, cx)
+                    })
+                    .text_color(rgb(BLUE)),
+                ),
+        )
     }
 
     fn web_search_card(&self, cx: &Cx) -> Div {
@@ -84,68 +102,66 @@ impl Workspace {
         let current = v["default_auto_rollover_tokens"].as_i64();
         let effective = n(v, "effective_default_auto_rollover_tokens");
         let busy = self.saving_setting("Runner");
-        let mut presets = row().flex_wrap();
-        for (i, (label, value)) in [
-            ("Server default", None),
-            ("50k", Some(50_000)),
-            ("100k", Some(100_000)),
-            ("250k", Some(250_000)),
-            ("500k", Some(500_000)),
-            ("1M", Some(1_000_000)),
-            ("Off", Some(0)),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            presets = presets.child(
-                tab(("rollover", i), label, current == value)
-                    .disabled(busy)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if current != value {
-                            s.save_threshold(value, w, cx)
-                        }
-                    })),
-            );
+        let mut options = vec![("default".to_owned(), "Server default".to_owned())];
+        for (label, n) in [
+            ("50k", 50000),
+            ("100k", 100000),
+            ("250k", 250000),
+            ("500k", 500000),
+            ("1M", 1000000),
+            ("Off", 0),
+        ] {
+            options.push((n.to_string(), label.into()))
         }
-        let readout = if effective > 0 {
+        options.push(("custom".into(), "Custom…".into()));
+        let selected = current.map_or("default".to_owned(), |i| i.to_string());
+        let hint = if effective > 0 {
             format!(
-                "{} tokens",
+                "{}Compact after {} tokens unless a chat overrides it.",
+                if current.is_none() {
+                    "Server default · "
+                } else {
+                    ""
+                },
                 vesper_client_chat::chat::context_meter::cc_chat_context_format_tokens(effective)
             )
         } else {
-            "Off".into()
+            "Off unless a chat sets its own threshold.".into()
         };
-        card()
-            .child(
-                row()
-                    .child(label("Chat auto-compaction").flex_1())
-                    .child(chip(readout, BLUE)),
-            )
-            .child(muted(
-                "Compact chats at this token count unless a chat has its own threshold.",
+        pref_row()
+            .min_h(px(70.))
+            .child(setting("Automatic compaction", hint))
+            .child(models::picker(
+                "compaction".into(),
+                "Automatic compaction".into(),
+                &selected,
+                options,
+                busy,
+                cx,
+                move |s, value, w, cx| match value.as_str() {
+                    "custom" => s.form(
+                        "Custom auto-compaction threshold",
+                        "Save",
+                        vec![item("Tokens", effective.to_string())],
+                        w,
+                        cx,
+                        |s, values, w, cx| {
+                            s.save_threshold(
+                                Some(number(&values["Tokens"], 1, 10_000_000)?),
+                                w,
+                                cx,
+                            );
+                            Ok(())
+                        },
+                    ),
+                    "default" => s.save_threshold(None, w, cx),
+                    _ => {
+                        if let Ok(v) = value.parse() {
+                            s.save_threshold(Some(v), w, cx)
+                        }
+                    }
+                },
             ))
-            .child(
-                presets.child(
-                    link("custom-tokens", "Custom…", cx, move |s, w, cx| {
-                        s.form(
-                            "Custom auto-compaction threshold",
-                            "Save",
-                            vec![item("Tokens", effective.to_string())],
-                            w,
-                            cx,
-                            |s, values, w, cx| {
-                                s.save_threshold(
-                                    Some(number(&values["Tokens"], 1, 10_000_000)?),
-                                    w,
-                                    cx,
-                                );
-                                Ok(())
-                            },
-                        )
-                    })
-                    .disabled(busy),
-                ),
-            )
     }
 
     fn save_threshold(&mut self, value: Option<i64>, w: &mut Window, cx: &mut Cx) {
@@ -159,7 +175,7 @@ impl Workspace {
     }
 
     fn setup_checklist(&self, cx: &Cx) -> Div {
-        let mut panel = card().child(label("Workspace setup"));
+        let mut panel = pref_group();
         let keys = ["Runner", "Models", "Credentials", "Setup spaces"];
         if keys.iter().any(|k| self.hub.data(k).is_null()) {
             return panel.child(muted(
@@ -212,22 +228,39 @@ impl Workspace {
                 })
                 .collect(),
         );
+        let ready = checklist.iter().filter(|s| s.done).count();
+        let total = checklist.len();
         for (i, step) in checklist.into_iter().enumerate() {
-            panel = panel.child(
-                row()
-                    .flex_wrap()
-                    .child(if step.done {
-                        chip("Ready", GREEN)
-                    } else {
-                        chip("Review", hig::ORANGE)
-                    })
+            panel = panel.when(i > 0, |p| p.child(rule())).child(
+                pref_row()
+                    .min_h(px(60.))
+                    .py(px(7.))
+                    .child(hig::icon(
+                        if step.done {
+                            Glyph::CircleCheck
+                        } else {
+                            Glyph::Clock
+                        },
+                        if step.done { GREEN } else { GOLD },
+                        18.,
+                    ))
                     .child(setting(&step.label, step.detail))
-                    .child(link(("setup", i), step.link_label, cx, move |s, w, cx| {
-                        s.hub_open(&step.href, w, cx)
-                    })),
+                    .child(
+                        link(
+                            ("setup", i),
+                            format!("{} ›", step.link_label),
+                            cx,
+                            move |s, w, cx| s.hub_open(&step.href, w, cx),
+                        )
+                        .text_color(rgb(BLUE)),
+                    ),
             );
         }
-        panel
+        stack()
+            .gap_4()
+            .child(pref_header("Workspace setup").child(meta(format!("{ready} of {total} ready"))))
+            .child(hig::meter(ready as f32 / total.max(1) as f32, BLUE))
+            .child(panel)
     }
 
     fn media_defaults(&self, cx: &Cx) -> Div {

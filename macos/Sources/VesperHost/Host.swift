@@ -91,6 +91,7 @@ enum DesktopHost {
             controller.onSessionChange = { session in
                 if let session {
                     connect(session.baseURL, .cookie(session.sessionToken))
+                    if let services { DesktopPreferences.publish(preferences, services: services) }
                 } else {
                     services?.disconnect()
                     emit(["status": "Reconnecting to Vesper…"])

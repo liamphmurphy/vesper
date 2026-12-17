@@ -200,285 +200,42 @@ impl Workspace {
             }
             let base = format!("{}/{id}", r.path);
             let old = v.clone();
-            let mut header = row()
-                .when(page == "personas", |b| b.child(character::badge(&title, v)))
+            let header = row()
                 .child(label(title.clone()).flex_1())
-                .when(v["is_default"] == true, |v| v.child(chip("Default", BLUE)))
                 .child(link(("edit", i), "Edit", cx, move |s, w, cx| {
                     s.resource_form(page, old.clone(), w, cx)
-                }));
-            let delete = if page == "personas" {
-                format!("{base}?revision={}", n(v, "revision"))
-            } else {
-                base.clone()
-            };
-            header = header.child(remove_button(i, delete, title, cx));
+                }))
+                .child(remove_button(i, base, title, cx));
             let mut c = card().child(header);
-            if page == "prompt-templates" {
-                let persona = self
-                    .hub
-                    .rows("Personas", "personas")
-                    .iter()
-                    .find(|p| p["id"] == v["persona_id"])
-                    .map(|p| string(p, "name"))
-                    .unwrap_or_else(|| {
-                        if v["persona_id"].is_string() {
-                            "Restricted persona".into()
-                        } else {
-                            "All personas".into()
-                        }
-                    });
-                let space = self
-                    .spaces
-                    .iter()
-                    .find(|s| v["space_id"] == s.id)
-                    .map(|s| s.name.clone())
-                    .unwrap_or_else(|| {
-                        if v["space_id"].is_string() {
-                            "Restricted Space".into()
-                        } else {
-                            "All Spaces".into()
-                        }
-                    });
-                c = c
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .child(chip(persona, BLUE))
-                            .child(chip(space, GREEN)),
-                    )
-                    .child(
-                        div().child(
-                            field(v, "body")
-                                .lines()
-                                .take(5)
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                        ),
-                    );
-            }
-            let detail: &[&str] = match page {
-                "prompt-templates" => &["slug", "description"],
-                "personas" => &["tone", "custom_instructions"],
-                "memory" => &["type", "summary", "body", "space_name"],
-                "connectors" => &["kind", "status", "runtime_state", "last_error"],
-                "local-models" => &["kind", "base_url", "last_error"],
-                _ => &["slug", "description", "body"],
-            };
-            for &k in detail {
+            for k in ["type", "summary", "body", "space_name"] {
                 if !field(v, k).is_empty() {
                     c = c.child(muted(string(v, k)).truncate())
                 }
             }
-            let mut actions = row().flex_wrap();
-            if page == "personas" {
-                if v["is_default"] != true {
-                    let path = format!("{base}/default");
-                    actions =
-                        actions.child(link(("default", i), "Set default", cx, move |s, w, cx| {
-                            s.hub_write(Method::POST, path.clone(), None, w, cx)
-                        }))
-                }
-                let policy = crate::shell::spaces::gate_policy(v);
-                let current = field(&policy, "preset");
-                let mut gates = row()
-                    .flex_wrap()
-                    .child(label(format!("PR gates · {current}")));
-                for name in ["off", "fast", "standard", "strict"] {
-                    let path = base.clone();
-                    let body = json!({"revision":v["revision"],"pr_gates":crate::shell::spaces::gate_preset(name)});
-                    gates=gates.child(tab(format!("persona-gates-{i}-{name}"),name,current==name).disabled(self.hub.busy||current==name).on_click(cx.listener(move|s,_,_,cx|{
-                        s.ask(format!("Replace this persona’s PR checks and limits with the {name} preset? Space rules are unchanged."),Method::PATCH,path.clone(),Some(body.clone()),cx)
-                    })));
-                }
-                c = c
-                    .child(gates)
-                    .child(muted(
-                        "Applies to this persona. A Space may also require checks.",
-                    ))
-                    .child(self.persona_defaults(v, cx));
-                for (key, name) in [
-                    ("in_chat_list", "Chat switcher and @ menu"),
-                    ("suggest_followups", "Follow-up prompts"),
-                    ("code_mode", "Code Mode"),
-                    ("code", "Repository access"),
-                    ("images", "Images"),
-                    ("svg", "Render SVG"),
-                    ("personas", "Propose personas"),
-                    ("workflows", "Propose workflows"),
-                    ("connectors", "Propose connectors"),
-                ] {
-                    let (on, body) =
-                        if matches!(key, "in_chat_list" | "suggest_followups" | "code_mode") {
-                            let on = v[key].as_bool().unwrap_or(key == "in_chat_list");
-                            (on, json!({"revision":v["revision"],(key):!on}))
-                        } else {
-                            let mut capabilities = v["capabilities"].clone();
-                            if !capabilities.is_object() {
-                                continue;
-                            }
-                            let on = capabilities[key] == true;
-                            capabilities[key] = json!(!on);
-                            (
-                                on,
-                                json!({"revision":v["revision"],"capabilities":capabilities}),
-                            )
-                        };
-                    let path = base.clone();
-                    actions = actions.child(
-                        tab(
-                            (name, i),
-                            format!("{}{}", if on { "✓ " } else { "" }, name),
-                            on,
-                        )
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.ask(
-                                format!(
-                                    "{} {name} for this persona?",
-                                    if on { "Disable" } else { "Enable" }
-                                ),
-                                Method::PATCH,
-                                path.clone(),
-                                Some(body.clone()),
-                                cx,
-                            )
-                        })),
-                    )
-                }
-                let voice = v["voice"].clone();
-                let rev = n(v, "revision");
-                let path = base.clone();
-                actions = actions.child(link(("voice", i), "Voice…", cx, move |s, w, cx| {
-                    let path = path.clone();
-                    s.form(
-                        "Persona voice",
-                        "Save",
-                        vec![
-                            item("Mode", field(&voice, "mode")),
-                            item("Voice", field(&voice, "name")),
-                            area("Style", field(&voice, "style")),
-                        ],
-                        w,
-                        cx,
-                        move |s, f, w, cx| {
-                            s.hub_write(
-                                Method::PATCH,
-                                path.clone(),
-                                Some(json!({"revision":rev,"voice_mode":f["Mode"],"voice_name":f["Voice"],"voice_style":f["Style"]})),
-                                w,
-                                cx,
-                            );
-                            Ok(())
-                        },
-                    )
-                }))
-            }
-            if matches!(page, "connectors" | "local-models") {
-                let op = if page == "connectors" {
-                    "test"
-                } else {
-                    "probe"
-                };
-                let path = format!("{base}/{op}");
-                actions = actions.child(link(
-                    ("probe", i),
-                    "Test connection",
-                    cx,
-                    move |s, w, cx| s.hub_write(Method::POST, path.clone(), None, w, cx),
-                ));
-                if page == "connectors" {
-                    c = c.child(self.connector_policies(v, cx));
-                    for (j, person) in self.hub.rows("Personas", "personas").iter().enumerate() {
-                        let mut ids = lines(v, "persona_ids");
-                        let id = string(person, "id");
-                        let on = ids.contains(&id);
-                        if on {
-                            ids.retain(|a| *a != id)
-                        } else {
-                            ids.push(id)
-                        }
-                        let path = base.clone();
-                        let data = json!({"revision":v["revision"],"persona_ids":ids});
-                        let name = string(person, "name");
-                        actions = actions.child(
-                            tab(
-                                (SharedString::from(format!("allow-{i}")), j),
-                                format!("{}{}", if on { "✓ " } else { "" }, name),
-                                on,
-                            )
-                            .on_click(cx.listener(
-                                move |s, _, _, cx| {
-                                    s.ask(
-                                        format!(
-                                            "{} connector access for {name}?",
-                                            if on { "Remove" } else { "Allow" }
-                                        ),
-                                        Method::PATCH,
-                                        path.clone(),
-                                        Some(data.clone()),
-                                        cx,
-                                    )
-                                },
-                            )),
-                        )
-                    }
-                } else {
-                    c = c.child(self.local_tiers(v, cx));
-                    for (k, title) in [
-                        ("enabled", "Enabled"),
-                        ("auto_fallback", "Offline fallback"),
-                        ("background_tasks_local", "Local background tasks"),
-                    ] {
-                        let on = v[k] == true;
-                        let path = base.clone();
-                        actions = actions.child(tab((k, i), title, on).on_click(cx.listener(
-                            move |s, _, _, cx| {
-                                s.ask(
-                                    format!("{} {title}?", if on { "Disable" } else { "Enable" }),
-                                    Method::PATCH,
-                                    path.clone(),
-                                    Some(json!({(k):!on})),
-                                    cx,
-                                )
-                            },
-                        )))
-                    }
-                }
-            }
             visible = true;
-            d = d.child(c.child(actions))
+            d = d.child(c)
         }
         if !visible {
-            let message = if !self.hub.rows(r.key, r.list).is_empty() {
-                "No matches. Try a shorter name or clear the filter."
+            let message = if self.hub.rows(r.key, r.list).is_empty() {
+                "Save a preference or fact you want Vesper to remember across chats."
             } else {
-                match page {
-                    "personas" => "Create a persona to give a chat its own instructions and tools.",
-                    "memory" => {
-                        "Save a preference or fact you want Vesper to remember across chats."
-                    }
-                    "prompt-templates" => {
-                        "Save a prompt you reuse so you can start a chat with it."
-                    }
-                    "connectors" => {
-                        "Add a connector to give selected personas access to a service."
-                    }
-                    _ => "Add a local model, then test the connection before using it in a chat.",
-                }
+                "No matches. Try a shorter name or clear the filter."
             };
             d = d.child(card().child(muted(message)));
         }
-        if page == "connectors" {
-            for host in self.hub.rows("Plugin hosts", "hosts") {
-                d = d.child(setting(field(host, "name"), string(host, "status")))
-            }
-        }
         d
     }
-    fn secret_form(&mut self, title: &str, path: &'static str, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn secret_form(
+        &mut self,
+        title: &str,
+        initial_name: &str,
+        path: &'static str,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         const HOSTS: &str = "Allowed hosts · comma separated";
         let api = path == "api-secrets";
-        let mut fields = vec![item("Name", ""), Field("Value", String::new(), 0)];
+        let mut fields = vec![item("Name", initial_name), Field("Value", String::new(), 0)];
         if api {
             fields.push(item(HOSTS, ""));
         }
@@ -522,163 +279,6 @@ impl Workspace {
             }
         }
     }
-
-    pub(super) fn credentials(&self, cx: &Cx) -> Div {
-        let mut d = stack().gap_3();
-        for (j, (title, key, path)) in [
-            ("Harness credentials", "Credentials", "secrets"),
-            ("API secrets", "API secrets", "api-secrets"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut c = card().child(
-                row().child(label(title).flex_1()).child(
-                    link(("secret", j), "Add…", cx, move |s, w, cx| {
-                        s.secret_form(title, path, w, cx)
-                    })
-                    .disabled(self.hub.data(key)["key_configured"] != true),
-                ),
-            );
-            if self.hub.data(key)["key_configured"] == false {
-                c = c.child(muted(
-                    "The server needs an encryption key before it can store credentials.",
-                ))
-            }
-            for (i, v) in self.hub.rows(key, "secrets").iter().enumerate() {
-                c = c.child(
-                    row()
-                        .child(setting(
-                            field(v, "name"),
-                            lines(v, "allowed_hosts").join(", "),
-                        ))
-                        .child(remove_button(
-                            i * 2 + j,
-                            format!("{path}/{}", field(v, "id")),
-                            string(v, "name"),
-                            cx,
-                        )),
-                )
-            }
-            d = d.child(c)
-        }
-        d
-    }
-    pub(super) fn repo_settings(&self, cx: &Cx) -> Div {
-        let mut d = stack().gap_3();
-        let mut add = row().flex_wrap().child(label("GitHub sources").flex_1());
-        for (kind, title) in [
-            ("repository", "Repository"),
-            ("organization", "Organization"),
-        ] {
-            add = add.child(link(kind, format!("+ {title}"), cx, move |s, w, cx| {
-                s.form(
-                    format!("Add {title}"),
-                    "Add",
-                    vec![item("Owner or owner/repository", "")],
-                    w,
-                    cx,
-                    move |s, v, w, cx| {
-                        let name = required(&v["Owner or owner/repository"])?;
-                        s.hub_write(
-                            Method::PUT,
-                            "repositories/sources".into(),
-                            Some(json!({"kind":kind,"name":name})),
-                            w,
-                            cx,
-                        );
-                        Ok(())
-                    },
-                )
-            }))
-        }
-        d = d.child(add);
-        for (i, source) in self
-            .hub
-            .data("Sources")
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let data = source.clone();
-            let name = string(source, "name");
-            d = d.child(
-                row()
-                    .child(setting(&name, string(source, "kind")))
-                    .child(link(
-                        ("remove-source", i),
-                        "Remove…",
-                        cx,
-                        move |s, _, cx| {
-                            s.ask(
-                                format!("Remove {name} from repository sources?"),
-                                Method::DELETE,
-                                "repositories/sources".into(),
-                                Some(data.clone()),
-                                cx,
-                            )
-                        },
-                    )),
-            )
-        }
-        // A missing policy response must never silently reset automatic push consent.
-        for (i, policy) in self.hub.rows("Policies", "policies").iter().enumerate() {
-            let name = string(policy, "repository");
-            if name.is_empty() || !self.matches_setting(&name, cx) {
-                continue;
-            }
-            let policy = json!({"repository":name,"auto_push":policy["auto_push"],"gate_storage":policy["gate_storage"]});
-            let mut actions = row().flex_wrap().child(muted("Gate storage"));
-            for (k, title) in [
-                ("unset", "Ask first"),
-                ("repo", "In repo"),
-                ("vesper", "In Vesper"),
-            ] {
-                let mut data = policy.clone();
-                data["gate_storage"] = json!(k);
-                actions = actions.child(tab((k, i), title, policy["gate_storage"] == k).on_click(
-                    cx.listener(move |s, _, _, cx| {
-                        s.ask(
-                            format!("Use {title} for {}?", field(&data, "repository")),
-                            Method::PUT,
-                            "repository-push-policies".into(),
-                            Some(data.clone()),
-                            cx,
-                        )
-                    }),
-                ))
-            }
-            let auto = policy["auto_push"] == true;
-            let data = json!({"repository":name,"auto_push":!auto});
-            d = d.child(
-                card()
-                    .child(row().child(label(name.clone()).flex_1()).child(link(
-                        ("auto", i),
-                        if auto {
-                            "Auto-push on"
-                        } else {
-                            "Ask before push"
-                        },
-                        cx,
-                        move |s, _, cx| {
-                            s.ask(
-                                format!(
-                                    "{} automatic pushes to {name}?",
-                                    if auto { "Disable" } else { "Enable" }
-                                ),
-                                Method::PUT,
-                                "repository-push-policies".into(),
-                                Some(data.clone()),
-                                cx,
-                            )
-                        },
-                    )))
-                    .child(actions),
-            )
-        }
-        d
-    }
 }
 
 #[cfg(all(test, feature = "snapshots"))]
@@ -688,7 +288,7 @@ fn missing_allowed_hosts_keeps_secret_in_the_editor(cx: &mut TestAppContext) {
     cx.open_window(size(px(900.), px(750.)), |w, cx| {
         let ws = cx.new(|cx| Workspace::new(w, cx));
         ws.update(cx, |s, cx| {
-            s.secret_form("API secrets", "api-secrets", w, cx);
+            s.secret_form("API secrets", "", "api-secrets", w, cx);
             let f = s.hub.tools.form.as_ref().unwrap();
             for ((_, e), text) in f.fields.iter().zip(["Example", "fixture", " , "]) {
                 let Editor::Line(i) = e else { panic!() };

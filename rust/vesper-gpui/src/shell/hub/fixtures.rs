@@ -44,7 +44,12 @@ impl Workspace {
             "subtitle":"Desktop · Review requested","filename":"Screenshot.png","size_bytes":100000
         })).collect::<Vec<_>>();
         match route {
-            r if r.tool() => self.tool_fixture(r, count, cx),
+            r if r.tool() => {
+                self.tool_fixture(r, count, cx);
+                if r == Route::Settings && count > 0 {
+                    self.settings_examples(w, cx)
+                }
+            }
             Route::Mission => {
                 match std::env::var("VESPER_GPUI_REVIEW").as_deref() {
                     Ok("push") => {

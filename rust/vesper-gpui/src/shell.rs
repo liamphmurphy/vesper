@@ -393,6 +393,9 @@ impl Workspace {
     }
 
     fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route() != Some(Route::Settings) {
+            self.leave_settings();
+        }
         self.close_custom_app();
         self.overlay_sidebar = false;
         self.model_picker = None;
@@ -546,7 +549,9 @@ impl Render for Workspace {
         let split_vertical = split.is_some_and(|v| v.vertical);
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
-        let side_width = if width <= 1250. {
+        let side_width = if route == Some(Route::Settings) {
+            220.
+        } else if width <= 1250. {
             196.
         } else {
             toolbar::SIDEBAR
@@ -727,6 +732,10 @@ impl Render for Workspace {
             .when(
                 route == Some(Route::Settings) && self.recording_shortcut(),
                 |v| v.capture_key_down(cx.listener(Self::record_shortcut)),
+            )
+            .when(
+                route == Some(Route::Settings) && !self.recording_shortcut(),
+                |v| v.on_key_down(cx.listener(Self::settings_key)),
             )
             .when(route == Some(Route::Library), |v| {
                 v.on_key_down(cx.listener(Self::library_key))
