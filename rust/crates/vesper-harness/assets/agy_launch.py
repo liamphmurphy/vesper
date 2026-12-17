@@ -63,6 +63,15 @@ def isolate_home(real_home):
     return iso_home
 
 
+def policy_hook_timeout():
+    # The policy hook may be held open for an approval: the wait plus 15 s.
+    try:
+        wait = int(os.environ.get("VESPER_POLICY_TIMEOUT_SECS", "").strip())
+    except ValueError:
+        wait = 0
+    return wait + 15 if wait > 0 else 20
+
+
 def install(cfg, home, base_home):
     token = os.environ.get(cfg["token_env"], "")
     # Settings: ours win; the permission lists are replaced, never merged, so a
@@ -80,7 +89,7 @@ def install(cfg, home, base_home):
     hooks = load(base_hooks_path)
     policy_hook = {
         "enabled": True,
-        "PreToolUse": [{"matcher": "*", "hooks": [{"command": cfg["hook_command"], "timeout": 20}]}],
+        "PreToolUse": [{"matcher": "*", "hooks": [{"command": cfg["hook_command"], "timeout": policy_hook_timeout()}]}],
     }
     # In ACP mode, agy resolves session/prompt with end_turn as soon as the model
     # yields even when a background run_command is still running; the Stop hook
