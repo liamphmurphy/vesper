@@ -1,9 +1,10 @@
 //! One disclosure per turn, with the same chapter boundaries live and after reload.
-use super::rows::{Row, Unit, live_dot, units};
+use super::rows::{Row, Unit, is_folded_bookkeeping, live_dot, status_pill, units};
 use super::*;
-use crate::shell::style as hig;
 use gpui_kit_assets::IconName as Glyph;
-use style::{BLUE, GREEN, RED, VIOLET, icon};
+use style::{
+    BLUE, GREEN, HOVER, LINE, NEGATIVE, RAISED, RED, SELECTED, SOFT, SUNKEN, VIOLET, icon,
+};
 use vesper_client_chat::chat::work_note::{
     CcChatWorkNoteMessageInput, cc_chat_work_note_group_by_reply,
 };
@@ -22,6 +23,8 @@ pub(super) struct State {
     /// Opened and closed rows, by the first step they cover.
     pub steps: HashMap<(Key, usize), bool>,
     pub lanes: HashMap<(Key, String), bool>,
+    /// Turns where folded housekeeping steps are explicitly shown.
+    pub housekeeping: HashSet<Key>,
 }
 
 impl Activity {
@@ -123,16 +126,6 @@ pub(super) fn capitalized(s: &str) -> String {
         .map(|c| c.to_uppercase().chain(chars).collect())
         .unwrap_or_default()
 }
-fn glyph_for_step(step: &Step) -> (Glyph, u32) {
-    match step.scene.kind.as_str() {
-        "wiki" | "reading-code" | "web-page" => (Glyph::BookOpen, BLUE),
-        "github" | "pull-request" | "commit" | "push" => (Glyph::GitBranch, GREEN),
-        "searching-code" | "web" => (Glyph::Search, BLUE),
-        "terminal" | "script" | "build" => (Glyph::SquareTerminal, VIOLET),
-        "tests" => (Glyph::ListChecks, GREEN),
-        _ => (Glyph::Sparkles, VIOLET),
-    }
-}
 
 impl<'a> Log<'a> {
     fn from_run(id: &str, seq: u64, run: Option<&'a Run>, live: bool, row: usize) -> Self {
@@ -178,10 +171,9 @@ impl<'a> Log<'a> {
     }
     fn title(&self) -> String {
         if !self.live {
-            return self.seconds.map_or_else(
-                || "Work log".into(),
-                |s| format!("Worked for {}", duration(s)),
-            );
+            return self
+                .seconds
+                .map_or_else(|| "Work log".into(), |s| format!("Worked {}", duration(s)));
         }
         if lanes::working(self.lanes) {
             return "Coordinating subagents".into();
@@ -189,29 +181,63 @@ impl<'a> Log<'a> {
         self.calls
             .iter()
             .rev()
-            .find(|s| s.done.is_none())
+            .find(|s| s.done.is_none() && !is_folded_bookkeeping(s))
             .map_or_else(|| "In progress".into(), |s| capitalized(&s.scene.phrase))
     }
-    fn info(&self) -> Vec<String> {
+    fn housekeeping(&self) -> Vec<&Step> {
+        let folded: Vec<&Step> = self
+            .calls
+            .iter()
+            .filter(|s| is_folded_bookkeeping(s))
+            .collect();
+        if folded.len() == self.calls.len() {
+            Vec::new()
+        } else {
+            folded
+        }
+    }
+    fn active_scene(&self) -> (&str, Option<String>) {
+        if let Some(call) = self
+            .calls
+            .iter()
+            .rev()
+            .find(|s| s.done.is_none() && !is_folded_bookkeeping(s))
+        {
+            return (call.scene.kind.as_str(), Some(call.live_detail()));
+        }
+        if let Some(call) = self.calls.iter().rev().find(|s| !is_folded_bookkeeping(s)) {
+            return (call.scene.kind.as_str(), Some(call.subject.clone()));
+        }
+        ("thinking", None)
+    }
+    fn info(&self, show_housekeeping: bool) -> Vec<String> {
         let mut info = Vec::new();
         if let Some(s) = self.seconds.filter(|_| self.live) {
             info.push(duration(s))
         }
-        if !self.calls.is_empty() {
-            info.push(quantity(self.calls.len(), "step"))
+        let step_count = if show_housekeeping {
+            self.calls.len()
+        } else {
+            self.calls.len().saturating_sub(self.housekeeping().len())
+        };
+        if step_count > 0 {
+            info.push(quantity(step_count, "step"))
         }
         if !self.live && !self.lanes.is_empty() {
             info.push(quantity(self.lanes.len(), "subagent"))
         }
         info
     }
+    fn failed_count(&self) -> usize {
+        self.calls.iter().filter(|c| c.done == Some(false)).count()
+    }
     fn failed(&self) -> Option<String> {
-        let failed = self.calls.iter().filter(|c| c.done == Some(false)).count();
+        let failed = self.failed_count();
         (failed > 0).then(|| format!("{failed} failed"))
     }
     fn header(&self) -> String {
         let mut labels = vec![self.title()];
-        labels.extend(self.info());
+        labels.extend(self.info(false));
         labels.extend(self.failed());
         labels.join(" · ")
     }
@@ -235,6 +261,7 @@ impl Workspace {
         } else {
             text
         };
+        let waiting_reply = text.trim().is_empty();
         let cards = run.cards.get(&seq);
         let inline_recall = (!log.chapters.is_empty())
             .then(|| {
@@ -243,7 +270,7 @@ impl Workspace {
             .flatten();
         let has_inline_recall = inline_recall.is_some();
         (
-            self.work_log(i, log, inline_recall, cx)
+            self.work_log(i, log, inline_recall, waiting_reply, cx)
                 .children(self.gate_views(i, id, seq, None, cx))
                 .children(cards.map(|c| {
                     c.view(
@@ -324,7 +351,7 @@ impl Workspace {
                             this.read_activity(i, key.0.clone(), w, cx);
                         })),
                 )
-                .child(self.work_log(i, log, None, cx))
+                .child(self.work_log(i, log, None, false, cx))
                 .children(gates);
         }
         let cards = history.and_then(|r| r.cards.get(&seq));
@@ -334,7 +361,7 @@ impl Workspace {
             })
             .flatten();
         let has_inline_recall = inline_recall.is_some();
-        self.work_log(i, log, inline_recall, cx)
+        self.work_log(i, log, inline_recall, false, cx)
             .children(gates)
             .children(cards.map(|c| {
                 c.view(
@@ -353,27 +380,38 @@ impl Workspace {
         i: usize,
         log: Log<'_>,
         inline_recall: Option<Div>,
+        waiting_reply: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         if log.chapters.is_empty() {
             return div();
         }
-        let a = &self.pages[i].activity;
+        let doc = &self.pages[i];
+        let a = &doc.activity;
         let live = log.live;
         let open = if live {
             !a.log.live_collapsed
         } else {
             a.expanded.contains(&log.key)
         };
+        let show_housekeeping = a.log.housekeeping.contains(&log.key);
+        let housekeeping = log.housekeeping();
+        let narrow = (self.pane_width > 0. && self.pane_width < 580.)
+            || self.split.is_some_and(|v| !v.vertical && !v.zoom)
+            || self.interface_scale >= 1.35
+            || self.hub.appearance.content_scale() >= 1.35;
         let key = log.key.clone();
         let still = self.hub.appearance.still || cx.reduce_motion();
+        let info = log.info(show_housekeeping).join(" · ");
+        let failed = log.failed_count();
+
         let mut head = div()
             .id(("work-header", log.row))
             .role(Role::Button)
             .aria_label(log.header())
             .aria_expanded(open)
             .tab_index(0)
-            .focus(|v| v.border_2().border_color(rgb(style::BLUE)))
+            .focus(|v| v.border_2().border_color(rgb(BLUE)))
             .debug_selector(|| format!("work-header-{}", log.row))
             .when(!log.calls.is_empty(), |d| {
                 let tip = steps::summary(log.calls);
@@ -382,11 +420,13 @@ impl Workspace {
                 })
             })
             .cursor_pointer()
+            .rounded(px(6.))
             .flex()
             .items_center()
-            .gap_2()
-            .py_1()
-            .hover(|v| v.text_color(rgb(TEXT)))
+            .gap(px(8.))
+            .px(px(6.))
+            .py(px(4.))
+            .hover(|v| v.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, w, cx| {
                 let doc = &mut this.pages[i];
                 if live {
@@ -400,67 +440,142 @@ impl Workspace {
                 this.pages[i].scroll.invalidate();
                 cx.notify();
             }));
-        head = head.child(if live {
-            live_dot("pulse", still)
+
+        let has_recall = inline_recall.is_some();
+        if live {
+            let (scene_kind, scene_detail) = log.active_scene();
+            let author = doc.speaker(self.account.demo);
+            let running_label = log.seconds.map_or_else(
+                || "Running".into(),
+                |s| format!("Running · {}", duration(s)),
+            );
+            head = head
+                .flex_1()
+                .min_w_0()
+                .when(narrow, |d| d.flex_wrap())
+                .when(open, |d| d.child(a.stage.view(i, scene_kind, still)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(140.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child(format!("{author} · {}", log.title())),
+                        )
+                        .when_some(scene_detail, |d, detail| {
+                            d.child(
+                                div()
+                                    .truncate()
+                                    .font_family("Menlo")
+                                    .text_size(px(12.))
+                                    .text_color(rgb(SOFT))
+                                    .child(detail),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .bg(rgb(SELECTED))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(BLUE))
+                        .child(live_dot("pulse", still))
+                        .child(running_label),
+                )
+                .child(icon(
+                    if open {
+                        Glyph::ChevronDown
+                    } else {
+                        Glyph::ChevronRight
+                    },
+                    SOFT,
+                    13.,
+                ));
         } else {
-            icon(Glyph::Check, GREEN, 15.).into_any_element()
-        });
-        let info = log.info().join(" · ");
-        head = head
-            .child(
-                div()
-                    .truncate()
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT))
-                    .child(log.title()),
-            )
-            .when(!info.is_empty(), |d| {
-                d.child(div().min_w_0().truncate().child(format!("· {info}")))
-            })
-            .children(log.failed().map(|failed| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap_2()
-                    .child("·")
-                    .child(div().text_color(rgb(RED)).child(failed))
-            }))
-            .when(open || live, |d| d.child(div().flex_1()))
-            .child(icon(
-                if open {
-                    Glyph::ChevronDown
-                } else {
-                    Glyph::ChevronRight
-                },
-                MUTED,
-                13.,
-            ));
+            let expand_header = open || !has_recall;
+            head = head
+                .child(icon(Glyph::Check, GREEN, 14.))
+                .child(
+                    div()
+                        .truncate()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .text_color(rgb(TEXT))
+                        .child(log.title()),
+                )
+                .when(!info.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(rgb(MUTED))
+                            .child(format!("· {info}")),
+                    )
+                })
+                .when(failed > 0, |d| {
+                    d.child(status_pill(format!("✕ {failed} failed"), RED, NEGATIVE))
+                })
+                .when(expand_header, |d| {
+                    d.flex_1().min_w_0().child(div().flex_1())
+                })
+                .child(icon(
+                    if open {
+                        Glyph::ChevronDown
+                    } else {
+                        Glyph::ChevronRight
+                    },
+                    SOFT,
+                    13.,
+                ));
+        }
+
         let mut base = div()
             .w_full()
             .when(!live, |v| v.mt_2())
             .mb_2()
             .text_color(rgb(MUTED))
-            .text_size(px(13.));
+            .text_size(px(13.))
+            .bg(rgb(crate::shell::SURFACE))
+            .border_1()
+            .overflow_hidden();
         if live || open {
             base = base
-                .rounded(px(15.))
-                .border_1()
-                .border_color(rgb(crate::shell::BORDER))
-                .bg(rgb(crate::shell::SURFACE));
-            head = head.flex_1().min_w_0();
+                .rounded(px(12.))
+                .border_color(rgb(crate::shell::BORDER));
+        } else {
+            base = base.rounded(px(10.)).border_color(rgb(LINE));
         }
-        let header_row = match inline_recall {
-            Some(recall) => div()
+
+        let header_row = {
+            let mut row = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .when(live || open, |d| d.px_4().py_2())
-                .child(head)
-                .when(!(live || open), |d| d.child("·"))
-                .child(recall),
-            None => div().when(live || open, |d| d.px_4().py_3()).child(head),
+                .px(px(10.))
+                .py(px(if live { 8. } else { 5. }))
+                .when(live, |d| d.bg(rgb(RAISED).opacity(0.5)))
+                .child(head);
+            if let Some(recall) = inline_recall {
+                row = row.child(recall);
+            }
+            row
         };
         base = base.child(header_row);
         if !open {
@@ -468,10 +583,12 @@ impl Workspace {
                 d.child(lanes::folded(log.lanes))
             });
         }
+
         let row = Row {
             page: i,
             key: &log.key,
             live,
+            narrow,
             toggles: &a.log.steps,
         };
         let agents = |steps| {
@@ -489,10 +606,11 @@ impl Workspace {
             .flex()
             .flex_col()
             .px(px(8.))
-            .pt(px(6.))
-            .pb(px(10.))
+            .pt(px(4.))
+            .pb(px(6.))
             .border_t_1()
-            .border_color(rgb(style::LINE));
+            .border_color(rgb(LINE));
+        let include_bookkeeping = show_housekeeping || housekeeping.is_empty();
         for (index, ch) in log.chapters.iter().enumerate() {
             let last = index + 1 == log.chapters.len();
             let end = log
@@ -500,10 +618,10 @@ impl Workspace {
                 .get(index + 1)
                 .map_or(log.calls.len(), |next| next.first);
             let calls = &log.calls[ch.first..end];
-            let current = live && last;
             // Subagents whose step never arrived still need a place.
             let strays = last.then(|| agents(None)).flatten();
-            let foldable = !calls.is_empty() || strays.is_some();
+            let chapter_units = units(log.calls, ch.first..end, log.lanes, include_bookkeeping);
+            let foldable = !chapter_units.is_empty() || strays.is_some();
             let chapter_key = (log.key.clone(), index);
             let expanded = a
                 .log
@@ -511,13 +629,6 @@ impl Workspace {
                 .get(&chapter_key)
                 .copied()
                 .unwrap_or(live || log.calls.len() <= SHOWN);
-            let (glyph, color) = if current {
-                (Glyph::Sparkles, VIOLET)
-            } else {
-                calls
-                    .first()
-                    .map_or((Glyph::BookOpen, BLUE), glyph_for_step)
-            };
             // The persona's own words head the chapter. A scene phrase only
             // stands in for steps that came before any.
             let title = if ch.note.is_empty() {
@@ -529,48 +640,49 @@ impl Workspace {
             let words = div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(14.5))
-                .line_height(px(22.));
+                .text_size(px(13.))
+                .line_height(px(19.));
             let mut heading = div()
                 .id(("chapter", index))
                 .debug_selector(|| format!("chapter-{index}"))
                 .flex()
-                .items_start()
-                .gap_2()
+                .items_stretch()
+                .gap(px(10.))
                 .px(px(8.))
-                .py(px(4.))
-                .rounded(px(8.))
+                .py(px(6.))
+                .rounded(px(6.))
                 .child(
                     div()
                         .flex_none()
-                        .size(px(24.))
+                        .w(px(2.5))
                         .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(current, |v| v.bg(rgb(hig::VIOLET).opacity(0.13)))
-                        .child(icon(glyph, color, 16.)),
+                        .bg(rgb(if ch.note.is_empty() { BORDER } else { VIOLET })),
                 )
                 .child(if shut {
                     let line = title.lines().next().unwrap_or_default().to_owned();
-                    words.truncate().text_color(rgb(MUTED)).child(line)
+                    words.truncate().text_color(rgb(SOFT)).child(line)
                 } else {
-                    words.text_color(rgb(TEXT)).child(title.clone())
+                    words.text_color(rgb(MUTED)).child(title.clone())
                 });
             if shut {
-                let failed = calls.iter().any(|s| s.done == Some(false));
+                let ch_failed = calls.iter().any(|s| s.done == Some(false));
+                let visible_count = calls
+                    .iter()
+                    .filter(|s| include_bookkeeping || !is_folded_bookkeeping(s))
+                    .count();
                 heading = heading.child(
                     div()
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .h(px(22.))
+                        .gap(px(6.))
                         .text_size(px(12.))
-                        .text_color(rgb(hig::SOFT))
-                        .when(failed, |d| d.child(icon(Glyph::X, RED, 13.)))
-                        .when(!calls.is_empty(), |d| {
-                            d.child(quantity(calls.len(), "step"))
+                        .text_color(rgb(SOFT))
+                        .when(ch_failed, |d| {
+                            d.child(status_pill("✕ Failed", RED, NEGATIVE))
+                        })
+                        .when(visible_count > 0, |d| {
+                            d.child(quantity(visible_count, "step"))
                         }),
                 );
             }
@@ -580,9 +692,9 @@ impl Workspace {
                     .aria_label(title)
                     .aria_expanded(expanded)
                     .tab_index(0)
-                    .focus(|v| v.bg(rgb(hig::SELECTED)))
+                    .focus(|v| v.border_2().border_color(rgb(BLUE)))
                     .cursor_pointer()
-                    .hover(|v| v.bg(rgb(TEXT).opacity(0.05)))
+                    .hover(|v| v.bg(rgb(HOVER)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let d = &mut this.pages[i];
                         d.activity
@@ -592,28 +704,37 @@ impl Workspace {
                         d.scroll.invalidate();
                         cx.notify();
                     }))
-                    .child(rows::chevron(expanded).mt(px(5.)));
+                    .child(div().flex().items_center().child(rows::chevron(expanded)));
             }
             let mut chapter = div()
-                .pt(px(8.))
-                .pb(px(4.))
+                .pt(px(4.))
+                .pb(px(2.))
                 .when(index > 0, |d| {
-                    d.mt(px(6.)).border_t_1().border_color(rgb(style::LINE))
+                    d.mt(px(6.)).border_t_1().border_color(rgb(LINE))
                 })
                 .child(heading);
             if foldable && expanded {
-                let mut body = div().flex().flex_col();
-                for unit in units(log.calls, ch.first..end, log.lanes) {
+                let mut body = div().flex().flex_col().mt(px(4.));
+                let mut row_ix = 0usize;
+                for unit in chapter_units {
+                    let divider = true;
                     body = match unit {
-                        Unit::Step(ix) => body.child(row.step(ix, &log.calls[ix], cx)),
-                        Unit::Group(range) => body.child(row.group(range, log.calls, cx)),
+                        Unit::Step(ix) => {
+                            row_ix += 1;
+                            body.child(row.step(ix, &log.calls[ix], divider || row_ix > 0, cx))
+                        }
+                        Unit::Group(range) => {
+                            row_ix += 1;
+                            body.child(row.group(range, log.calls, divider || row_ix > 0, cx))
+                        }
                         Unit::Agents(range) => {
+                            row_ix += 1;
                             // The call itself can fail too, with its own reason.
                             let failed = range
                                 .clone()
                                 .filter(|&ix| log.calls[ix].done == Some(false));
                             let failed = failed
-                                .map(|ix| row.step(ix, &log.calls[ix], cx))
+                                .map(|ix| row.step(ix, &log.calls[ix], true, cx))
                                 .collect::<Vec<_>>();
                             body.children(agents(Some(range))).children(failed)
                         }
@@ -625,7 +746,53 @@ impl Workspace {
             }
             content = content.child(chapter);
         }
-        base.child(
+        if live && waiting_reply {
+            content = content.child(
+                div()
+                    .debug_selector(|| format!("streaming-reserve-{}", log.row))
+                    .mx(px(8.))
+                    .mt(px(8.))
+                    .mb(px(4.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(SUNKEN))
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .h(px(8.))
+                            .w(relative(0.45))
+                            .rounded_full()
+                            .bg(rgb(RAISED)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .h(px(8.))
+                                    .w(relative(0.62))
+                                    .rounded_full()
+                                    .bg(rgb(RAISED)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(SOFT))
+                                    .child("Waiting for reply…"),
+                            ),
+                    ),
+            );
+        }
+        let mut card = base.child(
             div()
                 .id(("log", log.row))
                 .when(live, |d| {
@@ -634,7 +801,75 @@ impl Workspace {
                         .overflow_y_scroll()
                 })
                 .child(content),
-        )
+        );
+        if !housekeeping.is_empty() {
+            let mut names = Vec::<String>::new();
+            for step in &housekeeping {
+                let name = step.label();
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            let summary = if show_housekeeping {
+                format!(
+                    "{} shown · {}",
+                    quantity(housekeeping.len(), "housekeeping step"),
+                    names.join(", ")
+                )
+            } else {
+                format!(
+                    "{} folded · {}",
+                    quantity(housekeeping.len(), "housekeeping step"),
+                    names.join(", ")
+                )
+            };
+            let hk_key = log.key.clone();
+            let toggle_label = if show_housekeeping { "Hide" } else { "Show" };
+            let toggle_tip = if show_housekeeping {
+                "Fold housekeeping steps"
+            } else {
+                "Show housekeeping steps"
+            };
+            card = card.child(
+                div()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .px(px(12.))
+                    .py(px(6.))
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(rgb(SOFT))
+                            .child(summary),
+                    )
+                    .child(
+                        Button::new(("housekeeping-toggle", log.row))
+                            .small()
+                            .ghost()
+                            .text_color(rgb(BLUE))
+                            .label(toggle_label)
+                            .tooltip(toggle_tip)
+                            .accessibility_label(toggle_tip)
+                            .debug_selector(move || format!("housekeeping-toggle-{}", log.row))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let d = &mut this.pages[i];
+                                if !d.activity.log.housekeeping.remove(&hk_key) {
+                                    d.activity.log.housekeeping.insert(hk_key.clone());
+                                }
+                                d.scroll.invalidate();
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        card
     }
 }
 
@@ -752,7 +987,7 @@ mod tests {
         cx.read(|cx| {
             let run = &view.read(cx).pages[0].activity.runs["test"];
             let log = Log::from_run("test", 1, Some(run), false, 1);
-            assert_eq!(log.header(), "Worked for 5m 20s · 4 steps · 4 subagents");
+            assert_eq!(log.header(), "Worked 5m 20s · 4 steps · 4 subagents");
         });
         let mut visual = VisualTestContext::from_window(handle.into(), cx);
         visual.run_until_parked();
@@ -863,5 +1098,121 @@ mod tests {
         visual.simulate_click(recalled.center(), Default::default());
         visual.run_until_parked();
         assert!(visual.debug_bounds("sources-popup").is_some());
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn housekeeping_steps_fold_into_footer_and_toggle_on_click(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let handle = cx.open_window(size(px(900.), px(1000.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.pages[0].meta[1]["run_id"] = json!("hk");
+                ws.pages[0].meta[1]["turn_seq"] = json!(1);
+                let mut run = Run::default();
+                run.ingest(&json!({
+                    "turns": [{"seq":1,"started_at":"2026-01-01T00:00:00Z","finished_at":"2026-01-01T00:00:34Z","status":"succeeded"}],
+                    "events": [
+                        {"seq":1,"turn_seq":1,"at":"2026-01-01T00:00:00Z","type":"message","payload":{"role":"assistant","text":"Checking your screenshot and finding turn details."}},
+                        {"seq":2,"turn_seq":1,"at":"2026-01-01T00:00:01Z","type":"tool_call","payload":{"id":"t1","tool":"set_chat_title","input":{"title":"Move turn details"}}},
+                        {"seq":3,"turn_seq":1,"at":"2026-01-01T00:00:01Z","type":"tool_result","payload":{"id":"t1","output":"ok"}},
+                        {"seq":4,"turn_seq":1,"at":"2026-01-01T00:00:02Z","type":"tool_call","payload":{"id":"t2","tool":"read_file","input":{"file_path":"rust/vesper-gpui/src/shell/row.rs"}}},
+                        {"seq":5,"turn_seq":1,"at":"2026-01-01T00:00:02Z","type":"tool_result","payload":{"id":"t2","output":"ok"}},
+                        {"seq":6,"turn_seq":1,"at":"2026-01-01T00:00:03Z","type":"tool_call","payload":{"id":"t3","tool":"code_grep","input":{"pattern":"TurnDetails","path":"rust/vesper-gpui"}}},
+                        {"seq":7,"turn_seq":1,"at":"2026-01-01T00:00:33Z","type":"tool_result","payload":{"id":"t3","is_error":true,"output":"conflict: code_grep timed out waiting for the runner"}}
+                    ]
+                }));
+                ws.pages[0].activity.runs.insert("hk".into(), run);
+                ws.hub.appearance.still = true;
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let header = visual.debug_bounds("work-header-1").expect("work-header-1");
+        visual.simulate_click(header.center(), Default::default());
+        visual.run_until_parked();
+        // Bookkeeping step 0 is folded out; primary steps 1 and 2 are visible.
+        assert!(visual.debug_bounds("step-0").is_none());
+        assert!(visual.debug_bounds("step-1").is_some());
+        assert!(visual.debug_bounds("step-2").is_some());
+        let toggle = visual
+            .debug_bounds("housekeeping-toggle-1")
+            .expect("housekeeping footer toggle");
+        visual.simulate_click(toggle.center(), Default::default());
+        visual.run_until_parked();
+        // Clicking Show reveals step 0 in chronological order.
+        assert!(visual.debug_bounds("step-0").is_some());
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn turn_details_popover_opens_without_expanding_work_log(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let handle = cx.open_window(size(px(900.), px(900.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.pages[0].meta[1]["run_id"] = json!("test");
+                ws.pages[0].meta[1]["turn_seq"] = json!(1);
+                ws.pages[0].meta[1]["harness"] = json!("codex");
+                ws.pages[0].meta[1]["model"] = json!("gpt-5");
+                ws.pages[0].meta[1]["execution_backend"] = json!("contained");
+                ws.pages[0].meta[1]["context_tokens"] = json!(38_000);
+                ws.pages[0].meta[1]["effective_auto_rollover_tokens"] = json!(200_000);
+                ws.pages[0].activity.sample_log(false);
+                ws.hub.appearance.still = true;
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let details = visual
+            .debug_bounds("turn-info-1")
+            .expect("missing turn-info-1");
+        visual.simulate_click(details.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("turn-details-popup-1").is_some());
+        assert!(visual.debug_bounds("chapter-0").is_none());
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn narrow_175_scale_and_live_card_reserve_space_and_stay_interactive(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let handle = cx.open_window(size(px(760.), px(960.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.interface_scale = 1.75;
+                ws.hub.appearance.reading_scale = 1.75;
+                ws.pages[0].page.messages.truncate(1);
+                ws.pages[0].meta.truncate(1);
+                ws.pages[0].items.truncate(1);
+                ws.pages[0].session.as_mut().unwrap().busy = true;
+                ws.pages[0].activity = Default::default();
+                ws.pages[0].activity.sample_log(true);
+                ws.hub.appearance.still = true;
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        // Live turn opens with reserved streaming space and clickable stacked rows.
+        assert!(visual.debug_bounds("streaming-reserve-1").is_some());
+        let step = visual.debug_bounds("step-0").expect("missing live step-0");
+        visual.simulate_click(step.center(), Default::default());
+        visual.run_until_parked();
+        // Collapsing live log folds away the reserved slot without crashing.
+        let header = visual
+            .debug_bounds("work-header-1")
+            .expect("missing live work-header-1");
+        visual.simulate_click(header.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("streaming-reserve-1").is_none());
     }
 }
