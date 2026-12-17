@@ -377,7 +377,13 @@ impl Workspace {
             rows: vec![v.clone()],
         };
         let locked = p.busy || d.archived || p.failures.contains(&kind);
-        let expanded = p.expanded.contains(&(kind, id.clone()));
+        // A skipped gate report already has its push summary inline. Approval
+        // eligibility still comes from the ticket, including the staged commit.
+        let skipped_push = kind == Push && v["gate_report"]["status"] == "skipped";
+        let has_preview = kind != Mining && !skipped_push;
+        let expanded = has_preview && p.expanded.contains(&(kind, id.clone()));
+        let needs_review =
+            has_preview && !expanded && matches!(kind, Push | Goal | Connector | Gate);
         let warn = kind == Skill && t.post(&p.chat, Approve, "").is_none();
         let (color, status) = review_status(&t, warn);
         let glyph = match kind {
@@ -628,7 +634,7 @@ impl Workspace {
             panel = panel.child(Input::new(input))
         }
         let mut bar = div().flex().flex_wrap().items_center().gap_2();
-        if matches!(kind, Push | Goal | Connector | Gate) && !expanded {
+        if needs_review {
             panel = panel.child(
                 div()
                     .text_xs()
@@ -697,7 +703,7 @@ impl Workspace {
                     cx.notify()
                 })));
         }
-        if kind != Mining {
+        if has_preview {
             let preview = Button::new(format!("{key}-preview"));
             #[cfg(all(test, feature = "snapshots"))]
             let preview = preview.debug_selector(move || format!("{kind:?}-details"));
@@ -842,9 +848,7 @@ impl Workspace {
                     .disabled(
                         locked
                             || !possible
-                            || (matches!(action, Approve | AlwaysPush)
-                                && matches!(kind, Push | Goal | Connector | Gate)
-                                && !expanded),
+                            || (needs_review && matches!(action, Approve | AlwaysPush)),
                     )
                     .on_click(cx.listener(move |ws, _, w, cx| {
                         ws.decide_card(i, ticket.clone(), action, w, cx)
