@@ -134,3 +134,32 @@ async fn attachment_retry_posts_once_with_original_options_for_every_harness() {
         );
     }
 }
+
+#[tokio::test]
+async fn incoming_text_is_delivered_while_status_request_is_stalled() {
+    use vesper_client_store::sse_monitors::sse::se_parse_sse_line;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http =
+        VesperHttpClient::new(format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+    let (tx, rx) = tokio::sync::broadcast::channel(8);
+    let (events, received) = async_channel::unbounded();
+    let observer = observe(&app, "chat", rx, &events);
+    tokio::pin!(observer);
+    let (_slow_request, _) = tokio::select! {
+        _ = &mut observer => panic!("observer stopped before the request"),
+        result = timeout(Duration::from_secs(2),listener.accept()) => result.unwrap().unwrap(),
+    };
+    for id in ["other", "chat"] {
+        let frame = json!({"type":"chat.delta","chat_id":id,"run_id":"run","turn_id":"turn","seq":1,"delta":"Hello"});
+        let event = se_parse_sse_line(format!("data: {frame}")).unwrap();
+        tx.send(SseEvent::Server(Box::new(event))).unwrap();
+    }
+    tokio::select! {
+        _ = &mut observer => panic!("observer stopped before the text"),
+        update = timeout(Duration::from_millis(50), received.recv()) => {
+            let Update::Text(delta) = update.unwrap().unwrap() else { panic!("expected text") };
+            assert_eq!((delta.chat_id.as_str(),delta.delta.as_str()),("chat","Hello"));
+        }
+    }
+}

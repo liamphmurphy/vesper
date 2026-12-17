@@ -18,6 +18,14 @@ pub(super) struct CardStates(
     std::cell::RefCell<std::collections::HashMap<StateKey, Entity<controls::State>>>,
 );
 impl CardStates {
+    pub(super) fn adopt(&mut self, live: &Self, id: &str) {
+        for ((_, offset, digest), state) in live.0.borrow_mut().drain() {
+            self.0
+                .get_mut()
+                .insert((id.to_owned(), offset, digest), state);
+        }
+    }
+
     pub(super) fn retain_messages(&mut self, ids: &std::collections::HashSet<&str>) {
         self.0
             .get_mut()
@@ -302,16 +310,15 @@ fn markdown_view(
     text: String,
     extensions: MarkdownExtensions,
 ) -> TextView {
-    linked_view(id, text, extensions, None)
+    linked_view(TextView::markdown(id, text), extensions, None)
 }
 fn linked_view(
-    id: impl Into<ElementId>,
-    text: String,
+    view: TextView,
     extensions: MarkdownExtensions,
     preview: Option<Entity<Option<i64>>>,
 ) -> TextView {
     let cites = preview.is_some();
-    TextView::markdown(id, text)
+    view
         .style(
             text_style(),
         )
@@ -393,10 +400,42 @@ pub(super) fn lesson_block(kind: &str, source: &str) -> Div {
     }
 }
 pub(super) fn body(id: usize, markdown: &str, streaming: bool) -> impl IntoElement + use<> {
+    let (markdown, pending) = prepare(markdown, streaming);
     Body {
         id,
-        markdown: markdown.to_owned(),
+        markdown,
+        pending,
         streaming,
+        cards: None,
+        writing: false,
+        still: true,
+    }
+}
+
+pub(super) struct Live {
+    pub cards: Option<Entity<CardStates>>,
+    pub display: Option<streaming::RbStreamingMarkdownDisplay>,
+    pub writing: bool,
+    pub still: bool,
+}
+
+pub(super) fn message_body(id: usize, text: &str, live: Option<Live>) -> impl IntoElement + use<> {
+    let streaming = live.is_some();
+    let writing = live.as_ref().is_some_and(|v| v.writing);
+    let still = live.as_ref().is_none_or(|v| v.still);
+    let cards = live.as_ref().and_then(|v| v.cards.clone());
+    let (markdown, pending) = live.and_then(|v| v.display).map_or_else(
+        || (text.to_owned(), None),
+        |v| (v.markdown, v.pending_rich_block),
+    );
+    Body {
+        id,
+        markdown,
+        pending,
+        streaming,
+        cards,
+        writing,
+        still,
     }
 }
 
@@ -404,21 +443,24 @@ pub(super) fn body(id: usize, markdown: &str, streaming: bool) -> impl IntoEleme
 struct Body {
     id: usize,
     markdown: String,
+    pending: Option<streaming::RbStreamingPendingRichBlock>,
     streaming: bool,
+    cards: Option<Entity<CardStates>>,
+    writing: bool,
+    still: bool,
 }
 
 impl RenderOnce for Body {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
-            markdown,
+            markdown: mut text,
+            mut pending,
+            cards,
             streaming,
+            writing,
+            still,
         } = self;
-        let (mut text, pending) = if streaming {
-            prepare(&markdown, true)
-        } else {
-            (markdown, None)
-        };
         let reply =
             if streaming || !(text.contains("~~~") || text.contains("```") || text.contains('[')) {
                 None
@@ -430,6 +472,18 @@ impl RenderOnce for Body {
             .as_ref()
             .and_then(|r| r.checklist(&mut text, window, cx))
             .map(Arc::new);
+        // The Markdown parser commits appends asynchronously. Keep the
+        // placeholder until the parsed document reaches the closed fence.
+        // Otherwise the row briefly shrinks and re-engages tail following.
+        let hold = streaming.then(|| {
+            window.use_keyed_state(("pending-card", id), cx, |_, _| {
+                None::<(usize, streaming::RbStreamingPendingRichBlock)>
+            })
+        });
+        if let (Some(hold), Some(block)) = (&hold, &mut pending) {
+            block.raw_body = String::new();
+            hold.update(cx, |last, _| *last = Some((text.len(), block.clone())));
+        }
         let task_target = reply.clone();
         let tasks = checklist.clone();
         let target = reply.clone();
@@ -480,10 +534,15 @@ impl RenderOnce for Body {
                     .children(node.data::<Arc<card::Card>>().cloned().map(|card| {
                         card::View(
                             card,
-                            reply.clone().map(|mut r| {
-                                r.offset = offset;
-                                r
-                            }),
+                            reply
+                                .clone()
+                                .map(|mut r| {
+                                    r.offset = offset;
+                                    card::Target::Stored(r)
+                                })
+                                .or_else(|| {
+                                    cards.clone().map(|c| card::Target::Streaming(c, offset))
+                                }),
                         )
                     }))
             });
@@ -493,33 +552,96 @@ impl RenderOnce for Body {
             .min_w_0()
             .gap_2()
             .when(!text.is_empty(), |v| {
+                let mut cursor = None;
+                let view = if streaming {
+                    use gpui_base::text::{TextViewMotion, TextViewState};
+                    let state = window.use_keyed_state(("response", id), cx, |_, cx| {
+                        TextViewState::markdown("", cx).hit_testable(true)
+                    });
+                    let mut motion = TextViewMotion::default();
+                    if writing && !still {
+                        motion = motion
+                            .with_stream_fade(std::time::Duration::from_millis(90))
+                            .with_stream_fade_stagger(std::time::Duration::from_millis(4))
+                            .with_stream_fade_easing(gpui_base::Easing::EaseOut);
+                    }
+                    state.update(cx, |s, cx| {
+                        s.set_motion(motion);
+                        s.set_text(&text, cx);
+                    });
+                    if let Some(hold) = &hold
+                        && pending.is_none()
+                    {
+                        let rendered = state.read(cx).rendered_text();
+                        hold.update(cx, |last, _| {
+                            if let Some((start, block)) = last
+                                && rendered.source().len() <= *start
+                                && text.len() > *start
+                                && text.starts_with(rendered.source())
+                            {
+                                pending = Some(block.clone());
+                            } else {
+                                *last = None;
+                            }
+                        });
+                    }
+                    if writing && pending.is_none() {
+                        cursor = Some(state.clone());
+                    }
+                    TextView::new(&state)
+                } else {
+                    TextView::markdown(("message", id), text)
+                };
                 let view = linked_view(
-                    ("message", id),
-                    text,
+                    view,
                     extensions,
                     references.as_ref().map(|(_, v)| v.clone()),
-                )
-                .stream_fade(streaming);
-                v.child(if let Some(tasks) = checklist {
+                );
+                let view = if let Some(tasks) = checklist {
                     view.on_task_toggle(move |event, w, cx| {
                         cx.stop_propagation();
                         tasks.toggle(event.marker_range().start, event.checked(), w, cx);
                     })
                 } else {
                     view
-                })
+                };
+                v.relative().child(view).children(cursor.map(stream_cursor))
             })
             .children(references.map(|(card, _)| card))
             .children(pending.map(|p| {
+                let chart = streaming::rb_streaming_visual_category(p.kind.clone())
+                    == streaming::RbStreamingVisualCategory::Chart;
+                let height = if chart {
+                    307.
+                } else {
+                    streaming::rb_streaming_preferred_placeholder_height(p.kind.clone()) as f32
+                };
                 let label = streaming::rb_streaming_placeholder_label(p.kind);
                 panel()
+                    .min_h(px(height))
+                    .debug_selector(|| "pending-visual".into())
                     .child(hig::card_header(
                         gpui_kit_assets::IconName::Sparkles,
                         hig::VIOLET,
                         label,
-                        format!("{} lines", p.line_count),
+                        if p.line_count == 1 {
+                            "1 line".to_owned()
+                        } else {
+                            format!("{} lines", p.line_count)
+                        },
                     ))
                     .children(p.title)
+                    .when(chart, |v| {
+                        v.child(div().flex().gap_3().items_end().flex_1().px_4().children(
+                            [0.4, 0.6, 0.5, 0.8, 0.65, 0.9].map(|ratio| {
+                                div()
+                                    .flex_1()
+                                    .h(px(118. * ratio))
+                                    .rounded_md()
+                                    .bg(rgb(BORDER))
+                            }),
+                        ))
+                    })
                     .child(
                         div()
                             .flex()
@@ -535,6 +657,32 @@ impl RenderOnce for Body {
                     )
             }))
     }
+}
+
+// Paint after Markdown layout. The cursor never becomes part of the source,
+// selection or clipboard, and cannot wrap a full line onto another row.
+fn stream_cursor(state: Entity<gpui_base::text::TextViewState>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let view = state.read(cx);
+            let end = view.rendered_text().source().trim_end().len();
+            if let Some(at) =
+                view.bounds_for_source_offset(end, gpui_base::text::CaretAffinity::Upstream)
+                && at.size.height <= px(48.)
+            {
+                let height = at.size.height * 0.75;
+                let x = (at.left() + px(2.)).min(bounds.right() - px(3.));
+                let origin = point(x, at.center().y - height * 0.5);
+                window.paint_quad(
+                    fill(Bounds::new(origin, size(px(3.), height)), rgb(hig::VIOLET))
+                        .corner_radii(px(1.5)),
+                );
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 pub(super) fn event_map(lat: f64, lon: f64) -> Div {

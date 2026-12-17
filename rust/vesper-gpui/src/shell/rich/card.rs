@@ -154,32 +154,47 @@ pub(super) fn parse(language: &str, meta: Option<&str>, source: &str) -> Option<
 }
 
 #[derive(IntoElement)]
-pub(super) struct View(pub(super) Arc<Card>, pub(super) Option<Reply>);
+pub(super) struct View(pub(super) Arc<Card>, pub(super) Option<Target>);
+
+pub(super) enum Target {
+    Stored(Reply),
+    // A live row can be inspected but has no durable message to act on.
+    Streaming(Entity<CardStates>, usize),
+}
+
+impl Target {
+    fn states<'a>(&self, cx: &'a App) -> Option<&'a CardStates> {
+        match self {
+            Self::Streaming(states, _) => Some(states.read(cx)),
+            Self::Stored(r) => Some(&r.current(r.owner.upgrade()?.read(cx))?.card_states),
+        }
+    }
+}
 
 impl RenderOnce for View {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use Content::*;
         let card = &self.0;
-        let reply = self.1.as_ref();
-        let state = reply
-            .and_then(|r| {
-                let owner = r.owner.upgrade()?;
+        let reply = match &self.1 {
+            Some(Target::Stored(r)) => Some(r),
+            _ => None,
+        };
+        let state = self
+            .1
+            .as_ref()
+            .and_then(|target| {
                 let mut hash = DefaultHasher::new();
                 (&card.kind, &card.source).hash(&mut hash);
-                let key = (r.message.clone()?, r.offset, hash.finish());
-                let cached = r
-                    .current(owner.read(cx))?
-                    .card_states
-                    .0
-                    .borrow()
-                    .get(&key)
-                    .cloned();
-                if let Some(entity) = cached {
+                let key = match target {
+                    Target::Streaming(_, offset) => (String::new(), *offset, hash.finish()),
+                    Target::Stored(r) => (r.message.clone()?, r.offset, hash.finish()),
+                };
+                if let Some(entity) = target.states(cx)?.0.borrow().get(&key).cloned() {
                     return Some(entity);
                 }
                 let entity = cx.new(|_| controls::State::default());
-                r.current(owner.read(cx))?
-                    .card_states
+                target
+                    .states(cx)?
                     .0
                     .borrow_mut()
                     .insert(key, entity.clone());

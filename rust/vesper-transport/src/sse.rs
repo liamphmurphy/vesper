@@ -1,10 +1,10 @@
 //! Streaming `/events` SSE client wired to `vesper_client_store::sse_monitors::sse`
 //! with automatic reconnect backoff and `Last-Event-ID` cursor replay.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::sleep;
 use vesper_client_api::client::api_auth_header;
 use vesper_client_store::sse_monitors::sse::{
@@ -48,11 +48,18 @@ pub enum SseEvent {
 pub struct SseHandle {
     stop_tx: watch::Sender<bool>,
     rx: mpsc::Receiver<SseEvent>,
+    retry: Arc<Notify>,
 }
 
 impl SseHandle {
     pub async fn recv(&mut self) -> Option<SseEvent> {
         self.rx.recv().await
+    }
+
+    /// Wake a pending backoff with notify_waiters. A healthy stream is
+    /// unaffected and the next request still carries Last-Event-ID.
+    pub fn retry_signal(&self) -> Arc<Notify> {
+        self.retry.clone()
     }
 
     pub fn stop(&self) {
@@ -66,6 +73,8 @@ pub fn spawn_sse_stream(client: VesperHttpClient, cfg: SseConfig) -> SseHandle {
     let (tx, rx) = mpsc::channel(cfg.channel_capacity);
     let (stop_tx, mut stop_rx) = watch::channel(false);
 
+    let retry = Arc::new(Notify::new());
+    let wake = retry.clone();
     tokio::spawn(async move {
         let policy = SeReconnectPolicy {
             base_delay_ms: cfg.base_delay_ms,
@@ -114,6 +123,7 @@ pub fn spawn_sse_stream(client: VesperHttpClient, cfg: SseConfig) -> SseHandle {
 
                     let mut parser = se_sse_parser_new();
                     let mut stream = resp.bytes_stream();
+                    let mut carry = Vec::new();
                     let mut reason = "stream closed".to_string();
 
                     loop {
@@ -126,7 +136,8 @@ pub fn spawn_sse_stream(client: VesperHttpClient, cfg: SseConfig) -> SseHandle {
                             maybe_chunk = stream.next() => {
                                 match maybe_chunk {
                                     Some(Ok(bytes)) => {
-                                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                                        let text = decode_chunk(&mut carry, &bytes);
+                                        if text.is_empty() { continue; }
                                         let step = se_sse_parser_push_chunk(parser, text);
                                         parser = step.state;
                                         if let Some(id) = parser.last_event_id.clone() {
@@ -162,6 +173,7 @@ pub fn spawn_sse_stream(client: VesperHttpClient, cfg: SseConfig) -> SseHandle {
             let outcome = se_reconnect_on_disconnected(reconn, policy.clone(), rng_counter);
             reconn = outcome.state;
             let delay_ms = outcome.delay_ms;
+            let retry_now = wake.notified();
 
             if tx
                 .send(SseEvent::Disconnected {
@@ -180,10 +192,42 @@ pub fn spawn_sse_stream(client: VesperHttpClient, cfg: SseConfig) -> SseHandle {
                         break;
                     }
                 }
+                _ = retry_now => {}
                 _ = sleep(Duration::from_millis(delay_ms)) => {}
             }
         }
     });
 
-    SseHandle { stop_tx, rx }
+    SseHandle { stop_tx, rx, retry }
+}
+
+// Network chunks can end in the middle of a scalar, even inside a JSON string.
+// Retain only an incomplete suffix, never bytes from a previous connection.
+fn decode_chunk(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
+    carry.extend_from_slice(bytes);
+    let split = carry.utf8_chunks().last().map_or(0, |last| {
+        let tail = last.invalid();
+        if !tail.is_empty() && std::str::from_utf8(tail).is_err_and(|e| e.error_len().is_none()) {
+            carry.len() - tail.len()
+        } else {
+            carry.len()
+        }
+    });
+    let text = String::from_utf8_lossy(&carry[..split]).into_owned();
+    carry.drain(..split);
+    text
+}
+
+#[test]
+fn split_utf8_in_streamed_markdown_survives_every_byte_boundary() {
+    let reply = "Café 🪐 中文";
+    let mut carry = Vec::new();
+    let text: String = reply
+        .as_bytes()
+        .chunks(1)
+        .map(|b| decode_chunk(&mut carry, b))
+        .collect();
+    assert_eq!(text, reply);
+    assert!(carry.is_empty());
+    assert_eq!(decode_chunk(&mut carry, b"x\xffy"), "x�y");
 }

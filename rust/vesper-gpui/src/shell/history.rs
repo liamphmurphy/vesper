@@ -6,7 +6,7 @@ use std::{cell::Cell, rc::Rc};
 #[derive(Clone)]
 pub(super) struct History {
     pub(super) state: ListState,
-    jump: Rc<Cell<Option<usize>>>,
+    jump: Rc<Cell<Option<ListOffset>>>,
 }
 
 impl History {
@@ -18,12 +18,14 @@ impl History {
     }
     pub(super) fn at_end(&self) -> bool {
         let n = self.state.item_count();
+        if self.jump.get().is_some() {
+            return false;
+        }
         n == 0
             || self.state.is_following_tail()
-            || self
-                .state
-                .bounds_for_item(n - 1)
-                .is_some_and(|last| last.bottom() <= self.state.viewport_bounds().bottom() + px(4.))
+            || self.state.bounds_for_item(n - 1).is_some_and(|last| {
+                last.bottom() <= self.state.viewport_bounds().bottom() + px(0.5)
+            })
     }
     pub(super) fn scroll_to_bottom(&self) {
         self.jump.set(None);
@@ -31,7 +33,35 @@ impl History {
     }
     pub(super) fn scroll_to_top_of_item(&self, row: usize) {
         // A search hit or a prepended page may not have been laid out yet.
-        self.jump.set(Some(row));
+        self.jump.set(Some(ListOffset {
+            item_ix: row,
+            offset_in_item: px(0.),
+        }));
+    }
+
+    // Capture the actual reading position when the request completes. A reader
+    // may have scrolled away from the load button while the page was in flight.
+    pub(super) fn prepend(&self, inserted: usize, more: bool) {
+        let mut top = self.state.logical_scroll_top();
+        let first = inserted + usize::from(more);
+        if top.item_ix > 0 && self.state.is_following_tail() {
+            return;
+        }
+        if first == 0 && top.item_ix == 0 {
+            top.offset_in_item = px(0.);
+        } else if top.item_ix == 0 {
+            // The old load button was visible. Keep the first message at its
+            // previous screen y, leaving the new history just above it.
+            top.item_ix = first;
+            top.offset_in_item -= self
+                .state
+                .bounds_for_item(0)
+                .map_or(px(0.), |b| b.size.height);
+        } else {
+            top.item_ix += first;
+            top.item_ix -= 1; // old load button
+        }
+        self.jump.set(Some(top));
     }
     pub(super) fn invalidate(&self) {
         self.state.remeasure_items(0..self.state.item_count());
@@ -48,17 +78,14 @@ impl History {
                 self.state.remeasure_items(keep - 1..keep)
             }
         }
-        if let Some(ix) = self.jump.take() {
-            self.state.scroll_to(ListOffset {
-                item_ix: ix,
-                offset_in_item: px(0.),
-            });
+        if let Some(top) = self.jump.take() {
+            self.state.scroll_to(top);
         }
     }
 }
 
 impl Workspace {
-    pub(super) fn history(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn history(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let d = &self.pages[index];
         let messages = d.page.messages.len();
         let first = usize::from(d.more);
@@ -99,8 +126,41 @@ impl Workspace {
             .id(("transcript", index))
             .flex_1()
             .min_h_0()
+            .relative()
             .overflow_hidden()
             .child(rows)
+            .when(
+                d.existing.is_some() && !d.deleted && count > 0 && !d.scroll.at_end(),
+                |v| {
+                    v.child(
+                        div()
+                            .absolute()
+                            .bottom_2()
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(
+                                Button::new(("latest", index))
+                                    .debug_selector(|| "chat-latest".into())
+                                    .small()
+                                    .rounded(px(16.))
+                                    .shadow_sm()
+                                    .bg(rgb(SURFACE))
+                                    .border_1()
+                                    .border_color(rgb(BORDER))
+                                    .icon(IconName::ArrowDown)
+                                    .label("Latest")
+                                    .tooltip("Jump to the latest reply")
+                                    .on_click(cx.listener(move |ws, _, w, cx| {
+                                        ws.pages[index].scroll.scroll_to_bottom();
+                                        ws.mark_read(index, w, cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                },
+            )
     }
     fn history_item(&self, index: usize, mut ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let tab = &self.pages[index];
@@ -156,10 +216,15 @@ impl Workspace {
                     tab.page.messages.len(),
                     author,
                     text,
-                    true,
+                    Some(rich::Live {
+                        cards: live.live_cards.clone(),
+                        display: live.display(tab.existing.as_deref(), text),
+                        writing: !live.interrupted(),
+                        still: self.hub.appearance.still || cx.reduce_motion(),
+                    }),
                     &tab.extra,
                     self.hub.appearance,
-                    log,
+                    log.child(self.recovery(index, cx)),
                 )
                 .into_any_element();
             }
@@ -196,6 +261,7 @@ mod tests {
             let view = cx.new(|cx| {
                 let mut ws = Workspace::new(w, cx);
                 let d = &mut ws.pages[0];
+                d.existing = Some("chat".into());
                 d.page.messages.clear();
                 for i in 0..500 {
                     d.page.post(&format!(
@@ -250,9 +316,11 @@ mod tests {
         });
         visual.run_until_parked();
         assert_eq!(scroll.state.logical_scroll_top(), anchor);
-        for _ in 0..32 {
-            visual.simulate_event(wheel(-60.));
-        }
+        let latest = visual.debug_bounds("chat-latest").unwrap();
+        assert!(latest.bottom() <= visual.debug_bounds("composer").unwrap().top());
+        visual.simulate_click(latest.center(), Modifiers::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("chat-latest").is_none());
         assert!(scroll.at_end());
         assert!(visual.debug_bounds("body-500").is_some());
         visual.update(|w, _| {
@@ -281,5 +349,62 @@ mod tests {
         visual.run_until_parked();
         assert_eq!(scroll.state.logical_scroll_top().item_ix, 530);
         assert!(visual.debug_bounds("body-530").is_some());
+    }
+
+    #[gpui::test]
+    fn older_messages_keep_the_visible_text_at_its_screen_position(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(980.), px(720.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                let d = &mut ws.pages[0];
+                d.more = true;
+                d.page.messages.clear();
+                for _ in 0..40 {
+                    d.page.post("Visible message");
+                }
+                ws
+            });
+            workspace = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let scroll = ui.read(|cx| view.read(cx).pages[0].scroll.clone());
+        for (item_ix, more, old, new) in [
+            (0, true, "body-0", "body-10"),
+            (14, false, "body-14", "body-24"),
+        ] {
+            ui.update(|w, _| {
+                scroll.state.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(19.),
+                });
+                w.refresh();
+            });
+            ui.run_until_parked();
+            let before = ui.debug_bounds(old).unwrap();
+            ui.update(|_, cx| {
+                view.update(cx, |ws, cx| {
+                    let d = &mut ws.pages[0];
+                    let mut older = Page::chat("history");
+                    older.messages.clear();
+                    for _ in 0..10 {
+                        older.post("Earlier message");
+                    }
+                    d.scroll.prepend(older.messages.len(), more);
+                    d.more = more;
+                    older.messages.append(&mut d.page.messages);
+                    d.page.messages = older.messages;
+                    d.scroll.invalidate();
+                    cx.notify();
+                })
+            });
+            ui.run_until_parked();
+            let after = ui.debug_bounds(new).unwrap();
+            assert_eq!(before.top(), after.top());
+        }
     }
 }

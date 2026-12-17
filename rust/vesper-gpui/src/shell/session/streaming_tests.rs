@@ -1,0 +1,214 @@
+use super::*;
+use crate::live::Transcript;
+use gpui_component::Root;
+use serde_json::json;
+use vesper_client_store::chat_stream::stream_store::CsDeltaInput;
+
+#[gpui::test]
+fn recover_partial_reply_without_resending_for_every_harness(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
+        let harness = group["harness"].as_str().unwrap();
+        let (commands, requests) = async_channel::bounded(1);
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(760.), px(840.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            view.update(cx, |ws, cx| {
+                ws.change_appearance(
+                    json!({"appearance":{"mode":"light","textSize":"xxxlarge"}}),
+                    w,
+                    cx,
+                );
+                ws.hub.appearance.still = true;
+                ws.hub.appearance.contrast = true;
+                let d = &mut ws.pages[0];
+                d.session = Some(Session {
+                    commands,
+                    busy: true,
+                    ..Session::fixture()
+                });
+                d.existing = Some("chat".into());
+                d.page.messages.clear();
+                d.options.harness = Some(harness.into());
+                d.editor
+                    .update(cx, |e, cx| e.set_value("Next question", w, cx));
+            });
+            workspace = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let delta = |seq, chunk: &str| {
+            Update::Text(CsDeltaInput {
+                chat_id: "chat".into(),
+                run_id: "run".into(),
+                turn_id: "turn".into(),
+                seq,
+                delta: chunk.into(),
+                reset: seq == 1,
+                done: false,
+            })
+        };
+        let send = |ui: &mut VisualTestContext, update| {
+            ui.update(|w, cx| view.update(cx, |ws, cx| ws.receive(0, update, w, cx)));
+            ui.run_until_parked();
+        };
+        let started = std::time::Instant::now();
+        send(&mut ui, delta(1, "Hello"));
+        assert!(ui.debug_bounds("body-0").is_some());
+        eprintln!("{harness} first GPUI layout {:?}", started.elapsed());
+        send(&mut ui, delta(2, " world"));
+        send(&mut ui, Update::Connection(false));
+        assert!(ui.debug_bounds("reply-recovery").is_some());
+        send(&mut ui, Update::Connection(true));
+        assert!(requests.is_empty());
+        send(&mut ui, Update::Failed("Disconnected"));
+        let retry = ui.debug_bounds("reconnect-reply").unwrap();
+        assert!(!retry.intersects(&ui.debug_bounds("composer").unwrap()));
+        ui.simulate_click(retry.center(), Modifiers::default());
+        assert!(matches!(requests.try_recv(), Ok(Intent::Refresh)));
+        send(
+            &mut ui,
+            Update::Settled(
+                Transcript {
+                    active_run: Some("run".into()),
+                    ..Transcript::default()
+                },
+                None,
+            ),
+        );
+        send(&mut ui, delta(2, " world"));
+        send(&mut ui, delta(3, "!"));
+        ui.read(|cx| {
+            let d = &view.read(cx).pages[0];
+            let session = d.session.as_ref().unwrap();
+            assert_eq!(session.partial.as_deref(), Some("Hello world!"));
+            assert!(session.busy && !session.interrupted());
+        });
+        let transcript=Transcript::parse(&json!({"messages":[{"id":"answer","seq":1,"role":"assistant","body_md":"Hello world!"}]})).unwrap();
+        send(&mut ui, Update::Settled(transcript, None));
+        ui.read(|cx| {
+            let d = &view.read(cx).pages[0];
+            assert!(d.session.as_ref().unwrap().ready());
+            assert_eq!(d.editor.read(cx).value().as_str(), "Next question");
+            assert_eq!(d.page.messages.len(), 1);
+            assert_eq!(d.page.messages[0].body, "Hello world!");
+        });
+        assert!(requests.is_empty());
+        assert!(ui.debug_bounds("reply-recovery").is_none());
+    }
+}
+
+#[gpui::test]
+fn closing_a_chart_preserves_the_readers_position_and_tail_following(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut workspace = None;
+    let handle = cx.open_window(size(px(1280.), px(850.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            let d = &mut ws.pages[0];
+            d.existing = Some("chat".into());
+            d.page.messages.clear();
+            for _ in 0..50 {
+                d.page.post("A prior message");
+            }
+            d.session = Some(Session {
+                busy: true,
+                ..Session::fixture()
+            });
+            d.scroll.scroll_to_bottom();
+            ws
+        });
+        workspace = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = workspace.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let scroll = ui.read(|cx| view.read(cx).pages[0].scroll.clone());
+    let append = |ui: &mut VisualTestContext, seq, chunk: &str| {
+        ui.update(|w, cx| {
+            view.update(cx, |ws, cx| {
+                ws.receive(
+                    0,
+                    Update::Text(CsDeltaInput {
+                        chat_id: "chat".into(),
+                        run_id: "run".into(),
+                        turn_id: "turn".into(),
+                        seq,
+                        delta: chunk.into(),
+                        reset: seq == 1,
+                        done: false,
+                    }),
+                    w,
+                    cx,
+                )
+            })
+        });
+        ui.run_until_parked();
+    };
+    append(&mut ui, 1, "**Launch times**\n\n~~~chart\n");
+    append(
+        &mut ui,
+        2,
+        r#"{"type":"line","categories":["1","2"],"series":[{"name":"Cold","values":[2.4,1.6]}]}"#,
+    );
+    assert!(ui.debug_bounds("pending-visual").is_some());
+    assert!(scroll.at_end());
+    ui.simulate_event(ScrollEvent {
+        position: point(px(590.), px(340.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+        ..Default::default()
+    });
+    ui.run_until_parked();
+    let anchor = scroll.state.logical_scroll_top();
+    assert!(!scroll.at_end());
+    append(&mut ui, 3, "\n~~~\n\nFaster.");
+    assert!(ui.debug_bounds("pending-visual").is_none());
+    assert!(ui.debug_bounds("body-50").is_some());
+    assert_eq!(scroll.state.logical_scroll_top(), anchor);
+    let latest = ui.debug_bounds("chat-latest").unwrap();
+    ui.simulate_click(latest.center(), Modifiers::default());
+    ui.run_until_parked();
+    // A chart inspected while streaming keeps the Data tab when the
+    // server replaces the partial reply with its persisted message.
+    assert!(ui.debug_bounds("result-resize").is_some());
+    let mode = ui.debug_bounds("result-mode").unwrap();
+    ui.simulate_click(mode.center(), Modifiers::default());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("result-resize").is_none());
+    append(&mut ui, 4, &"\n\nMore detail.".repeat(24));
+    assert!(scroll.at_end());
+    let last = scroll.state.bounds_for_item(50).unwrap();
+    assert!((last.bottom() - scroll.state.viewport_bounds().bottom()).abs() <= px(1.));
+    scroll.scroll_to_top_of_item(50);
+    ui.update(|w, _| w.refresh());
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("result-mode").is_some());
+    assert!(ui.debug_bounds("result-resize").is_none());
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            let d = &ws.pages[0];
+            let mut messages: Vec<_> = d
+                .page
+                .messages
+                .iter()
+                .enumerate()
+                .map(|(n, m)| {
+                    json!({
+                        "role":"user","id":format!("id-{n}"),"body_md":m.body
+                    })
+                })
+                .collect();
+            messages.push(json!({"role":"assistant","id":"answer","run_id":"run",
+                             "body_md":d.session.as_ref().unwrap().partial}));
+            let transcript = Transcript::parse(&json!({"messages":messages})).unwrap();
+            ws.receive(0, Update::Settled(transcript, None), w, cx);
+        })
+    });
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("result-mode").is_some());
+    assert!(ui.debug_bounds("result-resize").is_none());
+    assert_eq!(scroll.state.logical_scroll_top().item_ix, 50);
+}
