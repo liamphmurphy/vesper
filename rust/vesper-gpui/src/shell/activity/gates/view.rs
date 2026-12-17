@@ -121,6 +121,10 @@ impl<'a> Card<'a> {
         let button = row()
             .id(SharedString::from(key.clone()))
             .debug_selector(|| format!("gate-{name}"))
+            .role(Role::Button)
+            .aria_expanded(open)
+            .tab_index(0)
+            .focus(|v| v.border_2().border_color(rgb(BLUE)))
             .cursor_pointer()
             .px(px(15.))
             .hover(|s| s.bg(rgb(TEXT).opacity(0.05)))
@@ -184,25 +188,10 @@ impl<'a> Card<'a> {
             Tone::Warning => Glyph::TriangleAlert,
             _ => Glyph::ShieldCheck,
         };
-        let header = header
-            .py(px(15.))
-            .rounded_t(px(13.))
+        let header = style::review_header(header, color)
+            .aria_label(format!("PR gates · {result}"))
             .when(!open, |v| v.rounded_b(px(13.)))
-            .gap(px(10.))
-            .bg(linear_gradient(
-                100.,
-                linear_color_stop(rgb(color).opacity(0.08), 0.),
-                linear_color_stop(rgb(color).opacity(0.), 0.8),
-            ))
-            .child(
-                row()
-                    .flex_none()
-                    .justify_center()
-                    .size(px(38.))
-                    .rounded(px(11.))
-                    .bg(rgb(color).opacity(0.12))
-                    .child(icon(glyph, color, 24.)),
-            )
+            .child(style::review_icon(glyph, color))
             .child(
                 div()
                     .flex_1()
@@ -225,34 +214,9 @@ impl<'a> Card<'a> {
                         )
                     }),
             )
-            .child(
-                div()
-                    .text_color(rgb(color))
-                    .bg(rgb(color).opacity(0.12))
-                    .rounded_full()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .px(px(9.))
-                    .py(px(4.))
-                    .text_size(px(12.))
-                    .child(result),
-            )
+            .child(style::review_status(result, color))
             .child(chevron(open));
-        let panel = div()
-            .w_full()
-            .min_w_0()
-            .my_1()
-            .bg(rgb(SURFACE))
-            .text_color(rgb(TEXT))
-            .rounded(px(14.))
-            .border_1()
-            .border_color(if matches!(tone, Tone::Failed | Tone::Warning) {
-                rgb(color).opacity(0.45)
-            } else {
-                rgb(BORDER)
-            })
-            .text_size(px(13.))
-            .overflow_hidden()
-            .child(header);
+        let panel = style::review_panel(color).my_1().child(header);
         if !open {
             return panel;
         }
@@ -332,6 +296,7 @@ impl<'a> Card<'a> {
             };
             panel = panel.child(
                 button
+                    .aria_label(format!("Quick checks · {group} passed"))
                     .h(px(36.))
                     .child(
                         row()
@@ -385,6 +350,7 @@ impl<'a> Card<'a> {
                     .child(div().truncate().child(name.to_owned()));
                 panel = panel.child(
                     button
+                        .aria_label(format!("{name} · {:?}", state.tone))
                         .h(px(if quick { 30. } else { 36. }))
                         .child(label)
                         .child(self.cell(
@@ -420,6 +386,7 @@ impl<'a> Card<'a> {
                 };
                 footer = footer.child(
                     button
+                        .aria_label(label.clone())
                         .flex_1()
                         .py(px(11.))
                         .child(icon(Glyph::CloudUpload, MUTED, 15.))

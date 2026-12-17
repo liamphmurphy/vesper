@@ -348,6 +348,47 @@ impl Workspace {
 mod tests {
     use super::*;
 
+    // Keep the offline guide tied to the same inputs and paint-time
+    // adjustments as a window, including inherited series and mixed tints.
+    #[test]
+    fn desktop_guidelines_match_dusk() {
+        let mode = |dark| {
+            let tokens = tokens(&default_pref(), dark);
+            let colors = Palette::new(tokens.clone(), dark, 1).colors;
+            let mut values = serde_json::Map::new();
+            let mut add = |name: &str, key| {
+                let painted = hex(colors[&key]);
+                let raw = tokens.get(name).unwrap_or(&painted).to_lowercase();
+                values.insert(name.to_string(), serde_json::json!([raw, painted]));
+            };
+            for &(key, name, _) in ROLES {
+                add(name, key);
+            }
+            for (i, key) in SERIES.iter().enumerate() {
+                add(&format!("viz-{}", i + 1), *key);
+            }
+            for (name, key) in [
+                ("positive", POSITIVE),
+                ("negative", NEGATIVE),
+                ("caution", CAUTION),
+            ] {
+                add(name, key);
+            }
+            values
+        };
+        let expected = serde_json::json!({"dark":mode(true), "light":mode(false)});
+        let html = guidelines::HTML;
+        let (_, data) = html
+            .split_once(r#"<script type="application/json" id="dusk">"#)
+            .unwrap();
+        let (json, _) = data.split_once("</script>").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(json).unwrap(),
+            expected,
+            "Update the guide's Dusk data to {expected}"
+        );
+    }
+
     #[test]
     fn colored_labels_keep_contrast_on_saturated_and_neutral_fills() {
         for fill in [

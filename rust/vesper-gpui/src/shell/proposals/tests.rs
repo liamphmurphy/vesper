@@ -396,3 +396,151 @@ fn budget_validation_rejects_nonfinite_and_out_of_range_values() {
     goal::set_field(&mut d, "max_tokens", "8000000").unwrap();
     assert_eq!(d, json!({"max_spend_usd":5.5,"max_tokens":8000000}));
 }
+
+#[test]
+fn repository_grant_requires_its_own_choice_and_an_eligible_push() {
+    let mut request = json!({"id":"p","state":"pending","chat_id":"c","repository":"example/desktop",
+        "branch":"feat/layout","base_branch":"main","head_sha":"abc","title":"Show details",
+        "message_id":"m","commits":[{}],"draft":true,
+        "gate_report":{"status":"passed","head_sha":"abc","require_override":false}});
+    let t = ticket(Push, request.clone());
+    for (action, decision) in [(Approve, "push"), (Reject, "deny"), (AlwaysPush, "always")] {
+        assert_eq!(
+            t.post("c", action, ""),
+            Some((
+                "/api/v1/push-requests/p".into(),
+                Some(json!({"decision":decision}))
+            ))
+        );
+    }
+    let meta = [json!({"id":"m","role":"assistant","persona":{"name":"Judy"}})];
+    let prompt = push::confirmation(&request, &meta, AlwaysPush);
+    for part in [
+        "Judy",
+        "example/desktop",
+        "feat/layout → main",
+        "abc",
+        "1 commit",
+        "draft PR",
+        "until you revoke",
+    ] {
+        assert!(prompt.contains(part), "{prompt}");
+    }
+    assert!(push::confirmation(&request, &[], Approve).contains("This push only"));
+    assert!(!push::confirmation(&request, &[], Reject).contains("Publish 1 commit"));
+    assert!(t.post("other", AlwaysPush, "").is_none());
+    assert!(t.post("c", Scope("always"), "").is_none());
+    request["gate_report"]["config_modified"] = json!(true);
+    assert!(!t.present(&[request.clone()]));
+    assert!(
+        ticket(Push, request.clone())
+            .post("c", Approve, "")
+            .is_some()
+    );
+    assert!(
+        ticket(Push, request.clone())
+            .post("c", AlwaysPush, "")
+            .is_none()
+    );
+    request["gate_report"]["config_modified"] = json!(false);
+    for gate in [
+        json!({"status":"failed"}),
+        json!({"status":"passed","require_override":false,"head_sha":"old"}),
+    ] {
+        request["gate_report"] = gate;
+        let blocked = ticket(Push, request.clone());
+        assert!(blocked.post("c", AlwaysPush, "").is_none());
+        assert!(blocked.post("c", Approve, "").is_none());
+        assert!(blocked.post("c", Reject, "").is_some());
+    }
+    request["gate_report"] = Value::Null;
+    request["state"] = json!("pushed");
+    assert!(
+        ticket(Push, request.clone())
+            .post("c", AlwaysPush, "")
+            .is_none()
+    );
+    let mut cards = Cards::default();
+    assert!(cards.push_receipt(&request).is_none());
+    request["decided_at"] = json!("2026-12-16T00:00:00Z");
+    assert!(!cards.push_receipt(&request).unwrap().contains("Once"));
+    cards.push_choices.insert("p".into(), AlwaysPush);
+    assert!(
+        cards
+            .push_receipt(&request)
+            .unwrap()
+            .contains("example/desktop")
+    );
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn repository_grant_needs_review_confirmation_and_the_same_request(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut requests = None;
+    let changed = Rc::new(std::cell::Cell::new(false));
+    let observe = changed.clone();
+    let handle = cx.open_window(size(px(1030.), px(1200.)), |w, cx| {
+        let mut sample = Cards::default();
+        sample.push_sample();
+        let (client, rx) = crate::live::review_fixture_with(cx, move |path| {
+            if path == "/api/v1/chats/review/push-requests" {
+                let mut v = sample.rows[&Push][0].clone();
+                if observe.get() {
+                    v["head_sha"] = json!("new-commit");
+                }
+                return json!({"requests":[v]});
+            }
+            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+        });
+        requests = Some(rx);
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            let d = &mut ws.pages[0];
+            d.existing = Some("review".into());
+            d.page.messages.clear();
+            d.items.clear();
+            d.meta.clear();
+            ws.sync_cards(0, w, cx);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    visual.update(|w, _| w.activate_window());
+    visual.run_until_parked();
+    let requests = requests.unwrap();
+    let click = |visual: &mut VisualTestContext, selector: &'static str| {
+        let bounds = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("Missing {selector}"));
+        visual.simulate_click(bounds.center(), Default::default());
+        visual.run_until_parked();
+    };
+    click(&mut visual, "Push-AlwaysPush");
+    assert!(!visual.has_pending_prompt());
+    click(&mut visual, "Push-details");
+    for (answer, edit) in [("Cancel", false), ("Confirm", true), ("Confirm", false)] {
+        if changed.get() {
+            click(&mut visual, "Push-details");
+        }
+        click(&mut visual, "Push-AlwaysPush");
+        assert!(visual.has_pending_prompt());
+        assert!(requests.is_empty());
+        if edit {
+            changed.set(true);
+        }
+        visual.simulate_prompt_answer(answer);
+        visual.run_until_parked();
+    }
+    assert_eq!(
+        requests.try_recv().unwrap(),
+        (
+            "/api/v1/push-requests/push-1".into(),
+            json!({"decision":"always"})
+        )
+    );
+    assert!(requests.is_empty());
+}

@@ -8,6 +8,7 @@ use std::{
 use vesper_transport::Method;
 mod contract;
 mod goal;
+mod push;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -49,6 +50,9 @@ pub(super) struct Cards {
     busy: bool,
     error: Option<String>,
     expanded: HashSet<(Kind, String)>,
+    // The server returns the decision time, but doesn't distinguish manual
+    // scopes on reload. Only describe a choice observed in this session.
+    push_choices: HashMap<String, Decision>,
     goal_editor: Option<goal::Editor>,
     input: Option<(Ticket, Entity<InputState>)>,
 }
@@ -69,7 +73,6 @@ impl Cards {
     fn has_notice(&self) -> bool {
         self.error.is_some() || !self.failures.is_empty()
     }
-    #[cfg(target_os = "macos")]
     pub(super) fn needs_attention(&self) -> bool {
         self.busy
             || self.has_notice()
@@ -464,10 +467,15 @@ impl Workspace {
                     _ => false,
                 });
         let title = format!("{}?", ui::label(&t, a));
+        let description = if t.kind == Kind::Push {
+            push::confirmation(t.data(), &self.pages[i].meta, a)
+        } else {
+            ui::summary(reviewed)
+        };
         let prompt = w.prompt(
             PromptLevel::Warning,
             &title,
-            Some(&ui::summary(reviewed)),
+            Some(&description),
             &["Cancel", "Confirm"],
             cx,
         );
@@ -529,6 +537,9 @@ impl Workspace {
             cx.open_url(url)
         }
         let d = &mut self.pages[i];
+        if t.kind == Kind::Push && v["id"] == t.data()["id"] {
+            d.proposals.push_choices.insert(field(&v, "id").into(), a);
+        }
         // Keep jobs and partial batches until the authoritative refresh.
         if !matches!(
             t.kind,
@@ -550,6 +561,17 @@ impl Workspace {
 
 #[cfg(any(test, feature = "snapshots"))]
 impl Cards {
+    #[cfg(feature = "snapshots")]
+    pub(super) fn push_sample(&mut self) {
+        self.chat = "review".into();
+        self.receive(Kind::Push,Some(serde_json::json!({"requests":[{
+            "id":"push-1", "message_id":"reply","state":"pending",
+            "repository":"liamphmurphy/vesper", "branch":"feat/desktop-guidelines","base_branch":"main",
+            "head_sha":"07e16d699e41312fe00ea8ac91793c90e74b0579",
+            "title":"Show the scope of a repository approval", "draft":false,
+            "files":[{},{}],"commits":[{},{},{}], "gate_report":{"status":"passed","require_override":false}
+        }]})));
+    }
     pub(super) fn skill_sample(&mut self, locked: bool) {
         use serde_json::json;
         self.chat = "review".into();

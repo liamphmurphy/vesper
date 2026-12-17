@@ -22,7 +22,6 @@ pub(super) struct Permissions {
 }
 
 impl Permissions {
-    #[cfg(target_os = "macos")]
     pub(super) fn needs_attention(&self) -> bool {
         self.failures.iter().any(Option::is_some)
             || self.error.is_some()

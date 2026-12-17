@@ -5,6 +5,7 @@ mod actions;
 mod activity;
 mod character;
 mod composer;
+mod guidelines;
 mod harness;
 mod history;
 pub mod host;
@@ -617,6 +618,9 @@ impl Render for Workspace {
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
+            .when(split.is_some(), |v| {
+                v.border_2().border_color(rgb(style::BLUE))
+            })
             .when_some(route, |v, r| v.child(self.hub_screen(r, cx)))
             .when(index == SPACES, |v| v.child(self.spaces_screen(narrow, cx)))
             .when(knowledge, |v| v.child(self.knowledge_screen(cx)))
