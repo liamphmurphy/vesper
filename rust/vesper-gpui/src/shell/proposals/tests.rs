@@ -475,6 +475,53 @@ fn repository_grant_requires_its_own_choice_and_an_eligible_push() {
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
+fn skipped_gates_allow_push_once_without_details(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut requests = None;
+    let handle = cx.open_window(size(px(900.), px(850.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            let d = &mut ws.pages[0];
+            d.existing = Some("review".into());
+            d.page.messages.clear();
+            d.items.clear();
+            d.meta.clear();
+            d.proposals.push_sample();
+            let request = &mut d.proposals.rows.get_mut(&Push).unwrap()[0];
+            request["gate_report"] = json!({
+                "status": "skipped", "gates_skipped": true,
+                "require_override": true, "head_sha": request["head_sha"]
+            });
+            let (client, rx) = crate::live::review_fixture(cx, json!({"requests":[request]}));
+            ws.client = Some(client);
+            requests = Some(rx);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let requests = requests.unwrap();
+    assert!(ui.debug_bounds("Push-details").is_none());
+    let push = ui.debug_bounds("Push-Approve").expect("Push once");
+    ui.simulate_click(push.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.has_pending_prompt());
+    assert!(requests.is_empty());
+    ui.simulate_prompt_answer("Confirm");
+    ui.run_until_parked();
+    assert_eq!(
+        requests.try_recv().unwrap(),
+        (
+            "/api/v1/push-requests/push-1".into(),
+            json!({"decision":"push"})
+        )
+    );
+    assert!(requests.is_empty());
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
 fn repository_grant_needs_review_confirmation_and_the_same_request(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
     let mut requests = None;
