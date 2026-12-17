@@ -39,6 +39,47 @@ impl Output {
     pub fn matches(&self, pin: &Value) -> bool {
         pin["message_id"] == self.message && pin["result_key"] == self.key
     }
+    pub(super) fn inspector_preview(&self) -> Div {
+        let mut panel = div()
+            .w_full()
+            .rounded_lg()
+            .p_3()
+            .bg(rgb(crate::shell::BG))
+            .flex()
+            .flex_col()
+            .gap_2();
+        if self.samples.len() > 1 {
+            // Samples are a small index preview. Use the original chart for units and detail.
+            let maximum = self
+                .samples
+                .iter()
+                .copied()
+                .map(f64::abs)
+                .fold(0., f64::max);
+            if maximum > 0. && self.samples.iter().all(|n| *n >= 0. && n.is_finite()) {
+                let mut bars = div().w_full().flex().items_end().gap_1().h(px(86.));
+                for (i, value) in self.samples.iter().enumerate() {
+                    bars = bars.child(
+                        div()
+                            .flex_1()
+                            .h(px((value / maximum * 86.) as f32))
+                            .rounded_t_sm()
+                            .bg(rgb(if i + 1 == self.samples.len() {
+                                style::GREEN
+                            } else {
+                                style::BLUE
+                            })),
+                    );
+                }
+                return panel.child(bars);
+            }
+            return panel.child(self.preview().w_full().h(px(90.)));
+        }
+        panel = panel.flex_row().items_center().gap_3();
+        panel
+            .child(self.preview())
+            .child(div().flex_1().text_sm().child(self.title.clone()))
+    }
     pub fn preview(&self) -> Div {
         let base = div()
             .w(px(74.))

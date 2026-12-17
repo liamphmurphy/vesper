@@ -10,7 +10,7 @@ pub(in crate::shell) fn can_remember(v: &Value) -> bool {
         && v["gate_report"]["workflows_modified"] != true
 }
 
-fn actor<'a>(v: &'a Value, meta: &'a [Value]) -> &'a str {
+pub(in crate::shell) fn actor<'a>(v: &'a Value, meta: &'a [Value]) -> &'a str {
     v["persona"]["name"]
         .as_str()
         .or_else(|| {
@@ -23,7 +23,7 @@ fn actor<'a>(v: &'a Value, meta: &'a [Value]) -> &'a str {
         .unwrap_or("Agent in this chat")
 }
 
-fn effect(v: &Value) -> String {
+pub(in crate::shell) fn effect(v: &Value) -> String {
     let target = if v["draft"] == true {
         "a draft PR"
     } else {
@@ -72,7 +72,7 @@ pub(in crate::shell) fn review(v: &Value, choice: &str) -> Option<String> {
     Some(confirmation(v, &[], decision))
 }
 
-fn branches(v: &Value) -> String {
+pub(in crate::shell) fn branches(v: &Value) -> String {
     let branch = field(v, "branch");
     match field(v, "base_branch") {
         "" => branch.into(),

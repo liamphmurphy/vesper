@@ -81,11 +81,31 @@ impl Review {
         let requests = list(self.get("push-requests"), "requests");
         let mut body = stack().gap_3();
         let calls = timeline::group(list(self.get("run"), "events"));
-        if self.panel != Push {
+        if self.panel == Live {
             let count = calls.iter().filter(|c| c.is_call()).count();
             body = body.child(self.live_header(doc, count, cx));
         }
         if self.panel == Live {
+            let chat = self.get("chat");
+            let who = doc.speaker(false);
+            let identity = [
+                who.as_str(),
+                field(chat, "harness"),
+                field(chat, "execution_backend"),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            body = body
+                .child(heading(doc.page.title.clone()))
+                .child(
+                    row()
+                        .gap_2()
+                        .child(character::badge(&who, &chat["persona"]))
+                        .child(muted(identity)),
+                )
+                .child(self.live_events(calls, still, cx));
             let files = live_files(list(self.get("messages?limit=200"), "messages"), repos);
             let sum = |key: &str| {
                 files
@@ -111,32 +131,29 @@ impl Review {
                 let path = field(file, "path");
                 body = body.child(self.file(format!("live-{repo}/{path}"), repo, file, cx));
             }
-            return body.child(self.live_events(calls, still, cx));
+            return body;
         }
         if self.panel == Push {
             if requests.is_empty() && self.data.contains_key("push-requests") {
                 body = body.child(muted("No push requests for this chat."));
             }
             for req in requests {
-                body = body.child(self.push_card(req, cx));
+                body = body.child(self.push_card(req, doc, cx));
             }
             return body;
-        }
-        body = body.child(title("Branch changes"));
-        if !requests.is_empty() {
-            let count = requests.iter().filter(|q| q["state"] == "pending").count();
-            body = body.child(
-                button("branch-push", format!("Push review · {count} pending"))
-                    .on_click(cx.listener(|ws, _, w, cx| ws.select_panel(Push, w, cx))),
-            );
         }
         if repos.is_empty() && self.data.contains_key("code-review") {
             body = body.child(muted("No branch snapshots yet."));
         }
         for (i, repo) in repos.iter().enumerate() {
             let mut info = stack()
+                .when(!field(repo, "repository").is_empty(), |v| {
+                    v.child(muted(field(repo, "repository").to_owned()))
+                })
                 .child(
                     row()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
                         .gap_2()
                         .child(style::icon(
                             gpui_kit_assets::IconName::GitBranch,
@@ -156,8 +173,7 @@ impl Review {
                 )
                 .when(!field(repo, "repository").is_empty(), |v| {
                     v.child(muted(format!(
-                        "{}  {} → {}  ·  {}",
-                        field(repo, "repository"),
+                        "{} → {}  ·  {}",
                         short(field(repo, "base_sha"), 8),
                         short(field(repo, "head_sha"), 8),
                         field(repo, "updated_at")
@@ -177,13 +193,14 @@ impl Review {
                             cx,
                         ));
                         if self.expanded.contains(&key) {
-                            info = info.child(div().font_family("Menlo").text_size(px(11.)).child(
-                                if file["binary"] == true {
-                                    "Binary file".to_owned()
-                                } else {
-                                    field(file, "content").to_owned()
-                                },
-                            ));
+                            info =
+                                info.child(div().font_family("Menlo").text_size(rems(0.76)).child(
+                                    if file["binary"] == true {
+                                        "Binary file".to_owned()
+                                    } else {
+                                        field(file, "content").to_owned()
+                                    },
+                                ));
                             if file["truncated"] == true {
                                 info = info.child(muted("File truncated."));
                             }
@@ -200,11 +217,33 @@ impl Review {
     }
 
     fn snapshot(&self, prefix: &str, repo: &Value, cx: &mut Context<Workspace>) -> Div {
-        let mut v = stack();
+        let mut v = stack().gap_1();
+        let files = list(repo, "files");
+        let sum = |key: &str| {
+            files
+                .iter()
+                .map(|f| f[key].as_u64().unwrap_or_default() as u128)
+                .sum()
+        };
+        if self.panel != Push {
+            v = v.child(stats(files.len(), sum("additions"), sum("deletions")));
+        }
+        for (i, f) in files.iter().enumerate() {
+            v = v.child(self.file(format!("{prefix}-file-{i}"), "", f, cx));
+        }
         let commits = list(repo, "commits");
         let key = format!("{prefix}-commits");
         if !commits.is_empty() {
-            v = v.child(self.toggle(key.clone(), format!("{} commits", commits.len()), cx));
+            v = v.child(section("Snapshot"));
+            v = v.child(self.toggle(
+                key.clone(),
+                format!(
+                    "{} commit{}",
+                    commits.len(),
+                    if commits.len() == 1 { "" } else { "s" }
+                ),
+                cx,
+            ));
             if self.expanded.contains(&key) {
                 for c in commits {
                     v = v.child(muted(format!(
@@ -215,38 +254,31 @@ impl Review {
                 }
             }
         }
-        let files = list(repo, "files");
-        let sum = |key: &str| {
-            files
-                .iter()
-                .map(|f| f[key].as_u64().unwrap_or_default() as u128)
-                .sum()
-        };
-        v = v.child(stats(files.len(), sum("additions"), sum("deletions")));
-        for (i, f) in files.iter().enumerate() {
-            v = v.child(self.file(format!("{prefix}-file-{i}"), "", f, cx));
-        }
         v
     }
 
     fn file(&self, key: String, repo: &str, f: &Value, cx: &mut Context<Workspace>) -> Div {
         let path = field(f, "path");
-        let mut v = stack()
-            .gap_1()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(style::LINE))
-            .p_1()
-            .bg(rgb(crate::shell::SURFACE))
-            .child(self.toggle(
+        let mut v = entry().py_0().child(
+            self.disclosure(
                 key.clone(),
-                if self.panel == Branch {
-                    path.to_owned()
-                } else {
-                    format!("{path}   +{}  −{}", f["additions"], f["deletions"])
-                },
+                path.to_owned(),
+                Glyph::FileCode,
+                MUTED,
+                false,
                 cx,
-            ));
+            )
+            .child(
+                div()
+                    .text_color(rgb(hig::GREEN))
+                    .child(format!("+{}", f["additions"].as_u64().unwrap_or_default())),
+            )
+            .child(
+                div()
+                    .text_color(rgb(hig::RED))
+                    .child(format!("−{}", f["deletions"].as_u64().unwrap_or_default())),
+            ),
+        );
         if !self.expanded.contains(&key) {
             return v;
         }
@@ -269,7 +301,7 @@ impl Review {
             return v.child(muted("No patch available."));
         }
         let run = field(self.get("chat"), "current_run_id");
-        let steer = self.panel == Live
+        let steer = matches!(self.panel, Live | Branch)
             && self.running()
             && valid(run)
             && self.prompt.is_none()
@@ -280,10 +312,10 @@ impl Review {
         let mut diff = stack()
             .gap_0()
             .font_family("Menlo")
-            .text_size(px(11.))
+            .text_size(rems(0.76))
             .bg(rgb(crate::shell::SURFACE))
             .p_2()
-            .line_height(px(19.))
+            .line_height(rems(1.2))
             .border_t_1()
             .border_color(rgb(style::LINE));
         for (i, (n, line)) in numbered(patch).enumerate() {
@@ -293,9 +325,7 @@ impl Review {
                 Some(b'@') => style::BLUE,
                 _ => MUTED,
             };
-            let label = if !steer {
-                String::new()
-            } else {
+            let label = {
                 n.map(|n| format!("{n:>4} "))
                     .unwrap_or_else(|| "     ".into())
             };
@@ -308,6 +338,10 @@ impl Review {
                 };
                 diff = diff.child(
                     text.id((SharedString::from(key.clone()), i))
+                        .role(Role::Button)
+                        .aria_label(format!("Steer on line {line}"))
+                        .tab_index(0)
+                        .focus(|v| v.bg(rgb(hig::SELECTED)))
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(BORDER)))
                         .on_click(
@@ -321,11 +355,50 @@ impl Review {
         v.child(diff)
     }
 
-    fn push_card(&self, q: &Value, cx: &mut Context<Workspace>) -> Div {
+    fn push_card(&self, q: &Value, doc: &Document, cx: &mut Context<Workspace>) -> Div {
         let id = field(q, "id").to_owned();
-        let mut v = card()
-            .child(title(field(q, "title").to_owned()))
-            .child(muted(field(q, "state").to_owned()));
+        let pending = q["state"] == "pending";
+        let mut v =
+            entry()
+                .gap_2()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .justify_between()
+                        .child(hig::badge(
+                            if pending {
+                                "Needs review".to_owned()
+                            } else {
+                                field(q, "state").replace('_', " ")
+                            },
+                            if pending {
+                                hig::ORANGE
+                            } else if q["state"] == "failed" {
+                                hig::RED
+                            } else {
+                                MUTED
+                            },
+                            Glyph::GitBranch,
+                        ))
+                        .child(muted(
+                            [
+                                push::actor(q, &doc.meta).to_owned(),
+                                when(field(q, "created_at")),
+                            ]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                        )),
+                )
+                .child(heading(field(q, "title").to_owned()))
+                .child(muted(field(q, "repository").to_owned()))
+                .child(card().child(title(push::branches(q))).child(
+                    gpui_base::SelectableText::new(
+                        format!("sha-{id}"),
+                        field(q, "head_sha").to_owned(),
+                    ),
+                ));
         if q["state"] == "failed" {
             v = v.child(push::failure(
                 q,
@@ -334,38 +407,114 @@ impl Review {
                 true,
                 cx,
             ));
-        } else {
-            v = v.child(push::details(q, &[]));
+        } else if pending {
+            v = v.child(muted(push::effect(q)));
         }
-        for k in ["body", "pr_url", "error"] {
-            if !field(q, k).is_empty() && !(k == "error" && q["state"] == "failed") {
-                v = v.child(gpui_base::SelectableText::new(
-                    format!("push-{id}-{k}"),
-                    field(q, k).to_owned(),
-                ));
+        let files = list(q, "files");
+        let commits = list(q, "commits");
+        if !files.is_empty() || !commits.is_empty() {
+            let key = format!("push-{id}-snapshot");
+            let n = files.len();
+            let summary = if n == 0 {
+                "Review commits".into()
+            } else {
+                format!("{n} changed file{}", if n == 1 { "" } else { "s" })
+            };
+            let total = |key: &str| {
+                files
+                    .iter()
+                    .filter_map(|f| f[key].as_u64())
+                    .map(u128::from)
+                    .sum::<u128>()
+            };
+            v = v.child(
+                self.disclosure(key.clone(), summary, Glyph::FileCode, MUTED, false, cx)
+                    .when(n > 0, |v| {
+                        v.child(
+                            div()
+                                .text_color(rgb(hig::GREEN))
+                                .child(format!("+{}", total("additions"))),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(hig::RED))
+                                .child(format!("−{}", total("deletions"))),
+                        )
+                    }),
+            );
+            if self.expanded.contains(&key) {
+                v = v.child(self.snapshot(&format!("push-{id}"), q, cx));
             }
         }
-        let gate = &q["gate_report"];
-        if !gate.is_null() && !push::interrupted(q) {
-            v = v.child(title(format!("Quality gates · {}", field(gate, "status"))));
-            for check in list(gate, "checks") {
-                let key = format!("gate-{id}-{}", field(check, "id"));
-                v = v.child(self.toggle(
+        for (k, label) in [
+            ("body", "PR description"),
+            ("pr_url", "Pull request"),
+            ("error", "Error details"),
+        ] {
+            let val = field(q, k);
+            if val.is_empty() {
+                continue;
+            }
+            let key = format!("push-{id}-{k}");
+            if k == "body" || k == "error" {
+                v = v.child(self.disclosure(
                     key.clone(),
-                    format!("{} · {}", field(check, "status"), field(check, "name")),
+                    label.into(),
+                    Glyph::FileText,
+                    MUTED,
+                    false,
                     cx,
                 ));
-                if self.expanded.contains(&key) {
-                    v = v.child(muted(format!(
-                        "{}\n{}",
-                        field(check, "summary"),
-                        field(check, "detail")
-                    )));
+                if !self.expanded.contains(&key) {
+                    continue;
                 }
             }
+            v = v.child(gpui_base::SelectableText::new(key, val.to_owned()));
         }
-        if q["state"] != "failed" || !list(q, "files").is_empty() {
-            v = v.child(self.snapshot(&format!("push-{id}"), q, cx));
+        let gate = &q["gate_report"];
+        if gate.is_null() && pending {
+            v = v.child(muted("No gate report available."));
+        }
+        if !gate.is_null() && !push::interrupted(q) {
+            if gate["workflows_modified"] == true {
+                v = v.child(
+                    title("GitHub Actions changes can run when pushed.")
+                        .text_color(rgb(hig::ORANGE)),
+                );
+            }
+            let checks = list(gate, "checks");
+            let key = format!("checks-{id}");
+            let show = gate["status"] != "passed";
+            v = v.child(section("Quality gates")).child(self.disclosure(
+                key.clone(),
+                format!(
+                    "{} {} · {}",
+                    checks.len(),
+                    if checks.len() == 1 { "check" } else { "checks" },
+                    field(gate, "status")
+                ),
+                Glyph::ShieldCheck,
+                if show { hig::ORANGE } else { hig::GREEN },
+                show,
+                cx,
+            ));
+            if show ^ self.expanded.contains(&key) {
+                for check in list(gate, "checks") {
+                    let key = format!("gate-{id}-{}", field(check, "id"));
+                    v = v.child(self.toggle(
+                        key.clone(),
+                        format!("{} · {}", field(check, "status"), field(check, "name")),
+                        cx,
+                    ));
+                    if self.expanded.contains(&key) {
+                        v = v.child(muted(format!(
+                            "{}\n{}",
+                            field(check, "summary"),
+                            field(check, "detail")
+                        )));
+                    }
+                }
+            }
         }
         if q["state"] != "pending" || !valid(&id) || self.pending > 0 || self.sending {
             return v;
@@ -375,7 +524,37 @@ impl Review {
                 "Push unavailable. Check the gate report and refresh.",
             ));
         }
-        let mut actions = row().flex_wrap();
+        if push_allowed(q) {
+            v = v
+                .child(section("Approval scope"))
+                .child(muted("Push once applies only to this branch and commit."));
+        }
+        if self.push_confirm.is_none() && push::can_remember(q) {
+            let reviewed = q.clone();
+            v = v.child(
+                button(
+                    format!("review-{id}-always"),
+                    "Always allow for this repository…",
+                )
+                .ghost()
+                .text_color(rgb(hig::BLUE))
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    ws.pages[ws.nav.current()].review.push_confirm =
+                        Some((reviewed.clone(), "always"));
+                    cx.notify()
+                })),
+            );
+        }
+        if list(self.get("push-requests"), "requests").len() == 1 {
+            return v;
+        }
+        v.child(self.push_actions(q, cx))
+    }
+
+    pub(super) fn push_actions(&self, q: &Value, cx: &mut Context<Workspace>) -> Div {
+        let id = field(q, "id");
+        let mut v = stack();
+        let mut actions = row().flex_wrap().gap_2();
         if let Some((_, choice)) = self
             .push_confirm
             .as_ref()
@@ -384,7 +563,7 @@ impl Review {
         {
             let choice = *choice;
             let reviewed = q.clone();
-            v = v.child(summary);
+            v = v.child(card().child(summary));
             actions = actions
                 .child(
                     button(format!("cancel-{id}"), "Cancel").on_click(cx.listener(
@@ -408,22 +587,22 @@ impl Review {
                     ),
                 );
         } else {
-            for (choice, caption) in [
-                ("deny", "Decline…"),
-                ("push", "Push once…"),
-                ("always", "Always for repository…"),
-            ] {
+            for (choice, caption) in [("deny", "Decline…"), ("push", "Push once…")] {
                 if push::review(q, choice).is_none() {
                     continue;
                 }
                 let reviewed = q.clone();
-                actions = actions.child(button(format!("review-{id}-{choice}"), caption).on_click(
-                    cx.listener(move |ws, _, _, cx| {
-                        ws.pages[ws.nav.current()].review.push_confirm =
-                            Some((reviewed.clone(), choice));
-                        cx.notify();
-                    }),
-                ));
+                actions = actions.child(
+                    button(format!("review-{id}-{choice}"), caption)
+                        .flex_1()
+                        .when(choice == "deny", |v| v.text_color(rgb(hig::RED)))
+                        .when(choice == "push", |v| v.primary())
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            ws.pages[ws.nav.current()].review.push_confirm =
+                                Some((reviewed.clone(), choice));
+                            cx.notify();
+                        })),
+                );
             }
         }
         v.child(actions)
@@ -431,7 +610,7 @@ impl Review {
 }
 
 impl Workspace {
-    fn decide_push(
+    pub(super) fn decide_push(
         &mut self,
         reviewed: &Value,
         choice: &'static str,

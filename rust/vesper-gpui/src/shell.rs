@@ -570,8 +570,18 @@ impl Render for Workspace {
         let side_width = side_width + (scale - 1.).max(0.) * 80.;
         let chat = route.is_none() && !matches!(index, NOTE | SPACES);
         let rail_width = if chat { inspector::RAIL_WIDTH } else { 0. };
-        let right_width = if width <= 1250. { 386. } else { 416. } - rail_width;
-        let floating = width <= 874.;
+        let enlarged = chat && self.inspector && self.pages[index].review.enlarged_capture();
+        let base = if width <= 1250. { 386. } else { 431. };
+        let right_width = (if enlarged {
+            820_f32
+        } else {
+            base + (scale - 1.).max(0.) * 130.
+        })
+        .min(width)
+            - rail_width;
+        let floating = width <= 874.
+            || enlarged
+            || (chat && self.inspector && width - right_width - side_width < 390.);
         let overlay = self.sidebar_overlays(width);
         let show_side = if overlay {
             self.overlay_sidebar

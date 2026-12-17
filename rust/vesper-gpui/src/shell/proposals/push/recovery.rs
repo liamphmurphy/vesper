@@ -133,7 +133,19 @@ pub(in crate::shell) fn failure(
         panel = panel.child(SelectableText::new(format!("{key}-reason"),
             "The GitHub credential lacks workflow access. Reconnect to allow changes to GitHub Actions files."));
     }
-    if !error.is_empty() && (inspector || !workflow) {
+    if inspector && !workflow && !error.is_empty() {
+        panel = panel.child(SelectableText::new(
+            format!("{key}-summary"),
+            error
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(180)
+                .collect::<String>(),
+        ));
+    }
+    if !error.is_empty() && !inspector && !workflow {
         panel = panel.child(SelectableText::new(
             format!("{key}-error"),
             error.to_owned(),

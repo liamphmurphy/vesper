@@ -4,7 +4,7 @@ fn detail(v: &Value) -> Div {
     let text = serde_json::to_string_pretty(v).unwrap_or_default();
     div()
         .font_family("Menlo")
-        .text_size(px(11.))
+        .text_size(rems(0.76))
         .child(style::json_text(short(&text, 20000)))
 }
 
@@ -34,19 +34,28 @@ pub(super) fn tags(text: &str, msg: &Value) -> Vec<&'static str> {
 impl Review {
     fn events(&self, cx: &mut Context<Workspace>) -> Div {
         let run = self.get("run");
-        let mut v = stack().child(title("Events · newest first"));
+        let mut v = stack().child(
+            row()
+                .justify_between()
+                .flex_wrap()
+                .child(heading("Events"))
+                .child(muted("Newest first")),
+        );
         let mut n = 0;
         for event in list(run, "events").iter().rev() {
             let kind = field(event, "type");
             let payload = &event["payload"];
             let key = format!("event-{}-{}", field(&run["run"], "id"), event["seq"]);
-            let label = format!(
-                "{}  {}  {}",
-                field(event, "at").get(11..19).unwrap_or_default(),
-                kind,
-                field(payload, "tool")
+            let label = format!("{}  {}", kind, field(payload, "tool"));
+            let time = field(event, "at").parse::<jiff::Timestamp>().ok().map(|t| {
+                t.to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%H:%M:%S")
+                    .to_string()
+            });
+            v = v.child(
+                self.disclosure(key.clone(), label, Glyph::Activity, MUTED, false, cx)
+                    .when_some(time, |v, t| v.child(muted(t))),
             );
-            v = v.child(self.toggle(key.clone(), label, cx));
             if self.expanded.contains(&key) {
                 v = v.child(card().child(detail(payload)));
             }
@@ -68,7 +77,25 @@ impl Review {
             .filter_map(|m| m.run_id.as_deref())
             .filter(|id| valid(id) && seen.insert(*id))
             .collect::<Vec<_>>();
-        if !runs.is_empty() {
+        let picker = "pick-trace".to_owned();
+        v = v.child(
+            row()
+                .flex_wrap()
+                .justify_between()
+                .child(heading("Run details"))
+                .when(!runs.is_empty(), |v| {
+                    v.child(
+                        self.toggle(
+                            picker.clone(),
+                            self.run
+                                .as_deref()
+                                .map_or("Latest".to_owned(), |id| short(id, 8)),
+                            cx,
+                        ),
+                    )
+                }),
+        );
+        if self.expanded.contains(&picker) {
             let mut choices = row().flex_wrap();
             for (i, id) in std::iter::once(None)
                 .chain(runs.into_iter().map(Some))
@@ -84,6 +111,7 @@ impl Review {
                     .on_click(cx.listener(move |ws, _, w, cx| {
                         let i = ws.nav.current();
                         let r = &mut ws.pages[i].review;
+                        r.expanded.remove("pick-trace");
                         r.run = pick.clone();
                         r.data.remove("run");
                         ws.refresh_inspector(i, w, cx);
@@ -101,70 +129,182 @@ impl Review {
                 v
             };
         }
-        let mut info = card()
-            .child(title(format!(
-                "{}  ·  {}",
-                field(run, "state"),
-                field(run, "model")
-            )))
-            .child(muted(field(run, "id").to_owned()));
-        for (key, label) in [
-            ("tool_calls", "Tool calls"),
-            ("input_tokens", "Input tokens"),
-            ("output_tokens", "Output tokens"),
-            ("cached_input_tokens", "Cached tokens"),
-            ("cost_usd", "Cost (USD)"),
-            ("harness_ms", "Harness (ms)"),
-        ] {
-            if !run[key].is_null() {
-                info = info.child(format!("{label}  {}", run[key]));
+        let mut info = stack().child(
+            row()
+                .flex_wrap()
+                .child(hig::badge(
+                    field(run, "state").to_owned(),
+                    hig::BLUE,
+                    Glyph::Activity,
+                ))
+                .child(muted(short(field(run, "id"), 8)))
+                .when_some(run["duration_ms"].as_u64(), |v, n| {
+                    v.child(muted(format!("{:.1} s", n as f64 / 1000.)))
+                }),
+        );
+        for (k, label) in [("harness", "Harness"), ("model", "Model")] {
+            if !field(run, k).is_empty() {
+                info = info.child(pair(label, field(run, k).to_owned()))
             }
         }
-        for t in list(data, "turns") {
-            info = info.child(muted(format!(
-                "Turn {}  ·  {}  {}",
-                t["seq"],
-                field(t, "status"),
-                field(t, "started_at")
-            )));
+        for (key, label) in [
+            ("tool_calls", "Tool calls"),
+            ("harness_ms", "Harness time"),
+            ("cost_usd", "Estimated cost"),
+            ("input_tokens", "Input"),
+            ("cached_input_tokens", "Cached input"),
+            ("output_tokens", "Output"),
+        ] {
+            if key == "input_tokens"
+                && ["input_tokens", "cached_input_tokens", "output_tokens"]
+                    .iter()
+                    .any(|k| !run[*k].is_null())
+            {
+                info = info.child(section("Tokens"))
+            }
+            if !run[key].is_null() {
+                let value = match key {
+                    "cost_usd" => run[key].as_f64().map(|n| format!("${n:.2} USD")),
+                    "harness_ms" => run[key].as_f64().map(|n| format!("{:.1} s", n / 1000.)),
+                    _ => run[key].as_u64().map(overview::number),
+                };
+                if let Some(value) = value {
+                    info = info.child(pair(label, value));
+                }
+            }
         }
-        for job in list(data, "subagent_jobs") {
-            info = info.child(muted(format!(
-                "↳ {} · {}  {}",
-                field(job, "role"),
-                field(job, "status"),
-                field(job, "reason")
-            )));
+        if !list(data, "turns").is_empty() || !list(data, "subagent_jobs").is_empty() {
+            info = info.child(self.disclosure(
+                "helpers".into(),
+                "Turns and helpers".into(),
+                Glyph::Users,
+                MUTED,
+                false,
+                cx,
+            ));
+        }
+        if self.expanded.contains("helpers") {
+            for t in list(data, "turns") {
+                info = info.child(muted(format!(
+                    "Turn {}  ·  {}  {}",
+                    t["seq"],
+                    field(t, "status"),
+                    field(t, "started_at")
+                )));
+            }
+            for job in list(data, "subagent_jobs") {
+                info = info.child(muted(format!(
+                    "↳ {} · {}  {}",
+                    field(job, "role"),
+                    field(job, "status"),
+                    field(job, "reason")
+                )));
+            }
         }
         v.child(info).child(self.events(cx))
     }
 
     pub(super) fn visual(&self, ws: &Workspace, cx: &mut Context<Workspace>) -> Div {
         let captures = list(self.get("visual-captures"), "captures");
-        let mut v = stack().child(title(format!("Screenshots ({})", captures.len())));
-        for shot in captures {
+        let mut v = stack();
+        if !captures.is_empty() {
             v = v.child(
-                card()
-                    .child(ws.attachment(shot, true, cx))
+                row()
+                    .justify_between()
+                    .child(heading("Screenshots"))
                     .child(muted(format!(
-                        "{}  ·  {}  ·  {}",
-                        field(shot, "source"),
-                        field(shot, "content_type"),
-                        field(shot, "created_at")
+                        "{} capture{}",
+                        captures.len(),
+                        if captures.len() == 1 { "" } else { "s" }
                     ))),
             );
+        }
+        for shot in captures {
+            let id = field(shot, "id").to_owned();
+            let large = self.capture.as_ref() == Some(&id);
+            if self.capture.is_some() && !large {
+                continue;
+            }
+            let mut item = entry();
+            if let Some(path) = crate::live::media::attachment_path(shot)
+                && let Ok(Some(image)) = ws.media.picture(&path)
+            {
+                item = item
+                    .child(hig::preview(image, if large { 490. } else { 184. }))
+                    .child(
+                        row()
+                            .child(title(field(shot, "filename").to_owned()).flex_1())
+                            .child(
+                                button(
+                                    format!("expand-{id}"),
+                                    if large { "Collapse" } else { "Expand" },
+                                )
+                                .on_click(cx.listener(
+                                    move |ws, _, _, cx| {
+                                        ws.pages[ws.nav.current()].review.capture =
+                                            (!large).then(|| id.clone());
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    );
+            } else {
+                item = item.child(ws.attachment(shot, true, cx));
+                if large {
+                    item = item.child(button("close-capture", "Collapse").on_click(cx.listener(
+                        |ws, _, _, cx| {
+                            ws.pages[ws.nav.current()].review.capture = None;
+                            cx.notify()
+                        },
+                    )))
+                }
+            }
+            v = v.child(item.child(muted(format!(
+                "{} · {} · {}",
+                field(shot, "source"),
+                field(shot, "content_type"),
+                when(field(shot, "created_at"))
+            ))));
         }
         let state = self.get("playground");
         let pg = &state["playground"];
         if !pg.is_null() {
-            let mut info = card().child(title(format!("Playground · {}", field(pg, "state"))));
-            for key in ["branch", "step", "error", "error_log"] {
+            let status = field(pg, "state");
+            let mut info = stack().mt_3().child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .child(heading("Playground"))
+                    .child(hig::badge(
+                        status.to_owned(),
+                        if status == "running" {
+                            hig::GREEN
+                        } else {
+                            MUTED
+                        },
+                        Glyph::Terminal,
+                    )),
+            );
+            for key in ["branch", "step", "error"] {
                 if !field(pg, key).is_empty() {
-                    info = info.child(muted(short(field(pg, key), 4000)));
+                    info = info.child(muted(short(field(pg, key), 4000)))
                 }
             }
-            for process in list(pg, "processes") {
-                info = info.child(detail(process));
+            if !list(pg, "processes").is_empty() || !field(pg, "error_log").is_empty() {
+                info = info.child(self.disclosure(
+                    "processes".into(),
+                    "Processes and logs".into(),
+                    Glyph::Terminal,
+                    MUTED,
+                    false,
+                    cx,
+                ));
+                if self.expanded.contains("processes") {
+                    for process in list(pg, "processes") {
+                        info = info.child(detail(process))
+                    }
+                    info = info.child(muted(short(field(pg, "error_log"), 4000)));
+                }
             }
             v = v.child(info);
         } else if state["saved_spec"] == true {
@@ -173,79 +313,62 @@ impl Review {
         v.child(self.canvases("", cx))
     }
 
-    pub(super) fn goals(&self) -> Div {
-        let bundle = self.get("goal");
-        let goal = &bundle["goal"];
-        let mut v = stack();
-        if !goal.is_null() {
-            v = v.child(
-                card()
-                    .child(title(field(goal, "title").to_owned()))
-                    .child(muted(field(goal, "status").to_owned()))
-                    .child(field(goal, "original_prompt").to_owned()),
+    fn outline(&self, doc: &Document, cx: &mut Context<Workspace>) -> Div {
+        let q = query(&self.filter, cx);
+        let mut chips = row().gap_1().flex_wrap();
+        for (tag, label) in [
+            ("", "All"),
+            ("Pin", "Pinned"),
+            ("Files", "Files"),
+            ("Link", "Links"),
+            ("Code", "Code"),
+            ("Diff", "Diff"),
+            ("Checklist", "Checklist"),
+        ] {
+            let tag = (!tag.is_empty()).then_some(tag);
+            if tag.is_some()
+                && tag != self.tag
+                && matches!(label, "Code" | "Diff" | "Checklist")
+                && !doc
+                    .items
+                    .iter()
+                    .zip(&doc.meta)
+                    .any(|(m, v)| tags(&m.body_md, v).contains(&label))
+            {
+                continue;
+            }
+            chips = chips.child(
+                button(format!("outline-{label}"), label)
+                    .when(self.tag == tag, |v| {
+                        v.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE))
+                    })
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.pages[ws.nav.current()].review.tag = tag;
+                        cx.notify()
+                    })),
             );
-            for c in list(goal, "criteria") {
-                v = v.child(
-                    card()
-                        .child(title(format!(
-                            "{} · {}",
-                            field(c, "status"),
-                            field(c, "text")
-                        )))
-                        .child(muted(field(c, "evidence").to_owned())),
-                );
-            }
-            v = v.child(title(format!(
-                "Iterations · {} / {}",
-                list(bundle, "iterations").len(),
-                goal["max_iterations"]
-            )));
-            for it in list(bundle, "iterations").iter().rev() {
-                let mut item = card().child(title(format!(
-                    "#{} · {} · {}/{} criteria",
-                    it["iteration_num"],
-                    field(it, "verdict_status"),
-                    it["criteria_met_count"],
-                    it["criteria_total_count"]
-                )));
-                for key in ["completed", "remaining"] {
-                    for step in list(&it["progress"], key) {
-                        item = item.child(format!("{key} · {}", step.as_str().unwrap_or_default()));
-                    }
-                }
-                v = v.child(item.child(muted(field(it, "next_brief").to_owned())));
-            }
-        } else if !bundle.is_null() {
-            v = v.child(muted("No goal has been started."));
         }
-        for proposal in list(bundle, "proposals") {
-            let mut item = card().child(title(format!("Proposal · {}", field(proposal, "status"))));
-            for reason in list(proposal, "rationale_bullets") {
-                item = item.child(reason.as_str().unwrap_or_default().to_owned());
-            }
-            v = v.child(item);
-        }
-        v
-    }
-
-    pub(super) fn outline(&self, doc: &Document, cx: &mut Context<Workspace>) -> Div {
-        let mut v = stack();
-        let mut query = String::new();
-        if let Some(editor) = &self.filter {
-            query = editor.read(cx).value().trim().to_lowercase();
-            v = v.child(Input::new(editor));
-        }
+        let mut v = stack().child(search(&self.filter)).child(chips);
         let mut count = 0;
+        let current = doc
+            .scroll
+            .state
+            .logical_scroll_top()
+            .item_ix
+            .saturating_sub(usize::from(doc.more));
         for (i, m) in doc.items.iter().enumerate() {
             let msg = doc
                 .meta
                 .get(i)
                 .filter(|x| x["id"] == m.id)
                 .unwrap_or(&Value::Null);
-            let label = format!("{}  ·  {}", m.role, tags(&m.body_md, msg).join("  "));
-            if !query.is_empty()
-                && !label.to_lowercase().contains(&query)
-                && !m.body_md.to_lowercase().contains(&query)
+            let tags = tags(&m.body_md, msg);
+            let name = Self::speaker(msg, doc);
+            if self.tag.is_some_and(|tag| !tags.contains(&tag))
+                || (!q.is_empty()
+                    && !format!("{name} {} {} {}", m.role, tags.join(" "), m.body_md)
+                        .to_lowercase()
+                        .contains(&q))
             {
                 continue;
             }
@@ -253,402 +376,35 @@ impl Review {
             let scroll = doc.scroll.clone();
             let index = i + usize::from(doc.more);
             v = v.child(
-                card()
-                    .id(("outline", i))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(BORDER)))
-                    .child(muted(label))
-                    .child(short(m.body_md.trim(), 150))
+                threads::message_row(i, msg, &name, &m.body_md, i == current)
+                    .when(!tags.is_empty(), |v| {
+                        v.child(muted(tags.join(" · ")).pl_8())
+                    })
                     .on_click(cx.listener(move |ws, _, w, cx| {
                         scroll.scroll_to_top_of_item(index);
                         if w.viewport_size().width < px(800.) {
-                            ws.inspector = false;
+                            ws.close_inspector(w, cx)
                         }
-                        cx.notify();
+                        cx.notify()
                     })),
             );
         }
         if count == 0 {
-            v = v.child(muted("No matching messages."));
+            v = v.child(muted("No matching messages."))
         }
-        v.child(self.canvases(&query, cx))
-    }
-
-    pub(super) fn context_panel(&self, doc: &Document, ws: &Workspace) -> Div {
-        let chat = self.get("chat");
-        let space = self.get("space");
-        let mut v = stack().child(title(doc.page.title.clone()));
-        let mut info = card();
-        for (key, name) in [
-            ("harness", "Harness"),
-            ("model", "Model"),
-            ("effort", "Effort"),
-            ("execution_backend", "Backend"),
-            ("repo_url", "Repository"),
-        ] {
-            if !field(chat, key).is_empty() {
-                info = info.child(format!("{name}  {}", field(chat, key)));
-            }
-        }
-        for key in ["persona", "speaker"] {
-            if !field(&chat[key], "name").is_empty() {
-                info = info.child(format!("{key}  {}", field(&chat[key], "name")));
-            }
-        }
-        if let Some(tokens) = chat["context_tokens"].as_u64() {
-            info = info.child(title(format!("{tokens} context tokens")));
-            if let Some(limit) = chat["effective_auto_rollover_tokens"]
-                .as_u64()
-                .filter(|n| *n > 0)
-            {
-                info = info.child(muted(format!(
-                    "{}% of {limit} rollover threshold",
-                    u128::from(tokens) * 100 / u128::from(limit)
-                )));
-            }
-        }
-        v = v.child(info);
-        if let Some(id) = &doc.space_id {
-            let name = ws
-                .spaces
-                .iter()
-                .find(|s| s.id == *id)
-                .map(|s| s.name.as_str())
-                .unwrap_or_else(|| field(space, "name"));
-            let mut info = card().child(title(format!("Space · {name}")));
-            for key in ["description", "instructions"] {
-                if !field(space, key).is_empty() {
-                    info = info.child(muted(key)).child(field(space, key).to_owned());
-                }
-            }
-            if let Some(local) = space["space_memory"].as_bool() {
-                info = info.child(muted(if local {
-                    "Memory stays in this space"
-                } else {
-                    "Space-only memory off"
-                }));
-            }
-            for link in list(space, "knowledge_links") {
-                info = info.child(format!(
-                    "{} · {} ({} pages)",
-                    field(link, "kind"),
-                    field(link, "path"),
-                    link["page_count"]
-                ));
-            }
-            for repo in list(space, "repositories") {
-                info = info.child(format!(
-                    "{}  {}",
-                    field(repo, "repo_url"),
-                    if repo["read_only"] == true {
-                        "read only"
-                    } else {
-                        ""
-                    }
-                ));
-            }
-            v = v.child(info);
-        }
-        for msg in list(self.get("messages?limit=200"), "messages")
-            .iter()
-            .rev()
-        {
-            for reference in list(msg, "context_refs") {
-                v = v.child(muted(format!(
-                    "#{} · {}  {}{}",
-                    msg["seq"],
-                    field(reference, "kind"),
-                    field(reference, "key"),
-                    field(reference, "id")
-                )));
-            }
+        if self.tag.is_none() && (!self.summaries().is_empty() || self.canvas.is_some()) {
+            v = v.child(self.canvases(&q, cx))
         }
         v
     }
 }
 
 impl Review {
-    pub(super) fn threads(&self, doc: &Document, cx: &mut Context<Workspace>) -> Div {
-        let mut v = stack();
-        let space = self.get("space");
-        if field(space, "coordinator_chat_id") == self.chat
-            && !self.chat.is_empty()
-            && self.thread.is_none()
-        {
-            let threads = list(self.get("coordinator"), "threads");
-            let classify = |t: &Value| match field(t, "coordinator_state") {
-                "paused_budget" | "waiting_on_you" => 0,
-                "ready_for_review" => 2,
-                "resolved" => 3,
-                _ => 1,
-            };
-            for (index, name) in ["Waiting on you", "Working", "Ready for review", "Resolved"]
-                .into_iter()
-                .enumerate()
-            {
-                let group = threads
-                    .iter()
-                    .filter(|t| classify(t) == index)
-                    .collect::<Vec<_>>();
-                v = v.child(title(format!("{name} · {}", group.len())));
-                for t in group {
-                    let id = field(t, "chat_id");
-                    if !valid(id) {
-                        continue;
-                    }
-                    let path = format!("/chat/{id}");
-                    v = v.child(
-                        card()
-                            .child(
-                                button(format!("coord-{id}"), field(t, "title").to_owned())
-                                    .on_click(
-                                        cx.listener(move |s, _, w, cx| s.hub_open(&path, w, cx)),
-                                    ),
-                            )
-                            .child(muted(format!(
-                                "{} · {} tokens · {} approvals",
-                                field(t, "persona_name"),
-                                t["tokens_used"].as_i64().unwrap_or(0),
-                                t["pending_approvals"].as_i64().unwrap_or(0)
-                            )))
-                            .child(muted(field(t, "brief").to_owned()))
-                            .when(t["coordinator_state"] == "paused_budget", |card| {
-                                let Some(space) = doc.space_id.as_ref().filter(|s| valid(s)) else {
-                                    return card;
-                                };
-                                let path = format!(
-                                    "/api/v1/chat-spaces/{space}/coordinator/threads/{id}/budget"
-                                );
-                                let mut actions = row().flex_wrap();
-                                for (label, body) in [
-                                    (
-                                        "Continue +50k",
-                                        json!({"action":"continue","add_tokens":50000}),
-                                    ),
-                                    ("Uncap", json!({"action":"continue","uncap":true})),
-                                    ("Stop thread", json!({"action":"stop"})),
-                                ] {
-                                    let key = format!("budget-{id}-{label}");
-                                    let path = path.clone();
-                                    let confirming =
-                                        self.confirm.as_ref().is_some_and(|(k, _)| *k == key);
-                                    actions = actions.child(
-                                        button(
-                                            key.clone(),
-                                            if confirming {
-                                                format!("Confirm {label}")
-                                            } else {
-                                                label.into()
-                                            },
-                                        )
-                                        .disabled(self.pending > 0 || self.sending)
-                                        .on_click(
-                                            cx.listener(move |s, _, w, cx| {
-                                                let r = &mut s.pages[s.nav.current()].review;
-                                                if confirming
-                                                    && r.confirm.take() == Some((key.clone(), true))
-                                                {
-                                                    s.inspector_post(
-                                                        path.clone(),
-                                                        body.clone(),
-                                                        None,
-                                                        w,
-                                                        cx,
-                                                    )
-                                                } else {
-                                                    r.confirm = Some((key.clone(), true));
-                                                    cx.notify()
-                                                }
-                                            }),
-                                        ),
-                                    );
-                                }
-                                card.child(actions)
-                            }),
-                    );
-                }
-            }
-            let proposals = list(self.get("proposals"), "proposals");
-            if let Some(space) = doc.space_id.clone() {
-                v = v.child(
-                    button(
-                        "coord-space",
-                        format!("Manage budgets and memory · {} pending", proposals.len()),
-                    )
-                    .on_click(
-                        cx.listener(move |s, _, w, cx| s.show_spaces(Some(space.clone()), w, cx)),
-                    ),
-                );
-            }
-            v = v.child(title("Conversation threads"));
-        }
-        let asides = list(self.get("asides"), "asides");
-        let disabled = self.sending || self.prompt.is_some() || self.pending > 0;
-        if let Some(id) = &self.thread {
-            v = v.child(
-                button("threads-back", "All threads")
-                    .ghost()
-                    .disabled(disabled)
-                    .on_click(cx.listener(|ws, _, w, cx| {
-                        let i = ws.nav.current();
-                        ws.pages[i].review.thread = None;
-                        ws.refresh_inspector(i, w, cx);
-                    })),
-            );
-            let Some(thread) = asides.iter().find(|t| t["id"] == id.as_str()) else {
-                return v;
-            };
-            if thread["second_opinion"] == true {
-                v = v.child(title("Second opinion")).child(muted(format!(
-                    "{} · {}",
-                    field(thread, "harness"),
-                    field(thread, "model")
-                )));
-            }
-            if let Some(anchor) = doc
-                .items
-                .iter()
-                .find(|m| m.id == field(thread, "anchor_message_id"))
-            {
-                v = v.child(
-                    card()
-                        .child(muted("Original message"))
-                        .child(short(&anchor.body_md, 600)),
-                );
-            }
-            for reply in list(self.get("replies"), "messages")
-                .iter()
-                .filter(|m| m["role"] != "system")
-            {
-                v = v.child(
-                    card()
-                        .child(muted(field(reply, "role").to_owned()))
-                        .child(field(reply, "body_md").to_owned()),
-                );
-            }
-            let replies = list(self.get("replies"), "messages");
-            if replies.iter().any(|m| m["role"] == "assistant") && thread["state"] != "running" {
-                let replies = replies.to_vec();
-                let t = thread.clone();
-                v = v.child(
-                    button("thread-actions", "Continue…")
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.thread_actions(t.clone(), replies.clone(), w, cx)
-                        })),
-                )
-            }
-            let id = id.clone();
-            return v.child(muted(field(thread, "state").to_owned())).child(
-                button("reply-thread", "Reply in thread")
-                    .disabled(
-                        disabled || thread["archived"] == true || thread["state"] == "running",
-                    )
-                    .on_click(cx.listener(move |ws, _, w, cx| {
-                        ws.start_prompt(Target::Reply(id.clone()), w, cx)
-                    })),
-            );
-        }
-        for t in asides.iter().rev() {
-            let id = field(t, "id").to_owned();
-            if !valid(&id) {
-                continue;
-            }
-            let anchor = doc
-                .items
-                .iter()
-                .find(|m| m.id == field(t, "anchor_message_id"));
-            let name = anchor.map_or_else(|| field(t, "title"), |m| m.body_md.as_str());
-            v = v.child(
-                card()
-                    .child(short(name, 140))
-                    .child(muted(field(t, "state").to_owned()))
-                    .child(
-                        button(
-                            format!("aside-{id}"),
-                            if t["second_opinion"] == true {
-                                "View second opinion"
-                            } else {
-                                "View thread"
-                            },
-                        )
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |ws, _, w, cx| {
-                            let i = ws.nav.current();
-                            ws.pages[i].review.thread = Some(id.clone());
-                            ws.refresh_inspector(i, w, cx);
-                        })),
-                    ),
-            );
-        }
-        v = v.child(title("Start a thread on a message"));
-        for (i, m) in doc
-            .items
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, m)| matches!(m.role.as_str(), "user" | "assistant") && valid(&m.id))
-        {
-            let id = m.id.clone();
-            v = v.child(
-                card()
-                    .child(muted(m.role.clone()))
-                    .child(short(&m.body_md, 120))
-                    .child(
-                        button(("ask-thread", i), "Ask about this…")
-                            .disabled(disabled || !self.data.contains_key("asides"))
-                            .on_click(cx.listener(move |ws, _, w, cx| {
-                                ws.start_prompt(Target::Thread(id.clone()), w, cx)
-                            })),
-                    ),
-            );
-        }
-        v
-    }
-
-    pub(super) fn composer(
-        &self,
-        target: &Target,
-        editor: &Entity<InputState>,
-        cx: &mut Context<Workspace>,
-    ) -> Div {
-        let (label, action) = match target {
-            Target::Thread(_) => (
-                "Ask about this message in a separate thread".into(),
-                "Start thread",
-            ),
-            Target::Reply(_) => ("Reply only in this thread".into(), "Send reply"),
-            Target::Steer { path, line, .. } => (
-                format!("{path} · line {line}\nSteering may interrupt the active reply."),
-                "Send steer",
-            ),
-        };
-        let empty = editor.read(cx).value().trim().is_empty();
-        card()
-            .child(muted(label))
-            .child(Input::new(editor).disabled(self.sending))
-            .child(
-                row()
-                    .child(
-                        button("cancel-prompt", "Cancel")
-                            .disabled(self.sending)
-                            .on_click(cx.listener(|ws, _, _, cx| {
-                                ws.pages[ws.nav.current()].review.prompt = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        button("send-prompt", action)
-                            .disabled(empty || self.sending || self.pending != 0)
-                            .on_click(cx.listener(|ws, _, w, cx| {
-                                ws.submit_prompt(w, cx);
-                            })),
-                    ),
-            )
-    }
-
     pub(super) fn prompt_request(&self, target: &Target, body: &str) -> Option<(String, Value)> {
-        if body.trim().is_empty() || !valid(&self.chat) {
+        if body.trim().is_empty()
+            || !valid(&self.chat)
+            || (self.panel == Threads && self.errors.contains_key("asides"))
+        {
             return None;
         }
         let root = format!("/api/v1/chats/{}", self.chat);
@@ -668,7 +424,7 @@ impl Review {
                 Some((format!("/api/v1/chats/{id}/messages"), json!({"body":body})))
             }
             Target::Steer { run, path, line }
-                if self.panel == Live
+                if matches!(self.panel, Live | Branch)
                     && self.running()
                     && valid(run)
                     && field(self.get("chat"), "current_run_id") == run
@@ -688,20 +444,24 @@ impl Review {
 impl Workspace {
     pub(super) fn start_prompt(&mut self, target: Target, w: &mut Window, cx: &mut Context<Self>) {
         let r = &mut self.pages[self.nav.current()].review;
-        if self.client.is_none() || r.sending || r.prompt.is_some() {
+        if self.client.is_none() || r.sending {
             return;
         }
-        let editor = cx.new(|cx| InputState::new(w, cx).placeholder("Write a message…"));
-        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-        editor.update(cx, |s, cx| s.focus(w, cx));
-        r.prompt = Some((target, editor));
+        r.park_prompt();
+        r.open_prompt(target, w, cx);
+        if let Some((_, editor)) = &r.prompt {
+            editor.update(cx, |s, cx| s.focus(w, cx));
+        }
         r.notice = None;
         cx.notify();
     }
 
-    fn submit_prompt(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_prompt(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let doc = &mut self.pages[self.nav.current()];
         let r = &mut doc.review;
+        if r.sending || r.pending != 0 {
+            return;
+        }
         let Some((target, editor)) = &r.prompt else {
             return;
         };
@@ -761,6 +521,8 @@ impl Workspace {
                 match result {
                     Ok(value) => {
                         if matches!(target, Some(Target::Thread(_))) {
+                            r.picking = false;
+                            r.data.remove("replies");
                             r.thread = value["id"]
                                 .as_str()
                                 .filter(|id| valid(id))
@@ -806,7 +568,7 @@ impl Workspace {
 }
 
 impl Review {
-    fn pins(&self) -> &[Value] {
+    pub(super) fn pins(&self) -> &[Value] {
         list(self.get("result-pins"), "result-pins")
     }
     pub(super) fn outline_tabs(
@@ -817,11 +579,7 @@ impl Review {
     ) -> Div {
         let selected = doc.results.showing;
         let i = ws.nav.current();
-        let mut tabs = row()
-            .p(px(3.))
-            .rounded_md()
-            .bg(rgb(hig::SUNKEN))
-            .flex_wrap();
+        let mut tabs = tabs();
         for (on, label) in [
             (false, "Messages".into()),
             (true, format!("Results  {}", doc.results.entries.len())),
@@ -851,10 +609,27 @@ impl Review {
         if !selected {
             return view.child(self.outline(doc, cx));
         }
+        let q = query(&self.result_filter, cx);
+        view = view.child(search(&self.result_filter)).child(
+            row()
+                .justify_between()
+                .flex_wrap()
+                .child(heading("From this chat"))
+                .child(muted(doc.results.entries.len().to_string())),
+        );
+        let mut found = 0;
         if doc.results.entries.is_empty() {
             view = view.child(muted("No results in the loaded replies."));
         }
         for (n, item) in doc.results.entries.iter().enumerate() {
+            if !q.is_empty()
+                && !format!("{} {}", item.title, item.kind)
+                    .to_lowercase()
+                    .contains(&q)
+            {
+                continue;
+            }
+            found += 1;
             let active = doc
                 .results
                 .selected
@@ -871,86 +646,78 @@ impl Review {
                 format!("{kind} · {}", item.date)
             };
             let pin = self.pins().iter().any(|p| item.matches(p));
+            let mut description = row().gap_2().child(
+                stack()
+                    .flex_1()
+                    .gap_1()
+                    .child(title(item.title.clone()))
+                    .child(muted(label)),
+            );
+            if let Some(space) = doc.space_id.clone() {
+                let output = item.clone();
+                let action = if pin {
+                    "Unpin from Space"
+                } else {
+                    "Pin to Space"
+                };
+                description = description.child(
+                    Button::new(("result-pin", n))
+                        .small()
+                        .ghost()
+                        .icon(if pin { Glyph::PinOff } else { Glyph::Pin })
+                        .tooltip(action)
+                        .accessibility_label(action)
+                        .debug_selector(move || format!("inspector-pin-{n}"))
+                        .when(pin, |v| v.bg(rgb(hig::SELECTED)).text_color(rgb(hig::BLUE)))
+                        .disabled(
+                            ws.space_view.pinning.is_some()
+                                || !self.get("result-pins")["result-pins"].is_array(),
+                        )
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            ws.set_result_pin(space.clone(), output.clone(), !pin, w, cx)
+                        })),
+                );
+            }
             view = view.child(
-                row()
-                    .id(("result", n))
-                    .debug_selector(move || format!("result-{n}"))
-                    .tab_index(0)
-                    .role(Role::Button)
-                    .aria_label(format!("Go to {}", item.title))
-                    .cursor_pointer()
-                    .gap_3()
-                    .p_2()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(if active { hig::BLUE } else { hig::LINE }))
-                    .when(active, |d| d.bg(rgb(hig::SELECTED)))
-                    .hover(|v| v.bg(rgb(hig::HOVER)))
-                    .focus_visible(|v| v.border_color(rgb(TEXT)))
-                    .child(item.preview())
+                stack()
+                    .mb_2()
                     .child(
                         stack()
-                            .gap_1()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(item.title.clone()),
-                            )
-                            .child(muted(label)),
+                            .id(("result", n))
+                            .debug_selector(move || format!("result-{n}"))
+                            .tab_index(0)
+                            .role(Role::Button)
+                            .aria_label(format!("Go to {}", item.title))
+                            .cursor_pointer()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(rgb(if active { hig::BLUE } else { hig::LINE }))
+                            .hover(|v| v.bg(rgb(hig::HOVER)))
+                            .focus_visible(|v| v.border_color(rgb(TEXT)))
+                            .child(item.inspector_preview())
+                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                let d = &mut ws.pages[i];
+                                d.results.selected = Some(selected_key.clone());
+                                d.jump = Some(selected_key.0.clone());
+                                d.scroll.invalidate();
+                                ws.reveal_match(i, w, cx);
+                                if w.viewport_size().width < px(800.) {
+                                    ws.inspector = false;
+                                }
+                                cx.notify();
+                            })),
                     )
-                    .when(pin, |v| {
-                        v.child(hig::icon(gpui_kit_assets::IconName::Pin, hig::BLUE, 15.))
-                    })
-                    .on_click(cx.listener(move |ws, _, w, cx| {
-                        let d = &mut ws.pages[i];
-                        d.results.selected = Some(selected_key.clone());
-                        d.jump = Some(selected_key.0.clone());
-                        d.scroll.invalidate();
-                        ws.reveal_match(i, w, cx);
-                        if w.viewport_size().width < px(800.) {
-                            ws.inspector = false;
-                        }
-                        cx.notify();
-                    })),
+                    .child(description),
             );
+        }
+        if found == 0 && !q.is_empty() {
+            view = view.child(muted("No matching results."))
         }
         if doc.more {
             view = view.child(
                 button("older-results", "Load earlier replies")
                     .disabled(doc.loading_more)
                     .on_click(cx.listener(move |ws, _, w, cx| ws.older(i, w, cx))),
-            );
-        }
-        if let Some(id) = doc.space_id.clone() {
-            let name = ws
-                .spaces
-                .iter()
-                .find(|s| s.id == id)
-                .map_or("Space", |s| s.name.as_str());
-            view = view.child(
-                stack()
-                    .mt_3()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(hig::icon(gpui_kit_assets::IconName::Layers, hig::BLUE, 16.))
-                            .child(title(format!("Pinned to {name}")).flex_1())
-                            .child(title(self.pins().len().to_string()).text_color(rgb(hig::BLUE))),
-                    )
-                    .child(
-                        button("open-results-space", "Open Space →")
-                            .ghost()
-                            .text_color(rgb(hig::BLUE))
-                            .on_click(cx.listener(move |ws, _, w, cx| {
-                                ws.show_spaces(Some(id.clone()), w, cx)
-                            })),
-                    ),
             );
         }
         view

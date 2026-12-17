@@ -101,6 +101,8 @@ fn prompt_requires_current_run_and_explicit_text() {
             json!({"body":"check","file_path":"src/λ.rs","line_number":7})
         ))
     );
+    r.panel = Branch;
+    assert!(r.prompt_request(&target, "check").is_some());
     r.data
         .insert("chat", json!({"state":"running","current_run_id":"run2"}));
     assert!(r.prompt_request(&target, "old").is_none());
@@ -132,6 +134,16 @@ fn threads_target_only_the_selected_aside() {
             "/api/v1/chats/c/asides".into(),
             json!({"body":"why?","anchor_message_id":"m"})
         ))
+    );
+    r.errors.insert("asides", "offline");
+    assert!(
+        r.prompt_request(&Target::Reply("a".into()), "draft")
+            .is_none()
+    );
+    r.errors.clear();
+    assert!(
+        r.prompt_request(&Target::Reply("a".into()), "draft")
+            .is_some()
     );
     for id in ["", "..", "x?url=x", "x/y", "https://example.com", "%2e%2e"] {
         assert!(!valid(id));
@@ -259,11 +271,12 @@ fn right_rail_buttons_toggle_chat_inspector(cx: &mut gpui::TestAppContext) {
     ui.run_until_parked();
     ui.read(|cx| assert!(!view.read(cx).inspector));
 
-    // While an inspector prompt is open, inactive tabs stay blocked, but the active tab still closes.
+    // Switching tools parks the draft. Returning and closing retain its target.
     ui.update(|w, cx| {
         view.update(cx, |s, cx| {
             s.open_panel(Threads, w, cx);
             let editor = cx.new(|cx| InputState::new(w, cx));
+            editor.update(cx, |s, cx| s.set_value("Draft before switching", w, cx));
             s.pages[0].review.prompt = Some((Target::Thread("m1".into()), editor));
             cx.notify();
         })
@@ -277,7 +290,8 @@ fn right_rail_buttons_toggle_chat_inspector(cx: &mut gpui::TestAppContext) {
     ui.read(|cx| {
         let s = view.read(cx);
         assert!(s.inspector);
-        assert_eq!(s.pages[0].review.panel, Threads);
+        assert_eq!(s.pages[0].review.panel, Goals);
+        assert!(s.pages[0].review.prompt.is_none());
     });
     let threads_btn = ui
         .debug_bounds("inspector-rail-Threads")
@@ -286,8 +300,10 @@ fn right_rail_buttons_toggle_chat_inspector(cx: &mut gpui::TestAppContext) {
     ui.run_until_parked();
     ui.read(|cx| {
         let s = view.read(cx);
-        assert!(!s.inspector);
-        assert!(s.pages[0].review.prompt.is_some());
+        assert!(s.inspector);
+        let (target, editor) = s.pages[0].review.prompt.as_ref().unwrap();
+        assert!(matches!(target,Target::Thread(id) if id=="m1"));
+        assert_eq!(editor.read(cx).value().as_ref(), "Draft before switching");
     });
 
     // Even when offline/unconnected, clicking the active rail button still toggles the pane closed.
@@ -349,4 +365,114 @@ fn results_select_and_pin_the_exact_sibling(cx: &mut gpui::TestAppContext) {
         assert!(d.results.entries[1].matches(&body));
         assert!(!d.results.entries[0].matches(&body));
     });
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn thread_drafts_and_replies_stay_with_the_original_target(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    for (n, entry) in crate::live::chat_catalog_fixture()
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let harness = entry["harness"].as_str().unwrap().to_owned();
+        let mut fixture = None;
+        let handle=cx.open_window(size(px(if n%2==0{760.}else{1440.}),px(880.)),|w,cx|{
+            let (client,requests)=crate::live::review_fixture_with(cx,move|path|{
+                if path.ends_with("/asides"){
+                    json!({"asides":[{"id":"a","title":"First","harness":harness,"state":"idle","preview":"One","anchor_message_id":"m1"},{"id":"b","state":"idle","title":"Second","second_opinion":true,"anchor_message_id":"m1","harness":harness}]})
+                }else{json!({"messages":[]})}
+            });
+            let view=cx.new(|cx|{
+                let mut ws=Workspace::new(w,cx);
+                ws.client=Some(client);
+                if n%2==0{
+                    ws.change_appearance(json!({"appearance":{"mode":"light","textSize":"xxxlarge"}}),w,cx);
+                    ws.hub.appearance.contrast=true;
+                }
+                ws.hub.appearance.still=true;
+                let d=&mut ws.pages[0];
+                d.existing=Some("parent".into());
+                d.meta=vec![json!({"id":"m1","role":"assistant","body_md":"Anchor"})];
+                d.items=d.meta.iter().filter_map(vesper_app_core::api::parse_chat_message).collect();
+                d.rebuild();
+                ws.open_panel(Threads,w,cx);
+                ws
+            });
+            fixture=Some((view.clone(),requests));
+            gpui_component::Root::new(view,w,cx)
+        });
+        let (view, requests) = fixture.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let click = |ui: &mut VisualTestContext, key: &'static str| {
+            let rect = ui
+                .debug_bounds(key)
+                .unwrap_or_else(|| panic!("Missing {key}"));
+            ui.simulate_click(rect.center(), Default::default());
+            ui.run_until_parked()
+        };
+        click(&mut ui, "aside-a");
+        ui.update(|w, cx| {
+            let edit = view.read(cx).pages[0]
+                .review
+                .prompt
+                .as_ref()
+                .unwrap()
+                .1
+                .clone();
+            edit.update(cx, |e, cx| e.set_value("Only for A", w, cx));
+        });
+        ui.run_until_parked();
+        click(&mut ui, "threads-back");
+        click(&mut ui, "aside-b");
+        ui.read(|cx| {
+            let r = &view.read(cx).pages[0].review;
+            assert!(r.prompt.as_ref().unwrap().1.read(cx).value().is_empty());
+        });
+        click(&mut ui, "threads-back");
+        click(&mut ui, "aside-a");
+        click(&mut ui, "inspector-rail-Goals");
+        click(&mut ui, "inspector-rail-Threads");
+        click(&mut ui, "send-prompt");
+        let (path, body) = requests.try_recv().expect("one reply");
+        assert_eq!(path, "/api/v1/chats/a/messages");
+        assert_eq!(body, json!({"body":"Only for A"}));
+        assert!(requests.try_recv().is_err());
+    }
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn push_review_rejects_changed_request_after_confirmation(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut fixture = None;
+    let handle = cx.open_window(size(px(1280.), px(860.)), |w, cx| {
+        let (client, requests) = crate::live::review_fixture_with(cx, |_| json!({}));
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            ws.inspector = true;
+            let d = &mut ws.pages[0];
+            d.existing = Some("chat".into());
+            d.review.chat = "chat".into();
+            d.review.panel = Push;
+            ws
+        });
+        fixture = Some((view.clone(), requests));
+        gpui_component::Root::new(view, w, cx)
+    });
+    let (view, requests) = fixture.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.update(|w,cx|view.update(cx,|ws,cx|{
+        let original=json!({"id":"r","head_sha":"first","state":"pending","branch":"feat/a"});
+        let r=&mut ws.pages[0].review;
+        r.push_confirm=Some((original.clone(),"push"));
+        r.data.insert("push-requests",json!({"requests":[{"id":"r","head_sha":"second","state":"pending","branch":"feat/a"}]}));
+        ws.decide_push(&original,"push",w,cx);
+    }));
+    ui.run_until_parked();
+    assert!(requests.try_recv().is_err());
 }
