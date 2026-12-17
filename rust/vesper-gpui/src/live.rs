@@ -203,6 +203,66 @@ pub(crate) fn settings_fixture(
     Client(tx)
 }
 
+#[cfg(all(test, feature = "snapshots"))]
+pub(crate) fn documents_fixture(
+    cx: &mut gpui::App,
+    handle: impl FnMut(Method, &str, Value) -> Value + 'static,
+    mut bytes: impl FnMut(&str) -> Vec<u8> + 'static,
+) -> Client {
+    use std::{cell::RefCell, rc::Rc};
+
+    let handle = Rc::new(RefCell::new(handle));
+    let (tx, rx) = async_channel::unbounded();
+    cx.spawn(async move |cx| {
+        while let Ok(work) = rx.recv().await {
+            match work {
+                Work::Request(method, path, body, reply) => {
+                    let out = (handle.borrow_mut())(method, &path, body.unwrap_or_default());
+                    let _ = reply.try_send(Ok(out));
+                }
+                Work::AssetBytes(id, reply) | Work::LibraryBytes(id, reply) => {
+                    let _ = reply.try_send(Ok(bytes(&id)));
+                }
+                Work::Artwork(_, _, _, reply) => {
+                    let _ = reply.try_send(Ok(Artwork::new()));
+                }
+                Work::Preview(_, _, reply) => {
+                    let png = resvg::tiny_skia::Pixmap::new(20, 20)
+                        .unwrap()
+                        .encode_png()
+                        .unwrap();
+                    let _ = reply.try_send(Ok(media::Preview::Png(png)));
+                }
+                Work::Open(conv) => {
+                    let handle = handle.clone();
+                    let chat_id = conv.existing.unwrap_or_else(|| "chat-new".into());
+                    let commands = conv.commands;
+                    let events = conv.events;
+                    cx.spawn(async move |_| {
+                        while let Ok(intent) = commands.recv().await {
+                            if let Intent::Send { text, options, .. } = intent {
+                                let payload = json!({
+                                    "body": text,
+                                    "context_refs": options.context_refs,
+                                    "persona_id": options.persona,
+                                });
+                                let path = format!("/api/v1/chats/{chat_id}/messages");
+                                (handle.borrow_mut())(Method::POST, &path, payload);
+                                let _ = events.try_send(Update::Accepted(text, false));
+                            }
+                        }
+                    })
+                    .detach();
+                }
+                Work::Watch(_) => {}
+                _ => panic!("Unexpected documents_fixture work item"),
+            }
+        }
+    })
+    .detach();
+    Client(tx)
+}
+
 impl Client {
     pub fn start(profile: Profile, demo: bool) -> (Self, Receiver<Result<network::Directory>>) {
         network::client(profile, demo)

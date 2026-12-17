@@ -3,6 +3,7 @@ use std::cell::Cell;
 
 pub(in crate::shell::hub::tools::pages) enum LayerEdit {
     Structure(Value),
+    Text(String),
     Geometry(
         usize,
         &'static str,
@@ -12,11 +13,13 @@ pub(in crate::shell::hub::tools::pages) enum LayerEdit {
     ),
 }
 #[derive(Default)]
-pub(in crate::shell::hub::tools::pages) struct CanvasState {
-    pub(super) selected: Option<usize>,
+pub(in crate::shell) struct CanvasState {
+    pub(in crate::shell) selected: Option<usize>,
     pub(in crate::shell::hub::tools::pages) undo: Vec<LayerEdit>,
-    pub(super) bounds: Option<(f32, f32, f32, f32)>,
-    pub(super) zoom: Option<f32>,
+    pub(in crate::shell::hub::tools::pages) redo: Vec<(Value, String)>,
+    pub(in crate::shell::hub::tools::pages) autosave_epoch: u64,
+    pub(in crate::shell) bounds: Option<(f32, f32, f32, f32)>,
+    pub(in crate::shell) zoom: Option<f32>,
     pub(super) playback: Option<super::prototype::Playback>,
     pub(super) snap: bool,
 }
@@ -77,6 +80,7 @@ pub(super) fn move_layer(doc: &mut DocumentView, i: usize, resize: bool, dx: f32
     if doc.canvas.undo.len() >= 128 {
         doc.canvas.undo.remove(1);
     }
+    doc.canvas.redo.clear();
     doc.canvas.undo.push(LayerEdit::Geometry(
         i,
         a,
@@ -111,16 +115,24 @@ impl DocumentView {
         }
     }
     pub(super) fn undo_layer(&mut self) {
+        let current_snapshot = (self.json.clone(), self.source.clone());
         let (i, a, x, b, y) = match self.canvas.undo.pop() {
             Some(LayerEdit::Structure(previous)) => {
+                self.canvas.redo.push(current_snapshot);
                 self.json = previous;
                 self.canvas.selected = None;
                 self.show(self.kind, self.index);
                 return;
             }
+            Some(LayerEdit::Text(previous_text)) => {
+                self.canvas.redo.push(current_snapshot);
+                self.source = previous_text;
+                return;
+            }
             Some(LayerEdit::Geometry(i, a, x, b, y)) => (i, a, x, b, y),
             None => return,
         };
+        self.canvas.redo.push(current_snapshot);
         if self.canvas.undo.is_empty() {
             if let Ok(original) = serde_json::from_str(&self.source) {
                 self.json = original
@@ -144,6 +156,19 @@ impl DocumentView {
         }
         self.canvas.selected = Some(i);
         self.show(self.kind, self.index)
+    }
+    pub(super) fn redo_layer(&mut self) {
+        let Some((next_json, next_source)) = self.canvas.redo.pop() else {
+            return;
+        };
+        if self.kind == Canvases {
+            let prev = std::mem::replace(&mut self.source, next_source);
+            self.canvas.undo.push(LayerEdit::Text(prev));
+        } else {
+            let prev = std::mem::replace(&mut self.json, next_json);
+            self.canvas.undo.push(LayerEdit::Structure(prev));
+            self.show(self.kind, self.index);
+        }
     }
 }
 
@@ -276,6 +301,7 @@ impl Workspace {
                     delta(pos.x, left, num(f, "x"), num(f, "w")),
                     delta(pos.y, top, num(f, "y"), num(f, "h")),
                 );
+                s.schedule_document_autosave(w, cx);
                 cx.notify()
             }));
         let mut bar = row().flex_wrap();
@@ -304,10 +330,11 @@ impl Workspace {
             for (label, x, y) in [("←", -1., 0.), ("↑", 0., -1.), ("↓", 0., 1.), ("→", 1., 0.)]
             {
                 bar = bar.child(
-                    link(label, label, cx, move |s, _, _| {
+                    link(label, label, cx, move |s, w, cx| {
                         if let Some(d) = &mut s.hub.tools.pages.document {
                             let a = if d.canvas.snap { 8. } else { 1. };
-                            move_layer(d, i, false, x * a, y * a)
+                            move_layer(d, i, false, x * a, y * a);
+                            s.schedule_document_autosave(w, cx);
                         }
                     })
                     .disabled(self.hub.busy),
@@ -323,27 +350,40 @@ impl Workspace {
                 ))
             }
         }
-        if !doc.canvas.undo.is_empty() {
+        if !doc.canvas.undo.is_empty() || !doc.canvas.redo.is_empty() {
             bar = bar
                 .child(
-                    link("undo-layer", "Undo", cx, |s, _, _| {
+                    link("undo-layer", "Undo", cx, |s, w, cx| {
                         if let Some(d) = &mut s.hub.tools.pages.document {
-                            d.undo_layer()
+                            d.undo_layer();
+                            s.schedule_document_autosave(w, cx);
                         }
                     })
-                    .disabled(self.hub.busy),
+                    .disabled(self.hub.busy || doc.canvas.undo.is_empty()),
                 )
                 .child(
-                    link("save-layer", "Save version", cx, move |s, w, cx| {
-                        if let Some(doc) = &s.hub.tools.pages.document
-                            && let Err(e) = s.save_version(p, doc.seq, doc.json.to_string(), w, cx)
-                        {
-                            s.hub.notice = Some(e)
+                    link("redo-layer", "Redo", cx, |s, w, cx| {
+                        if let Some(d) = &mut s.hub.tools.pages.document {
+                            d.redo_layer();
+                            s.schedule_document_autosave(w, cx);
                         }
                     })
-                    .primary()
-                    .disabled(self.hub.busy),
-                );
+                    .disabled(self.hub.busy || doc.canvas.redo.is_empty()),
+                )
+                .when(!doc.canvas.undo.is_empty(), |b| {
+                    b.child(
+                        link("save-layer", "Save version", cx, move |s, w, cx| {
+                            if let Some(doc) = &s.hub.tools.pages.document
+                                && let Err(e) =
+                                    s.save_version(p, doc.seq, doc.json.to_string(), w, cx)
+                            {
+                                s.hub.notice = Some(e)
+                            }
+                        })
+                        .primary()
+                        .disabled(self.hub.busy),
+                    )
+                });
         }
         stack().gap_2().child(bar).child(stage).child(muted(
             "Select a layer to move it. Drag its lower-right handle to resize.",

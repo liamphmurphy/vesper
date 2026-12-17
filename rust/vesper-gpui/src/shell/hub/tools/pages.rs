@@ -3,9 +3,10 @@
 use super::*;
 mod agenda;
 mod console;
-mod documents;
+pub(in crate::shell) mod documents;
 mod learning;
 mod recorder;
+mod spreadsheets;
 mod studios;
 use Destination::*;
 
@@ -20,7 +21,7 @@ macro_rules! destinations {
             pub(in crate::shell) fn parse(s:&str)->Option<Self>{Some(match s{
                 $($slug=>$variant,)+
                 "costs"=>Reports,"scheduled-tasks"=>Scheduled,"recordings"=>Recorder,"courses"=>Learn,
-                "desktop"=>Desktops,"docs"=>Canvases,"decks"=>Slides,"artifact"=>Artifacts,_=>return None})}
+                "desktop"=>Desktops,"docs"=>Canvases,"decks"=>Slides,"artifact"=>Artifacts,"sheet"=>Sheets,_=>return None})}
             pub(in crate::shell) fn slug(self)->&'static str{match self {$($variant=>$slug),+}}
             fn index(self)->(&'static str,&'static str,&'static str){match self {$($variant=>($key,$path,$list)),+}}
         }
@@ -36,12 +37,13 @@ destinations! {
  Canvases,"canvases","Canvases",LayoutGrid,"Canvases","canvases","canvases";
  Slides,"slides","Slides",Presentation,"Slides","slides","decks";
  Designs,"designs","Designs",PenTool,"Designs","designs","designs";
+ Sheets,"sheets","Sheets",Table,"Sheets","sheets","workbooks";
  Evals,"evals","Eval Studio",Target,"Suites","evals/suites","suites";
  Http,"http","HTTP Client",Braces,"HTTP workspaces","http/workspaces","workspaces";
  Desktops,"desktops","Desktops",Cpu,"Desktops","desktops","desktops";
 }
 #[derive(Default)]
-pub(super) struct State {
+pub(in crate::shell) struct State {
     selected: HashMap<Destination, String>,
     sub: HashMap<Destination, String>,
     section: HashMap<Destination, usize>,
@@ -62,7 +64,9 @@ pub(super) struct State {
     recovered: HashMap<(Destination, String), Value>,
     incoming: HashMap<(Destination, String), Value>,
     canvas_drafts: HashMap<(Destination, String), documents::DocumentView>,
-    document: Option<documents::DocumentView>,
+    pub(in crate::shell) document: Option<documents::DocumentView>,
+    pub(super) spreadsheet: spreadsheets::SpreadsheetState,
+    pub(in crate::shell) pending_brief: Option<String>,
     pub(super) present: bool,
     console: Option<console::Console>,
     capture: bool,
@@ -129,13 +133,39 @@ fn clear(id: impl Into<ElementId>, path: String, v: &Value, cx: &Cx) -> Button {
     )
     .text_color(rgb(RED))
 }
-fn chat(id: String, cx: &Cx) -> Button {
-    link("discussion", "Open chat", cx, move |s, w, cx| {
-        s.hub_open(&format!("/chat/{id}"), w, cx)
+fn chat(_id: String, cx: &Cx) -> Button {
+    link("discussion", "Companion Chat", cx, move |s, w, cx| {
+        s.toggle_doc_inspector(w, cx)
     })
 }
 impl Workspace {
-    pub(super) fn selected(&self, p: Destination) -> &str {
+    pub(in crate::shell) fn has_doc_inspector(&self) -> bool {
+        matches!(
+            self.route(),
+            Some(Route::Page(Slides | Designs | Canvases | Sheets))
+        ) && !self
+            .route()
+            .and_then(|r| match r {
+                Route::Page(p) => Some(self.selected(p)),
+                _ => None,
+            })
+            .unwrap_or("")
+            .is_empty()
+    }
+
+    pub(in crate::shell) fn toggle_doc_inspector(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.doc_inspector_open = !self.doc_inspector_open;
+        if self.doc_inspector_open {
+            let brief = self.hub.tools.pages.pending_brief.take();
+            self.sync_document_dock_chat(brief, w, cx);
+        }
+        cx.notify();
+    }
+    pub(in crate::shell) fn selected(&self, p: Destination) -> &str {
         self.hub
             .tools
             .pages
@@ -338,6 +368,7 @@ impl Workspace {
                     keys.push(("Proposals", format!("designs/{id}/proposals")))
                 }
                 Slides | Canvases => keys.push(("Canvas", format!("canvases/{id}"))),
+                Sheets => keys.push(("Workbook", format!("sheets/{id}"))),
                 _ => {}
             }
         }
@@ -451,6 +482,7 @@ impl Workspace {
                     Designs => "All designs",
                     Artifacts => "All artifacts",
                     Canvases => "All canvases",
+                    Sheets => "All sheets",
                     _ => p.name(),
                 },
                 self.selected(p).is_empty(),
@@ -519,7 +551,7 @@ impl Workspace {
                 row()
                     .child(hig::tile(
                         p.icon(),
-                        if matches!(p, Learn | Canvases | Slides | Designs) {
+                        if matches!(p, Learn | Canvases | Slides | Designs | Sheets) {
                             hig::VIOLET
                         } else {
                             BLUE
@@ -625,6 +657,7 @@ impl Workspace {
             Recorder => self.record_page(cx),
             Http => self.http_page(cx),
             Desktops => self.desktops_page(cx),
+            Sheets => self.spreadsheets_page(width, cx),
             _ => self.document_page(p, width, cx),
         };
         body(

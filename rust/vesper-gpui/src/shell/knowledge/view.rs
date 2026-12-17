@@ -44,6 +44,23 @@ impl Workspace {
                         _ => "",
                     }))
                 })
+                .when_some(
+                    k.page["canvas_id"]
+                        .as_str()
+                        .filter(|s| valid(s))
+                        .map(str::to_owned),
+                    |v, cid| {
+                        v.child(
+                            Button::new("open-linked-canvas")
+                                .ghost()
+                                .small()
+                                .label("Open Canvas")
+                                .on_click(cx.listener(move |ws, _, w, cx| {
+                                    ws.hub_open(&format!("/canvases/{cid}"), w, cx)
+                                })),
+                        )
+                    },
+                )
                 .when(!path.is_empty(), |v| {
                     v.child(
                         icon("Copy wiki link", Glyph::Link).on_click(move |_, _, cx| {
@@ -84,6 +101,16 @@ impl Workspace {
                     .items_center()
                     .gap_1()
                     .flex_wrap()
+                    .child(
+                        Button::new("three-way-merge")
+                            .small()
+                            .primary()
+                            .label("3-Way Merge…")
+                            .debug_selector(|| "kn-conflict-3way".into())
+                            .on_click(
+                                cx.listener(|ws, _, w, cx| ws.open_three_way_merge_sheet(w, cx)),
+                            ),
+                    )
                     .child(
                         Button::new("copy-draft")
                             .small()
@@ -129,6 +156,50 @@ impl Workspace {
             )
     }
 
+    fn open_three_way_merge_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = self.knowledge.conflict.clone() else {
+            return;
+        };
+        let local = self.knowledge.editor.read(cx).value().to_string();
+        let base = if self.knowledge.base_body.is_empty() {
+            body(&self.knowledge.page).to_owned()
+        } else {
+            self.knowledge.base_body.clone()
+        };
+        let theirs = body(&remote).to_owned();
+        let initial_merged = match kn_folder_sync_merge_markdown_three_way(
+            Some(base.clone()),
+            local.clone(),
+            theirs.clone(),
+        ) {
+            KnMarkdownMergeOutcome::Clean { merged_content } => merged_content,
+            KnMarkdownMergeOutcome::Conflict { .. } => {
+                build_conflict_markers(&base, &local, &theirs)
+            }
+        };
+        let seq = remote["seq"].as_u64().unwrap_or_default();
+        let sheet = crate::shell::hub::Sheet::new(
+            format!("3-Way Merge · Server v{seq}"),
+            "Review the common base and server version, edit the merged Markdown below, then save.",
+        )
+        .area("Common base", base, w, cx)
+        .area("Server version", theirs, w, cx)
+        .area("Merged result (editable)", initial_merged, w, cx)
+        .action("Save merged version", move |ws, fields, w, cx| {
+            let Some(merged_text) = fields.get(2).cloned() else {
+                return Err("Missing merged text".into());
+            };
+            ws.knowledge.conflict = None;
+            ws.knowledge.page = remote.clone();
+            ws.knowledge.base_body = body(&ws.knowledge.page).to_owned();
+            ws.close_sheet(cx);
+            ws.set_note_markdown(merged_text, w, cx);
+            ws.save_note(w, cx);
+            Ok(())
+        });
+        self.show_sheet(sheet, w, cx);
+    }
+
     fn confirm_resolution(&mut self, keep: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(remote) = self.knowledge.conflict.clone() else {
             return;
@@ -169,7 +240,7 @@ impl Workspace {
 
     pub(in crate::shell) fn note_panel_visible(&self) -> bool {
         let k = &self.knowledge;
-        k.panel && k.id.is_some() && !k.graph_open && !k.loading
+        k.panel && !k.graph_open && !k.loading
     }
 
     pub(in crate::shell) fn knowledge_screen(&self, cx: &mut Context<Self>) -> Div {
@@ -210,15 +281,33 @@ impl Workspace {
                     ))),
             );
         }
+        if let Some(notice) = &k.notice {
+            main = main.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .px_4()
+                    .py_1()
+                    .bg(rgb(hig::POSITIVE))
+                    .text_xs()
+                    .child(div().flex_1().min_w_0().child(notice.clone()))
+                    .child(tool("Dismiss notice", Glyph::X).on_click(cx.listener(
+                        |ws, _, _, cx| {
+                            ws.knowledge.notice = None;
+                            cx.notify();
+                        },
+                    ))),
+            );
+        }
         if k.loading {
             main = main.child(div().p_5().text_color(rgb(MUTED)).child("Opening page…"));
         } else if k.graph_open {
             main = main.child(self.knowledge_graph(cx));
         } else if k.id.is_none() {
             main = main.child(self.knowledge_home(cx));
-        } else if !k.editable() {
-            main=main.child(div().p_5().child("This document has a dedicated editor in the Mac app. Its source is read-only here."))
-                .child(div().id("kn-source").flex_1().p_5().overflow_y_scroll().child(body(&k.page).to_string()));
+        } else if k.pdf_target.is_some() {
+            main = main.child(self.render_knowledge_pdf(false, cx));
         } else {
             if let Some(remote) = &k.conflict {
                 main = main.child(self.conflict_banner(remote, cx))
@@ -274,4 +363,42 @@ impl Workspace {
             )
         })
     }
+}
+
+pub(super) fn build_conflict_markers(base: &str, local: &str, remote: &str) -> String {
+    let base_lines: Vec<&str> = base.lines().collect();
+    let local_lines: Vec<&str> = local.lines().collect();
+    let remote_lines: Vec<&str> = remote.lines().collect();
+    let mut prefix = 0usize;
+    while prefix < base_lines.len()
+        && prefix < local_lines.len()
+        && prefix < remote_lines.len()
+        && local_lines[prefix] == remote_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < base_lines.len().saturating_sub(prefix)
+        && suffix < local_lines.len().saturating_sub(prefix)
+        && suffix < remote_lines.len().saturating_sub(prefix)
+        && local_lines[local_lines.len() - 1 - suffix]
+            == remote_lines[remote_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let mut out = Vec::new();
+    out.extend(local_lines[..prefix].iter().copied());
+    let local_mid = &local_lines[prefix..local_lines.len() - suffix];
+    let remote_mid = &remote_lines[prefix..remote_lines.len() - suffix];
+    if local_mid == remote_mid {
+        out.extend(local_mid.iter().copied());
+    } else {
+        out.push("<<<<<<< Local draft");
+        out.extend(local_mid.iter().copied());
+        out.push("=======");
+        out.extend(remote_mid.iter().copied());
+        out.push(">>>>>>> Server version");
+    }
+    out.extend(local_lines[local_lines.len() - suffix..].iter().copied());
+    out.join("\n")
 }

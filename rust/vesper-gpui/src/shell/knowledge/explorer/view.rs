@@ -292,6 +292,28 @@ impl Workspace {
             )
             .when(!filtering && !tree.agent, |v| {
                 v.child(
+                    link("Decks", Glyph::Presentation).on_click(
+                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("deck", w, cx)),
+                    ),
+                )
+                .child(
+                    link("Designs", Glyph::PenTool).on_click(
+                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("design", w, cx)),
+                    ),
+                )
+                .child(
+                    link("Canvases", Glyph::LayoutGrid).on_click(
+                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("canvas", w, cx)),
+                    ),
+                )
+                .child(
+                    link("Sheets", Glyph::Table).on_click(
+                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("sheet", w, cx)),
+                    ),
+                )
+            })
+            .when(!filtering && !tree.agent, |v| {
+                v.child(
                     bar()
                         .justify_between()
                         .pl_1()

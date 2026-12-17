@@ -1,0 +1,1006 @@
+//! Native GPUI Sheets Workbook Editor (`/sheets/:id`, `/apps/sheets/:id`, and Knowledge
+//! Sheet pages), backed by `/api/v1/sheets/*` and `vesper_client_workbenches::personal::sheets`.
+use super::*;
+use crate::shell::style as hig;
+use gpui_component::input::InputEvent;
+use vesper_client_workbenches::personal::sheets::pe_sheets_call;
+
+#[derive(Default)]
+pub(in crate::shell::hub::tools) struct SpreadsheetState {
+    pub workbook_id: String,
+    pub sheet_idx: usize,
+    pub selected_col: usize,
+    pub selected_row: usize,
+    pub formula: Option<Entity<InputState>>,
+    pub loaded_cell_key: String,
+    pub undo: Vec<(String, String, String)>, // (sheet_name, cell_ref, previous_raw)
+    pub redo: Vec<(String, String, String)>, // (sheet_name, cell_ref, next_raw)
+    pub show_proposals: bool,
+    pub local_overrides: HashMap<(String, String), String>,
+    pub conflict_version: Option<i64>,
+}
+
+pub(in crate::shell) fn col_label(index: usize) -> String {
+    let raw = pe_sheets_call(
+        "sheets.column_label".into(),
+        json!({ "index": index }).to_string(),
+    );
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| v["label"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| {
+            let mut n = index;
+            let mut out = Vec::new();
+            loop {
+                out.push((b'A' + (n % 26) as u8) as char);
+                if n < 26 {
+                    break;
+                }
+                n = n / 26 - 1;
+            }
+            out.into_iter().rev().collect()
+        })
+}
+
+pub(in crate::shell) fn cell_ref(col: usize, row: usize) -> String {
+    format!("{}{}", col_label(col), row + 1)
+}
+
+pub(in crate::shell) fn parse_a1(a1: &str) -> Option<(usize, usize)> {
+    let trimmed = a1.trim();
+    let split = trimmed.find(|c: char| c.is_ascii_digit())?;
+    if split == 0 {
+        return None;
+    }
+    let (letters, digits) = trimmed.split_at(split);
+    let mut col = 0usize;
+    for b in letters.bytes() {
+        let up = b.to_ascii_uppercase();
+        if !up.is_ascii_uppercase() {
+            return None;
+        }
+        col = col * 26 + usize::from(up - b'A') + 1;
+    }
+    let row = digits.parse::<usize>().ok()?.checked_sub(1)?;
+    Some((col - 1, row))
+}
+
+fn live_formula_preview(raw: &str, sheet: &Value) -> Option<String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('=') {
+        return None;
+    }
+    let mut cells = serde_json::Map::new();
+    if let Some(obj) = sheet["cells"].as_object() {
+        for (k, v) in obj {
+            let cell_raw = v["raw"].as_str().unwrap_or("");
+            if let Ok(num) = cell_raw.parse::<f64>() {
+                cells.insert(k.clone(), json!(num));
+            } else if !cell_raw.starts_with('=') {
+                cells.insert(k.clone(), json!(cell_raw));
+            }
+        }
+    }
+    let out = pe_sheets_call(
+        "formula.evaluate".into(),
+        json!({ "formula": trimmed, "cells": cells }).to_string(),
+    );
+    serde_json::from_str::<Value>(&out)
+        .ok()
+        .and_then(|v| v["display"].as_str().map(str::to_owned))
+}
+
+impl Workspace {
+    pub(in crate::shell) fn sheets_companion_context(&self, doc_id: &str, title: &str) -> String {
+        let st = &self.hub.tools.pages.spreadsheet;
+        let detail = self.hub.data("Workbook");
+        let wb = &detail["workbook"];
+        let sheets = array(wb, "sheets");
+        let active_sheet = sheets
+            .get(st.sheet_idx.min(sheets.len().saturating_sub(1)))
+            .map(|s| string(s, "name"))
+            .unwrap_or_else(|| "Sheet 1".into());
+        let a1 = cell_ref(st.selected_col, st.selected_row);
+        let ver = n(wb, "version");
+        format!(
+            "\n\n<!-- vesper:sheets-context -->\nViewing workbook \"{title}\" (id: {doc_id}, v{ver}), worksheet \"{active_sheet}\", selected cell {a1}."
+        )
+    }
+
+    pub(in crate::shell::hub::tools) fn ensure_spreadsheet_editor(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let id = self.selected(Sheets).to_owned();
+        let st = &mut self.hub.tools.pages.spreadsheet;
+        if st.formula.is_none() {
+            let input = cx.new(|cx| {
+                InputState::new(w, cx).placeholder("Value or =FORMULA (e.g. =SUM(A1:A5))")
+            });
+            cx.subscribe_in(&input, w, |ws, _, ev: &InputEvent, w, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    ws.commit_spreadsheet_cell(w, cx);
+                } else if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+            .detach();
+            st.formula = Some(input);
+        }
+        if st.workbook_id != id {
+            st.workbook_id = id.clone();
+            st.sheet_idx = 0;
+            st.selected_col = 0;
+            st.selected_row = 0;
+            st.loaded_cell_key.clear();
+            st.undo.clear();
+            st.redo.clear();
+            st.local_overrides.clear();
+            st.conflict_version = None;
+        }
+        self.sync_spreadsheet_formula_bar(w, cx);
+    }
+
+    pub(in crate::shell::hub::tools) fn sync_spreadsheet_formula_bar(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let (ver, sheet_count, resolved_sheet_idx, sheet_name, cell_raw) = {
+            let detail = self.hub.data("Workbook");
+            let wb = &detail["workbook"];
+            if wb.is_null() {
+                return;
+            }
+            let sheets = array(wb, "sheets");
+            if sheets.is_empty() {
+                return;
+            }
+            let st = &self.hub.tools.pages.spreadsheet;
+            let s_idx = st.sheet_idx.min(sheets.len() - 1);
+            let s_name = string(&sheets[s_idx], "name");
+            let a1 = cell_ref(st.selected_col, st.selected_row);
+            let raw = sheets[s_idx]["cells"][&a1]["raw"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            (n(wb, "version"), sheets.len(), s_idx, s_name, raw)
+        };
+        if sheet_count == 0 {
+            return;
+        }
+        let st = &mut self.hub.tools.pages.spreadsheet;
+        st.sheet_idx = resolved_sheet_idx;
+        let a1 = cell_ref(st.selected_col, st.selected_row);
+        let key = format!("{}:{}@{}:{}", st.workbook_id, ver, sheet_name, a1);
+        if st.loaded_cell_key == key {
+            return;
+        }
+        st.loaded_cell_key = key;
+        let raw = st
+            .local_overrides
+            .get(&(sheet_name, a1))
+            .cloned()
+            .unwrap_or(cell_raw);
+        if let Some(input) = &st.formula {
+            input.update(cx, |s, cx| s.set_value(raw, w, cx));
+        }
+    }
+
+    pub(in crate::shell::hub::tools) fn select_spreadsheet_cell(
+        &mut self,
+        col: usize,
+        row: usize,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let st = &mut self.hub.tools.pages.spreadsheet;
+        st.selected_col = col;
+        st.selected_row = row;
+        st.loaded_cell_key.clear();
+        self.sync_spreadsheet_formula_bar(w, cx);
+        if let Some(input) = &self.hub.tools.pages.spreadsheet.formula {
+            input.update(cx, |s, cx| s.focus(w, cx));
+        }
+        cx.notify();
+    }
+
+    pub(in crate::shell::hub::tools) fn commit_spreadsheet_cell(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let Some(input) = self.hub.tools.pages.spreadsheet.formula.clone() else {
+            return;
+        };
+        let raw = input.read(cx).value().to_string();
+        let detail = self.hub.data("Workbook").clone();
+        let wb = &detail["workbook"];
+        let id = string(wb, "id");
+        if !valid(&id) {
+            return;
+        }
+        let sheets = array(wb, "sheets");
+        if sheets.is_empty() {
+            return;
+        }
+        let st = &mut self.hub.tools.pages.spreadsheet;
+        let s_idx = st.sheet_idx.min(sheets.len() - 1);
+        let sheet_name = string(&sheets[s_idx], "name");
+        let a1 = cell_ref(st.selected_col, st.selected_row);
+        let prev = sheets[s_idx]["cells"][&a1]["raw"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        if prev == raw {
+            return;
+        }
+        st.undo.push((sheet_name.clone(), a1.clone(), prev));
+        if st.undo.len() > 128 {
+            st.undo.remove(0);
+        }
+        st.redo.clear();
+        st.local_overrides
+            .insert((sheet_name.clone(), a1.clone()), raw.clone());
+        let base_version = n(wb, "version");
+        let op = if raw.trim().is_empty() {
+            json!({ "op": "clear_cell", "sheet": sheet_name, "cell": a1 })
+        } else {
+            json!({ "op": "set_cell", "sheet": sheet_name, "cell": a1, "raw": raw })
+        };
+        self.mutate_spreadsheet(&id, base_version, vec![op], w, cx);
+    }
+
+    pub(in crate::shell::hub::tools) fn spreadsheet_undo(
+        &mut self,
+        redo: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let detail = self.hub.data("Workbook").clone();
+        let wb = &detail["workbook"];
+        let id = string(wb, "id");
+        if !valid(&id) {
+            return;
+        }
+        let base_version = n(wb, "version");
+        let sheets = array(wb, "sheets");
+        let st = &mut self.hub.tools.pages.spreadsheet;
+        let entry = if redo { st.redo.pop() } else { st.undo.pop() };
+        let Some((sheet_name, a1, target_raw)) = entry else {
+            return;
+        };
+        let current_raw = sheets
+            .iter()
+            .find(|s| s["name"].as_str() == Some(sheet_name.as_str()))
+            .and_then(|s| s["cells"][&a1]["raw"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        if redo {
+            st.undo.push((sheet_name.clone(), a1.clone(), current_raw));
+        } else {
+            st.redo.push((sheet_name.clone(), a1.clone(), current_raw));
+        }
+        if let Some((c, r)) = parse_a1(&a1) {
+            st.selected_col = c;
+            st.selected_row = r;
+        }
+        st.local_overrides
+            .insert((sheet_name.clone(), a1.clone()), target_raw.clone());
+        st.loaded_cell_key.clear();
+        let op = if target_raw.trim().is_empty() {
+            json!({ "op": "clear_cell", "sheet": sheet_name, "cell": a1 })
+        } else {
+            json!({ "op": "set_cell", "sheet": sheet_name, "cell": a1, "raw": target_raw })
+        };
+        self.mutate_spreadsheet(&id, base_version, vec![op], w, cx);
+    }
+
+    fn mutate_spreadsheet(
+        &mut self,
+        id: &str,
+        base_version: i64,
+        ops: Vec<Value>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let wb_id = id.to_owned();
+        self.request(
+            Method::POST,
+            format!("/api/v1/sheets/{wb_id}/mutate"),
+            Some(json!({ "base_version": base_version, "ops": ops })),
+            w,
+            cx,
+            move |ws, res, w, cx| {
+                match res {
+                    Ok(updated) => {
+                        ws.hub.tools.pages.spreadsheet.local_overrides.clear();
+                        ws.hub.tools.pages.spreadsheet.conflict_version = None;
+                        ws.hub.tools.pages.spreadsheet.loaded_cell_key.clear();
+                        ws.hub.data.insert("Workbook", updated);
+                        ws.sync_spreadsheet_formula_bar(w, cx);
+                        ws.hub.notice = Some("Saved".into());
+                    }
+                    Err(e) => {
+                        if e.to_ascii_lowercase().contains("conflict")
+                            || e.to_ascii_lowercase().contains("version")
+                        {
+                            ws.hub.tools.pages.spreadsheet.conflict_version = Some(base_version);
+                        }
+                        ws.hub.notice = Some(e.into());
+                        ws.fetch_hub("Workbook", format!("sheets/{wb_id}"), w, cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn new_workbook_dialog(&mut self, starter: &'static str, w: &mut Window, cx: &mut Cx) {
+        let default_title = match starter {
+            "budget" => "Monthly Budget",
+            "tracker" => "Project Tracker",
+            _ => "Untitled Sheet",
+        };
+        self.form(
+            "New workbook",
+            "Create workbook",
+            vec![item("Title", default_title), item("Description", "")],
+            w,
+            cx,
+            move |ws, f, w, cx| {
+                let title = f["Title"].trim();
+                let clean_title = if title.is_empty() {
+                    default_title
+                } else {
+                    title
+                };
+                let sheets = match starter {
+                    "budget" => json!([{
+                        "name": "Budget",
+                        "cells": {
+                            "A1": {"raw": "Category", "format": {"bold": true}},
+                            "B1": {"raw": "Planned", "format": {"bold": true}},
+                            "C1": {"raw": "Actual", "format": {"bold": true}},
+                            "D1": {"raw": "Delta", "format": {"bold": true}},
+                            "A2": {"raw": "Infrastructure"},
+                            "B2": {"raw": "450"},
+                            "C2": {"raw": "410"},
+                            "D2": {"raw": "=B2-C2"},
+                            "A3": {"raw": "Total", "format": {"bold": true}},
+                            "B3": {"raw": "=SUM(B2:B2)"},
+                            "C3": {"raw": "=SUM(C2:C2)"},
+                            "D3": {"raw": "=B3-C3"}
+                        }
+                    }]),
+                    "tracker" => json!([{
+                        "name": "Tasks",
+                        "cells": {
+                            "A1": {"raw": "Milestone", "format": {"bold": true}},
+                            "B1": {"raw": "Owner", "format": {"bold": true}},
+                            "C1": {"raw": "Status", "format": {"bold": true}},
+                            "A2": {"raw": "GPUI Documents Parity"},
+                            "B2": {"raw": "Judy"},
+                            "C2": {"raw": "In Progress"}
+                        }
+                    }]),
+                    _ => json!([]),
+                };
+                ws.hub_write(
+                    Method::POST,
+                    "sheets".into(),
+                    Some(json!({
+                        "title": clean_title,
+                        "description": f["Description"].trim(),
+                        "sheets": sheets,
+                    })),
+                    w,
+                    cx,
+                );
+                Ok(())
+            },
+        );
+    }
+
+    pub(super) fn spreadsheets_page(&self, _width: f32, cx: &Cx) -> Div {
+        let id = self.selected(Sheets);
+        if id.is_empty() {
+            return stack()
+                .gap_3()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(heading("Sheets"))
+                        .child(
+                            link("new-sheet-blank", "New workbook…", cx, |ws, w, cx| {
+                                ws.new_workbook_dialog("blank", w, cx)
+                            })
+                            .primary(),
+                        )
+                        .child(link("new-sheet-budget", "Budget starter", cx, |ws, w, cx| {
+                            ws.new_workbook_dialog("budget", w, cx)
+                        }))
+                        .child(link("new-sheet-tracker", "Tracker starter", cx, |ws, w, cx| {
+                            ws.new_workbook_dialog("tracker", w, cx)
+                        }))
+                        .child(self.tool_actions(Route::Page(Sheets), cx)),
+                )
+                .child(muted(
+                    "Spreadsheets with live formulas, agent edit proposals, CSV import/export, and Knowledge embeds.",
+                ))
+                .child(self.index_cards(Sheets, cx));
+        }
+
+        let detail = self.hub.data("Workbook");
+        let wb = &detail["workbook"];
+        if wb["id"].as_str() != Some(id) {
+            return card().child(muted("Loading workbook…"));
+        }
+        let st = &self.hub.tools.pages.spreadsheet;
+        let wb_id = id.to_owned();
+        let ver = n(wb, "version");
+        let sheets = array(wb, "sheets");
+        let eval_sheets = array(&detail["evaluated"], "sheets");
+        let s_idx = st.sheet_idx.min(sheets.len().saturating_sub(1));
+        let active_sheet = sheets.get(s_idx).unwrap_or(&Value::Null);
+        let active_eval = eval_sheets.get(s_idx).unwrap_or(&Value::Null);
+        let sheet_name = string(active_sheet, "name");
+        let a1 = cell_ref(st.selected_col, st.selected_row);
+        let pending_proposals: Vec<&Value> = array(detail, "proposals")
+            .iter()
+            .filter(|p| p["status"] == "pending")
+            .collect();
+
+        // Compute grid dimensions dynamically from populated cells (minimum 10 cols x 20 rows).
+        let (mut max_col, mut max_row) = (9usize, 19usize);
+        if let Some(cells) = active_sheet["cells"].as_object() {
+            for cell_key in cells.keys() {
+                if let Some((c, r)) = parse_a1(cell_key) {
+                    max_col = max_col.max(c + 3).min(51);
+                    max_row = max_row.max(r + 6).min(199);
+                }
+            }
+        }
+        max_col = max_col.max(st.selected_col + 2);
+        max_row = max_row.max(st.selected_row + 4);
+
+        let current_cell = &active_sheet["cells"][&a1];
+        let is_bold = current_cell["format"]["bold"] == true;
+        let current_kind = current_cell["format"]["kind"].as_str().unwrap_or("auto");
+
+        // Top workbook header + actions
+        let mut actions = row()
+            .flex_wrap()
+            .child(heading(title(wb)))
+            .child(chip(format!("v{ver}"), BLUE))
+            .child(
+                link("sheet-undo", "Undo", cx, |ws, w, cx| {
+                    ws.spreadsheet_undo(false, w, cx)
+                })
+                .disabled(st.undo.is_empty()),
+            )
+            .child(
+                link("sheet-redo", "Redo", cx, |ws, w, cx| {
+                    ws.spreadsheet_undo(true, w, cx)
+                })
+                .disabled(st.redo.is_empty()),
+            )
+            .child({
+                let wb_id = wb_id.clone();
+                let next_num = sheets.len() + 1;
+                link("sheet-add-tab", "+ Sheet", cx, move |ws, w, cx| {
+                    ws.mutate_spreadsheet(
+                        &wb_id,
+                        ver,
+                        vec![json!({ "op": "add_sheet", "name": format!("Sheet {next_num}") })],
+                        w,
+                        cx,
+                    );
+                })
+            })
+            .child({
+                let wb_id = wb_id.clone();
+                let sheet_name = sheet_name.clone();
+                link("sheet-import-csv", "Import CSV…", cx, move |ws, w, cx| {
+                    let wb_id = wb_id.clone();
+                    let sname = sheet_name.clone();
+                    ws.form(
+                        "Import CSV into sheet",
+                        "Import",
+                        vec![
+                            item("Sheet name", sname),
+                            area("CSV data", "Column A,Column B\n10,20\n30,=SUM(A2:B2)"),
+                        ],
+                        w,
+                        cx,
+                        move |ws, f, w, cx| {
+                            ws.hub_write(
+                                Method::POST,
+                                format!("sheets/{wb_id}/import-csv"),
+                                Some(json!({
+                                    "sheet_name": f["Sheet name"].trim(),
+                                    "csv": f["CSV data"],
+                                    "base_version": ver,
+                                })),
+                                w,
+                                cx,
+                            );
+                            Ok(())
+                        },
+                    );
+                })
+            })
+            .child({
+                let wb_id = wb_id.clone();
+                let sheet_name = sheet_name.clone();
+                let wb_title = title(wb);
+                link("sheet-export-csv", "Export CSV…", cx, move |ws, w, cx| {
+                    let qs = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("sheet", &sheet_name)
+                        .finish();
+                    let Some(client) = ws.client.clone() else {
+                        return;
+                    };
+                    let rx = client.request(
+                        Method::GET,
+                        format!("/api/v1/sheets/{wb_id}/export-csv?{qs}"),
+                        None,
+                    );
+                    let fname = format!("{wb_title} - {sheet_name}.csv");
+                    cx.spawn_in(w, async move |this, cx| {
+                        if let Ok(Ok(val)) = rx.recv().await {
+                            let bytes = val
+                                .as_str()
+                                .map(|s| s.as_bytes().to_vec())
+                                .unwrap_or_else(|| val.to_string().into_bytes());
+                            let _ = this.update_in(cx, |ws, w, cx| {
+                                ws.export_artwork(fname, bytes, w, cx);
+                            });
+                        }
+                    })
+                    .detach();
+                })
+            });
+
+        if !pending_proposals.is_empty() {
+            actions = actions.child(
+                link(
+                    "sheet-proposals-btn",
+                    format!("Proposals ({})", pending_proposals.len()),
+                    cx,
+                    |ws, _, cx| {
+                        ws.hub.tools.pages.spreadsheet.show_proposals ^= true;
+                        cx.notify();
+                    },
+                )
+                .primary(),
+            );
+        }
+
+        actions = actions
+            .child(link(
+                "sheet-companion-chat",
+                "Companion Chat",
+                cx,
+                |ws, w, cx| {
+                    ws.toggle_doc_inspector(w, cx);
+                },
+            ))
+            .child(clear("delete-workbook", format!("sheets/{wb_id}"), wb, cx));
+
+        let mut root = stack()
+            .debug_selector(|| "native-sheets-editor".into())
+            .gap_3()
+            .child(actions);
+
+        if st.conflict_version.is_some() {
+            let wb_id_reload = wb_id.clone();
+            root = root.child(
+                card()
+                    .border_color(rgb(hig::ORANGE))
+                    .child(label("Workbook updated on server while editing"))
+                    .child(muted(
+                        "Your pending cell value is preserved in the formula bar. Reload latest version or apply your edit on top.",
+                    ))
+                    .child(
+                        row()
+                            .child(
+                                link("sheet-conflict-apply", "Apply my cell edit", cx, |ws, w, cx| {
+                                    ws.hub.tools.pages.spreadsheet.conflict_version = None;
+                                    ws.commit_spreadsheet_cell(w, cx);
+                                })
+                                .primary(),
+                            )
+                            .child(link(
+                                "sheet-conflict-reload",
+                                "Use server version",
+                                cx,
+                                move |ws, w, cx| {
+                                    ws.hub.tools.pages.spreadsheet.local_overrides.clear();
+                                    ws.hub.tools.pages.spreadsheet.conflict_version = None;
+                                    ws.hub.tools.pages.spreadsheet.loaded_cell_key.clear();
+                                    ws.fetch_hub("Workbook", format!("sheets/{wb_id_reload}"), w, cx);
+                                },
+                            )),
+                    ),
+            );
+        }
+
+        // Formula & formatting bar
+        let live_preview = st
+            .formula
+            .as_ref()
+            .and_then(|f| live_formula_preview(&f.read(cx).value(), active_sheet));
+
+        let mut formula_row = row()
+            .p_2()
+            .rounded(px(8.))
+            .bg(rgb(SURFACE))
+            .border_1()
+            .border_color(rgb(hig::LINE))
+            .child(
+                div()
+                    .w(px(56.))
+                    .py(px(3.))
+                    .px_2()
+                    .rounded(px(5.))
+                    .bg(rgb(BG))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_xs()
+                    .child(a1.clone()),
+            )
+            .child(muted("fx").font_weight(FontWeight::BOLD));
+
+        if let Some(formula_input) = &st.formula {
+            formula_row = formula_row.child(
+                div()
+                    .flex_1()
+                    .min_w(px(180.))
+                    .child(Input::new(formula_input).small()),
+            );
+        }
+        if let Some(preview_val) = live_preview {
+            formula_row = formula_row.child(chip(format!("= {preview_val}"), GREEN));
+        }
+        formula_row = formula_row
+            .child(
+                link("sheet-apply-cell", "Apply", cx, |ws, w, cx| {
+                    ws.commit_spreadsheet_cell(w, cx)
+                })
+                .primary(),
+            )
+            .child({
+                let wb_id = wb_id.clone();
+                let sheet_name = sheet_name.clone();
+                let a1 = a1.clone();
+                let current_kind_owned = current_kind.to_owned();
+                link(
+                    "sheet-fmt-bold",
+                    if is_bold { "✓ Bold" } else { "Bold" },
+                    cx,
+                    move |ws, w, cx| {
+                        ws.mutate_spreadsheet(
+                            &wb_id,
+                            ver,
+                            vec![json!({
+                                "op": "set_format",
+                                "sheet": sheet_name,
+                                "cell": a1,
+                                "format": { "bold": !is_bold, "kind": current_kind_owned }
+                            })],
+                            w,
+                            cx,
+                        );
+                    },
+                )
+            });
+
+        for (fmt_idx, (fmt_id, fmt_label)) in [
+            ("auto", "Auto"),
+            ("currency", "$"),
+            ("percent", "%"),
+            ("number", "1.0"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let wb_id = wb_id.clone();
+            let sheet_name = sheet_name.clone();
+            let a1 = a1.clone();
+            let selected_fmt = current_kind == fmt_id;
+            formula_row = formula_row.child(
+                link(("sheet-fmt", fmt_idx), fmt_label, cx, move |ws, w, cx| {
+                    ws.mutate_spreadsheet(
+                        &wb_id,
+                        ver,
+                        vec![json!({
+                            "op": "set_format",
+                            "sheet": sheet_name,
+                            "cell": a1,
+                            "format": { "bold": is_bold, "kind": fmt_id }
+                        })],
+                        w,
+                        cx,
+                    );
+                })
+                .when(selected_fmt, |b| b.primary()),
+            );
+        }
+
+        root = root.child(formula_row);
+
+        // Proposals drawer
+        if st.show_proposals || !pending_proposals.is_empty() {
+            for (p_idx, prop) in pending_proposals.iter().enumerate() {
+                let pid = string(prop, "id");
+                let summary = string(prop, "summary");
+                let mut p_card = card().border_color(rgb(hig::VIOLET)).child(
+                    row().child(chip("Agent Proposal", hig::VIOLET)).child(
+                        label(if summary.is_empty() {
+                            "Proposed cell edits".into()
+                        } else {
+                            summary
+                        })
+                        .flex_1(),
+                    ),
+                );
+                for diff in array(prop, "diff").iter().take(8) {
+                    p_card = p_card.child(muted(format!(
+                        "{}!{}: {} → {}",
+                        field(diff, "sheet"),
+                        field(diff, "cell"),
+                        field(diff, "old_display"),
+                        field(diff, "new_display")
+                    )));
+                }
+                let wb_apply = wb_id.clone();
+                let pid_apply = pid.clone();
+                let wb_reject = wb_id.clone();
+                let pid_reject = pid;
+                p_card = p_card.child(
+                    row()
+                        .child(
+                            link(
+                                ("sheet-prop-apply", p_idx),
+                                "Apply proposal",
+                                cx,
+                                move |ws, w, cx| {
+                                    ws.hub_write(
+                                        Method::POST,
+                                        format!("sheets/{wb_apply}/proposals/{pid_apply}/apply"),
+                                        Some(json!({})),
+                                        w,
+                                        cx,
+                                    );
+                                },
+                            )
+                            .primary(),
+                        )
+                        .child(link(
+                            ("sheet-prop-reject", p_idx),
+                            "Reject",
+                            cx,
+                            move |ws, w, cx| {
+                                ws.hub_write(
+                                    Method::POST,
+                                    format!("sheets/{wb_reject}/proposals/{pid_reject}/reject"),
+                                    Some(json!({})),
+                                    w,
+                                    cx,
+                                );
+                            },
+                        )),
+                );
+                root = root.child(p_card);
+            }
+        }
+
+        // Grid header row (A, B, C...)
+        let mut header_cells = div()
+            .flex()
+            .bg(rgb(SIDE))
+            .border_b_1()
+            .border_color(rgb(hig::LINE))
+            .child(
+                div()
+                    .w(px(44.))
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .border_r_1()
+                    .border_color(rgb(hig::LINE)),
+            );
+        for c in 0..=max_col {
+            let active_c = c == st.selected_col;
+            header_cells = header_cells.child(
+                div()
+                    .w(px(108.))
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_r_1()
+                    .border_color(rgb(hig::LINE))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if active_c { BLUE } else { MUTED }))
+                    .when(active_c, |d| d.bg(rgb(hig::SELECTED)))
+                    .child(col_label(c)),
+            );
+        }
+
+        let mut grid_rows = div().flex().flex_col();
+        for r in 0..=max_row {
+            let active_r = r == st.selected_row;
+            let mut line = div()
+                .flex()
+                .border_b_1()
+                .border_color(rgb(hig::LINE))
+                .child(
+                    div()
+                        .w(px(44.))
+                        .h(px(28.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(SIDE))
+                        .border_r_1()
+                        .border_color(rgb(hig::LINE))
+                        .text_xs()
+                        .text_color(rgb(if active_r { BLUE } else { MUTED }))
+                        .when(active_r, |d| d.bg(rgb(hig::SELECTED)))
+                        .child((r + 1).to_string()),
+                );
+
+            for c in 0..=max_col {
+                let cell_id = cell_ref(c, r);
+                let selected = c == st.selected_col && r == st.selected_row;
+                let raw_val = st
+                    .local_overrides
+                    .get(&(sheet_name.clone(), cell_id.clone()))
+                    .map(String::as_str)
+                    .unwrap_or_else(|| {
+                        active_sheet["cells"][&cell_id]["raw"]
+                            .as_str()
+                            .unwrap_or("")
+                    });
+                let eval_cell = &active_eval["cells"][&cell_id];
+                let display = if st
+                    .local_overrides
+                    .contains_key(&(sheet_name.clone(), cell_id.clone()))
+                {
+                    live_formula_preview(raw_val, active_sheet)
+                        .unwrap_or_else(|| raw_val.to_owned())
+                } else {
+                    eval_cell["display"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(raw_val)
+                        .to_owned()
+                };
+                let is_err = !eval_cell["error"].as_str().unwrap_or("").is_empty()
+                    || display.starts_with('#');
+                let cell_bold = active_sheet["cells"][&cell_id]["format"]["bold"] == true;
+                let is_formula = raw_val.trim_start().starts_with('=');
+
+                line = line.child(
+                    div()
+                        .id(("sheet-cell", r * 64 + c))
+                        .w(px(108.))
+                        .h(px(28.))
+                        .px_2()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .border_r_1()
+                        .border_color(rgb(if selected { BLUE } else { hig::LINE }))
+                        .when(selected, |d| {
+                            d.bg(rgb(hig::SELECTED)).border_2().border_color(rgb(BLUE))
+                        })
+                        .when(!selected, |d| d.hover(|h| h.bg(rgb(hig::HOVER))))
+                        .cursor_pointer()
+                        .text_xs()
+                        .when(cell_bold, |d| d.font_weight(FontWeight::BOLD))
+                        .when(is_err, |d| d.text_color(rgb(RED)))
+                        .child(div().truncate().flex_1().child(display))
+                        .when(is_formula && !selected, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(9.))
+                                    .text_color(rgb(hig::VIOLET))
+                                    .child("ƒ"),
+                            )
+                        })
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            ws.select_spreadsheet_cell(c, r, w, cx);
+                        })),
+                );
+            }
+            grid_rows = grid_rows.child(line);
+        }
+
+        let grid_box = div()
+            .id("sheets-grid-scroll")
+            .w_full()
+            .h(px(460.))
+            .overflow_scroll()
+            .rounded(px(8.))
+            .bg(rgb(BG))
+            .border_1()
+            .border_color(rgb(hig::LINE))
+            .child(div().flex().flex_col().child(header_cells).child(grid_rows));
+
+        // Worksheet tabs strip at bottom
+        let mut sheet_tabs = row().flex_wrap();
+        for (idx, sh) in sheets.iter().enumerate() {
+            let s_name = string(sh, "name");
+            sheet_tabs = sheet_tabs.child(
+                tab(
+                    ("sheet-tab", idx),
+                    if s_name.is_empty() {
+                        format!("Sheet {}", idx + 1)
+                    } else {
+                        s_name
+                    },
+                    idx == s_idx,
+                )
+                .on_click(cx.listener(move |ws, _, w, cx| {
+                    ws.hub.tools.pages.spreadsheet.sheet_idx = idx;
+                    ws.hub.tools.pages.spreadsheet.loaded_cell_key.clear();
+                    ws.sync_spreadsheet_formula_bar(w, cx);
+                    cx.notify();
+                })),
+            );
+        }
+        if sheets.len() > 1 {
+            let wb_del = wb_id.clone();
+            let del_name = sheet_name;
+            sheet_tabs = sheet_tabs.child(change(
+                "sheet-delete-tab",
+                "Delete sheet…",
+                cx,
+                format!("Delete worksheet “{del_name}”?"),
+                Method::POST,
+                format!("sheets/{wb_del}/mutate"),
+                Some(json!({
+                    "base_version": ver,
+                    "ops": [{ "op": "delete_sheet", "sheet": del_name }]
+                })),
+            ));
+        }
+
+        root.child(grid_box).child(sheet_tabs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a1_coordinates_and_formulas_round_trip() {
+        assert_eq!(col_label(0), "A");
+        assert_eq!(col_label(25), "Z");
+        assert_eq!(col_label(26), "AA");
+        assert_eq!(cell_ref(2, 4), "C5");
+        assert_eq!(parse_a1("C5"), Some((2, 4)));
+        assert_eq!(parse_a1("AA12"), Some((26, 11)));
+        assert!(parse_a1("12").is_none());
+
+        let sheet = json!({
+            "cells": {
+                "A1": { "raw": "12" },
+                "A2": { "raw": "30" }
+            }
+        });
+        assert_eq!(
+            live_formula_preview("=SUM(A1:A2)", &sheet).as_deref(),
+            Some("42")
+        );
+    }
+}

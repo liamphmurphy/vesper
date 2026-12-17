@@ -6,24 +6,22 @@ use vesper_client_scenes::{designs as ds, slides as sl};
 mod artwork;
 mod author;
 mod layout;
-mod manipulation;
+pub(in crate::shell) mod manipulation;
 mod mockup;
 mod prototype;
 mod studio;
 
-pub(super) struct DocumentView {
-    pub(super) kind: Destination,
-    pub(super) id: String,
+pub(in crate::shell) struct DocumentView {
+    pub(in crate::shell) kind: Destination,
+    pub(in crate::shell) id: String,
     seq: i64,
     source: String,
-    json: Value,
-    index: usize,
+    pub(in crate::shell) json: Value,
+    pub(in crate::shell) index: usize,
     images: Artwork,
     image: Option<Arc<RenderImage>>,
     presenting: bool,
-    jump: String,
-    shortcuts: bool,
-    pub(super) canvas: manipulation::CanvasState,
+    pub(in crate::shell) canvas: manipulation::CanvasState,
 }
 fn export_pptx(mut deck: sl::SlDeck, images: &Artwork) -> Vec<u8> {
     let assets = images
@@ -183,7 +181,8 @@ fn visible_slide(body: &Value, index: usize, reverse: bool) -> Option<usize> {
 impl DocumentView {
     fn show(&mut self, p: Destination, index: usize) {
         let index = if p == Slides && self.presenting {
-            let next = visible_slide(&self.json, index, index < self.index || index == usize::MAX);
+            let reverse = index == usize::MAX || (index > 0 && index < self.index);
+            let next = visible_slide(&self.json, index, reverse);
             let Some(i) = next
                 .or_else(|| visible_slide(&self.json, self.index, true))
                 .or_else(|| visible_slide(&self.json, 0, false))
@@ -208,10 +207,10 @@ impl Workspace {
     pub(in crate::shell) fn presentation_key(
         &mut self,
         e: &KeyDownEvent,
-        _w: &mut Window,
+        w: &mut Window,
         cx: &mut Cx,
     ) {
-        let Some(Route::Page(p @ (Slides | Designs))) = self.route() else {
+        let Some(Route::Page(p @ (Slides | Designs | Canvases))) = self.route() else {
             return;
         };
         if self.palette.is_some()
@@ -219,8 +218,47 @@ impl Workspace {
             || self.account.showing
             || self.hub.tools.sheet.is_some()
             || self.hub.tools.form.is_some()
-            || e.keystroke.modifiers != Modifiers::default()
         {
+            return;
+        }
+        if e.keystroke.modifiers.secondary(cx) && !e.keystroke.modifiers.alt {
+            match (e.keystroke.key.as_str(), e.keystroke.modifiers.shift) {
+                ("z", false) => {
+                    if let Some(doc) = self
+                        .hub
+                        .tools
+                        .pages
+                        .document
+                        .as_mut()
+                        .filter(|d| d.kind == p && !d.presenting)
+                    {
+                        doc.undo_layer();
+                        self.schedule_document_autosave(w, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
+                ("z", true) | ("y", false) => {
+                    if let Some(doc) = self
+                        .hub
+                        .tools
+                        .pages
+                        .document
+                        .as_mut()
+                        .filter(|d| d.kind == p && !d.presenting)
+                    {
+                        doc.redo_layer();
+                        self.schedule_document_autosave(w, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if p == Canvases || e.keystroke.modifiers != Modifiers::default() {
             return;
         }
         let Some(doc) = self
@@ -241,10 +279,22 @@ impl Workspace {
             let unit = if doc.canvas.snap { 8. } else { 1. };
             match e.keystroke.key.as_str() {
                 "escape" => doc.canvas.selected = None,
-                "left" => manipulation::move_layer(doc, i, false, -unit, 0.),
-                "right" => manipulation::move_layer(doc, i, false, unit, 0.),
-                "up" => manipulation::move_layer(doc, i, false, 0., -unit),
-                "down" => manipulation::move_layer(doc, i, false, 0., unit),
+                "left" => {
+                    manipulation::move_layer(doc, i, false, -unit, 0.);
+                    self.schedule_document_autosave(w, cx);
+                }
+                "right" => {
+                    manipulation::move_layer(doc, i, false, unit, 0.);
+                    self.schedule_document_autosave(w, cx);
+                }
+                "up" => {
+                    manipulation::move_layer(doc, i, false, 0., -unit);
+                    self.schedule_document_autosave(w, cx);
+                }
+                "down" => {
+                    manipulation::move_layer(doc, i, false, 0., unit);
+                    self.schedule_document_autosave(w, cx);
+                }
                 _ => return,
             }
             cx.stop_propagation();
@@ -367,17 +417,67 @@ impl Workspace {
             presenting: old.map_or(self.hub.tools.pages.present, |d| d.presenting),
         };
         let key = (p, d.id.clone());
+        let mut should_autosave = false;
         let pages = &mut self.hub.tools.pages;
         if let Some(saved) = staged.or_else(|| pages.recovered.remove(&key)) {
-            if saved["body"] != d.json && n(&saved, "seq") != seq {
-                pages
-                    .incoming
-                    .insert(key.clone(), json!({"seq":seq,"body":d.json}));
-                d.seq = n(&saved, "seq");
-            }
-            if saved["body"] != d.json {
+            let mine_val = &saved["body"];
+            let base_str = saved["base_source"].as_str().unwrap_or("");
+            let differs = if p == Canvases {
+                saved["source_text"].as_str().is_some_and(|s| s != d.source)
+            } else {
+                *mine_val != d.json
+            };
+            if differs && n(&saved, "seq") != seq {
+                let mine_owned = if p == Canvases {
+                    saved["source_text"].as_str().unwrap_or("").to_owned()
+                } else {
+                    mine_val.to_string()
+                };
+                if let Some(merged_body) =
+                    try_three_way_merge_document(p, base_str, &mine_owned, &d.source)
+                {
+                    d.index = n(&saved, "index") as usize;
+                    if p == Canvases {
+                        d.canvas
+                            .undo
+                            .push(manipulation::LayerEdit::Text(d.source.clone()));
+                        d.source = merged_body;
+                    } else if let Ok(parsed) = serde_json::from_str::<Value>(&merged_body) {
+                        d.stage_structure(parsed);
+                    }
+                    d.presenting = false;
+                    should_autosave = true;
+                } else {
+                    pages.incoming.insert(
+                        key.clone(),
+                        json!({"seq":seq,"body":if p == Canvases { json!(d.source) } else { d.json.clone() }}),
+                    );
+                    d.seq = n(&saved, "seq");
+                    d.index = n(&saved, "index") as usize;
+                    if p == Canvases {
+                        if let Some(txt) = saved["source_text"].as_str() {
+                            d.canvas
+                                .undo
+                                .push(manipulation::LayerEdit::Text(d.source.clone()));
+                            d.source = txt.to_owned();
+                        }
+                    } else {
+                        d.stage_structure(mine_val.clone());
+                    }
+                    d.presenting = false;
+                }
+            } else if differs {
                 d.index = n(&saved, "index") as usize;
-                d.stage_structure(saved["body"].clone());
+                if p == Canvases {
+                    if let Some(txt) = saved["source_text"].as_str() {
+                        d.canvas
+                            .undo
+                            .push(manipulation::LayerEdit::Text(d.source.clone()));
+                        d.source = txt.to_owned();
+                    }
+                } else {
+                    d.stage_structure(mine_val.clone());
+                }
                 d.presenting = false;
             }
         }
@@ -390,6 +490,10 @@ impl Workspace {
             .collect();
         let id = d.id.clone();
         self.hub.tools.pages.document = Some(d);
+        if should_autosave {
+            self.hub.notice = Some("Merged server changes automatically".into());
+            self.schedule_document_autosave(w, cx);
+        }
         if keys.is_empty() {
             return;
         }
@@ -448,6 +552,70 @@ impl Workspace {
         let data = version_payload(seq, editable_body(p, &body)?);
         self.hub_write(Method::POST, path, Some(data), w, cx);
         Ok(())
+    }
+
+    pub(in crate::shell::hub::tools) fn schedule_document_autosave(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let Some(doc) = self.hub.tools.pages.document.as_mut() else {
+            return;
+        };
+        if doc.canvas.undo.is_empty()
+            || self
+                .hub
+                .tools
+                .pages
+                .incoming
+                .contains_key(&(doc.kind, doc.id.clone()))
+        {
+            return;
+        }
+        doc.canvas.autosave_epoch = doc.canvas.autosave_epoch.wrapping_add(1);
+        let epoch = doc.canvas.autosave_epoch;
+        let kind = doc.kind;
+        let id = doc.id.clone();
+        let acct_epoch = self.account.epoch;
+        cx.spawn_in(w, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(900))
+                .await;
+            let _ = this.update_in(cx, |ws, w, cx| {
+                if ws.account.epoch != acct_epoch || ws.hub.busy || ws.desktop.offline {
+                    return;
+                }
+                let Some((seq, payload_str)) = ws
+                    .hub
+                    .tools
+                    .pages
+                    .document
+                    .as_ref()
+                    .filter(|d| {
+                        d.kind == kind
+                            && d.id == id
+                            && d.canvas.autosave_epoch == epoch
+                            && !d.canvas.undo.is_empty()
+                    })
+                    .map(|d| {
+                        (
+                            d.seq,
+                            if kind == Canvases {
+                                d.source.clone()
+                            } else {
+                                d.json.to_string()
+                            },
+                        )
+                    })
+                else {
+                    return;
+                };
+                if !ws.hub.tools.pages.incoming.contains_key(&(kind, id)) {
+                    let _ = ws.save_version(kind, seq, payload_str, w, cx);
+                }
+            });
+        })
+        .detach();
     }
     pub(in crate::shell::hub::tools) fn add_doc_page(
         &mut self,
@@ -773,10 +941,8 @@ impl Workspace {
         let mut actions = row()
             .flex_wrap()
             .child(heading(title(v)).truncate())
-            .child(chip(format!("v{seq}"), BLUE));
-        if valid(field(v, "chat_id")) {
-            actions = actions.child(chat(string(v, "chat_id"), cx))
-        }
+            .child(chip(format!("v{seq}"), BLUE))
+            .child(chat(string(v, "chat_id"), cx));
         if let Some(remote) = self.hub.tools.pages.incoming.get(&(p, id.to_string())) {
             let local = doc.json.clone();
             let incoming = remote.clone();
@@ -858,11 +1024,6 @@ impl Workspace {
                     cx,
                     Self::organize_design,
                 ))
-        }
-        if !doc.presenting && !doc.canvas.undo.is_empty() {
-            return d
-                .child(actions)
-                .child(self.manipulate_canvas(doc, width, 440., cx));
         }
         if !doc.presenting {
             actions = actions.child(link(
@@ -1328,10 +1489,142 @@ mod tests {
         assert_eq!(data["base_seq"], 4);
         assert_eq!(data["base_version"], 4);
     }
+
+    #[test]
+    fn three_way_merge_and_redo_round_trip_slides_designs_and_canvases() {
+        // Slides: non-overlapping edits across slides 0 and 1 auto-merge; redo restores undone edit.
+        let mut base_deck = sample(Slides);
+        append_page(Slides, &mut base_deck).unwrap();
+        let mut mine_deck = base_deck.clone();
+        mine_deck["slides"][0]["notes"] = json!("Speaker notes from local draft");
+        let mut theirs_deck = base_deck.clone();
+        theirs_deck["slides"][1]["notes"] = json!("Speaker notes from server");
+        let merged_deck_str = try_three_way_merge_document(
+            Slides,
+            &base_deck.to_string(),
+            &mine_deck.to_string(),
+            &theirs_deck.to_string(),
+        )
+        .expect("non-overlapping slide edits should 3-way merge cleanly");
+        let merged_deck: Value = serde_json::from_str(&merged_deck_str).unwrap();
+        assert_eq!(
+            merged_deck["slides"][0]["notes"],
+            "Speaker notes from local draft"
+        );
+        assert_eq!(
+            merged_deck["slides"][1]["notes"],
+            "Speaker notes from server"
+        );
+
+        let mut doc_view = DocumentView {
+            kind: Slides,
+            id: "deck-1".into(),
+            seq: 1,
+            source: base_deck.to_string(),
+            json: base_deck.clone(),
+            index: 0,
+            images: Artwork::new(),
+            image: None,
+            presenting: false,
+            canvas: Default::default(),
+        };
+        doc_view.stage_structure(mine_deck.clone());
+        assert_eq!(
+            doc_view.json["slides"][0]["notes"],
+            "Speaker notes from local draft"
+        );
+        doc_view.undo_layer();
+        assert_eq!(
+            doc_view.json["slides"][0]["notes"],
+            base_deck["slides"][0]["notes"]
+        );
+        assert_eq!(doc_view.canvas.redo.len(), 1);
+        doc_view.redo_layer();
+        assert_eq!(
+            doc_view.json["slides"][0]["notes"],
+            "Speaker notes from local draft"
+        );
+
+        // Designs: non-overlapping node additions across pages auto-merge via ds_merge_designs.
+        let mut base_design = sample(Designs);
+        append_page(Designs, &mut base_design).unwrap();
+        let mut mine_design = base_design.clone();
+        mine_design["pages"][0]["name"] = json!("Local Page 1");
+        let mut theirs_design = base_design.clone();
+        theirs_design["pages"][1]["name"] = json!("Remote Page 2");
+        let merged_design_str = try_three_way_merge_document(
+            Designs,
+            &base_design.to_string(),
+            &mine_design.to_string(),
+            &theirs_design.to_string(),
+        )
+        .expect("non-overlapping design edits should 3-way merge cleanly");
+        let merged_design: Value = serde_json::from_str(&merged_design_str).unwrap();
+        assert_eq!(merged_design["pages"][0]["name"], "Local Page 1");
+        assert_eq!(merged_design["pages"][1]["name"], "Remote Page 2");
+
+        // Canvases: non-overlapping Markdown sections merge cleanly; same-line conflict returns None.
+        let base_md = "# Roadmap\n\nIntro line\n\n## Goals\n\nShip v1";
+        let mine_md = "# Roadmap\n\nIntro edited locally\n\n## Goals\n\nShip v1";
+        let theirs_md = "# Roadmap\n\nIntro line\n\n## Goals\n\nShip v1 and v1.1";
+        let merged_md = try_three_way_merge_document(Canvases, base_md, mine_md, theirs_md)
+            .expect("non-overlapping canvas sections should merge");
+        assert!(merged_md.contains("Intro edited locally"));
+        assert!(merged_md.contains("Ship v1 and v1.1"));
+
+        let conflicting_theirs = "# Roadmap\n\nIntro edited on server\n\n## Goals\n\nShip v1";
+        assert!(
+            try_three_way_merge_document(Canvases, base_md, mine_md, conflicting_theirs).is_none()
+        );
+    }
+}
+
+fn try_three_way_merge_document(
+    p: Destination,
+    base_str: &str,
+    mine_str: &str,
+    theirs_str: &str,
+) -> Option<String> {
+    if base_str.is_empty() {
+        return None;
+    }
+    match p {
+        Slides => {
+            let base = sl::sl_parse_deck(base_str.to_owned()).ok()?;
+            let mine = sl::sl_parse_deck(mine_str.to_owned()).ok()?;
+            let theirs = sl::sl_parse_deck(theirs_str.to_owned()).ok()?;
+            let merged = sl::sl_merge_decks(base, mine, theirs)?;
+            sl::sl_encode_deck(merged).ok()
+        }
+        Designs => ds::ds_merge_designs(
+            base_str.to_owned(),
+            mine_str.to_owned(),
+            theirs_str.to_owned(),
+        ),
+        Canvases => match vesper_client_knowledge::core::folder_sync_three_way::kn_folder_sync_merge_markdown_three_way(
+            Some(base_str.to_owned()),
+            mine_str.to_owned(),
+            theirs_str.to_owned(),
+        ) {
+            vesper_client_knowledge::core::folder_sync_three_way::KnMarkdownMergeOutcome::Clean {
+                merged_content,
+            } => Some(merged_content),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn draft_json(d: &DocumentView) -> Value {
-    json!({"kind":d.kind,"id":d.id,"seq":d.seq,"body":d.json,"index":d.index})
+    json!({
+        "kind": d.kind,
+        "id": d.id,
+        "seq": d.seq,
+        "body": d.json,
+        "source_text": d.source,
+        "base_source": d.source,
+        "index": d.index
+    })
 }
 impl Workspace {
     pub(in crate::shell) fn creative_drafts(&self) -> Vec<Value> {
@@ -1350,10 +1643,10 @@ impl Workspace {
     }
     pub(in crate::shell) fn restore_creative(&mut self, values: Vec<Value>) {
         for v in values {
-            if let Ok(kind @ (Slides | Designs)) =
+            if let Ok(kind @ (Slides | Designs | Canvases)) =
                 serde_json::from_value::<Destination>(v["kind"].clone())
                 && valid(field(&v, "id"))
-                && editable_body(kind, &v["body"].to_string()).is_ok()
+                && (kind == Canvases || editable_body(kind, &v["body"].to_string()).is_ok())
             {
                 self.hub
                     .tools
@@ -1375,4 +1668,20 @@ fn presentation_skips_private_slides() {
         visible_slide(&json!({"slides":[{"hidden":true}]}), 0, false),
         None
     );
+    // Audit #07 regression: pressing Home (index 0) from slide 3 when slide 0 is hidden
+    // must jump forward to slide 1, not stay stuck on slide 3.
+    let mut doc = DocumentView {
+        kind: Slides,
+        id: "deck-hidden".into(),
+        seq: 1,
+        source: v.to_string(),
+        json: v,
+        index: 3,
+        images: Artwork::new(),
+        image: None,
+        presenting: true,
+        canvas: Default::default(),
+    };
+    doc.show(Slides, 0);
+    assert_eq!(doc.index, 1);
 }
