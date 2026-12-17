@@ -649,10 +649,15 @@ impl Workspace {
         }
     }
     pub(super) fn refresh_tool(&mut self, r: Route, w: &mut Window, cx: &mut Cx) {
-        if let Route::Page(p @ (Destination::Artifacts | Destination::Canvases)) = r {
+        if let Route::Page(
+            p @ (Destination::Artifacts | Destination::Canvases | Destination::Scheduled),
+        ) = r
+        {
             self.hub.tools.pages.filters.entry(p).or_insert_with(|| {
                 search(
-                    if p == Destination::Artifacts {
+                    if p == Destination::Scheduled {
+                        "Search tasks"
+                    } else if p == Destination::Artifacts {
                         "Filter by title, summary, type or ID…"
                     } else {
                         "Filter by title, kind or chat…"

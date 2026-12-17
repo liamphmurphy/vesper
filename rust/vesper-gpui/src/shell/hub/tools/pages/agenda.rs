@@ -316,117 +316,340 @@ impl Workspace {
         }
         d
     }
+    pub(super) fn schedule_side(&self, cx: &Cx) -> Div {
+        let mut d = stack().gap_1().child(sidebar_group("Tasks"));
+        let tasks = self.entries(Scheduled);
+        for (index, (name, icon)) in [
+            ("All tasks", Glyph::LayoutGrid),
+            ("Active", Glyph::Clock),
+            ("Paused", Glyph::CircleAlert),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let count = tasks
+                .iter()
+                .filter(|v| index == 0 || (v["enabled"] == true) == (index == 1))
+                .count();
+            d = d.child(
+                side_item(("tasks", index), name, self.section(Scheduled) == index)
+                    .icon(hig::icon(icon, MUTED, 16.))
+                    .child(muted(count.to_string()))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.hub.tools.pages.section.insert(Scheduled, index);
+                        s.hub.tools.pages.task_space.clear();
+                        s.open_page(Scheduled, "", w, cx)
+                    })),
+            );
+        }
+        let mut spaces = std::collections::BTreeMap::new();
+        for task in tasks {
+            if let Some(id) = task["space_id"].as_str() {
+                let name = field(task, "space_name");
+                let row = spaces.entry(id).or_insert((name, 0));
+                row.1 += 1;
+            }
+        }
+        if !spaces.is_empty() {
+            d = d.child(sidebar_group("Spaces"))
+        }
+        for (i, (key, (name, count))) in spaces.into_iter().enumerate() {
+            let id = key.to_owned();
+            d = d.child(
+                side_item(
+                    ("task-space", i),
+                    if name.is_empty() {
+                        id.clone()
+                    } else {
+                        name.to_owned()
+                    },
+                    id == self.hub.tools.pages.task_space,
+                )
+                .icon(hig::icon(Glyph::Folder, MUTED, 16.))
+                .child(muted(count.to_string()))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.hub.tools.pages.task_space = if s.hub.tools.pages.task_space == id {
+                        String::new()
+                    } else {
+                        id.clone()
+                    };
+                    s.open_page(Scheduled, "", w, cx)
+                })),
+            )
+        }
+        d
+    }
+
     pub(super) fn schedules(&self, cx: &Cx) -> Div {
-        let p = Scheduled;
-        let mut d = stack().gap_3().child(
-            row()
-                .child(if self.selected(p).is_empty() {
-                    self.page_heading(p, cx)
-                } else {
-                    heading("Scheduled tasks")
+        let state = &self.hub.tools.pages;
+        let filter = state.filters.get(&Scheduled);
+        let query = filter
+            .map(|i| i.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let mut tasks = self
+            .entries(Scheduled)
+            .iter()
+            .filter(|t| {
+                self.visible_entry(Scheduled, t)
+                    && (state.task_space.is_empty() || t["space_id"] == state.task_space)
+                    && [title(t), string(t, "instructions"), string(t, "space_name")]
+                        .iter()
+                        .any(|s| s.to_lowercase().contains(&query))
+            })
+            .collect::<Vec<_>>();
+        tasks.sort_by_key(|t| (t["enabled"] != true, field(t, "next_run_at")));
+        let wide = self.roomy(cx);
+        let selected = tasks
+            .iter()
+            .find(|t| t["id"] == self.selected(Scheduled))
+            .copied()
+            .or_else(|| if wide { tasks.first().copied() } else { None });
+        let zone = jiff::tz::TimeZone::system();
+        let local = |t: &Value| {
+            field(t, "next_run_at")
+                .parse::<jiff::Timestamp>()
+                .ok()
+                .map(|ts| {
+                    ts.to_zoned(zone.clone())
+                        .strftime("%b %-d  ·  %-I:%M %p %Z")
+                        .to_string()
                 })
-                .child(
-                    link("new-task", "+ New task", cx, |s, w, cx| {
-                        s.task_form(Value::Null, w, cx)
-                    })
-                    .primary(),
-                ),
-        );
-        if self.selected(p).is_empty() {
+                .unwrap_or_else(|| "No next run".into())
+        };
+        let header = row()
+            .flex_wrap()
+            .child(
+                stack()
+                    .flex_1()
+                    .min_w(px(140.))
+                    .gap_1()
+                    .child(title_text("Scheduled tasks"))
+                    .child(meta(
+                        jiff::Zoned::now()
+                            .strftime("%A, %B %-d  ·  Next run in %Z")
+                            .to_string(),
+                    )),
+            )
+            .child(
+                link("new-task", "+ New task…", cx, |s, w, cx| {
+                    s.task_form(Value::Null, w, cx)
+                })
+                .primary(),
+            );
+        let d = stack().gap_4().child(header).child(rule());
+        if !wide && let Some(task) = selected {
             return d
-                .child(self.page_tabs(p, &["All", "Active", "Paused"], cx))
-                .child(self.index_cards(p, cx));
+                .child(link("back-tasks", "‹ Tasks", cx, |s, w, cx| {
+                    s.open_page(Scheduled, "", w, cx)
+                }))
+                .child(self.schedule_inspector(task, cx));
         }
-        let v = self.current(p);
-        if v.is_null() {
-            return d.child(muted("Task unavailable."));
+        let mut list = stack()
+            .gap_2()
+            .when_some(filter, |v, i| {
+                v.child(Input::new(i).aria_label("Search tasks"))
+            })
+            .when(wide, |v| {
+                v.child(
+                    row()
+                        .px_3()
+                        .py_2()
+                        .child(meta("Task").flex_1())
+                        .child(meta("Next run").w(px(166.)))
+                        .child(meta("Last result").w(px(94.))),
+                )
+            });
+        if tasks.is_empty() {
+            return d.child(list).child(meta(if query.is_empty() {
+                "No tasks in this view."
+            } else {
+                "No matching tasks."
+            }));
         }
-        let path = format!("scheduled-tasks/{}", self.selected(p));
+        for (i, t) in tasks.iter().enumerate() {
+            let id = string(t, "id");
+            let on = selected.is_some_and(|s| s["id"] == id);
+            let last = array(t, "runs")
+                .first()
+                .map(|r| field(r, "state"))
+                .unwrap_or("No runs");
+            let next = if t["enabled"] == true {
+                local(t)
+            } else {
+                "Paused".into()
+            };
+            let detail = format!(
+                "{}  ·  {} {}",
+                field(t, "frequency"),
+                if field(t, "frequency") == "cron" {
+                    field(t, "cron")
+                } else {
+                    field(t, "at_time")
+                },
+                field(t, "timezone")
+            );
+            list = list
+                .child(
+                    row()
+                        .px_3()
+                        .py_3()
+                        .flex_wrap()
+                        .rounded_lg()
+                        .when(on, |v| v.bg(rgb(hig::SELECTED)))
+                        .child(
+                            stack()
+                                .gap_1()
+                                .flex_1()
+                                .min_w(px(130.))
+                                .child(label(title(t)))
+                                .child(meta(detail)),
+                        )
+                        .child(meta(next).when(wide, |v| v.w(px(166.))))
+                        .child(div().when(wide, |v| v.w(px(94.))).child(status(last)))
+                        .id(("scheduled-task", i))
+                        .role(Role::Button)
+                        .aria_label(title(t))
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .focus(row_focus)
+                        .hover(|v| v.bg(rgb(hig::HOVER)))
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.open_page(Scheduled, &id, w, cx)),
+                        ),
+                )
+                .child(rule());
+        }
+        d.child(
+            row()
+                .items_start()
+                .gap_4()
+                .child(list.flex_1())
+                .when_some(selected, |v, t| {
+                    v.child(self.schedule_inspector(t, cx).w(px(324.)).flex_none())
+                }),
+        )
+    }
+
+    fn schedule_inspector(&self, v: &Value, cx: &Cx) -> Div {
+        let id = field(v, "id");
+        let path = format!("scheduled-tasks/{id}");
         let old = v.clone();
         let on = v["enabled"] == true;
         let mut update = task_payload(v);
         update["enabled"] = json!(!on);
-        d = d.child(
-            card()
-                .child(row().child(heading(title(v))).child(status(if on {
-                    "enabled"
+        let mut d = inspector()
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(section_title(title(v)).flex_1())
+                    .child(link("edit", "Edit…", cx, move |s, w, cx| {
+                        s.task_form(old.clone(), w, cx)
+                    })),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(status(if on { "Active" } else { "Paused" }))
+                    .child(meta(string(v, "space_name"))),
+            )
+            .child(lines_view(string(v, "instructions")));
+        if on {
+            let upcoming = lines(v, "upcoming");
+            d = d
+                .child(rule())
+                .child(section_title(if upcoming.len() >= 3 {
+                    "Next three runs"
                 } else {
-                    "paused"
-                })))
-                .child(muted(format!(
-                    "{}   ·   {}   {}   {}   {}",
-                    field(v, "kind"),
+                    "Upcoming"
+                }))
+                .child(meta(format!(
+                    "{}  {}  {}  {}",
                     field(v, "frequency"),
                     field(v, "at_time"),
-                    field(v, "timezone"),
-                    field(v, "cron")
-                )))
-                .when_some(
-                    field(v, "next_run_at").parse::<jiff::Timestamp>().ok(),
-                    |d, t| {
-                        d.child(muted(format!(
-                            "Next run · {}",
-                            t.to_zoned(jiff::tz::TimeZone::system())
-                                .strftime("%a, %b %-d · %-I:%M %p %Z")
-                        )))
-                    },
-                )
-                .child(lines_view(string(v, "instructions")))
+                    field(v, "cron"),
+                    field(v, "timezone")
+                )));
+            for date in upcoming.iter().take(3) {
+                if let Ok(t) = date.parse::<jiff::Timestamp>() {
+                    d = d.child(meta(
+                        t.to_zoned(jiff::tz::TimeZone::system())
+                            .strftime("%a, %b %-d    %-I:%M %p %Z")
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        let runs = array(v, "runs");
+        for (i, r) in runs.iter().enumerate() {
+            if i == 1 {
+                d = d.child(section_title("Earlier runs"))
+            }
+            let href = string(r, "href");
+            let chat_id = string(r, "chat_id");
+            d = d
+                .child(rule())
                 .child(
                     row()
                         .flex_wrap()
-                        .child(link("edit", "Edit…", cx, move |s, w, cx| {
-                            s.task_form(old.clone(), w, cx)
-                        }))
-                        .child(change(
-                            "toggle",
-                            if on { "Pause…" } else { "Enable…" },
-                            cx,
-                            format!("{} {}?", if on { "Pause" } else { "Enable" }, title(v)),
-                            Method::PUT,
-                            path.clone(),
-                            Some(update),
-                        ))
-                        .child(change(
-                            "run",
-                            "Run now…",
-                            cx,
-                            format!("Run {} once now?", title(v)),
-                            Method::POST,
-                            format!("{path}/run"),
-                            None,
-                        ))
-                        .when(valid(field(v, "chat_id")), |b| {
-                            b.child(chat(string(v, "chat_id"), cx))
+                        .child(label(if i == 0 { "Last run" } else { "Run" }))
+                        .child(status(field(r, "state"))),
+                )
+                .child(meta(format!("{}  ·  {}", when(r, "started_at"), money(r))))
+                .when(!field(r, "summary").is_empty(), |d| {
+                    d.child(lines_view(string(r, "summary")))
+                })
+                .when(!field(r, "error").is_empty(), |d| {
+                    d.child(lines_view(string(r, "error")).text_color(rgb(RED)))
+                })
+                .when(!href.is_empty() || valid(&chat_id), |d| {
+                    d.child(
+                        link(("run-chat", i), "Open run  ›", cx, move |s, w, cx| {
+                            if href.is_empty() {
+                                s.hub_open(&format!("/chat/{chat_id}"), w, cx)
+                            } else {
+                                s.hub_open(&href, w, cx)
+                            }
                         })
-                        .child(clear("delete", path, v, cx)),
-                ),
-        );
-        d = d.child(label("Upcoming"));
-        for date in lines(v, "upcoming") {
-            d = d.child(muted(when(&json!({"time":date}), "time")))
-        }
-        d = d.child(label("Recent runs"));
-        for (i, r) in array(v, "runs").iter().enumerate() {
-            let id = string(r, "chat_id");
-            d = d.child(
-                card()
-                    .child(
-                        row()
-                            .child(status(field(r, "state")))
-                            .child(muted(when(r, "started_at")))
-                            .child(muted(money(r)))
-                            .when(valid(&id), |b| {
-                                b.child(link(("run-chat", i), "Chat", cx, move |s, w, cx| {
-                                    s.hub_open(&format!("/chat/{id}"), w, cx)
-                                }))
-                            }),
+                        .text_color(rgb(BLUE)),
                     )
-                    .child(lines_view(string(r, "summary")))
-                    .child(muted(string(r, "error")).text_color(rgb(RED))),
-            )
+                });
+            if i == 0 {
+                d = d.child(self.schedule_actions(v, on, &path, &update, cx))
+            }
         }
-        d
+        if runs.is_empty() {
+            d = d.child(self.schedule_actions(v, on, &path, &update, cx))
+        }
+        d.child(
+            row()
+                .flex_wrap()
+                .when(valid(field(v, "chat_id")), |r| {
+                    r.child(chat(string(v, "chat_id"), cx))
+                })
+                .child(clear("delete", path, v, cx)),
+        )
+    }
+    fn schedule_actions(&self, v: &Value, on: bool, path: &str, update: &Value, cx: &Cx) -> Div {
+        row()
+            .flex_wrap()
+            .child(change(
+                "toggle",
+                if on { "Pause…" } else { "Enable…" },
+                cx,
+                format!("{} {}?", if on { "Pause" } else { "Enable" }, title(v)),
+                Method::PUT,
+                path.into(),
+                Some(update.clone()),
+            ))
+            .child(change(
+                "run",
+                "Run once now…",
+                cx,
+                format!("Run {} once now?", title(v)),
+                Method::POST,
+                format!("{path}/run"),
+                None,
+            ))
     }
     pub(in crate::shell::hub::tools) fn task_form(
         &mut self,

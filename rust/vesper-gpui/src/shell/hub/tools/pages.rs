@@ -59,6 +59,7 @@ pub(in crate::shell) struct State {
     baseline: Option<(String, String)>,
     eval_case: Option<String>,
     period: usize,
+    task_space: String,
     report_persona: String,
     report_effort: String,
     by_model: bool,
@@ -279,12 +280,6 @@ impl Workspace {
         } else {
             self.hub.rows(key, list)
         }
-    }
-    fn current(&self, p: Destination) -> &Value {
-        self.entries(p)
-            .iter()
-            .find(|v| v["id"] == self.selected(p))
-            .unwrap_or(&Value::Null)
     }
     fn set_page_id(&mut self, p: Destination, id: &str) {
         self.stop_playback();
@@ -536,6 +531,9 @@ impl Workspace {
             _ => None,
         } {
             nav = nav.child(sidebar_group(name));
+        }
+        if p == Scheduled {
+            return self.schedule_side(cx);
         }
         if matches!(p, Reports | Calendar) {
             return self.destination_links(p, cx);
