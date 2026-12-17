@@ -716,3 +716,17 @@ fn closing_changes_restores_the_push_card_button(cx: &mut TestAppContext) {
         assert!(!origin.is_focused(w));
     });
 }
+
+#[test]
+fn workflow_changes_require_one_time_review_even_with_skipped_gates() {
+    let mut v = serde_json::json!({"id":"one","state":"pending","repository":"org/project","head_sha":"a",
+        "gate_report":{"workflows_modified":true,"require_override":true,"head_sha":"a","status":"passed"}});
+    for skipped in [false, true] {
+        v["gate_report"]["gates_skipped"] = Value::Bool(skipped);
+        v["gate_report"]["status"] = Value::from(if skipped { "skipped" } else { "passed" });
+        assert!(push::review(&v, "push").unwrap().contains("GitHub Actions"));
+        assert!(push::review(&v, "always").is_none());
+    }
+    v["gate_report"]["status"] = Value::from("failed");
+    assert!(push::review(&v, "push").is_none());
+}

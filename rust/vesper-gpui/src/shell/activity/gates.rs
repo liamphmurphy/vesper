@@ -69,7 +69,9 @@ impl Gate {
         let push = request["state"].as_str().map(str::to_owned);
         data.stage = Some("staging".into());
         let skipped = report["gates_skipped"] == true;
-        let warning = if skipped {
+        let warning = if skipped && report["workflows_modified"] == true {
+            Some("Workflows changed · Gates skipped")
+        } else if skipped {
             Some("Gates skipped by request")
         } else if report["workflows_modified"] == true {
             Some("Workflow files changed")
@@ -127,7 +129,8 @@ impl Gate {
     }
 
     pub fn running(&self) -> bool {
-        self.current.is_running() || matches!(self.push.as_deref(), Some("staging" | "pushing"))
+        self.push.as_deref() != Some("failed") && self.current.is_running()
+            || matches!(self.push.as_deref(), Some("staging" | "pushing"))
     }
 
     fn verdict(&self) -> (Tone, String) {
@@ -280,6 +283,9 @@ impl Workspace {
         reports
             .iter()
             .chain(fallback)
+            // A failed staging request can retain its initial running report.
+            // It suppresses stale live events, but the failure card replaces it.
+            .filter(|g| !(g.push.as_deref() == Some("failed") && g.current.is_running()))
             .map(|g| {
                 let key = format!(
                     "gates-{run}-{seq}-{:?}-{:?}",

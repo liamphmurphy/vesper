@@ -7,6 +7,7 @@ pub(in crate::shell) fn can_remember(v: &Value) -> bool {
     inspector::push_allowed(v)
         && !field(v, "repository").trim().is_empty()
         && v["gate_report"]["config_modified"] != true
+        && v["gate_report"]["workflows_modified"] != true
 }
 
 fn actor<'a>(v: &'a Value, meta: &'a [Value]) -> &'a str {
@@ -47,6 +48,11 @@ pub(super) fn confirmation(v: &Value, meta: &[Value], action: Decision) -> Strin
     if action != Reject {
         lines.push(effect(v));
     }
+    if action != Reject && v["gate_report"]["workflows_modified"] == true {
+        lines.push(
+            "Changes GitHub Actions workflows. They can run when the branch is pushed.".into(),
+        );
+    }
     lines.push(format!("{} · {}", actor(v, meta), field(v, "title")));
     lines.push(format!("{} · {}", field(v, "repository"), branches(v)));
     lines.push(field(v, "head_sha").into());
@@ -84,6 +90,11 @@ pub(in crate::shell) fn details(v: &Value, meta: &[Value]) -> Div {
     let unit = if count == 1 { "file" } else { "files" };
     let review = format!("{count} {unit} · {report}");
     let mut body = div().flex().flex_col().gap(px(6.)).w_full();
+    if gate["workflows_modified"] == true {
+        body = body.child(div().text_color(rgb(style::ORANGE)).child(
+            "Review the GitHub Actions changes. Workflows can run when this branch is pushed.",
+        ));
+    }
     for (key, value) in [
         ("Who", actor(v, meta).to_owned()),
         ("Target", field(v, "repository").to_owned()),
@@ -139,3 +150,6 @@ impl Cards {
         Some(format!("{choice} · {} · {at}", field(v, target)))
     }
 }
+
+mod recovery;
+pub(in crate::shell) use recovery::{failure, interrupted};

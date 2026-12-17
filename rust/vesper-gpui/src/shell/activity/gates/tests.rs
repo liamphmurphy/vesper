@@ -156,3 +156,19 @@ fn successful_gate_folds_and_disclosures_survive_reopening(cx: &mut TestAppConte
     assert!(visual.debug_bounds("gate-clean-Passed").is_some());
     assert!(visual.debug_bounds("gate-tests-Passed").is_some());
 }
+
+#[test]
+fn workflow_review_survives_skip_and_failed_staging_stops_running() {
+    let mut req = receipt();
+    req["state"] = json!("pending");
+    req["gate_report"]["workflows_modified"] = json!(true);
+    req["gate_report"]["gates_skipped"] = json!(true);
+    req["gate_report"]["status"] = json!("skipped");
+    let gate = Gate::report(&req).unwrap();
+    assert_eq!(gate.verdict().1, "Workflows changed · Gates skipped");
+    req["state"] = json!("failed");
+    req["gate_report"]["status"] = json!("running");
+    let gate = Gate::report(&req).unwrap();
+    assert!(!gate.running());
+    assert_eq!(gate.verdict().0, Tone::Failed);
+}
