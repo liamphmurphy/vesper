@@ -95,13 +95,12 @@ impl Workspace {
                             return;
                         }
                         doc.more = page.more && count > 0;
+                        doc.scroll.prepend(count, doc.more);
                         page.items.append(&mut doc.items);
                         page.meta.append(&mut doc.meta);
                         doc.items = page.items;
                         doc.meta = page.meta;
                         doc.rebuild();
-                        doc.scroll
-                            .scroll_to_top_of_item(count + usize::from(doc.more));
                         this.reveal_match(i, w, cx);
                     }
                     Err(error) => doc.notice = Some(error.into()),

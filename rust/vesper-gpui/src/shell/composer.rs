@@ -341,6 +341,25 @@ impl Workspace {
                         v.child(self.voice_button(i, cx))
                     })
             })
+            .when(
+                !small && chat.is_some_and(|s| s.busy && s.partial.is_some() && !s.interrupted()),
+                |v| {
+                    v.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(
+                                Icon::new(Glyph::Sparkles)
+                                    .size(px(14.))
+                                    .text_color(rgb(style::VIOLET)),
+                            )
+                            .child("Working"),
+                    )
+                },
+            )
             .when(busy && !doc.pending_send(), |v| {
                 v.child(
                     button("Queue follow-up")
@@ -542,7 +561,9 @@ impl Workspace {
                 )
                 .child(self.composer_bar(i, small, cx));
         let status = if let Some(s) = session {
-            if s.ready() && s.error.is_none() && !self.account.demo && s.proposal.is_none() {
+            if s.interrupted()
+                || (s.ready() && s.error.is_none() && !self.account.demo && s.proposal.is_none())
+            {
                 ""
             } else {
                 s.status()

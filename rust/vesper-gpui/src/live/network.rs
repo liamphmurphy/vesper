@@ -90,6 +90,7 @@ pub fn login(base: String) -> Receiver<Login> {
 }
 
 pub(super) enum Work {
+    Reconnect,
     #[cfg(target_os = "macos")]
     AppProxy(app_proxy::Proxy),
     Console(console::Connection),
@@ -365,6 +366,7 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                                     .unwrap_or(Err("Download timed out"));
                             let _ = tx.send(result).await;
                         }
+                        Work::Reconnect => app.retry_sse(),
                         Work::Watch(tx) => watch(&app, tx).await,
                         Work::AssetUpload(path, reply) => {
                             let _ = reply

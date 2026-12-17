@@ -2,6 +2,7 @@ use super::*;
 use crate::live::{Intent, Proposal, Update};
 use crate::model::Message;
 use crate::shell::style as hig;
+use vesper_client_store::chat_stream::stream_store::CsStreamStore;
 impl Document {
     pub(super) fn rebuild(&mut self) {
         if let Some(time) = self
@@ -57,6 +58,10 @@ pub(super) struct Session {
     pub(super) error: Option<&'static str>,
     pub(super) proposal: Option<Proposal>,
     pub(super) partial: Option<String>,
+    // Keep the replay cursor across a failed observation and a manual refresh.
+    stream: std::sync::Arc<CsStreamStore>,
+    partial_run: Option<String>,
+    pub(super) live_cards: Option<Entity<rich::CardStates>>,
 }
 
 impl Session {
@@ -70,8 +75,35 @@ impl Session {
             error: None,
             proposal: None,
             partial: None,
+            stream: CsStreamStore::new(),
+            partial_run: None,
+            live_cards: None,
         }
     }
+    // Prepare Markdown only for a visible reply, using the same incremental
+    // fence scanner that consumed the deltas and any replay or reset.
+    pub(super) fn display(
+        &self,
+        chat: Option<&str>,
+        text: &str,
+    ) -> Option<vesper_client_rich_blocks::streaming::RbStreamingMarkdownDisplay> {
+        if text.is_empty() {
+            return None;
+        }
+        Some(
+            chat.and_then(|id| self.stream.flush_turn(id.to_owned()))
+                .unwrap_or_else(|| {
+                    vesper_client_rich_blocks::streaming::rb_streaming_prepare_for_display(
+                        text.to_owned(),
+                    )
+                }),
+        )
+    }
+
+    pub(super) fn interrupted(&self) -> bool {
+        self.partial.is_some() && (!self.online || self.error.is_some() || self.syncing)
+    }
+
     pub(super) fn status(&self) -> &'static str {
         if let Some(error) = self.error {
             error
@@ -89,11 +121,15 @@ impl Session {
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.online && !self.busy && !self.syncing
+        self.online && !self.busy && !self.syncing && self.partial.is_none()
     }
 
     pub(super) fn submit(&mut self, command: Intent) {
-        if !self.ready() {
+        if !self.online
+            || self.busy
+            || self.syncing
+            || (self.partial.is_some() && !matches!(command, Intent::Refresh))
+        {
             return;
         }
         self.enqueue(command)
@@ -111,6 +147,52 @@ impl Session {
 }
 
 impl Workspace {
+    pub(super) fn recovery(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let Some(session) = self.pages[i].session.as_ref().filter(|s| s.interrupted()) else {
+            return div();
+        };
+        let syncing = session.syncing;
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .text_sm()
+            .text_color(rgb(MUTED))
+            .debug_selector(|| "reply-recovery".into())
+            .child(if syncing {
+                "Reconnecting… · Partial reply kept"
+            } else {
+                "Connection lost · Partial reply kept"
+            })
+            .child(
+                Button::new(("reconnect-reply", i))
+                    .small()
+                    .label("Reconnect")
+                    .debug_selector(|| "reconnect-reply".into())
+                    .tooltip("Check this reply without resending your message")
+                    .disabled(syncing)
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        let d = &mut ws.pages[i];
+                        if let Some(s) =
+                            d.session.as_mut().filter(|s| s.interrupted() && !s.syncing)
+                        {
+                            if s.online {
+                                s.submit(Intent::Refresh);
+                            } else if !ws
+                                .client
+                                .as_ref()
+                                .is_some_and(crate::live::Client::reconnect)
+                            {
+                                d.notice =
+                                    Some("Couldn’t reconnect. Try again in a moment.".into());
+                            }
+                            cx.notify();
+                        }
+                    })),
+            )
+    }
+
     pub(super) fn mark_read(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let d = &mut self.pages[i];
         let (Some(id), Some(seq)) = (
@@ -219,6 +301,9 @@ impl Workspace {
             error: None,
             proposal: None,
             partial: None,
+            stream: CsStreamStore::new(),
+            partial_run: None,
+            live_cards: None,
         });
         self.refresh_speaker(page, window, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -273,9 +358,10 @@ impl Workspace {
         let mut follow = tab.scroll.at_end();
         let sync = matches!(
             update,
-            Update::Running | Update::Accepted(..) | Update::Settled(..) | Update::Failed(..)
+            Update::Accepted(..) | Update::Settled(..) | Update::Failed(..)
         );
-        let settled = matches!(update, Update::Settled(..));
+        let settled = matches!(&update, Update::Settled(t, _) if t.active_run.is_none());
+        let loaded = matches!(update, Update::Settled(..));
         #[cfg(target_os = "linux")]
         if settled
             && session.busy
@@ -285,7 +371,8 @@ impl Workspace {
             linux::notify(chat, "A conversation has finished.", cx);
         }
         // Initial transcript loads also settle, without changing usage.
-        let usage_changed = matches!(update, Update::Running | Update::Accepted(..))
+        let usage_changed = matches!(update, Update::Accepted(..))
+            || (loaded && !settled)
             || (session.busy && matches!(update, Update::Settled(..) | Update::Failed(..)));
         match update {
             event @ (Update::Uploading { .. }
@@ -296,7 +383,12 @@ impl Workspace {
                     o.progress(event)
                 }
             }
-            Update::Connection(connected) => session.online = connected,
+            Update::Connection(connected) => {
+                session.online = connected;
+                if connected && session.partial.is_some() && !session.busy {
+                    session.submit(Intent::Refresh);
+                }
+            }
             Update::Opened(_) => unreachable!(),
             Update::Invalidated => {
                 if !tab.deleted
@@ -307,7 +399,6 @@ impl Workspace {
                     session.submit(Intent::Refresh);
                 }
             }
-            Update::Running => session.busy = true,
             Update::Accepted(text, edit) => {
                 if edit && let Some(i) = tab.page.messages.iter().rposition(|m| m.author == "You") {
                     tab.page.messages.truncate(i);
@@ -353,17 +444,36 @@ impl Workspace {
                 tab.last_activity = Some(jiff::Timestamp::now());
                 follow |= !local;
             }
-            Update::Partial(text) => {
-                let scanner = &mut tab.activity.fences;
-                if !session
-                    .partial
-                    .as_ref()
-                    .is_some_and(|old| text.starts_with(old.as_str()))
-                {
-                    scanner.reset()
+            Update::Text(delta) => {
+                // Never copy a growing transcript through the UI queue. Replay,
+                // reset and turn boundaries use the same reducer as other clients.
+                let chunk = delta.delta.clone();
+                let Some(turn) = session
+                    .stream
+                    .apply_delta_incremental(
+                        delta,
+                        jiff::Timestamp::now().as_second() as f64,
+                        false,
+                    )
+                    .turn
+                else {
+                    return;
+                };
+                if let Some(raw) = turn.raw_text_override {
+                    session.live_cards = Some(cx.new(|_| rich::CardStates::default()));
+                    session.partial = (!raw.is_empty()).then_some(raw);
+                } else if !chunk.is_empty() {
+                    session.partial.get_or_insert_default().push_str(&chunk);
+                } else {
+                    return;
                 }
-                scanner.advance(&text);
-                session.partial = Some(text)
+                session.partial_run = Some(turn.run_id);
+                // GPUI coalesces notifications into the next display frame. A
+                // detached reader never needs to lay out the offscreen tail.
+                let row = tab.page.messages.len() + usize::from(tab.more);
+                if row < tab.scroll.state.item_count() {
+                    tab.scroll.state.remeasure_items(row..row + 1);
+                }
             }
             Update::GateProgress(run, progress) => {
                 if !session.busy || !tab.activity.gate_progress(&run, *progress) {
@@ -395,11 +505,27 @@ impl Workspace {
                             && tab.items.last().map(|m| &m.id)
                                 != messages.items.last().map(|m| &m.id)));
                 session.syncing = false;
-                session.busy = false;
-                tab.running = false;
+                session.error = None;
+                session.busy = messages.active_run.is_some();
+                tab.running = session.busy;
                 session.proposal = proposal;
-                session.partial = None;
-                tab.activity.fences.reset();
+                if !session.busy || session.partial_run != messages.active_run {
+                    // Keep chart inspection, expansion and source mode across
+                    // settlement, scoped to the same run and Markdown prefix.
+                    if let Some(cards) = session.live_cards.take()
+                        && let (Some(run), Some(text)) = (&session.partial_run, &session.partial)
+                        && let Some(item) = messages.items.iter().rev().find(|m| {
+                            m.role == "assistant"
+                                && m.run_id.as_ref() == Some(run)
+                                && m.body_md.starts_with(text.trim_end())
+                        })
+                    {
+                        tab.card_states.adopt(cards.read(cx), &item.id);
+                    }
+                    session.partial = None;
+                    session.partial_run = None;
+                    session.stream.clear_all();
+                }
                 // Preserve earlier pages only when the fresh window overlaps them.
                 let keep = if messages.more {
                     messages
@@ -433,13 +559,13 @@ impl Workspace {
                     }
                     session.error = Some(error);
                 }
-                session.partial = None;
-                tab.activity.fences.reset();
+                // A transport failure is not an authoritative end of turn.
+                // Keep the visible reply, fence state and sequence for retry.
                 session.syncing = false;
                 session.busy = false;
             }
         }
-        if follow {
+        if follow && !tab.scroll.state.is_following_tail() {
             tab.scroll.scroll_to_bottom();
         }
         if usage_changed {
@@ -450,7 +576,7 @@ impl Workspace {
             self.sync_permissions(page, window, cx);
             self.sync_cards(page, window, cx);
         }
-        if settled {
+        if loaded {
             self.reveal_match(page, window, cx);
             self.preview_recent(page, window, cx);
             self.refresh_context(page, window, cx);
@@ -754,13 +880,8 @@ mod interaction_tests {
             let view = cx.new(|cx| {
                 let mut view = Workspace::new(w, cx);
                 view.pages[0].session = Some(Session {
-                    commands: async_channel::bounded(1).0,
-                    online: true,
-                    syncing: false,
                     busy: true,
-                    error: None,
-                    proposal: None,
-                    partial: None,
+                    ..Session::fixture()
                 });
                 for _ in 0..22 {
                     view.pages[0].page.post("More history");
@@ -785,7 +906,22 @@ mod interaction_tests {
         let update = |text: &str, visual: &mut VisualTestContext| {
             visual.update(|w, cx| {
                 view.update(cx, |v, cx| {
-                    v.receive(0, Update::Partial(text.into()), w, cx)
+                    v.receive(
+                        0,
+                        Update::Text(
+                            vesper_client_store::chat_stream::stream_store::CsDeltaInput {
+                                chat_id: "chat".into(),
+                                run_id: "run".into(),
+                                turn_id: "turn".into(),
+                                seq: 0,
+                                delta: text.into(),
+                                reset: true,
+                                done: false,
+                            },
+                        ),
+                        w,
+                        cx,
+                    )
                 })
             });
             visual.run_until_parked();
@@ -822,3 +958,6 @@ fn activity_dock_owns_running_status_but_errors_stay_visible() {
 
 #[cfg(all(test, feature = "snapshots"))]
 mod delivery_tests;
+
+#[cfg(all(test, feature = "snapshots"))]
+mod streaming_tests;

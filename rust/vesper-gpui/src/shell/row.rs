@@ -96,16 +96,17 @@ pub(super) fn message(
     id: usize,
     author: &str,
     body: &str,
-    streaming: bool,
+    live: Option<rich::Live>,
     meta: &Value,
     appearance: hub::Appearance,
     log: Div,
 ) -> impl IntoElement + use<> {
+    let streaming = live.is_some();
     let avatar = character::avatar(
         id,
         author,
         meta,
-        streaming && !appearance.still,
+        live.as_ref().is_some_and(|v| v.writing && !v.still),
         appearance.diameter(),
     );
     let name = div()
@@ -119,6 +120,7 @@ pub(super) fn message(
         .when_some(
             meta["created_at"]
                 .as_str()
+                .filter(|_| !streaming)
                 .and_then(|t| t.parse::<jiff::Timestamp>().ok()),
             |v, t| {
                 let local = t.to_zoned(jiff::tz::TimeZone::system());
@@ -136,19 +138,29 @@ pub(super) fn message(
                 )
             },
         );
-    let name = name.when(!streaming && meta["role"] == "assistant", |v| {
-        v.child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::NORMAL)
-                .text_color(rgb(MUTED))
-                .child(turn_summary(meta)),
-        )
-        .child(TurnDetails(id, turn_details(meta)))
-    });
+    let name = name
+        .when(streaming && meta["execution_backend"].is_string(), |v| {
+            v.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(MUTED))
+                    .child(turn_summary(meta)),
+            )
+        })
+        .when(!streaming && meta["role"] == "assistant", |v| {
+            v.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(MUTED))
+                    .child(turn_summary(meta)),
+            )
+            .child(TurnDetails(id, turn_details(meta)))
+        });
     let text = div()
         .debug_selector(|| format!("body-{id}"))
-        .child(rich::body(id, body, streaming));
+        .child(rich::message_body(id, body, live));
     let reading_scale = appearance.content_scale();
     let row = div()
         .flex()

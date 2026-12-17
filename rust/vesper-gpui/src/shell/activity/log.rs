@@ -232,15 +232,6 @@ impl Workspace {
         log.include_opening();
         let text = if log.chapters.last().is_some_and(|c| c.note == text.trim()) {
             ""
-        } else if !text.trim().is_empty()
-            && !d.activity.log.live_collapsed
-            && !vesper_client_chat::chat::live_caption::cc_chat_live_caption_outgrows(text.into())
-        {
-            log.chapters.push(Chapter {
-                first: log.calls.len(),
-                note: text,
-            });
-            ""
         } else {
             text
         };

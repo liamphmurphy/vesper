@@ -236,7 +236,7 @@ impl Workspace {
                 n,
                 &m.author,
                 &m.body,
-                false,
+                None,
                 meta,
                 self.hub.appearance,
                 self.turn_steps(i, n, cx),
@@ -539,22 +539,6 @@ impl Workspace {
                     .icon(IconName::Close)
                     .tooltip("Remove follow-up")
                     .on_click(cx.listener(move |this, _, w, cx| this.remove_queued(i, &id, w, cx))),
-            );
-        }
-        if d.existing.is_some() && !d.page.messages.is_empty() && !d.scroll.at_end() {
-            bar = bar.child(
-                Button::new("latest")
-                    .my_1()
-                    .flex_shrink_0()
-                    .rounded(px(14.))
-                    .small()
-                    .icon(IconName::ArrowDown)
-                    .label("Latest")
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.pages[i].scroll.scroll_to_bottom();
-                        this.mark_read(i, w, cx);
-                        cx.notify();
-                    })),
             );
         }
         bar

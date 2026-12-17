@@ -51,7 +51,6 @@ pub(super) struct Activity {
     reviewed_memory: HashSet<String>,
     expanded: HashSet<(String, u64)>,
     stage: scene::Stage,
-    pub(super) fences: vesper_client_rich_blocks::streaming::StreamingFenceState,
     characters: HashMap<String, String>,
     fetching: bool,
 }
@@ -341,21 +340,19 @@ impl Workspace {
         let active = calls.iter().rev().find(|s| {
             s.done.is_none() && !vesper_client_store::turn_activity::events::is_bookkeeping(&s.tool)
         });
-        let pending = session
-            .partial
-            .as_ref()
-            .and_then(|_| a.fences.pending_kind())
-            .map(steps::reply_scene);
-        let reply = pending
-            .as_ref()
-            .or_else(|| {
-                let run = a.runs.get(a.live.as_ref()?)?;
+        let reply = live_run
+            .and_then(|run| {
                 run.reply
                     .as_ref()
                     .filter(|(seq, _)| Some(*seq) == run.active)
                     .map(|(_, s)| s)
             })
             .filter(|s| s.kind != "thinking");
+        // The answer has its own live cursor and compact composer status.
+        // Keep the full activity strip for tools and the pre-answer wait.
+        if session.interrupted() || (session.partial.is_some() && active.is_none()) {
+            return div();
+        }
         let completed;
         let mut detail = None;
         let (kind, label) = if let Some(call) = active {
@@ -363,8 +360,6 @@ impl Workspace {
             (call.scene.kind.as_str(), call.heading())
         } else if let Some(s) = reply {
             (s.kind.as_str(), s.phrase.as_str())
-        } else if session.partial.is_some() {
-            ("writing-reply", "Writing a reply")
         } else if let Some(call) = calls
             .iter()
             .rev()

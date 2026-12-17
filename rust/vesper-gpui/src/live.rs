@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 use tokio::time::timeout;
 use vesper_app_core::{
-    ChatMessageItem, ChatSummary, LiveChatController, RuntimeConnectionState, VesperAppRuntime,
+    ChatMessageItem, ChatSummary, RuntimeConnectionState, VesperAppRuntime,
     api::{parse_chat_message, parse_chat_summary},
 };
 use vesper_transport::{Method, Profile, SseEvent, VesperHttpClient};
@@ -99,6 +99,7 @@ pub struct Transcript {
     pub items: Vec<ChatMessageItem>,
     pub meta: Vec<Value>,
     pub more: bool,
+    pub active_run: Option<String>,
 }
 impl Transcript {
     pub fn parse(data: &Value) -> Result<Self> {
@@ -110,6 +111,7 @@ impl Transcript {
         Ok(Self {
             items,
             meta: rows.clone(),
+            active_run: None,
             more: data["has_more"].as_bool().unwrap_or_default(),
         })
     }
@@ -128,12 +130,11 @@ pub enum Update {
     Posting,
     Rejected,
     Accepted(String, bool),
-    Partial(String),
+    Text(vesper_client_store::chat_stream::stream_store::CsDeltaInput),
     GateProgress(
         String,
         Box<vesper_client_store::turn_activity::TaPrGateLiveState>,
     ),
-    Running,
     Settled(Transcript, Option<Proposal>),
     Failed(&'static str),
 }
@@ -454,6 +455,9 @@ impl Client {
         let _ = self.0.try_send(Work::Source(id, file, tx));
         rx
     }
+    pub fn reconnect(&self) -> bool {
+        self.0.try_send(Work::Reconnect).is_ok()
+    }
     pub fn conversation(&self, existing: Option<String>) -> (Sender<Intent>, Receiver<Update>) {
         let (tx, commands) = async_channel::bounded(1);
         let (events, rx) = async_channel::bounded(32);
@@ -552,13 +556,17 @@ async fn restore(app: &VesperAppRuntime, chat: &str, events: &Sender<Update>) ->
         .and_then(|r| r.ok())
         .flatten()
         .ok_or("Could not load conversation")?;
-    let busy = summary.active_run_id.is_some();
+    let active_run = summary.active_run_id.clone();
     events.send(Update::Opened(summary)).await.ok();
-    let messages = load_messages(app, chat).await?;
+    let mut messages = load_messages(app, chat).await?;
+    messages.active_run = active_run.clone();
     let proposal = pending(app, chat).await.unwrap_or_default();
     events.send(Update::Settled(messages, proposal)).await.ok();
-    if busy {
-        events.send(Update::Running).await.ok();
+    if active_run.is_some() {
+        // Initial restore can stay here for the entire turn, before the
+        // conversation loop gets its first chance to report connectivity.
+        let online = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
+        events.send(Update::Connection(online)).await.ok();
         observe(app, chat, stream, events).await?;
     }
     Ok(())
@@ -697,48 +705,66 @@ async fn observe(
     mut stream: tokio::sync::broadcast::Receiver<SseEvent>,
     events: &Sender<Update>,
 ) -> Result<()> {
-    let controller = LiveChatController::new();
-    controller.mount_chat(chat.into(), None, vec![], vec![]);
-    let mut last = String::new();
+    // Poll independently. A slow GET (including the final transcript fetch)
+    // must never hold up the first word or prevent the SSE queue draining.
+    let settlement = wait_for_reply(app, chat);
+    tokio::pin!(settlement);
+    loop {
+        let update = tokio::select! {
+            _ = events.closed() => return Ok(()),
+            result = &mut settlement => {
+                let (messages, proposal) = result?;
+                events.send(Update::Settled(messages, proposal)).await.ok();
+                return Ok(());
+            }
+            result = stream.recv() => match result {
+                Ok(SseEvent::Server(event)) => {
+                    if let Some(delta) = event.chat_delta.filter(|d| d.chat_id == chat) {
+                        use vesper_client_store::chat_stream::stream_store::CsDeltaInput;
+                        Update::Text(CsDeltaInput {
+                            chat_id: delta.chat_id, run_id: delta.run_id, turn_id: delta.turn_id,
+                            seq: delta.seq, reset: delta.reset, done: delta.done, delta: delta.delta,
+                        })
+                    } else if let Some(push) = event.run_event
+                        && push.chat_id.as_deref() == Some(chat)
+                        && let Some(gate) = vesper_client_store::turn_activity::fold::pr_gate_progress(&push)
+                    {
+                        Update::GateProgress(push.run_id, Box::new(gate))
+                    } else { continue; }
+                }
+                Ok(SseEvent::Disconnected { .. }) => Update::Connection(false),
+                Ok(SseEvent::Connected { .. }) => Update::Connection(true),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return Err("Session closed"),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            },
+        };
+        if events.send(update).await.is_err() {
+            return Ok(());
+        }
+    }
+}
+
+async fn wait_for_reply(
+    app: &VesperAppRuntime,
+    chat: &str,
+) -> Result<(Transcript, Option<Proposal>)> {
     let mut refresh = tokio::time::interval(Duration::from_millis(650));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut failures = 0;
     loop {
-        tokio::select! {
-            _=events.closed()=>return Ok(()),
-            result=stream.recv()=>match result {
-                Ok(SseEvent::Server(event)) if event.chat_delta.as_ref().is_some_and(|d|d.chat_id==chat)=>{
-                    controller.apply_server_event(&event);
-                    if let Some(text)=controller.snapshot().live_text && !text.is_empty() && text!=last {
-                        last=text.clone();
-                        events.send(Update::Partial(text)).await.ok();
-                    }
+        refresh.tick().await;
+        match timeout(Duration::from_secs(8), app.api().get_chat(chat)).await {
+            Ok(Ok(Some(summary))) => {
+                failures = 0;
+                if summary.active_run_id.is_none() {
+                    let messages = load_messages(app, chat).await?;
+                    return Ok((messages, pending(app, chat).await.unwrap_or_default()));
                 }
-                Ok(SseEvent::Server(event))=>{
-                    if let Some(push) = event.run_event
-                        && push.chat_id.as_deref() == Some(chat)
-                        && let Some(gate) = vesper_client_store::turn_activity::fold::pr_gate_progress(&push)
-                    {
-                        events.send(Update::GateProgress(push.run_id, Box::new(gate))).await.ok();
-                    }
-                }
-                Ok(SseEvent::Disconnected{..})=>{events.send(Update::Connection(false)).await.ok();}
-                Ok(SseEvent::Connected{..})=>{events.send(Update::Connection(true)).await.ok();}
-                Err(tokio::sync::broadcast::error::RecvError::Closed)=>return Err("Session closed"),
-                _=>{}
-            },
-            _=refresh.tick()=>{
-                match timeout(Duration::from_secs(8),app.api().get_chat(chat)).await {
-                    Ok(Ok(Some(summary)))=>{
-                        failures=0;
-                        if summary.active_run_id.is_none(){
-                            let messages=load_messages(app,chat).await?;
-                            let proposal=pending(app,chat).await.unwrap_or_default();
-                            events.send(Update::Settled(messages,proposal)).await.ok();
-                            return Ok(());
-                        }
-                    }
-                    _=>{ failures+=1; if failures>=6{return Err("Lost the connection. Refresh to check this turn.");} }
+            }
+            _ => {
+                failures += 1;
+                if failures >= 6 {
+                    return Err("Lost the connection. Refresh to check this turn.");
                 }
             }
         }
