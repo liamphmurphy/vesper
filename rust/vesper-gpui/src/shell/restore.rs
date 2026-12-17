@@ -797,7 +797,21 @@ impl Workspace {
         let page = source.nav.page(index);
         let d = &source.pages[page];
         if let Some(route) = d.route {
+            if route != Route::Home || d.pasting != 0 {
+                return Err("This view cannot move while preserving its state.");
+            }
             let i = self.route_index(route, w, cx);
+            let target = &mut self.pages[i];
+            if target.pasting != 0
+                || !target.editor.read(cx).value().is_empty()
+                || !target.options.files.is_empty()
+                || !target.options.context_refs.is_empty()
+            {
+                return Err("The destination already has a Home draft.");
+            }
+            let text = d.editor.read(cx).value().to_string();
+            target.options = d.options.clone();
+            target.editor.update(cx, |e, cx| e.set_value(text, w, cx));
             self.nav.open(i);
         } else if page == NOTE {
             if let Some(id) = source.movable_note(index)? {
@@ -972,7 +986,9 @@ impl Workspace {
                     match result {
                         Ok(None) => return false,
                         Ok(Some(Ok(()))) => {
-                            if !matches!(page, NOTE | SPACES) && s.pages[page].route.is_none() {
+                            if !matches!(page, NOTE | SPACES)
+                                && matches!(s.pages[page].route, None | Some(Route::Home))
+                            {
                                 let d = &mut s.pages[page];
                                 d.editor.update(cx, |e, cx| e.set_value("", w, cx));
                                 d.options.files.clear();
@@ -1140,4 +1156,32 @@ fn move_tab_clears_source_only_after_destination_is_ready(cx: &mut TestAppContex
             assert!(src.read(cx).pages[0].editor.read(cx).value().is_empty());
         })
         .unwrap();
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn home_move_preserves_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(960.), px(720.)), |w, cx| {
+        let src = cx.new(|cx| Workspace::new(w, cx));
+        let dst = cx.new(|cx| Workspace::new(w, cx));
+        src.update(cx, |s, cx| {
+            s.show_route(Route::Home, w, cx);
+            s.pages[s.nav.current()]
+                .editor
+                .update(cx, |e, cx| e.set_value("planned question", w, cx));
+        });
+        dst.update(cx, |s, cx| {
+            src.update(cx, |source, cx| {
+                s.receive_tab(source, source.nav.active(), w, cx).unwrap();
+                assert!(s.route() == Some(Route::Home));
+                assert_eq!(
+                    s.pages[s.nav.current()].editor.read(cx).value().to_string(),
+                    "planned question"
+                );
+                assert!(s.receive_tab(source, source.nav.active(), w, cx).is_err());
+            });
+        });
+        gpui_component::Root::new(dst, w, cx)
+    });
 }

@@ -110,7 +110,7 @@ fn duration(s: u64) -> String {
     }
 }
 fn glyph_for_step(step: &Step) -> (Glyph, u32) {
-    match step.scene.0 {
+    match step.scene.kind.as_str() {
         "wiki" | "reading-code" | "web-page" => (Glyph::BookOpen, BLUE),
         "github" | "pull-request" | "commit" | "push" => (Glyph::GitBranch, GREEN),
         "searching-code" | "web" => (Glyph::Search, BLUE),
@@ -164,7 +164,7 @@ impl<'a> Log<'a> {
                     .iter()
                     .rev()
                     .find(|s| s.done.is_none())
-                    .map_or("In progress", |s| s.scene.1)
+                    .map_or("In progress", |s| s.scene.phrase.as_str())
                     .to_owned(),
             );
             if let Some(s) = self.seconds {

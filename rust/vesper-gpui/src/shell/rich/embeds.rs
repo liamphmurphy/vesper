@@ -357,6 +357,12 @@ impl Review {
             ));
         }
         let mut base = panel()
+            .child(style::card_header(
+                gpui_kit_assets::IconName::Sparkles,
+                style::VIOLET,
+                "Mockup",
+                if self.busy { "Loading…" } else { "Design" },
+            ))
             .child(header.child(button("refresh", "Refresh", |s, w, cx| s.load(None, w, cx))));
         if let Some(image) = &self.image {
             base = base.child(crate::shell::style::preview(

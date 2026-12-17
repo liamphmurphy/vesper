@@ -7,22 +7,87 @@ use vesper_client_workbenches::engineering::tools::desktop_viewer as dt;
 pub const COLS: u16 = 88;
 pub const ROWS: u16 = 25;
 
+pub enum Input {
+    Bytes(Vec<u8>),
+    Resize(u16, u16),
+    Scroll(i32),
+    Audio(bool),
+}
+pub struct TerminalRow {
+    pub text: String,
+    pub spans: Vec<(std::ops::Range<usize>, vt100::Color, vt100::Color, bool)>,
+}
+fn terminal_row(screen: &vt100::Screen, row: u16) -> TerminalRow {
+    let mut line = TerminalRow {
+        text: String::new(),
+        spans: vec![],
+    };
+    for col in 0..screen.size().1 {
+        let Some(cell) = screen.cell(row, col) else {
+            continue;
+        };
+        if cell.is_wide_continuation() {
+            continue;
+        }
+        let start = line.text.len();
+        let s = cell.contents();
+        line.text.push_str(if s.is_empty() { " " } else { s });
+        let (mut fg, mut bg) = (cell.fgcolor(), cell.bgcolor());
+        if cell.inverse() {
+            std::mem::swap(&mut fg, &mut bg)
+        }
+        let bold = cell.bold();
+        if let Some((range, a, b, c)) = line.spans.last_mut()
+            && (*a, *b, *c) == (fg, bg, bold)
+        {
+            range.end = line.text.len();
+        } else {
+            line.spans.push((start..line.text.len(), fg, bg, bold))
+        }
+    }
+    line
+}
+
+#[cfg(target_os = "macos")]
+fn audio_pipe() -> std::sync::mpsc::SyncSender<Vec<u8>> {
+    use std::io::Write;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(6);
+    std::thread::spawn(move || {
+        let Ok(path) = std::env::current_exe() else {
+            return;
+        };
+        let Ok(mut child) = std::process::Command::new(path.with_file_name("VesperReader"))
+            .args(["Desktop", "--desktop-audio"])
+            .env_clear()
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        else {
+            return;
+        };
+        if let Some(mut pipe) = child.stdin.take() {
+            for packet in rx {
+                if pipe.write_all(&packet).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = child.wait();
+    });
+    tx
+}
+
 pub enum Output {
     Screen(image::RgbaImage),
-    Terminal(Vec<String>, (u16, u16)),
+    Terminal(Vec<TerminalRow>, (u16, u16)),
 }
 pub struct Connection {
     id: String,
     terminal: bool,
-    input: Receiver<Vec<u8>>,
+    input: Receiver<Input>,
     output: Sender<Result<Output>>,
 }
 impl Client {
-    pub fn console(
-        &self,
-        id: String,
-        terminal: bool,
-    ) -> (Sender<Vec<u8>>, Receiver<Result<Output>>) {
+    pub fn console(&self, id: String, terminal: bool) -> (Sender<Input>, Receiver<Result<Output>>) {
         let (tx, input) = async_channel::bounded(128);
         let (output, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::Console(Connection {
@@ -53,13 +118,17 @@ struct Decoder {
     desktop: std::sync::Arc<dt::DtDesktopDecoder>,
     pty: Option<vt100::Parser>,
     dirty: bool,
+    #[cfg(target_os = "macos")]
+    audio: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
 }
 impl Decoder {
     fn new(terminal: bool) -> Self {
         Self {
             desktop: dt::DtDesktopDecoder::new(),
-            pty: terminal.then(|| vt100::Parser::new(ROWS, COLS, 0)),
+            pty: terminal.then(|| vt100::Parser::new(ROWS, COLS, 4000)),
             dirty: false,
+            #[cfg(target_os = "macos")]
+            audio: None,
         }
     }
     fn receive(&mut self, bytes: &[u8]) -> Result<()> {
@@ -73,6 +142,28 @@ impl Decoder {
                 .map_err(|_| "Invalid desktop frame")?
             {
                 dt::DtServerEvent::FrameUpdated { .. } => self.dirty = true,
+                #[cfg(target_os = "macos")]
+                dt::DtServerEvent::AudioPacket {
+                    sample_rate,
+                    channels,
+                    codec: 1,
+                    data,
+                    ..
+                } => {
+                    if let Some(tx) = &self.audio
+                        && data.len() <= 262144
+                    {
+                        let mut packet = sample_rate.to_be_bytes().to_vec();
+                        packet.push(channels);
+                        packet.extend((data.len() as u32).to_be_bytes());
+                        packet.extend(data);
+                        if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) =
+                            tx.try_send(packet)
+                        {
+                            self.audio = None;
+                        }
+                    }
+                }
                 dt::DtServerEvent::ErrorNotice { .. } => return Err("Desktop unavailable"),
                 _ => {}
             }
@@ -86,8 +177,14 @@ impl Decoder {
         if let Some(p) = &self.pty {
             let screen = p.screen();
             return Some(Output::Terminal(
-                screen.rows(0, COLS).collect(),
-                screen.cursor_position(),
+                (0..screen.size().0)
+                    .map(|i| terminal_row(screen, i))
+                    .collect(),
+                if screen.scrollback() == 0 && !screen.hide_cursor() {
+                    screen.cursor_position()
+                } else {
+                    (u16::MAX, 0)
+                },
             ));
         }
         let (w, h) = (
@@ -118,7 +215,13 @@ impl Connection {
             .map_err(|_| "Cannot attach to this desktop")?;
         let mut decoder = Decoder::new(self.terminal);
         if !self.terminal {
-            let hello = dt::dt_encode_client_hello_with_options(1440, 900, 100, 1, false);
+            let hello = dt::dt_encode_client_hello_with_options(
+                1440,
+                900,
+                100,
+                1,
+                cfg!(target_os = "macos"),
+            );
             socket
                 .send(Message::Binary(hello.into()))
                 .await
@@ -136,7 +239,32 @@ impl Connection {
             },
             input=self.input.recv()=>{
             let Ok(input)=input else{return Ok(())};
-            socket.send(Message::Binary(input.into())).await.map_err(|_|"Disconnected while sending input")?;
+            let msg=match input{
+             Input::Bytes(data)=>{
+              if let Some(parser)=decoder.pty.as_mut(){parser.screen_mut().set_scrollback(0);decoder.dirty=true}
+              Message::Binary(data.into())
+             },
+             Input::Resize(cols,rows)=>{
+                let Some(p)=decoder.pty.as_mut()else{continue};
+                p.screen_mut().set_size(rows,cols);decoder.dirty=true;
+                Message::Text(vesper_client_workbenches::engineering::tools::dev_terminal::resize_message(cols.into(),rows.into()).into())
+             },
+             Input::Scroll(delta)=>{
+                if let Some(p)=decoder.pty.as_mut(){
+                  let at=p.screen().scrollback().saturating_add_signed(delta as isize);
+                  p.screen_mut().set_scrollback(at);decoder.dirty=true;
+                }
+                continue
+             },
+             Input::Audio(enabled)=>{
+                #[cfg(target_os="macos")]
+                {decoder.audio=enabled.then(audio_pipe);}
+                #[cfg(not(target_os="macos"))]
+                let _=enabled;
+                continue
+             }
+            };
+            socket.send(msg).await.map_err(|_|"Disconnected while sending input")?;
             },
             _=timer.tick(),if decoder.dirty=>{
             if !self.output.is_full() && let Some(frame)=decoder.take(){let _=self.output.try_send(Ok(frame));}
@@ -157,9 +285,21 @@ mod tests {
         let Some(Output::Terminal(lines, position)) = d.take() else {
             panic!()
         };
-        assert_eq!(lines[1], "日本");
+        assert_eq!(lines[1].text.trim_end(), "日本");
         assert_eq!(position, (1, 4));
         assert!(d.take().is_none())
+    }
+    #[test]
+    fn terminal_history_survives_resize_with_colors() {
+        let mut decoder = Decoder::new(true);
+        let parser = decoder.pty.as_mut().unwrap();
+        parser.screen_mut().set_size(3, 40);
+        parser.process(b"\x1b[31;1mred\x1b[0m\r\nsecond\r\nthird\r\nfourth");
+        parser.screen_mut().set_scrollback(1);
+        let first = terminal_row(parser.screen(), 0);
+        assert_eq!(first.text.trim(), "red");
+        assert_eq!(first.spans[0].1, vt100::Color::Idx(1));
+        assert!(first.spans[0].3)
     }
     #[test]
     fn sockets_cannot_follow_an_external_desktop_id() {
@@ -229,14 +369,14 @@ mod wire_tests {
                     match rx.recv().await.unwrap().unwrap() {
                         Output::Terminal(rows, _) => {
                             assert!(terminal);
-                            assert_eq!(rows[0], "Hello")
+                            assert_eq!(rows[0].text.trim_end(), "Hello")
                         }
                         Output::Screen(frame) => {
                             assert!(!terminal);
                             assert_eq!(frame.as_raw(), &[42, 55, 66, 255])
                         }
                     }
-                    tx.send(vec![65]).await.unwrap();
+                    tx.send(Input::Bytes(vec![65])).await.unwrap();
                     assert!(rx.recv().await.unwrap().is_err());
                 };
                 tokio::join!(peer, ui, connection.run(&app));

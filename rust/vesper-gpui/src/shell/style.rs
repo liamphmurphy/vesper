@@ -22,6 +22,35 @@ pub(super) const PINK: u32 = 0xf49aba;
 pub(super) const POSITIVE: u32 = 0x1c3333;
 pub(super) const NEGATIVE: u32 = 0x36252f;
 pub(super) const CAUTION: u32 = 0x372d28;
+/// The same hierarchy as the PR pipeline, including at narrow transcript widths.
+pub(super) fn card_header(
+    g: Glyph,
+    color: u32,
+    title: impl Into<SharedString>,
+    status: impl Into<SharedString>,
+) -> Div {
+    let status = status.into();
+    review_header(
+        div().w_full().min_w_0().flex().items_center().flex_wrap(),
+        color,
+    )
+    .child(review_icon(g, color))
+    .child(
+        div()
+            .flex_1()
+            .min_w(px(100.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(15.))
+            .text_color(rgb(TEXT))
+            .child(title.into()),
+    )
+    .when(!status.is_empty(), |d| {
+        d.child(review_status(status, color))
+    })
+}
+pub(super) fn chat_panel() -> Div {
+    review_panel(BLUE).flex().flex_col()
+}
 pub(super) fn icon(g: Glyph, color: u32, size: f32) -> Icon {
     Icon::new(g).size(px(size)).text_color(rgb(color))
 }

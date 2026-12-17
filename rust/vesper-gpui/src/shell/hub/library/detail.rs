@@ -33,6 +33,50 @@ fn file_preview(v: &Value) -> String {
     }
     text
 }
+fn reader_start(saved: &Value, lines: &[Value], total: usize) -> usize {
+    let p = &saved["position"];
+    if let Some(i) = p["paragraph"].as_u64() {
+        return (i as usize).min(total.saturating_sub(1));
+    }
+    if let Some(sec) = p["timestamp_sec"].as_f64().filter(|_| !lines.is_empty()) {
+        return lines
+            .partition_point(|v| v["start"].as_f64().unwrap_or_default() <= sec)
+            .saturating_sub(1);
+    }
+    let percent = p["percent"]
+        .as_f64()
+        .or_else(|| saved["percent"].as_f64())
+        .unwrap_or_default();
+    ((percent * total as f64 / 100.) as usize).min(total.saturating_sub(1))
+}
+fn reader_progress(start: usize, total: usize, fraction: f64) -> f64 {
+    let start = start as f64 / total.max(1) as f64;
+    ((start + (1. - start) * fraction) * 100.).clamp(0., 100.)
+}
+#[core::prelude::v1::test]
+fn progress_resumes_swift_positions() {
+    assert_eq!(reader_start(&json!({"position":{"percent":75}}), &[], 8), 6);
+    assert_eq!(
+        reader_start(
+            &json!({"position":{"timestamp_sec":13}}),
+            &[json!({"start":0}), json!({"start":10})],
+            2
+        ),
+        1
+    );
+    assert_eq!(reader_progress(0, 8, 0.75), 75.);
+    assert_eq!(reader_progress(4, 8, 0.5), 75.);
+    assert_eq!(reader_progress(4, 8, 1.), 100.);
+}
+fn ink_color(name: &str) -> u32 {
+    match name {
+        "green" => hig::GREEN,
+        "blue" => hig::BLUE,
+        "purple" => hig::VIOLET,
+        "pink" => hig::RED,
+        _ => hig::ORANGE,
+    }
+}
 fn reader_kind(it: &Value) -> &'static str {
     if field(it, "video_id").is_empty() {
         "web"
@@ -161,19 +205,72 @@ impl Workspace {
         if data.is_null() {
             return body;
         }
+        let l = &self.hub.library;
+        let mut tools = row()
+            .flex_wrap()
+            .child(
+                button("reader-smaller", "A−")
+                    .disabled(l.text_size <= 12)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.hub.library.text_size -= 1;
+                        cx.notify()
+                    })),
+            )
+            .child(
+                button("reader-larger", "A+")
+                    .disabled(l.text_size >= 24)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.hub.library.text_size += 1;
+                        cx.notify()
+                    })),
+            )
+            .child(
+                button("typeface", if l.serif { "Sans serif" } else { "Serif" }).on_click(
+                    cx.listener(|s, _, _, cx| {
+                        s.hub.library.serif ^= true;
+                        cx.notify()
+                    }),
+                ),
+            )
+            .child(
+                button(
+                    "show-notes",
+                    if l.hide_notes {
+                        "Show notes"
+                    } else {
+                        "Hide notes"
+                    },
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.hub.library.hide_notes ^= true;
+                    cx.notify()
+                })),
+            );
+        for ink in ["yellow", "green", "blue", "pink", "purple"] {
+            tools = tools.child(
+                button(ink, if l.ink == ink { "◉" } else { "●" })
+                    .tooltip(format!("Highlight in {ink}"))
+                    .text_color(rgb(ink_color(ink)))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.hub.library.ink = ink;
+                        cx.notify()
+                    })),
+            )
+        }
+        body = body.child(tools);
         for (i, a) in self
             .hub
             .rows("Highlights", "annotations")
             .iter()
             .enumerate()
-            .filter(|(_, v)| v["source_id"] == id)
+            .filter(|(_, v)| !l.hide_notes && v["source_id"] == id)
         {
             let key = string(a, "id");
             body = body.child(
                 row()
                     .child(
-                        muted(string(a, "quote"))
-                            .text_color(rgb(hig::ORANGE))
+                        muted(format!("{} {}", field(a, "quote"), field(a, "note")))
+                            .text_color(rgb(ink_color(field(a, "color"))))
                             .flex_1(),
                     )
                     .child({
@@ -216,7 +313,7 @@ impl Workspace {
                     (
                         String::new(),
                         text.into(),
-                        json!({"percent":i as f64/total as f64,"paragraph":i}),
+                        json!({"percent":reader_progress(i,total,0.),"paragraph":i}),
                     )
                 })
                 .collect()
@@ -255,10 +352,11 @@ impl Workspace {
             return stack().child(focus);
         }
         let total = chunks.len().max(1);
-        let start = self.hub.data("Reader position")["position"]["paragraph"]
-            .as_u64()
-            .unwrap_or(0) as usize;
-        let start = if start < total { start } else { 0 };
+        let start = reader_start(
+            self.hub.data("Reader position"),
+            array(data, "lines"),
+            total,
+        );
         if start > 0 {
             body = body.child(
                 button(
@@ -296,7 +394,7 @@ impl Workspace {
         let paragraphs=chunks.into_iter().enumerate().skip(if query.is_empty(){start}else{0}).filter(|(_,(_,t,_))|t.to_lowercase().contains(&query)).map(|(i,(stamp,quote,locator))|{
             let value=json!({
                 "source_kind":reader_kind(it),"source_id":id,"source_title":title(it),
-                "source_url":field(it,"url"),"quote":quote,"note":"","color":"yellow","locator":locator
+                "source_url":field(it,"url"),"quote":quote,"note":"","color":l.ink,"locator":locator
             });
             let seek=cue_url(&value);
             let card_data=value.clone();
@@ -309,7 +407,7 @@ impl Workspace {
             row().items_start().when(!stamp.is_empty(),|v|if let Some(url)=seek {
                 v.child(button(("play-cue",i),stamp).on_click(move|_,_,cx|cx.open_url(url.as_str())))
             }else{v.child(muted(stamp))})
-                .child(div().flex_1().child(quote)).child(more).child(highlight).child(button(("study",i),"Flashcard…").on_click(cx.listener(move|s,_,w,cx|s.study_card(card_data.clone(),w,cx))))
+                .child(div().flex_1().min_w_0().text_size(px(l.text_size as f32)).line_height(px(l.text_size as f32*1.55)).when(l.serif,|v|v.font_family("Georgia")).child(quote)).child(more).child(highlight).child(button(("study",i),"Flashcard…").on_click(cx.listener(move|s,_,w,cx|s.study_card(card_data.clone(),w,cx))))
         });
         body.child(label("Reader")).children(paragraphs)
     }
@@ -327,6 +425,25 @@ impl Workspace {
                     cx.notify()
                 })),
             );
+        if !l.projects
+            && l.kind != "moment"
+            && valid(&id)
+            && let Some(login) = &self.desktop.login
+        {
+            let url = format!(
+                "{}{}",
+                login.profile.url.trim_end_matches('/'),
+                logic::content_path(&id, false)
+            );
+            let url = if kind == "link" {
+                string(it, "url")
+            } else {
+                url
+            };
+            actions = actions.child(button("copy-library-url", "Copy link").on_click(
+                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone())),
+            ))
+        }
         let chat = string(it, "chat_id");
         if valid(&chat) {
             actions = actions.child(button("library-chat", "Open chat").on_click(
@@ -600,7 +717,8 @@ impl Workspace {
                             return d.track_scroll(&l.filtered_position);
                         }
                         let d = d.track_scroll(handle);
-                        if kind != "link" || l.study_target.is_some() {
+                        if kind != "link" || it["link_status"] == "done" || l.study_target.is_some()
+                        {
                             return d;
                         }
                         let key = string(it, "id");
@@ -646,7 +764,7 @@ impl Workspace {
             let body=format!("> {}\n\n[{}]({})\n\n{}",f[0].replace('\n',"\n> "),field(&ask,"source_title"),field(&ask,"source_url"),f[1]);
             s.new_in_space(None,w,cx);s.prepare_prompt(s.nav.current(),body,w,cx)
         }).action("Resume here",move|s,_,w,cx|{
-            let data=json!({"source_id":source["source_id"],"source_kind":source["source_kind"],"position":{"paragraph":index,"locator":source["locator"]},"percent":index as f64/total as f64});
+            let data=json!({"source_id":source["source_id"],"source_kind":source["source_kind"],"position":{"paragraph":index,"locator":source["locator"]},"percent":reader_progress(index,total,0.)});
             s.sheet_request(Method::PUT,"/api/v1/reader/progress".into(),Some(data),w,cx,|s,v,_,cx|{s.hub.library.scroll_save=None;s.hub.library.positions.entry(string(&v,"source_id")).or_default().set_offset(point(px(0.),px(0.)));s.hub.data.insert("Reader position",v);s.close_sheet(cx)});Ok(())
         });
         self.show_sheet(sh, w, cx)
@@ -664,9 +782,15 @@ impl Workspace {
         if !self.hub.library.cues.read(cx).value().is_empty() {
             return;
         }
-        let base = self.hub.data("Reader position")["position"]["paragraph"]
-            .as_u64()
-            .unwrap_or_default();
+        let data = self.hub.data("Reader");
+        let lines = array(data, "lines");
+        let total = if kind == "video" {
+            lines.len()
+        } else {
+            field(data, "markdown").split("\n\n").count()
+        }
+        .max(1);
+        let base = reader_start(self.hub.data("Reader position"), lines, total);
         let epoch = self.account.epoch;
         self.hub.library.scroll_save=Some(cx.spawn_in(w,async move|weak,cx|{
             cx.background_executor().timer(std::time::Duration::from_millis(450)).await;
@@ -674,7 +798,7 @@ impl Workspace {
                 if epoch!=s.account.epoch{return}
                 let y=f32::from(handle.offset().y).min(0.);
                 let range=f32::from(handle.max_offset().y).abs().max(1.);
-                let data=json!({"source_kind":kind,"source_id":id,"position":{"paragraph":base,"offset_y":y},"percent":(-y/range).clamp(0.,1.)});
+                let data=json!({"source_kind":kind,"source_id":id,"position":{"paragraph":base,"offset_y":y},"percent":reader_progress(base,total,(-y/range).clamp(0.,1.) as f64)});
                 s.request(Method::PUT,"/api/v1/reader/progress".into(),Some(data),w,cx,|_,_,_,_|{});
             });
         }));

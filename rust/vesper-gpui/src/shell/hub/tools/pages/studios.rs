@@ -1,5 +1,8 @@
 use super::*;
 use crate::shell::style as hig;
+use vesper_client_workbenches::engineering::tools::http_client::{
+    DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS,
+};
 fn request_auth(old: &Value, f: &Values) -> Result<Value, String> {
     let kind = &f["Authentication"];
     let same = old["type"] == *kind;
@@ -46,10 +49,20 @@ fn request_auth(old: &Value, f: &Values) -> Result<Value, String> {
 
 mod collections;
 use collections::*;
-fn response(v: &Value) -> Div {
+fn response(v: &Value, raw_mode: bool, idx: usize, cx: &Cx) -> Div {
+    let copy = |id: &str, title: &str, value: String| {
+        link(
+            format!("response-{idx}-{id}"),
+            title,
+            cx,
+            move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(value.clone())),
+        )
+    };
+
     let raw = field(v, "response_body");
     let code = n(v, "status_code");
-    let body = if raw.len() < 64 * 1024
+    let body = if !raw_mode
+        && raw.len() < 64 * 1024
         && let Ok(v) = read_json(raw)
     {
         let formatted = serde_json::to_string_pretty(&v).unwrap_or_default();
@@ -78,7 +91,34 @@ fn response(v: &Value) -> Div {
         .child(label("Sent request"))
         .child(lines_view(sent_request(v)))
         .child(label("Response headers"))
-        .child(lines_view(headers(&v["response_headers"])))
+        .children(
+            headers(&v["response_headers"])
+                .lines()
+                .enumerate()
+                .map(|(n, h)| {
+                    let value = h.split_once(" · ").map_or(h, |p| p.1);
+                    row()
+                        .flex_wrap()
+                        .child(lines_view(h.to_owned()).flex_1())
+                        .child(copy(&format!("value-{n}"), "Copy value", value.into()))
+                        .child(copy(&format!("line-{n}"), "Copy line", h.into()))
+                }),
+        )
+        .child(
+            row()
+                .flex_wrap()
+                .child(link(
+                    ("format-response", idx),
+                    if raw_mode { "Pretty" } else { "Raw" },
+                    cx,
+                    |s, _, cx| {
+                        let p = &mut s.hub.tools.pages;
+                        p.raw_http = !p.raw_http;
+                        cx.notify()
+                    },
+                ))
+                .child(copy("body", "Copy body", raw.into())),
+        )
         .child(lines_view(string(v, "error")).text_color(rgb(RED)))
         .child(body.font_family("Menlo"))
         .when(v["response_truncated"] == true || raw.len() >= 65536, |c| {
@@ -141,20 +181,51 @@ impl Workspace {
             Field("Credential · blank keeps existing", String::new(), 0),
             item("Body mode", initial(&v, "body_mode", "none")),
             area("Body", field(&v, "body")),
-            item("Timeout · ms", n(&v, "timeout_ms").max(1000).to_string()),
+            item(
+                "Timeout · ms",
+                v["timeout_ms"]
+                    .as_i64()
+                    .filter(|v| *v > 0)
+                    .unwrap_or(DEFAULT_TIMEOUT_MS)
+                    .to_string(),
+            ),
         ];
-        self.form("Saved request", "Save", fields, w, cx, move |s, f, w, cx| {
-            let mut data = json!({"name":required(&f["Name"])?,"method":required(&f["Method"])?.to_uppercase(),"url":required(&f["URL"])?,
- "params":pairs(&f["Parameters"],&v,"params")?,"headers":pairs(&f["Headers"],&v,"headers")?,"body":f["Body"],"body_mode":f["Body mode"],"timeout_ms":number(&f["Timeout · ms"],1,120000)?});
-            data["auth"]=request_auth(&v["auth"],f)?;
-            data["body_form"]=pairs(&f["Form data"],&v,"body_form")?;
-            data["follow_redirects"]=json!(f["Follow redirects"]=="Yes");
+        let title = if id.is_empty() {
+            "New request"
+        } else {
+            "Saved request"
+        };
+        self.form(title, "Save", fields, w, cx, move |s, f, w, cx| {
+            let timeout = number(&f["Timeout · ms"], MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)?;
+            let mut data = json!({
+                "name": required(&f["Name"])?,
+                "method": required(&f["Method"])?.to_uppercase(),
+                "url": required(&f["URL"])?,
+                "params": pairs(&f["Parameters"], &v, "params")?,
+                "headers": pairs(&f["Headers"], &v, "headers")?,
+                "body": f["Body"],
+                "body_mode": f["Body mode"],
+                "timeout_ms": timeout,
+                "auth": request_auth(&v["auth"], f)?,
+                "body_form": pairs(&f["Form data"], &v, "body_form")?,
+                "follow_redirects": f["Follow redirects"] == "Yes"
+            });
             for key in ["folder_id", "sort_order"] {
                 if !v[key].is_null() {
                     data[key] = v[key].clone()
                 }
             }
-            s.hub_write(method.clone(), path.clone(), Some(data), w, cx);
+            if f.contains_key("Send draft") && method == Method::PUT {
+                s.hub_write(
+                    Method::POST,
+                    format!("{path}/run"),
+                    Some(json!({"override":data})),
+                    w,
+                    cx,
+                );
+            } else {
+                s.hub_write(method.clone(), path.clone(), Some(data), w, cx);
+            }
             Ok(())
         })
     }
@@ -196,8 +267,8 @@ impl Workspace {
             )
             .child(self.page_tabs(Http, &["Requests", "Environments", "History"], cx));
         if self.section(Http) == 2 {
-            for v in self.hub.rows("History", "executions") {
-                d = d.child(response(v))
+            for (idx, v) in self.hub.rows("History", "executions").iter().enumerate() {
+                d = d.child(response(v, self.hub.tools.pages.raw_http, idx, cx))
             }
             return d;
         }
@@ -260,7 +331,12 @@ impl Workspace {
                 })),
         );
         if self.feedback(Http).is_object() {
-            d = d.child(response(self.feedback(Http)))
+            d = d.child(response(
+                self.feedback(Http),
+                self.hub.tools.pages.raw_http,
+                0,
+                cx,
+            ))
         }
         for (i, r) in array(b, "requests").iter().enumerate() {
             let id = string(r, "id");
@@ -491,4 +567,26 @@ fn blank_credential_keeps_secret_references_only_for_the_same_scheme() {
     assert_eq!(request_auth(&old, &values).unwrap(), old);
     values.insert("Authentication", "none".into());
     assert_eq!(request_auth(&old, &values).unwrap(), json!({"type":"none"}));
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn request_editor_keeps_short_timeouts_and_defaults(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(960.), px(720.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            for (request, expected) in [
+                (Value::Null, "30000"),
+                (json!({"id":"existing","timeout_ms":250}), "250"),
+            ] {
+                s.request_form(request, w, cx);
+                assert_eq!(
+                    s.hub.tools.form.as_ref().unwrap().line("Timeout · ms", cx),
+                    expected
+                );
+            }
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
 }

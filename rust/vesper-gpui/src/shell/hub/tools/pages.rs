@@ -47,6 +47,7 @@ pub(super) struct State {
     section: HashMap<Destination, usize>,
     pin: Option<(String, f32, f32)>,
     zoom_mockup: bool,
+    pub(super) raw_http: bool,
     baseline: Option<(String, String)>,
     period: usize,
     report_persona: String,
@@ -267,6 +268,7 @@ impl Workspace {
             Reports => return self.report_keys(),
             Scheduled => keys.extend([
                 ("Automation", "workflows".into()),
+                ("Apps", "custom-apps".into()),
                 ("Personas", "personas".into()),
             ]),
             Calendar => keys.extend([

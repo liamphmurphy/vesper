@@ -1112,3 +1112,18 @@ fn interrupted_take_stays_in_account_without_scratchpad_or_consent(cx: &mut Test
         gpui_component::Root::new(view, w, cx)
     });
 }
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn quit_checks_capture_in_another_workspace(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(960.), px(720.)), |w, cx| {
+        let recorder = cx.new(|cx| Workspace::new(w, cx));
+        let chat = cx.new(|cx| Workspace::new(w, cx));
+        recorder.update(cx, |s, _| s.hub.tools.pages.capture = true);
+        chat.update(cx, |s, cx| assert!(!s.safe_to_quit(cx)));
+        recorder.update(cx, |s, _| s.hub.tools.pages.capture = false);
+        chat.update(cx, |s, cx| assert!(s.safe_to_quit(cx)));
+        gpui_component::Root::new(chat, w, cx)
+    });
+}

@@ -13,6 +13,7 @@ mod detail;
 mod study;
 pub(super) use study::card_source;
 mod files;
+mod selection;
 pub(super) use files::open_reader;
 #[cfg(target_os = "macos")]
 pub(in crate::shell) use files::reader_mode;
@@ -42,6 +43,11 @@ pub(super) const PROJECTS: [(&str, &str); 8] = [
 ];
 type Photo = Result<Arc<Image>, &'static str>;
 pub(super) struct Library {
+    text_size: u8,
+    serif: bool,
+    hide_notes: bool,
+    ink: &'static str,
+    removal: Option<Task<()>>,
     pub(super) items: Vec<Value>,
     pub(super) visible: Vec<usize>,
     pub(super) generation: u64,
@@ -65,7 +71,7 @@ pub(super) struct Library {
     pub(super) study_target: Option<Value>,
     pub(super) preview: String,
     archive_folder: String,
-    scroll_save: Option<gpui::Task<()>>,
+    pub(super) scroll_save: Option<gpui::Task<()>>,
     pub(super) positions: HashMap<String, ScrollHandle>,
     structured: Value,
     cache: VecDeque<(String, Photo)>,
@@ -106,6 +112,11 @@ impl Library {
         })
         .detach();
         Self {
+            text_size: 16,
+            serif: false,
+            hide_notes: false,
+            ink: "yellow",
+            removal: None,
             items: vec![],
             visible: vec![],
             generation: 0,
@@ -400,15 +411,13 @@ impl Workspace {
         }
         let ids = l.selected.ordered(&l.ids());
         if l.kind == "moment" {
-            if ids.len() == 1 {
-                self.ask(
-                    "Delete this moment from memory?".into(),
-                    Method::DELETE,
-                    format!("memories/{}?scope=all", ids[0]),
-                    None,
-                    cx,
-                )
-            }
+            self.ask(
+                format!("Delete {} selected moments from memory?", ids.len()),
+                Method::DELETE,
+                "moments/selection".into(),
+                Some(json!({"ids":ids})),
+                cx,
+            );
             return;
         }
         let choices = selected
@@ -453,7 +462,7 @@ impl Workspace {
             let cols = l.cols(width);
             match k {
                 "a" if mods.platform || mods.control => {
-                    if !l.projects && l.kind != "moment" {
+                    if !l.projects {
                         l.selected.select_all(&l.ids());
                         l.selecting = true
                     }
@@ -610,7 +619,7 @@ impl Workspace {
                         let Some(it) = l.items.iter().find(|v| v["id"] == id) else {
                             return;
                         };
-                        let modifier = if l.projects || l.kind == "moment" {
+                        let modifier = if l.projects {
                             KlSelectionModifier::None
                         } else {
                             tap_modifier(
@@ -647,7 +656,14 @@ impl Workspace {
                         .aria_label("Filter loaded Library items"),
                 ),
             )
-            .when(!l.projects && l.kind != "moment", |v| {
+            .when(l.projects, |v| {
+                v.child(
+                    button("project-upload", "Import documents…")
+                        .disabled(self.client.is_none() || self.hub.busy)
+                        .on_click(cx.listener(|s, _, w, cx| s.project_picker(w, cx))),
+                )
+            })
+            .when(!l.projects, |v| {
                 v.child(
                     button(
                         "select-library",
@@ -660,11 +676,13 @@ impl Workspace {
                         cx.notify()
                     })),
                 )
-                .child(
-                    button("upload-library", "Upload")
-                        .disabled(self.client.is_none() || self.hub.busy)
-                        .on_click(cx.listener(|s, _, w, cx| s.pick_library_file(w, cx))),
-                )
+                .when(l.kind != "moment", |v| {
+                    v.child(
+                        button("upload-library", "Upload")
+                            .disabled(self.client.is_none() || self.hub.busy)
+                            .on_click(cx.listener(|s, _, w, cx| s.pick_library_file(w, cx))),
+                    )
+                })
             })
             .child(
                 button("reload-library", "↻")
@@ -682,6 +700,22 @@ impl Workspace {
             .child(toolbar)
             .child(muted(description).text_size(px(14.)));
         let mut main = stack().flex_1().gap_3().py_5().child(heading);
+        if l.projects {
+            main=main.child(card().mx_6().child(muted("Drop Markdown, PDFs or images here. Choose a document type in the sidebar or use automatic detection.")).id("project-drop").on_drop(cx.listener(|s,paths:&ExternalPaths,w,cx|s.import_project_docs(paths.paths().to_vec(),w,cx))))
+        }
+        if l.removal.is_some() {
+            main = main.child(
+                row()
+                    .px_6()
+                    .child(label("Removing selection in 8 seconds"))
+                    .child(
+                        button("undo-library", "Undo").on_click(cx.listener(|s, _, _, cx| {
+                            s.hub.library.removal = None;
+                            cx.notify()
+                        })),
+                    ),
+            )
+        }
         if l.kind == "moment" {
             main = main.child(self.fridge_bar(cx))
         }
@@ -689,8 +723,21 @@ impl Workspace {
             let count = l.selected.selected.len();
             main = main.child(
                 row()
+                    .flex_wrap()
                     .px_6()
                     .child(label(format!("{count} selected")))
+                    .when(
+                        cfg!(target_os = "macos") && l.kind != "moment" && l.kind != "link",
+                        |v| {
+                            v.child(
+                                button("quick-look", "Quick Look")
+                                    .disabled(count == 0)
+                                    .on_click(
+                                        cx.listener(|s, _, w, cx| s.quick_look_selected(w, cx)),
+                                    ),
+                            )
+                        },
+                    )
                     .child(
                         button("all-loaded", "Toggle all loaded").on_click(cx.listener(
                             |s, _, _, cx| {
@@ -702,7 +749,7 @@ impl Workspace {
                     )
                     .child(
                         button("remove", "Remove…")
-                            .disabled(count == 0 || count > 500)
+                            .disabled(count == 0 || count > 500 || l.removal.is_some())
                             .on_click(cx.listener(|s, _, _, cx| s.delete_selected(cx))),
                     ),
             )
