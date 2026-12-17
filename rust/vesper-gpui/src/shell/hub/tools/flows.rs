@@ -1055,22 +1055,6 @@ impl Workspace {
 }
 
 impl Workspace {
-    pub(in crate::shell) fn review_workflow(
-        &mut self,
-        chat: &str,
-        id: &str,
-        input: &str,
-        w: &mut Window,
-        cx: &mut Cx,
-    ) {
-        if !valid(chat) || !valid(id) || self.client.is_none() {
-            return;
-        }
-        let name = self.pages[self.nav.current()].page.title.clone();
-        self.tool_link(&format!("/workflows/{id}"), w, cx);
-        self.workflow_form(chat, &name, id, input, w, cx)
-    }
-
     fn workflow_form(
         &mut self,
         chat: &str,

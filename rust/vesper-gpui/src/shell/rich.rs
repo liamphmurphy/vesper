@@ -10,6 +10,7 @@ use vesper_client_rich_blocks::{
     tabletop,
 };
 
+mod actions;
 mod briefing;
 mod card;
 mod checks;
@@ -17,10 +18,14 @@ mod controls;
 mod displays;
 pub(super) use displays::sparkline;
 mod embeds;
+mod everyday;
+mod frame;
 mod illustration;
 mod inspection;
 pub(super) mod linked;
 mod marks;
+mod media_cards;
+mod planning_cards;
 mod plans;
 pub(super) use plans::comparison;
 mod references;
@@ -46,6 +51,14 @@ static CHAT: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     BASIC
         .clone()
         .block_parser(|node, context| {
+            if let Node::List(_) = node
+                && let Some(source) = context.node_source(node)
+                && let Some(tasks) = checks::parse_tasks(node, source)
+            {
+                return Some(
+                    MarkdownNode::new("chat-tasks", Arc::new(tasks)).markdown(source.to_owned()),
+                );
+            }
             if let Some(checks) = checks::parse(node) {
                 return Some(
                     MarkdownNode::new("checks", Arc::new(checks))
@@ -401,10 +414,29 @@ impl RenderOnce for Body {
         let references = references::strip(&mut text, id, streaming, window, cx);
         let checklist = reply
             .as_ref()
-            .and_then(|r| r.checklist(&mut text, window, cx));
+            .and_then(|r| r.checklist(&mut text, window, cx))
+            .map(Arc::new);
+        let task_target = reply.clone();
+        let tasks = checklist.clone();
         let target = reply.clone();
         let extensions = CHAT
             .clone()
+            .block_renderer("chat-tasks", move |node, window, cx| {
+                let offset = node.source_range().map_or(0, |r| r.start);
+                div()
+                    .id(("chat-tasks", offset))
+                    .children(node.data::<Arc<checks::TaskList>>().map(|list| {
+                        checks::task_view(
+                            frame::base(f32::from(window.viewport_size().width), false),
+                            list,
+                            offset,
+                            tasks.clone(),
+                            task_target.as_ref(),
+                            window,
+                            cx,
+                        )
+                    }))
+            })
             .block_renderer("checks", |node, _, _| {
                 div()
                     .id(("checklist", node.source_range().map_or(0, |r| r.start)))

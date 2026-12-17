@@ -370,26 +370,6 @@ pub(super) fn tour(base: Div, v: &eng::RbCodeTour, state: &Entity<State>, s: &St
             ),
     )
 }
-pub(super) fn cron(base: Div, v: &eng::RbCron) -> Div {
-    title(base, &v.title)
-        .children(v.timezone.clone().map(|t| pill(t, BLUE)))
-        .children(v.entries.iter().enumerate().map(|(i, e)| {
-            section()
-                .child(
-                    row()
-                        .child(strong(e.heading()).flex_1())
-                        .child(mono(e.schedule.clone()).text_color(rgb(VIOLET)))
-                        .child(copy(("schedule", i), "Copy schedule", e.schedule.clone())),
-                )
-                .children(e.description())
-                .children(e.error.clone().map(|t| muted(t).text_color(rgb(RED))))
-                .children(
-                    e.command
-                        .as_deref()
-                        .map(|command| shell_command(("cron-command", i), command)),
-                )
-        }))
-}
 pub(super) fn flame(base: Div, v: &eng::RbFlame, state: &Entity<State>, s: &State) -> Div {
     let id = s.index as i64;
     let target = v.zoom_target(id);

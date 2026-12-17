@@ -1,12 +1,17 @@
-//! Small diagrams are constructed once when Markdown is parsed. Only numeric
-//! geometry and fixed colors enter the rendered SVG. Clipboard labels are XML escaped.
+//! Native visual cards and chart artwork prepared from parsed rich blocks.
 use super::*;
 mod explore;
+mod graph;
+mod map;
+mod timeline;
 use crate::shell::palette;
 use crate::shell::style as hig;
+pub(super) use graph::graph;
+pub(super) use map::{itinerary, map};
 use special::*;
+use std::fmt::Write as _;
 use std::sync::Mutex;
-use std::{collections::HashMap, fmt::Write as _};
+pub(super) use timeline::timeline;
 use vesper_client_rich_blocks::graphs::*;
 pub(super) fn color(i: usize) -> u32 {
     palette::SERIES[i % palette::SERIES.len()]
@@ -21,12 +26,9 @@ pub(super) struct Diagram {
     artwork: Mutex<Option<Artwork>>,
     pub(super) axis: Option<Vec<f64>>,
     pub(super) marks: Arc<marks::Marks>,
-    labels: Vec<(f64, f64, String)>,
     plot_spec: Option<Arc<RbPlotSpec>>,
-    connections: Vec<(usize, usize)>,
-    routes: Option<usize>,
-    #[cfg(target_os = "macos")]
-    geography: Option<Arc<Vec<u8>>>,
+    graph: Option<Arc<graph::Graph>>,
+    map: Option<Arc<map::Map>>,
     legend: Vec<(u32, String)>,
     title: Option<String>,
     subtitle: Option<String>,
@@ -36,12 +38,9 @@ impl Diagram {
         Self {
             title,
             subtitle,
-            labels: vec![],
             plot_spec: None,
-            connections: vec![],
-            routes: None,
-            #[cfg(target_os = "macos")]
-            geography: None,
+            graph: None,
+            map: None,
             legend: vec![],
             body,
             artwork: Mutex::new(None),
@@ -119,6 +118,40 @@ impl Diagram {
         )
     }
 }
+fn header(base: Div, title: Option<&str>, subtitle: Option<&str>, accessory: Option<Div>) -> Div {
+    base.child(
+        row()
+            .gap(px(11.))
+            .justify_between()
+            .child(
+                stack()
+                    .flex_1()
+                    .min_w(px(158.))
+                    .gap(px(4.))
+                    .children(title.map(|text| strong(text.to_owned()).text_size(px(19.))))
+                    .children(subtitle.map(|text| muted(text.to_owned()))),
+            )
+            .children(accessory),
+    )
+}
+
+fn footer() -> Div {
+    row()
+        .gap(px(10.))
+        .border_t_1()
+        .border_color(rgb(BORDER))
+        .pt_3()
+}
+
+fn viewport(plot: Div, min_width: f32) -> Stateful<Div> {
+    div()
+        .id("diagram-viewport")
+        .w_full()
+        .min_w_0()
+        .overflow_x_scroll()
+        .child(plot.min_w(px(min_width)))
+}
+
 fn svg(body: &str, isolate: Option<usize>) -> Arc<Image> {
     // Role markers are inserted by our geometry builders only. No message
     // text, title, or category label is interpolated into SVG.
@@ -169,151 +202,6 @@ fn grid() -> String {
         let _ = write!(path, "M0 {}h640 ", 40 * i);
     }
     format!("<path d='{path}' stroke='#{BORDER:06x}'/>")
-}
-pub(super) fn graph(v: RbGraphSpec) -> Diagram {
-    let mut body = String::new();
-    let mut positions = HashMap::new();
-    let mut labels = vec![];
-    let mut legend = vec![];
-    for (i, node) in v.nodes.iter().enumerate() {
-        let angle = std::f64::consts::TAU * i as f64 / v.nodes.len() as f64;
-        let radius = if v.nodes.len() == 1 {
-            0.
-        } else if v.nodes.len() > 16 {
-            0.45 + 0.55 * (i % 3) as f64 / 2.
-        } else {
-            1.
-        };
-        let x = 320. + 275. * angle.sin() * radius;
-        let y = 120. - 90. * angle.cos() * radius;
-        let group = node
-            .group
-            .as_ref()
-            .and_then(|g| v.groups.iter().position(|s| s == g))
-            .unwrap_or(i);
-        positions.insert(node.id.clone(), (x, y, i));
-        legend.push((color(group), format!("{} · {}", i + 1, node.label)));
-        labels.push((x / 640., y / 240., (i + 1).to_string()));
-    }
-    let mut connections = vec![];
-    for e in &v.edges {
-        let (Some(&(x, y, a)), Some(&(u, w, b))) = (positions.get(&e.from), positions.get(&e.to))
-        else {
-            continue;
-        };
-        let _ = write!(
-            body,
-            "<path d='M{x} {y}L{u} {w}' stroke='#{MUTED:06x}' stroke-width='2'/>"
-        );
-        if e.directed {
-            let theta = (w - y).atan2(u - x);
-            let _ = write!(
-                body,
-                "<path d='M0 0L-10 -5V5Z' fill='#{BLUE:06x}' transform='translate({} {}) rotate({})'/>",
-                u - 22. * theta.cos(),
-                w - 22. * theta.sin(),
-                theta.to_degrees()
-            );
-        }
-        connections.push((a, b));
-        legend.push((
-            MUTED,
-            format!(
-                "{} {} {}  {}",
-                a + 1,
-                if e.directed { "→" } else { "↔" },
-                b + 1,
-                e.label.as_deref().unwrap_or_default()
-            ),
-        ));
-    }
-    for (i, node) in v.nodes.iter().enumerate() {
-        let (x, y, _) = positions[&node.id];
-        let _ = write!(
-            body,
-            "<circle cx='{x}' cy='{y}' r='{}' fill='#{:06x}'/>",
-            14. + node.size * 3.,
-            legend[i].0
-        );
-    }
-    Diagram {
-        labels,
-        connections,
-        legend,
-        ..Diagram::new(v.title, v.subtitle, body)
-    }
-}
-pub(super) fn map(v: charts::RbMapSpec) -> Diagram {
-    let mut body = grid();
-    let mut labels = vec![];
-    let mut legend = vec![];
-    let points = v
-        .pins
-        .iter()
-        .map(|p| (p.lon, p.lat))
-        .chain(
-            v.routes
-                .iter()
-                .flat_map(|r| r.points.iter().map(|p| (p.lon, p.lat))),
-        )
-        .collect::<Vec<_>>();
-    let start = explore::start_longitude(&points);
-    let offset = |lon: f64| (lon - start).rem_euclid(360.);
-    let (west, east) = bounds(points.iter().map(|p| offset(p.0)));
-    let (south, north) = bounds(points.iter().map(|p| p.1));
-    let aspect = ((south + north) / 2.).to_radians().cos().max(0.001);
-    let scale = (552. / ((east - west) * aspect)).min(168. / (north - south));
-    let project = |lon: f64, lat: f64| {
-        (
-            320. + (offset(lon) - (west + east) / 2.) * scale * aspect,
-            120. - (lat - (south + north) / 2.) * scale,
-        )
-    };
-    for (i, r) in v.routes.iter().enumerate() {
-        let mut line = String::new();
-        for point in &r.points {
-            let (x, y) = project(point.lon, point.lat);
-            let _ = write!(line, "{x:.2},{y:.2} ");
-        }
-        let _ = write!(
-            body,
-            "<g id='series-{i}'><polyline points='{line}' fill='none' stroke='#{:06x}' stroke-width='4' stroke-linejoin='round'/></g>",
-            color(i)
-        );
-        let km: f64 = r
-            .points
-            .windows(2)
-            .map(|p| explore::kilometres(&p[0], &p[1]))
-            .sum();
-        legend.push((color(i), format!("{} · {km:.2} km", r.label)));
-    }
-    for (i, p) in v.pins.iter().enumerate() {
-        let (x, y) = project(p.lon, p.lat);
-        labels.push((x / 640., y / 240., (i + 1).to_string()));
-        legend.push((
-            BLUE,
-            format!(
-                "{} · {}  {:.4}, {:.4}  {}",
-                i + 1,
-                p.label,
-                p.lat,
-                p.lon,
-                p.detail.as_deref().unwrap_or_default()
-            ),
-        ));
-    }
-    Diagram {
-        labels,
-        routes: Some(v.routes.len()),
-        #[cfg(target_os="macos")]
-        geography: Some(Arc::new(serde_json::json!({
-            "start":start,
-            "pins":v.pins.iter().map(|p|serde_json::json!({"lat":p.lat,"lon":p.lon,"label":p.label,"detail":p.detail})).collect::<Vec<_>>(),
-            "routes":v.routes.iter().enumerate().map(|(i,r)|serde_json::json!({"color":color(i),"points":r.points.iter().map(|p|[p.lat,p.lon]).collect::<Vec<_>>()})).collect::<Vec<_>>()
-        }).to_string().into_bytes())),
-        legend,
-        ..Diagram::new(v.title, v.subtitle, body)
-    }
 }
 fn bounds(points: impl Iterator<Item = f64>) -> (f64, f64) {
     let (lo, hi) = points
@@ -492,45 +380,6 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
         plot_spec: Some(Arc::new(v.clone())),
         ..Diagram::new(v.title, v.subtitle, body)
     }
-}
-pub(super) fn timeline(base: Div, v: &comparisons::RbTimelineSpec) -> Div {
-    let mut base = title(base, &v.title)
-        .children(v.subtitle.clone().map(muted))
-        .child(
-            row()
-                .justify_between()
-                .children(v.axis_ticks(4).into_iter().map(|t| muted(t.label))),
-        );
-    for (i, lane) in v.lanes.iter().enumerate() {
-        if !lane.is_empty() {
-            base = base.child(strong(lane.clone()))
-        }
-        for item in v.items.iter().filter(|event| event.lane == *lane) {
-            let start = v.fraction(item.start);
-            let end = v.fraction(item.end.unwrap_or(item.start));
-            base = base.child(
-                stack()
-                    .gap_1()
-                    .child(
-                        row()
-                            .child(item.label.clone())
-                            .children(item.annotation.clone().map(muted)),
-                    )
-                    .child(
-                        div().relative().h(px(9.)).bg(rgb(BG)).rounded_full().child(
-                            div()
-                                .absolute()
-                                .left(relative(start.min(0.985) as f32))
-                                .w(relative((end - start).max(0.015) as f32))
-                                .h_full()
-                                .rounded_full()
-                                .bg(rgb(color(i))),
-                        ),
-                    ),
-            );
-        }
-    }
-    base
 }
 // Precompute the dense geometry so scrolling never re-samples the data.
 pub(super) fn chart(v: &charts::RbChartSpec) -> Option<Diagram> {
