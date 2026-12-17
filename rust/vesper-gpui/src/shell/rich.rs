@@ -154,7 +154,11 @@ fn safe_link(url: &str) -> bool {
         && vesper_transport::http_to_ws_url(url).is_ok()
 }
 
-fn copy(id: impl Into<ElementId>, label: &'static str, value: String) -> Button {
+pub(super) fn copy(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    value: String,
+) -> Button {
     Button::new(id)
         .small()
         .ghost()

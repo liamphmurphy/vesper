@@ -9,8 +9,10 @@ use vesper_client_scenes::character::ScCharacterState as State;
 use vesper_transport::Method;
 
 mod gates;
+mod lanes;
 mod log;
 mod progress;
+mod rows;
 mod scene;
 mod steps;
 pub(super) use steps::Run as ExportRun;
@@ -451,10 +453,101 @@ impl Activity {
                 let id=format!("{n}-{j}");
                 let description=[["Reading the release checklist","Find open tickets"],["Matching fixes to merged PRs","Compare branches"],["Verifying the install tests","Check CI logs"]][n][j];
                 add(t+j as i64*2,"tool_call",json!({"id":id,"tool":tool,"input":{"description":description,"command":"gh run view 2841 --job install-macos"}}));
-                if !live||n!=2||j==0{add(t+if j==0{2}else{time},"tool_result",json!({"id":id}));}
+                if !live||n!=2||j==0{add(t+if j==0{2}else{time},"tool_result",json!({"id":id,"output":"Two items are still open."}));}
             }
         }
         self.runs.entry("test".into()).or_default().ingest(&json!({"turns":[{"seq":1,"started_at":at(0),"finished_at":(!live).then(||at(32)),"status":if live{"running"}else{"succeeded"}}],"events":events}));
+        if live {
+            self.live = Some("test".into())
+        }
+    }
+}
+
+#[cfg(feature = "snapshots")]
+impl Activity {
+    /// Four subagents in every state, while they work or once they're back.
+    pub(super) fn sample_agents(&mut self, live: bool) {
+        use serde_json::json;
+        let total = if live { 104 } else { 320 };
+        let started = jiff::Timestamp::now().as_second() - total;
+        let at = |seconds| {
+            jiff::Timestamp::from_second(started + seconds)
+                .unwrap()
+                .to_string()
+        };
+        let mut events = Vec::new();
+        let mut add = |t: i64, kind: &str, payload: Value| {
+            events.push(
+                json!({"seq":events.len()+1,"turn_seq":1,"at":at(t),"type":kind,"payload":payload}),
+            )
+        };
+        add(
+            0,
+            "message",
+            json!({"role":"assistant","text":"This splits cleanly, so I’m handing out the parts and keeping the integration myself."}),
+        );
+        for (n, file) in ["log.rs", "steps.rs"].iter().enumerate() {
+            let t = n as i64 * 2;
+            let input = json!({"file_path":format!("activity/{file}")});
+            add(t, "tool_call", json!({"id":file,"tool":"Read","input":input}));
+            add(t + 1, "tool_result", json!({"id":file}));
+        }
+        let spawn = json!({"id":"spawn","tool":"mcp__vesper__run_subagents"});
+        add(4, "tool_call", spawn);
+        let lanes = [
+            ("explorer", "Rendering explorer", "fast", "haiku", false, "Map how tool calls are drawn today and where the labels come from."),
+            ("builder", "Subagent list builder", "standard", "sonnet", true, "Build the subagent list inside the work log from the existing lane records."),
+            ("tests", "Test writer", "standard", "sonnet", true, "Cover queued, running, failed and conflicting subagents, plus a narrow window."),
+            ("reviewer", "Concurrency reviewer", "deep", "opus", false, "Check that live updates can’t reorder rows or lose a finished state."),
+        ];
+        for (id, role, tier, model, isolated, reason) in lanes {
+            let lane = |state: &str| {
+                json!({"subagent":true,"subagent_id":id,"subagent_role":role,"subagent_tier":tier,
+                    "subagent_model":model,"isolated":isolated,"reason":reason,"state":state})
+            };
+            add(5, "lifecycle", lane("subagent_queued"));
+            if live && id == "reviewer" {
+                continue;
+            }
+            add(8, "lifecycle", lane("subagent_started"));
+            for (t, tool, input) in [
+                (10, "Grep", json!({"pattern":"glyph_for_step"})),
+                (20, "Read", json!({"file_path":"activity/log.rs"})),
+                (30, "Edit", json!({"file_path":"activity/lanes.rs"})),
+            ] {
+                let call = json!({"subagent":true,"subagent_id":id,"tool":tool,"input":input});
+                add(t, "tool_call", call);
+            }
+            if live && id != "explorer" {
+                continue;
+            }
+            let (seconds, end) = match id {
+                "explorer" => (48, json!({"status":"completed","tool_calls":14})),
+                "builder" => (192, json!({"status":"completed","tool_calls":31,"merge_status":"applied",
+                    "files_changed":3,"lines_added":186,"lines_removed":22})),
+                "tests" => (164, json!({"status":"completed","tool_calls":22,"merge_status":"conflict",
+                    "files_changed":1,"lines_added":64,"lines_removed":3,"conflict_files":["activity/log.rs"]})),
+                _ => (300, json!({"status":"failed","tool_calls":9,"error":"Stopped after 5 minutes without a reply."})),
+            };
+            let mut finished = lane("subagent_finished");
+            finished["duration_ms"] = json!(seconds * 1000);
+            for (key, value) in end.as_object().unwrap() {
+                finished[key.as_str()] = value.clone();
+            }
+            add(8 + seconds, "lifecycle", finished);
+        }
+        if !live {
+            add(308, "tool_result", json!({"id":"spawn"}));
+            let input = json!({"file_path":"activity/log.rs"});
+            add(308, "tool_call", json!({"id":"fix","tool":"Edit","input":input}));
+            add(320, "tool_result", json!({"id":"fix"}));
+        }
+        let turn = json!({"seq":1,"started_at":at(0),"finished_at":(!live).then(||at(total)),
+            "status":if live{"running"}else{"succeeded"}});
+        self.runs
+            .entry("test".into())
+            .or_default()
+            .ingest(&json!({"turns":[turn],"events":events}));
         if live {
             self.live = Some("test".into())
         }

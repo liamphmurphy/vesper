@@ -1462,41 +1462,54 @@ fn ingest_subagent_event(
     let Some(sub_id) = json_str(payload, "subagent_id").filter(|s| !s.is_empty()) else {
         return;
     };
-    let sub_id_owned = sub_id.to_string();
-    if !subagent_by_id.contains_key(&sub_id_owned) {
-        subagent_order.push(sub_id_owned.clone());
-        subagent_by_id.insert(
-            sub_id_owned.clone(),
-            TaSubagentLane {
-                id: sub_id_owned.clone(),
-                agent_type: json_str(payload, "subagent_type")
-                    .unwrap_or("subagent")
-                    .to_string(),
-                role: None,
-                tier: None,
-                model: None,
-                state: TaSubagentState::Queued,
-                current_status: None,
-                current_target: None,
-                tool_call_count: 0,
-                started_at: None,
-                ended_at: None,
-                duration_ms: None,
-                error: None,
-                isolated: false,
-                merge_status: None,
-                files_changed: 0,
-                lines_added: 0,
-                lines_removed: 0,
-                conflict_files: Vec::new(),
-            },
-        );
+    if !subagent_by_id.contains_key(sub_id) {
+        subagent_order.push(sub_id.to_string());
+        subagent_by_id.insert(sub_id.to_string(), TaSubagentLane::queued(sub_id));
+    }
+    if let Some(lane) = subagent_by_id.get_mut(sub_id) {
+        lane.ingest(event_type, payload, at);
+    }
+}
+
+impl TaSubagentLane {
+    /// A lane no event has described yet.
+    pub fn queued(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            agent_type: "subagent".to_string(),
+            role: None,
+            tier: None,
+            model: None,
+            state: TaSubagentState::Queued,
+            current_status: None,
+            current_target: None,
+            tool_call_count: 0,
+            started_at: None,
+            ended_at: None,
+            duration_ms: None,
+            error: None,
+            isolated: false,
+            merge_status: None,
+            files_changed: 0,
+            lines_added: 0,
+            lines_removed: 0,
+            conflict_files: Vec::new(),
+        }
     }
 
-    let Some(lane) = subagent_by_id.get_mut(&sub_id_owned) else {
-        return;
-    };
+    /// Folds one `subagent: true` event into its lane. Clients that page through a run's events
+    /// call this directly, so a lane survives between pages.
+    pub fn ingest(&mut self, event_type: &str, payload: &Map<String, Value>, at: f64) {
+        fold_lane_event(self, event_type, payload, at);
+    }
+}
 
+fn fold_lane_event(
+    lane: &mut TaSubagentLane,
+    event_type: &str,
+    payload: &Map<String, Value>,
+    at: f64,
+) {
     if let Some(agent_type) = json_str(payload, "subagent_type").filter(|s| !s.is_empty()) {
         lane.agent_type = agent_type.to_string();
     }
