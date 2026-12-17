@@ -73,9 +73,7 @@ pub(super) fn ingest(
             record: TaSubagentLane::queued(id),
             task: String::new(),
             latest: Vec::new(),
-            step: calls
-                .iter()
-                .rposition(|c| c.spawns() && c.done.is_none()),
+            step: calls.iter().rposition(|c| c.spawns() && c.done.is_none()),
         });
     }
     let lane = &mut lanes[ix];
@@ -138,11 +136,7 @@ pub(super) fn folded(lanes: &[Lane]) -> Div {
         ],
     );
     counted(
-        div()
-            .px_4()
-            .py(px(8.))
-            .border_t_1()
-            .border_color(rgb(LINE)),
+        div().px_4().py(px(8.)).border_t_1().border_color(rgb(LINE)),
         counts,
         GREEN,
     )

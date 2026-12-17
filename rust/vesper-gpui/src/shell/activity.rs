@@ -489,16 +489,48 @@ impl Activity {
         for (n, file) in ["log.rs", "steps.rs"].iter().enumerate() {
             let t = n as i64 * 2;
             let input = json!({"file_path":format!("activity/{file}")});
-            add(t, "tool_call", json!({"id":file,"tool":"Read","input":input}));
+            add(
+                t,
+                "tool_call",
+                json!({"id":file,"tool":"Read","input":input}),
+            );
             add(t + 1, "tool_result", json!({"id":file}));
         }
         let spawn = json!({"id":"spawn","tool":"mcp__vesper__run_subagents"});
         add(4, "tool_call", spawn);
         let lanes = [
-            ("explorer", "Rendering explorer", "fast", "haiku", false, "Map how tool calls are drawn today and where the labels come from."),
-            ("builder", "Subagent list builder", "standard", "sonnet", true, "Build the subagent list inside the work log from the existing lane records."),
-            ("tests", "Test writer", "standard", "sonnet", true, "Cover queued, running, failed and conflicting subagents, plus a narrow window."),
-            ("reviewer", "Concurrency reviewer", "deep", "opus", false, "Check that live updates can’t reorder rows or lose a finished state."),
+            (
+                "explorer",
+                "Rendering explorer",
+                "fast",
+                "haiku",
+                false,
+                "Map how tool calls are drawn today and where the labels come from.",
+            ),
+            (
+                "builder",
+                "Subagent list builder",
+                "standard",
+                "sonnet",
+                true,
+                "Build the subagent list inside the work log from the existing lane records.",
+            ),
+            (
+                "tests",
+                "Test writer",
+                "standard",
+                "sonnet",
+                true,
+                "Cover queued, running, failed and conflicting subagents, plus a narrow window.",
+            ),
+            (
+                "reviewer",
+                "Concurrency reviewer",
+                "deep",
+                "opus",
+                false,
+                "Check that live updates can’t reorder rows or lose a finished state.",
+            ),
         ];
         for (id, role, tier, model, isolated, reason) in lanes {
             let lane = |state: &str| {
@@ -523,11 +555,20 @@ impl Activity {
             }
             let (seconds, end) = match id {
                 "explorer" => (48, json!({"status":"completed","tool_calls":14})),
-                "builder" => (192, json!({"status":"completed","tool_calls":31,"merge_status":"applied",
-                    "files_changed":3,"lines_added":186,"lines_removed":22})),
-                "tests" => (164, json!({"status":"completed","tool_calls":22,"merge_status":"conflict",
-                    "files_changed":1,"lines_added":64,"lines_removed":3,"conflict_files":["activity/log.rs"]})),
-                _ => (300, json!({"status":"failed","tool_calls":9,"error":"Stopped after 5 minutes without a reply."})),
+                "builder" => (
+                    192,
+                    json!({"status":"completed","tool_calls":31,"merge_status":"applied",
+                    "files_changed":3,"lines_added":186,"lines_removed":22}),
+                ),
+                "tests" => (
+                    164,
+                    json!({"status":"completed","tool_calls":22,"merge_status":"conflict",
+                    "files_changed":1,"lines_added":64,"lines_removed":3,"conflict_files":["activity/log.rs"]}),
+                ),
+                _ => (
+                    300,
+                    json!({"status":"failed","tool_calls":9,"error":"Stopped after 5 minutes without a reply."}),
+                ),
             };
             let mut finished = lane("subagent_finished");
             finished["duration_ms"] = json!(seconds * 1000);
@@ -539,7 +580,11 @@ impl Activity {
         if !live {
             add(308, "tool_result", json!({"id":"spawn"}));
             let input = json!({"file_path":"activity/log.rs"});
-            add(308, "tool_call", json!({"id":"fix","tool":"Edit","input":input}));
+            add(
+                308,
+                "tool_call",
+                json!({"id":"fix","tool":"Edit","input":input}),
+            );
             add(320, "tool_result", json!({"id":"fix"}));
         }
         let turn = json!({"seq":1,"started_at":at(0),"finished_at":(!live).then(||at(total)),
