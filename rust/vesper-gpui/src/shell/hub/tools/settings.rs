@@ -299,7 +299,7 @@ impl Workspace {
                 continue;
             }
             if q.is_empty() && !group.is_empty() {
-                d = d.child(sidebar_group(group.to_uppercase()))
+                d = d.child(sidebar_group(group))
             }
             count += 1;
             d = d.child(

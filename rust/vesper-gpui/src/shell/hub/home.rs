@@ -2,6 +2,8 @@ use super::*;
 use crate::shell::style as hig;
 mod clock;
 mod sky;
+use gpui::Anchor;
+use gpui_base::Popover;
 use vesper_client_shell::workspace::home::*;
 pub(super) struct Home {
     pub(super) lens: &'static str,
@@ -9,7 +11,6 @@ pub(super) struct Home {
     pub(super) app: Option<String>,
     pub(super) inspector: apps::Inspector,
     pub(super) calendar: bool,
-    reveal_tools: bool,
     clock: Option<gpui::Task<()>>,
 }
 impl Home {
@@ -20,17 +21,186 @@ impl Home {
             app: None,
             inspector: Default::default(),
             calendar: false,
-            reveal_tools: false,
             clock: None,
         }
     }
 }
+/// A tool that lives behind All tools until it's pinned (or the secondary
+/// preference shows every tool).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell::hub) enum HomeTool {
+    Reviews,
+    WarRoom,
+    Page(Destination),
+}
+pub(in crate::shell::hub) const HOME_TOOLS: [HomeTool; 8] = [
+    HomeTool::Reviews,
+    HomeTool::Page(Destination::Scheduled),
+    HomeTool::WarRoom,
+    HomeTool::Page(Destination::Recorder),
+    HomeTool::Page(Destination::Reports),
+    HomeTool::Page(Destination::Evals),
+    HomeTool::Page(Destination::Http),
+    HomeTool::Page(Destination::Desktops),
+];
+impl HomeTool {
+    pub(in crate::shell::hub) fn href(self) -> String {
+        match self {
+            Self::Reviews => "/prs".into(),
+            Self::WarRoom => "/war-room".into(),
+            Self::Page(p) => format!("/{}", p.slug()),
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Reviews => "PR Workbench",
+            Self::WarRoom => "War Room",
+            Self::Page(p) => p.name(),
+        }
+    }
+    fn glyph(self) -> Glyph {
+        match self {
+            Self::Reviews => Glyph::GitPullRequest,
+            Self::WarRoom => Glyph::Users,
+            Self::Page(p) => p.icon(),
+        }
+    }
+}
+/// The tools shown directly in the sidebar, in All tools order.
+pub(in crate::shell::hub) fn pinned_home_tools(home: &Value) -> Vec<HomeTool> {
+    let pinned = array(home, "pinned");
+    HOME_TOOLS
+        .into_iter()
+        .filter(|t| home["secondary"] == true || pinned.iter().any(|p| *p == t.href()))
+        .collect()
+}
+/// Custom apps pick one of the New app sheet's icons.
+fn app_glyph(icon: &str) -> Glyph {
+    match icon {
+        "board" => Glyph::Kanban,
+        "graph" => Glyph::ChartLine,
+        "dollar" => Glyph::DollarSign,
+        "bolt" => Glyph::Zap,
+        "clock" => Glyph::Clock,
+        "dice" => Glyph::Dices,
+        _ => Glyph::LayoutDashboard,
+    }
+}
+/// A stable color per space, so a space keeps its dot across launches.
+fn space_color(id: &str) -> u32 {
+    const COLORS: [u32; 6] = [0xf0a878, 0xf08a8a, 0x7fd6a8, 0x86b8f0, 0xc5a3ff, 0xf0cf6e];
+    let hash = id.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    COLORS[hash as usize % COLORS.len()]
+}
+fn group_with_add(title: &'static str, add: Button) -> Div {
+    row()
+        .pr_1()
+        .child(sidebar_group(title).flex_1())
+        .child(add.mt_3())
+}
+fn add_button(id: &'static str, label: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .icon(hig::icon(Glyph::Plus, hig::SOFT, 13.))
+        .tooltip(label)
+        .accessibility_label(label)
+}
 impl Workspace {
-    pub(in crate::shell::hub) fn visible_home_tool(&self, href: &str) -> bool {
-        let home = &self.desktop.preferences["home"];
-        self.hub.home.reveal_tools
-            || home["secondary"] != false
-            || array(home, "pinned").iter().any(|p| p == href)
+    fn open_home_tool(&mut self, tool: HomeTool, w: &mut Window, cx: &mut Cx) {
+        match tool {
+            HomeTool::Reviews => self.show_route(Route::Reviews, w, cx),
+            HomeTool::WarRoom => self.show_route(Route::War, w, cx),
+            HomeTool::Page(p) => self.open_page(p, "", w, cx),
+        }
+    }
+    fn toggle_home_pin(&mut self, tool: HomeTool, cx: &mut Cx) {
+        let href = tool.href();
+        let mut pinned: Vec<String> = array(&self.desktop.preferences["home"], "pinned")
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect();
+        if pinned.contains(&href) {
+            pinned.retain(|p| *p != href)
+        } else {
+            pinned.push(href)
+        }
+        self.preferences_request(json!({"patch":{"home":{"pinned":pinned}}}), cx)
+    }
+    /// The All tools row opens its list beside the sidebar, so rows below it
+    /// never move.
+    fn all_tools(&self, cx: &Cx) -> impl IntoElement {
+        let view = cx.weak_entity();
+        let pinned = pinned_home_tools(&self.desktop.preferences["home"]);
+        let trigger = side_item("all-tools", "All tools", false)
+            .icon(hig::icon(Glyph::LayoutGrid, hig::SOFT, 15.))
+            .child(muted(HOME_TOOLS.len().to_string()))
+            .child(hig::icon(Glyph::ChevronRight, hig::SOFT, 12.));
+        Popover::new("all-tools-popover")
+            .anchor(Anchor::LeftCenter)
+            .offset(px(10.))
+            .trigger(trigger)
+            .content(move |_, _, cx| {
+                let state = cx.entity();
+                let mut list = stack().gap(px(2.));
+                for (i, tool) in HOME_TOOLS.into_iter().enumerate() {
+                    let on = pinned.contains(&tool);
+                    let (open, pin) = (view.clone(), view.clone());
+                    let popup = state.clone();
+                    list = list.child(
+                        row()
+                            .child(
+                                side_item(("all-tool", i), tool.name(), false)
+                                    .icon(hig::icon(tool.glyph(), hig::SOFT, 15.))
+                                    .flex_1()
+                                    .on_click(move |_, w, cx| {
+                                        bubble::dismiss(&popup, w, cx);
+                                        let _ = open
+                                            .update(cx, |ws, cx| ws.open_home_tool(tool, w, cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new(("pin-tool", i))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(hig::icon(
+                                        Glyph::Pin,
+                                        if on { hig::BLUE } else { hig::SOFT },
+                                        13.,
+                                    ))
+                                    .when(on, |b| b.bg(rgb(hig::SELECTED)))
+                                    .tooltip(if on {
+                                        "Unpin from sidebar"
+                                    } else {
+                                        "Pin to sidebar"
+                                    })
+                                    .accessibility_label(if on {
+                                        format!("Unpin {}", tool.name())
+                                    } else {
+                                        format!("Pin {}", tool.name())
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        let _ =
+                                            pin.update(cx, |ws, cx| ws.toggle_home_pin(tool, cx));
+                                    }),
+                            ),
+                    );
+                }
+                stack()
+                    .w(px(260.))
+                    .p_2()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(hig::RAISED))
+                    .text_color(rgb(TEXT))
+                    .shadow_xl()
+                    .child(bubble::header("All tools", state))
+                    .child(list)
+                    .child(muted("Pin a tool to keep it in the sidebar.").px_2().pt_1())
+            })
     }
 
     pub(super) fn home_side(&self, cx: &mut Cx) -> Div {
@@ -41,6 +211,7 @@ impl Workspace {
         } else {
             nav
         };
+        let quiet = |g: Glyph| hig::icon(g, hig::SOFT, 15.);
         let mut nav = nav
             .when(self.in_app() || self.hub.home.calendar, |v| {
                 v.child(
@@ -49,105 +220,61 @@ impl Workspace {
                         "Home",
                         self.hub.home.app.is_none() && !self.hub.home.calendar,
                     )
-                    .icon(Icon::new(Glyph::House))
+                    .icon(quiet(Glyph::House))
                     .on_click(cx.listener(|ws, _, w, cx| ws.show_route(Route::Home, w, cx))),
                 )
             })
             .child(
                 side_item("go-mission", "Mission Control", false)
-                    .icon(Icon::new(Glyph::Inbox))
+                    .icon(quiet(Glyph::Inbox))
                     .on_click(cx.listener(|ws, _, w, cx| ws.show_route(Route::Mission, w, cx))),
             )
             .child(
                 side_item("today", "Calendar", self.hub.home.calendar)
-                    .icon(Icon::new(Glyph::Calendar))
+                    .icon(quiet(Glyph::Calendar))
                     .on_click(cx.listener(|s, _, w, cx| s.hub_open("/calendar", w, cx))),
             )
             .child(
-                side_item("go-learn", "Learn", false)
-                    .icon(Icon::new(Destination::Learn.icon()))
-                    .on_click(cx.listener(|s, _, w, cx| s.hub_open("/learn", w, cx))),
-            )
-            .when(!self.spaces.is_empty(), |v| {
-                v.child(sidebar_group("SPACES"))
-            })
-            .children(self.spaces.iter().enumerate().map(|(i, space)| {
-                let id = space.id.clone();
-                side_item(("home-space", i), space.name.clone(), false)
-                    .icon(Glyph::Layers)
-                    .on_click(
-                        cx.listener(move |s, _, w, cx| s.show_spaces(Some(id.clone()), w, cx)),
-                    )
-            }))
-            .child(sidebar_group("TOOLS"))
-            .child(
-                side_item("mail", "Mail Butler", false)
-                    .icon(Icon::new(Glyph::Mail))
-                    .on_click(cx.listener(|s, _, w, cx| s.hub_open("/mail", w, cx))),
-            )
-            .child(
-                side_item("workflow-runs", "Workflows", false)
-                    .icon(Icon::new(Glyph::Workflow))
-                    .on_click(cx.listener(|s, _, w, cx| s.hub_open("/workflows", w, cx))),
-            )
-            .when(
-                self.desktop.preferences["home"]["secondary"] == false,
-                |d| {
-                    let expanded = self.hub.home.reveal_tools;
-                    d.child(
-                        side_item(
-                            "more-tools",
-                            if expanded {
-                                "Fewer tools"
-                            } else {
-                                "More tools"
-                            },
-                            false,
-                        )
-                        .icon(Icon::new(Glyph::Layers))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.hub.home.reveal_tools ^= true;
-                            cx.notify()
-                        })),
-                    )
-                },
-            )
-            .when(self.visible_home_tool("/prs"), |d| {
-                d.child(
-                    side_item("go-pr", "PR Workbench", false)
-                        .icon(Icon::new(Glyph::GitPullRequest))
-                        .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::Reviews, w, cx))),
-                )
-            })
-            .when(self.visible_home_tool("/war-room"), |d| {
-                d.child(
-                    side_item("go-war", "War Room", false)
-                        .icon(Icon::new(Glyph::Users))
-                        .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::War, w, cx))),
-                )
-            })
-            .child(
-                side_item("go-settings", "Settings", false)
-                    .icon(Icon::new(Glyph::Settings))
-                    .on_click(cx.listener(|s, _, w, cx| s.show_route(Route::Settings, w, cx))),
-            )
-            .child(
                 side_item("go-saved", "Saved pages", false)
-                    .icon(Icon::new(Glyph::Bookmark))
+                    .icon(quiet(Glyph::Bookmark))
                     .on_click(cx.listener(|ws, _, _, cx| {
                         ws.area = sidebar::Area::Saved;
                         cx.notify()
                     })),
             )
-            .child(self.destination_links(None, cx));
+            .child(sidebar_group("Tools"))
+            .child(
+                side_item("mail", "Mail Butler", false)
+                    .icon(quiet(Glyph::Mail))
+                    .on_click(cx.listener(|s, _, w, cx| s.hub_open("/mail", w, cx))),
+            )
+            .child(
+                side_item("workflow-runs", "Workflows", false)
+                    .icon(quiet(Glyph::Workflow))
+                    .on_click(cx.listener(|s, _, w, cx| s.hub_open("/workflows", w, cx))),
+            )
+            .child(
+                side_item("go-learn", "Learn", false)
+                    .icon(quiet(Destination::Learn.icon()))
+                    .on_click(cx.listener(|s, _, w, cx| s.hub_open("/learn", w, cx))),
+            )
+            .children(
+                pinned_home_tools(&self.desktop.preferences["home"])
+                    .into_iter()
+                    .map(|tool| {
+                        side_item(tool.href(), tool.name(), false)
+                            .icon(quiet(tool.glyph()))
+                            .on_click(cx.listener(move |s, _, w, cx| s.open_home_tool(tool, w, cx)))
+                    }),
+            )
+            .child(self.all_tools(cx));
         let apps = self.hub.rows("Apps", "apps");
-        nav = nav.child(
-            row().child(sidebar_group("APPS").flex_1()).child(
-                button("create-app", "+ New app")
-                    .disabled(self.client.is_none())
-                    .on_click(cx.listener(|s, _, w, cx| s.create_custom_app(w, cx))),
-            ),
-        );
+        nav = nav.child(group_with_add(
+            "Apps",
+            add_button("create-app", "New app")
+                .disabled(self.client.is_none())
+                .on_click(cx.listener(|s, _, w, cx| s.create_custom_app(w, cx))),
+        ));
         nav = nav.children(apps.iter().enumerate().map(|(i, app)| {
             let slug = string(app, "slug");
             side_item(
@@ -155,11 +282,31 @@ impl Workspace {
                 string(app, "name"),
                 self.hub.home.app.as_ref() == Some(&slug),
             )
+            .icon(quiet(app_glyph(field(app, "icon"))))
             .debug_selector(move || format!("home-app-{i}"))
             .tooltip(string(app, "description"))
             .on_click(cx.listener(move |ws, _, w, cx| ws.home_app(&slug, w, cx)))
         }));
-        nav
+        nav.child(group_with_add(
+            "Spaces",
+            add_button("create-space", "New space")
+                .on_click(cx.listener(|s, _, w, cx| s.create_space(w, cx))),
+        ))
+        .children(self.spaces.iter().enumerate().map(|(i, space)| {
+            let id = space.id.clone();
+            side_item_led(
+                ("home-space", i),
+                space.name.clone(),
+                false,
+                div()
+                    .flex_none()
+                    .size(px(9.))
+                    .mx(px(3.))
+                    .rounded(px(3.))
+                    .bg(rgb(space_color(&space.id))),
+            )
+            .on_click(cx.listener(move |s, _, w, cx| s.show_spaces(Some(id.clone()), w, cx)))
+        }))
     }
     pub(in crate::shell::hub) fn create_custom_app(&mut self, w: &mut Window, cx: &mut Cx) {
         use vesper_client_shell::workspace::apps_and_setup::*;
@@ -843,5 +990,45 @@ impl Workspace {
                         .child(content),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod sidebar_tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_shows_pinned_tools_and_all_tools_keeps_every_one() {
+        assert!(pinned_home_tools(&Value::Null).is_empty());
+        let home = json!({"pinned":["/recorder","/prs","/not-a-tool"]});
+        assert_eq!(
+            pinned_home_tools(&home),
+            [HomeTool::Reviews, HomeTool::Page(Destination::Recorder)],
+            "pins appear in All tools order, and unknown pins are ignored"
+        );
+        let everything = json!({"secondary":true,"pinned":[]});
+        assert_eq!(pinned_home_tools(&everything), HOME_TOOLS);
+        assert!(
+            !HOME_TOOLS.iter().any(|t| matches!(
+                t,
+                HomeTool::Page(
+                    Destination::Artifacts
+                        | Destination::Canvases
+                        | Destination::Slides
+                        | Destination::Designs
+                        | Destination::Sheets
+                )
+            )),
+            "document kinds live in Knowledge"
+        );
+    }
+
+    #[test]
+    fn spaces_keep_their_color_and_apps_their_icon() {
+        let id = "01a28226-92ee-7729-8e47-5c554b8c9fda";
+        assert_eq!(space_color(id), space_color(id));
+        assert_ne!(space_color("a"), space_color("b"));
+        assert_eq!(app_glyph("dollar"), Glyph::DollarSign);
+        assert_eq!(app_glyph(""), Glyph::LayoutDashboard);
     }
 }

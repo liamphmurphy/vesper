@@ -194,7 +194,7 @@ impl Workspace {
             })
             .unwrap_or_default();
         stack()
-            .child(sidebar_group("QUEUE").mt_1())
+            .child(sidebar_group("Queue").mt_1())
             .children(LANES.iter().enumerate().map(|(i, (_, name))| {
                 Button::new(("lane", i))
                     .small()
@@ -238,7 +238,7 @@ impl Workspace {
                         cx.notify()
                     })),
             )
-            .child(sidebar_group("INBOX"))
+            .child(sidebar_group("Inbox"))
             .children(
                 [(true, "Needs you"), (false, "Updates")]
                     .into_iter()
@@ -249,7 +249,7 @@ impl Workspace {
                     }),
             )
             .when(m.lane == 3, |v| {
-                v.child(sidebar_group("MAIL")).children(
+                v.child(sidebar_group("Mail")).children(
                     [
                         ("all", "All"),
                         ("moved", "Moved"),

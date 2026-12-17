@@ -305,7 +305,7 @@ impl Workspace {
         state.feedback = None;
         state.reveal = false;
     }
-    pub(in crate::shell::hub::tools) fn open_page(
+    pub(in crate::shell::hub) fn open_page(
         &mut self,
         p: Destination,
         id: &str,
@@ -478,18 +478,16 @@ impl Workspace {
             self.hub.tools.pages.feedback = Some((p, v.clone()));
         }
     }
-    pub(in crate::shell::hub) fn destination_links(
-        &self,
-        selected: Option<Destination>,
-        cx: &Cx,
-    ) -> Div {
+    /// The tool pages that browse other tools (Reports, Calendar) list them
+    /// here. Document kinds live in Knowledge, not in this list.
+    fn destination_links(&self, selected: Destination, cx: &Cx) -> Div {
         let mut nav = stack();
-        for (group, p) in visible_destination_links(selected, |href| self.visible_home_tool(href)) {
+        for (group, p) in visible_destination_links() {
             if let Some(title) = group {
                 nav = nav.child(sidebar_group(title));
             }
             nav = nav.child(
-                side_item(p.name(), p.name(), Some(p) == selected)
+                side_item(p.name(), p.name(), p == selected)
                     .icon(Icon::new(p.icon()))
                     .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx))),
             )
@@ -509,7 +507,7 @@ impl Workspace {
     pub(super) fn page_side(&self, p: Destination, cx: &Cx) -> Div {
         let mut nav = stack().gap_1();
         if matches!(p, Reports | Calendar) {
-            return self.destination_links(Some(p), cx);
+            return self.destination_links(p, cx);
         }
         nav = nav.child(
             side_item(
@@ -871,27 +869,15 @@ impl Workspace {
     }
 }
 
-fn visible_destination_links(
-    selected: Option<Destination>,
-    show_home_tool: impl Fn(&str) -> bool,
-) -> Vec<(Option<&'static str>, Destination)> {
+fn visible_destination_links() -> Vec<(Option<&'static str>, Destination)> {
     let mut out = Vec::new();
     let mut active_group = None;
     for &p in Destination::ALL {
-        if selected.is_none()
-            && matches!(p, Scheduled | Reports | Recorder | Evals | Http | Desktops)
-            && !show_home_tool(&format!("/{}", p.slug()))
-        {
-            continue;
-        }
-        if matches!(p, Calendar | Learn) && selected.is_none() {
-            continue;
-        }
         let next_group = match p {
-            Scheduled | Reports | Recorder | Learn => Some("PERSONAL"),
-            Artifacts | Canvases | Slides | Designs | Sheets => Some("DOCUMENTS"),
-            Evals | Http | Desktops => Some("DEVELOPER"),
+            Scheduled | Reports | Recorder | Learn => Some("Personal"),
+            Evals | Http | Desktops => Some("Developer"),
             Calendar => None,
+            Artifacts | Canvases | Slides | Designs | Sheets => continue,
         };
         let header = if next_group.is_some() && next_group != active_group {
             active_group = next_group;
@@ -909,21 +895,18 @@ mod destination_link_tests {
     use super::*;
 
     #[core::prelude::v1::test]
-    fn home_destination_links_omit_promoted_learn_and_keep_group_headers() {
-        let default_home = visible_destination_links(None, |_| false);
+    fn tool_page_links_leave_document_kinds_to_knowledge() {
+        let links = visible_destination_links();
         assert!(
-            !default_home
+            !links
                 .iter()
-                .any(|(_, p)| matches!(p, Calendar | Learn)),
-            "Calendar and Learn live in Home's top navigation instead of secondary destination_links"
+                .any(|(_, p)| matches!(p, Artifacts | Canvases | Slides | Designs | Sheets)),
+            "document kinds open from Knowledge, not the tool sidebar"
         );
-        assert_eq!(default_home[0], (Some("DOCUMENTS"), Artifacts));
-
-        let pinned_recorder = visible_destination_links(None, |href| href == "/recorder");
-        assert_eq!(pinned_recorder[0], (Some("PERSONAL"), Recorder));
-
-        let browse = visible_destination_links(Some(Reports), |_| false);
-        assert!(browse.iter().any(|(_, p)| *p == Learn));
+        assert_eq!(links[0], (None, Calendar));
+        assert_eq!(links[1], (Some("Personal"), Scheduled));
+        assert!(links.contains(&(Some("Developer"), Evals)));
+        assert!(links.iter().any(|(_, p)| *p == Learn));
     }
 }
 

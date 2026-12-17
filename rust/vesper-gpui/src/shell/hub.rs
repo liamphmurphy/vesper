@@ -242,11 +242,13 @@ fn label(s: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(s.into())
 }
 fn sidebar_group(text: impl Into<SharedString>) -> Div {
-    muted(text)
-        .text_size(px(11.5))
-        .font_weight(FontWeight::SEMIBOLD)
+    div()
+        .text_color(rgb(hig::SOFT))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(text.into())
         .px_2()
-        .mt_3()
+        .mt_4()
         .mb_1()
 }
 fn card() -> Div {
@@ -263,24 +265,55 @@ pub(super) fn side_item(
     title: impl Into<SharedString>,
     selected: bool,
 ) -> Button {
-    let text = title.into();
+    side_row(id, title.into(), selected, None)
+}
+/// A sidebar row whose leading mark isn't an icon, such as a space's color.
+pub(super) fn side_item_led(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    selected: bool,
+    lead: impl IntoElement,
+) -> Button {
+    side_row(id, title.into(), selected, Some(lead.into_any_element()))
+}
+fn side_row(
+    id: impl Into<ElementId>,
+    text: SharedString,
+    selected: bool,
+    lead: Option<AnyElement>,
+) -> Button {
+    // Labels use the main text color so they read at a glance; icons and
+    // group headings stay quieter. Selection adds an accent bar and weight,
+    // not only color.
     Button::new(id)
         .ghost()
         .small()
+        .relative()
         .w_full()
-        .h(px(33.))
+        .h(px(32.))
         .rounded(px(7.))
         .gap_2()
-        .text_color(rgb(MUTED))
+        .text_color(rgb(TEXT))
         .text_size(px(13.))
         .justify_start()
         .when(selected, |b| {
             b.bg(rgb(hig::SELECTED))
                 .text_color(rgb(BLUE))
                 .font_weight(FontWeight::SEMIBOLD)
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(rgb(BLUE)),
+                )
         })
         .tooltip(text.clone())
         .accessibility_label(text.clone())
+        .children(lead)
         .child(div().flex_1().min_w_0().truncate().child(text))
 }
 fn button(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Button {
