@@ -475,6 +475,54 @@ impl Workspace {
         }
         d
     }
+    fn secret_form(&mut self, title: &str, path: &'static str, w: &mut Window, cx: &mut Cx) {
+        const HOSTS: &str = "Allowed hosts · comma separated";
+        let api = path == "api-secrets";
+        let mut fields = vec![item("Name", ""), Field("Value", String::new(), 0)];
+        if api {
+            fields.push(item(HOSTS, ""));
+        }
+        self.form(
+            format!("Save to server · {title}"),
+            "Save secret",
+            fields,
+            w,
+            cx,
+            move |s, v, w, cx| {
+                let mut body = json!({"name":v["Name"].trim(),"value":v["Value"].trim()});
+                if api {
+                    body["allowed_hosts"] = json!(parts(&v[HOSTS]));
+                    body["placement"] = json!("bearer");
+                    body["read_policy"] = json!("ask");
+                    body["write_policy"] = json!("ask");
+                }
+                s.hub_write(
+                    if api { Method::POST } else { Method::PUT },
+                    path.into(),
+                    Some(body),
+                    w,
+                    cx,
+                );
+                Ok(())
+            },
+        );
+        if let Some(f) = &mut self.hub.tools.form {
+            f.validate = Some(|name, value| match name {
+                "Name" if value.trim().is_empty() => Some("Enter a name for this secret."),
+                "Value" if value.trim().is_empty() => Some("Enter the secret value."),
+                HOSTS if parts(value).is_empty() => {
+                    Some("Enter at least one allowed host, such as api.example.com.")
+                }
+                _ => None,
+            });
+            for (_, editor) in &f.fields {
+                if let Editor::Line(input) = editor {
+                    cx.observe(input, |_, _, cx| cx.notify()).detach();
+                }
+            }
+        }
+    }
+
     pub(super) fn credentials(&self, cx: &Cx) -> Div {
         let mut d = stack().gap_3();
         for (j, (title, key, path)) in [
@@ -487,21 +535,7 @@ impl Workspace {
             let mut c = card().child(
                 row().child(label(title).flex_1()).child(
                     link(("secret", j), "Add…", cx, move |s, w, cx| {
-                        let mut fields = vec![item("Name", ""), Field("Value", String::new(), 0)];
-                        if j == 1 {
-                            fields.push(item("Allowed hosts · comma separated", ""))
-                        }
-                        s.form(format!("Save to server · {title}"), "Save secret", fields, w, cx, move |s, v, w, cx| {
-                            let mut body = json!({"name":required(&v["Name"])?,"value":required(&v["Value"])?});
-                            if j == 1 {
-                                body["allowed_hosts"] = json!(parts(required(&v["Allowed hosts · comma separated"])?));
-                                body["placement"] = json!("bearer");
-                                body["read_policy"] = json!("ask");
-                                body["write_policy"] = json!("ask")
-                            }
-                            s.hub_write(if j == 0 { Method::PUT } else { Method::POST }, path.into(), Some(body), w, cx);
-                            Ok(())
-                        })
+                        s.secret_form(title, path, w, cx)
                     })
                     .disabled(self.hub.data(key)["key_configured"] != true),
                 ),
@@ -645,4 +679,32 @@ impl Workspace {
         }
         d
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn missing_allowed_hosts_keeps_secret_in_the_editor(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(900.), px(750.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.secret_form("API secrets", "api-secrets", w, cx);
+            let f = s.hub.tools.form.as_ref().unwrap();
+            for ((_, e), text) in f.fields.iter().zip(["Example", "fixture", " , "]) {
+                let Editor::Line(i) = e else { panic!() };
+                i.update(cx, |input, cx| input.set_value(text, w, cx));
+            }
+            s.submit_form(w, cx);
+            let f = s.hub.tools.form.as_ref().unwrap();
+            assert!(f.error.is_none() && f.key.is_none());
+            assert_eq!(f.invalid, Some("Allowed hosts · comma separated"));
+            assert_eq!(f.line("Name", cx), "Example");
+            assert_eq!(f.line("Value", cx), "fixture");
+            let Editor::Line(input) = &f.fields[2].1 else {
+                panic!()
+            };
+            assert!(input.read(cx).focus_handle(cx).is_focused(w));
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
 }

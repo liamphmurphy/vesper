@@ -38,6 +38,37 @@ impl RenderOnce for TurnDetails {
             })
     }
 }
+fn turn_summary(meta: &Value) -> String {
+    let environment = [
+        &meta["execution_backend"],
+        &meta["execution"]["backend"],
+        &meta["backend"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .map(str::trim)
+    .find(|s| !s.is_empty())
+    .unwrap_or("not recorded");
+    let context = meta["context_tokens"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .map_or_else(|| "not recorded".into(), |n| format!("{n} tokens"));
+    format!("Execution {environment} · Context {context}")
+}
+
+#[cfg(test)]
+#[test]
+fn reply_summary_requires_turn_specific_usage() {
+    assert_eq!(
+        turn_summary(&serde_json::json!({"execution_backend":"contained","context_tokens":1700})),
+        "Execution contained · Context 1700 tokens"
+    );
+    assert_eq!(
+        turn_summary(&serde_json::json!({"input_tokens":3000})),
+        "Execution not recorded · Context not recorded"
+    );
+}
+
 fn turn_details(meta: &Value) -> String {
     let mut facts = Vec::new();
     for key in ["harness", "model", "effort", "git_branch", "git_commit_sha"] {
@@ -45,16 +76,10 @@ fn turn_details(meta: &Value) -> String {
             facts.push(value.to_owned());
         }
     }
-    let backend = meta["execution"]["backend"]
-        .as_str()
-        .or_else(|| meta["backend"].as_str())
-        .unwrap_or("unknown");
-    facts.push(format!("Execution {backend}"));
     for (key, label) in [
         ("input_tokens", "Input"),
         ("output_tokens", "Output"),
         ("cached_input_tokens", "Cached"),
-        ("context_tokens", "Context"),
     ] {
         let value = meta[key]
             .as_u64()
@@ -112,7 +137,14 @@ pub(super) fn message(
             },
         );
     let name = name.when(!streaming && meta["role"] == "assistant", |v| {
-        v.child(TurnDetails(id, turn_details(meta)))
+        v.child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::NORMAL)
+                .text_color(rgb(MUTED))
+                .child(turn_summary(meta)),
+        )
+        .child(TurnDetails(id, turn_details(meta)))
     });
     let text = div()
         .debug_selector(|| format!("body-{id}"))

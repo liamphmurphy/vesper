@@ -169,6 +169,11 @@ impl RenderOnce for View {
             } else {
                 None
             };
+            let plot = match &card.content {
+                Ok(Diagram(g)) => g.plot_spec.as_deref(),
+                _ => None,
+            };
+            let has_data = chart.is_some() || plot.is_some();
             let mut header = div()
                 .flex()
                 .items_center()
@@ -176,36 +181,44 @@ impl RenderOnce for View {
                 .flex_wrap()
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .debug_selector(|| "result-title".into())
+                        .when(has_data, |v| v.w_full().flex_none())
+                        .when(!has_data, |v| v.flex_1().truncate())
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(
                             chart
                                 .and_then(|c| c.title.clone())
+                                .or_else(|| plot.and_then(|p| p.title.clone()))
                                 .unwrap_or_else(|| card.kind.replace('-', " ").to_uppercase()),
                         ),
                 )
-                .when(chart.is_some() && !s.source, |h| {
-                    h.child(controls::chip(
-                        "mode",
-                        if s.expanded == Some(true) {
-                            "Chart"
-                        } else {
-                            "Data"
-                        },
-                        false,
-                        &state,
-                        |s| s.expanded = Some(!s.expanded.unwrap_or(false)),
-                    ))
-                    .when(s.expanded != Some(true), |h| {
-                        h.child(controls::chip(
-                            "expand-chart",
-                            if s.large { "Fit" } else { "Enlarge" },
+                .when(has_data && !s.source, |h| {
+                    h.child(
+                        controls::chip(
+                            "mode",
+                            if s.expanded == Some(true) {
+                                if plot.is_some() { "Plot" } else { "Chart" }
+                            } else {
+                                "Data"
+                            },
                             false,
                             &state,
-                            |s| s.large = !s.large,
-                        ))
+                            |s| s.expanded = Some(!s.expanded.unwrap_or(false)),
+                        )
+                        .debug_selector(|| "result-mode".into()),
+                    )
+                    .when(s.expanded != Some(true), |h| {
+                        h.child(
+                            controls::chip(
+                                "expand-chart",
+                                if s.large { "Fit" } else { "Enlarge" },
+                                false,
+                                &state,
+                                |s| s.large = !s.large,
+                            )
+                            .debug_selector(|| "result-resize".into()),
+                        )
                     })
                 })
                 .child(controls::chip("source", "Source", s.source, &state, |s| {

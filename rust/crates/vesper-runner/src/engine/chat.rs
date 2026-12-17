@@ -530,6 +530,7 @@ pub struct NodeChatTurn {
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cached_tokens: i64,
+    pub context_tokens: i64,
     pub cost_usd: f64,
     pub log_key: Option<String>,
 }
@@ -657,6 +658,7 @@ pub async fn settle_node_chat_turn(
             input_tokens: t.input_tokens,
             output_tokens: t.output_tokens,
             cached_tokens: t.cached_tokens,
+            context_tokens: t.context_tokens,
             tool_calls,
             subagent_tool_calls,
             cost_usd: t.cost_usd,

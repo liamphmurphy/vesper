@@ -722,6 +722,7 @@ async fn golden_spine_loopback_node_link_turns() {
 /// Captures each [`PreparedTurnSpec`] delivered over Node Link without
 /// running a real git clone against an external host.
 struct RecordingTurnExecutor {
+    context_per_turn: i64,
     specs: Arc<Mutex<Vec<PreparedTurnSpec>>>,
 }
 
@@ -731,11 +732,16 @@ impl TurnExecutor for RecordingTurnExecutor {
         ctx: TurnExecutionContext,
     ) -> BoxFuture<'static, Result<TurnSettlement, NodeError>> {
         let specs = Arc::clone(&self.specs);
+        let context_per_turn = self.context_per_turn;
         Box::pin(async move {
             let seq = ctx.spec.seq;
             specs.lock().expect("lock specs").push(ctx.spec);
             Ok(TurnSettlement {
                 final_text: format!("recorded turn {seq}"),
+                usage: vesper_proto::runner_node::RunnerTurnUsage {
+                    context_tokens: i64::from(seq) * context_per_turn,
+                    ..Default::default()
+                },
                 exit_code: Some(0),
                 ..TurnSettlement::default()
             })
@@ -753,6 +759,7 @@ async fn golden_spine_hydrates_saved_chat_checkpoint_on_initial_turn_only() {
     let specs = Arc::new(Mutex::new(Vec::<PreparedTurnSpec>::new()));
     let executor: Arc<dyn TurnExecutor> = Arc::new(RecordingTurnExecutor {
         specs: Arc::clone(&specs),
+        context_per_turn: 123,
     });
     let Some(spine) = Spine::start_with_executor(Some(executor)).await else {
         return;
@@ -783,6 +790,19 @@ async fn golden_spine_hydrates_saved_chat_checkpoint_on_initial_turn_only() {
     spine.post(chat, "keep going on warm checkout").await;
     let t2 = spine.settled_turn(run_id, 2).await;
     assert_eq!(t2.exit_code, Some(0), "turn 2: {t2:?}");
+
+    let contexts: Vec<Option<i64>> = sqlx::query_scalar(
+        "SELECT (usage->>'context_tokens')::bigint FROM run_turns WHERE run_id=$1 ORDER BY seq",
+    )
+    .bind(run_id)
+    .fetch_all(&spine.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        contexts,
+        [Some(123), Some(246)],
+        "each reply keeps its own context size"
+    );
 
     let recorded = specs.lock().expect("lock specs").clone();
     assert_eq!(recorded.len(), 2, "expected 2 recorded specs");
@@ -939,6 +959,7 @@ async fn golden_spine_honors_session_rollover_once() {
     let specs = Arc::new(Mutex::new(Vec::new()));
     let Some(spine) = Spine::start_with_executor(Some(Arc::new(RecordingTurnExecutor {
         specs: Arc::clone(&specs),
+        context_per_turn: 0,
     })))
     .await
     else {

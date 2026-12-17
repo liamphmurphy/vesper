@@ -236,11 +236,20 @@ fn stack() -> Div {
 fn row() -> Div {
     div().flex().items_center().gap_2().min_w_0()
 }
+fn row_focus(style: StyleRefinement) -> StyleRefinement {
+    // Paint outside the selection border without moving adjacent rows.
+    let layer = |spread, color| BoxShadow {
+        color: rgb(color).into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    style.shadow(vec![layer(4., BLUE), layer(2., BG)])
+}
+
 fn muted(s: impl Into<SharedString>) -> Div {
-    div()
-        .text_color(rgb(MUTED))
-        .text_size(px(12.))
-        .child(s.into())
+    div().text_color(rgb(MUTED)).text_xs().child(s.into())
 }
 fn label(s: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(s.into())
@@ -248,7 +257,7 @@ fn label(s: impl Into<SharedString>) -> Div {
 fn sidebar_group(text: impl Into<SharedString>) -> Div {
     div()
         .text_color(rgb(hig::SOFT))
-        .text_size(px(12.))
+        .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .child(text.into())
         .px_2()
@@ -294,11 +303,14 @@ fn side_row(
         .small()
         .relative()
         .w_full()
-        .h(px(32.))
+        .h_auto()
+        .min_h(rems(2.))
+        .px(px(6.))
+        .py(px(4.))
         .rounded(px(7.))
-        .gap_2()
+        .gap(px(6.))
         .text_color(rgb(TEXT))
-        .text_size(px(13.))
+        .text_size(rems(13. / 16.))
         .justify_start()
         .when(selected, |b| {
             b.bg(rgb(hig::SELECTED))
@@ -318,7 +330,14 @@ fn side_row(
         .tooltip(text.clone())
         .accessibility_label(text.clone())
         .children(lead)
-        .child(div().flex_1().min_w_0().truncate().child(text))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .text_size(rems(13. / 16.))
+                .child(text),
+        )
 }
 fn button(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Button {
     let title = title.into();
@@ -776,6 +795,21 @@ impl Workspace {
         }
     }
     pub(super) fn hub_sidebar(&self, cx: &mut Cx) -> Div {
+        let connect = |cx: &Cx| {
+            Button::new("hub-connect")
+                .ghost()
+                .small()
+                .px(px(4.))
+                .min_h(rems(2.))
+                .h_auto()
+                .accessibility_label("Connect to Vesper")
+                .child(div().text_xs().child("Connect to Vesper"))
+                .on_click(cx.listener(|ws, _, w, cx| {
+                    ws.account.showing = true;
+                    ws.account.url.update(cx, |s, cx| s.focus(w, cx));
+                    cx.notify()
+                }))
+        };
         let r = if self.area == sidebar::Area::Library {
             Route::Library
         } else if let Some(route) = self.route() {
@@ -786,20 +820,12 @@ impl Workspace {
         if matches!(r, Route::Page(Destination::Slides | Destination::Designs))
             && let Some(studio_nav) = self.studio_sidebar(cx)
         {
-            return stack().gap_1().flex_1().min_h_0().child(studio_nav).when(
-                self.client.is_none(),
-                |v| {
-                    v.child(
-                        button("hub-connect", "Connect to Vesper").on_click(cx.listener(
-                            |ws, _, w, cx| {
-                                ws.account.showing = true;
-                                ws.account.url.update(cx, |s, cx| s.focus(w, cx));
-                                cx.notify()
-                            },
-                        )),
-                    )
-                },
-            );
+            return stack()
+                .gap_1()
+                .flex_1()
+                .min_h_0()
+                .child(studio_nav)
+                .when(self.client.is_none(), |v| v.child(connect(cx)));
         }
         let base = stack()
             .gap_1()
@@ -814,7 +840,7 @@ impl Workspace {
                     } else {
                         r.name().to_owned()
                     })
-                    .text_size(px(16.))
+                    .text_size(rems(1.))
                     .mt_2()
                     .mb_1(),
                 )
@@ -837,31 +863,30 @@ impl Workspace {
                 .overflow_y_scroll()
                 .child(inner.flex_shrink_0()),
         )
-        .when(self.client.is_none(), |v| {
-            v.child(
-                button("hub-connect", "Connect to Vesper").on_click(cx.listener(|ws, _, w, cx| {
-                    ws.account.showing = true;
-                    ws.account.url.update(cx, |s, cx| s.focus(w, cx));
-                    cx.notify()
-                })),
-            )
-        })
+        .when(self.client.is_none(), |v| v.child(connect(cx)))
     }
     pub(super) fn hub_screen(&self, r: Route, cx: &mut Cx) -> Div {
         let width = self.pane_width;
         let mut root = stack().flex_1().overflow_hidden();
         if let Some(c) = &self.hub.confirmation {
+            let delete_workflow =
+                c.method == Method::DELETE && c.path.strip_prefix("workflows/").is_some_and(valid);
+            let confirm = if delete_workflow {
+                button("confirm-hub", "Delete workflow").danger()
+            } else {
+                button("confirm-hub", "Confirm").primary()
+            };
             root =
                 root.child(
                     card().child(label(c.title.clone())).child(
-                        row()
+                        row().flex_wrap()
                             .child(button("cancel-hub", "Cancel").on_click(cx.listener(
                                 |s, _, _, cx| {
                                     s.hub.confirmation = None;
                                     cx.notify()
                                 },
                             )))
-                            .child(button("confirm-hub", "Confirm").primary().on_click(
+                            .child(confirm.on_click(
                                 cx.listener(|s, _, w, cx| {
                                     if let Some(c) = s.hub.confirmation.take() {
                                         if !s.http_send_current(&c.path, &c.title, c.body.as_ref()) {
@@ -902,7 +927,7 @@ impl Workspace {
             .iter()
             .filter(|k| match r {
                 Route::Home if self.in_app() => **k == "App",
-                Route::Home => matches!(**k, "Apps" | "Personas" | "Home"),
+                Route::Home => matches!(**k, "Apps" | "Personas"),
                 Route::Mission => matches!(
                     **k,
                     "Inbox"

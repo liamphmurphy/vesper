@@ -109,7 +109,7 @@ impl Workspace {
                 menu
             });
 
-        let mut header_left = row().flex_1().min_w_0().gap_2();
+        let mut header_left = row().flex_grow(1.).min_w(rems(10.)).flex_wrap().gap_2();
         if !self.sidebar_open {
             header_left = header_left
                 .child(
@@ -128,7 +128,7 @@ impl Workspace {
                 .child(div().w(px(1.)).h(px(16.)).bg(rgb(hig::LINE)));
         }
         header_left = header_left
-            .child(label(name.clone()).text_size(px(14.)).min_w_0().truncate())
+            .child(label(name.clone()).text_sm().min_w_0())
             .child(chip(format!("v{seq}"), BLUE).flex_shrink_0());
         if doc.dirty() {
             header_left = header_left
@@ -147,7 +147,7 @@ impl Workspace {
         }
 
         let header_right = row()
-            .flex_shrink_0()
+            .flex_wrap()
             .gap_1()
             .child(
                 link("studio-present", "Present", cx, move |s, w, cx| {
@@ -206,7 +206,9 @@ impl Workspace {
 
         let heading = row()
             .w_full()
-            .h(px(42.))
+            .min_h(px(42.))
+            .py(px(4.))
+            .flex_wrap()
             .flex_shrink_0()
             .px_3()
             .gap_2()
@@ -216,12 +218,13 @@ impl Workspace {
             .child(header_left)
             .child(header_right);
 
+        let wrap_tools = compact || gpui_component::Theme::global(cx).font_size > px(16.);
         let mut top = row()
             .w_full()
             .min_h(px(38.))
             .flex_shrink_0()
             .gap_1()
-            .when(compact, |r| r.flex_wrap())
+            .when(wrap_tools, |r| r.flex_wrap())
             .px_3()
             .py(px(4.))
             .bg(rgb(BG))
@@ -312,7 +315,7 @@ impl Workspace {
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(rgb(hig::LINE)));
 
         // Creation tool palette.
-        let mut tools_row = row().gap(px(2.)).when(compact, |r| r.flex_wrap());
+        let mut tools_row = row().gap(px(2.)).when(wrap_tools, |r| r.flex_wrap());
         if p == Slides {
             for (id, glyph, label_txt, tip, tool) in [
                 (
@@ -833,7 +836,7 @@ impl Workspace {
                 muted("LAYERS")
                     .px_1()
                     .pb_1()
-                    .text_size(px(11.))
+                    .text_xs()
                     .font_weight(FontWeight::SEMIBOLD),
             );
 
@@ -933,7 +936,7 @@ impl Workspace {
                             move || format!("layer-fold-{id}")
                         })
                         .w(px(16.))
-                        .text_size(px(11.))
+                        .text_xs()
                         .text_color(rgb(MUTED))
                         .child(if collapsed { "▸" } else { "▾" })
                         .on_click(cx.listener(move |s, _, _, cx| {
@@ -1141,7 +1144,11 @@ impl Workspace {
         let mut tab_bar = div()
             .flex()
             .items_center()
-            .h(px(36.))
+            .min_h(rems(2.25))
+            .py(px(4.))
+            .when(gpui_component::Theme::global(cx).font_size > px(16.), |r| {
+                r.flex_wrap()
+            })
             .flex_shrink_0()
             .gap(px(2.))
             .px_2()
@@ -1155,15 +1162,15 @@ impl Workspace {
                 div()
                     .id(("insp-tab", i))
                     .debug_selector(move || format!("studio-inspector-{label_txt}"))
-                    .flex_1()
-                    .h(px(24.))
-                    .px(px(4.))
+                    .flex_grow(1.)
+                    .min_h(rems(1.5))
+                    .px(px(2.))
                     .rounded(px(5.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .text_size(px(11.5))
+                    .text_xs()
                     .when(is_active, |v| {
                         v.bg(rgb(hig::SELECTED))
                             .text_color(rgb(hig::BLUE))
@@ -1262,9 +1269,17 @@ impl Workspace {
                 }
                 panel = panel
                     .child(label(format!("Slide {} Settings", idx + 1)))
-                    .child(stack().gap_1().child(muted("LAYOUT")).child(layout_chips))
+                    .child(
+                        stack()
+                            .flex_shrink_0()
+                            .gap_1()
+                            .child(muted("LAYOUT"))
+                            .child(layout_chips),
+                    )
                     .child(
                         row()
+                            .flex_wrap()
+                            .flex_shrink_0()
                             .justify_between()
                             .child(muted("VISIBILITY"))
                             .child(link(
@@ -1279,22 +1294,26 @@ impl Workspace {
                             )),
                     )
                     .child(
-                        stack().gap_1().child(muted("SPEAKER NOTES")).child(
-                            card()
-                                .p_2()
-                                .gap_2()
-                                .child(muted(if notes.trim().is_empty() {
-                                    "No speaker notes yet."
-                                } else {
-                                    &notes
-                                }))
-                                .child(row().child(link(
-                                    "prop-edit-notes",
-                                    "Edit Notes…",
-                                    cx,
-                                    Self::slide_format,
-                                ))),
-                        ),
+                        stack()
+                            .flex_shrink_0()
+                            .gap_1()
+                            .child(muted("SPEAKER NOTES"))
+                            .child(
+                                card()
+                                    .p_2()
+                                    .gap_2()
+                                    .child(muted(if notes.trim().is_empty() {
+                                        "No speaker notes yet."
+                                    } else {
+                                        &notes
+                                    }))
+                                    .child(row().child(link(
+                                        "prop-edit-notes",
+                                        "Edit Notes…",
+                                        cx,
+                                        Self::slide_format,
+                                    ))),
+                            ),
                     );
             } else {
                 let page_name = field(&doc.json["pages"][idx], "name");
@@ -1775,17 +1794,12 @@ impl Workspace {
                 audit = audit.child(chip("All theme pairs pass contrast", GREEN));
             } else {
                 for issue in issues {
-                    audit = audit.child(
-                        card().p_2().child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(hig::ORANGE))
-                                .child(format!(
-                                    "{:?} on {:?}: {:.1}:1 (low contrast)",
-                                    issue.fg, issue.bg, issue.ratio
-                                )),
-                        ),
-                    );
+                    audit = audit.child(card().p_2().child(
+                        div().text_xs().text_color(rgb(hig::ORANGE)).child(format!(
+                            "{:?} on {:?}: {:.1}:1 (low contrast)",
+                            issue.fg, issue.bg, issue.ratio
+                        )),
+                    ));
                 }
             }
             panel = panel.child(audit);
@@ -2080,7 +2094,7 @@ impl Workspace {
                     .border_1()
                     .border_color(rgb(BORDER))
                     .font_family("Menlo")
-                    .text_size(px(11.5))
+                    .text_xs()
                     .child(code),
             )
     }

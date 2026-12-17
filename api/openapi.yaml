@@ -10610,6 +10610,8 @@ components:
         harness: { $ref: "#/components/schemas/Harness" }
         model: { type: string }
         run_id: { type: string, format: uuid }
+        execution_backend: { type: string, description: "Execution environment recorded for the run that produced this reply" }
+        context_tokens: { type: integer, format: int64, description: "Context size reported for the turn that produced this reply" }
         turn_seq: { type: integer, description: "The run turn that produced an assistant message, or that a system message ended (the turn failed)" }
         context_refs: { type: array, items: { $ref: "#/components/schemas/ChatContextRef" } }
         citations: { type: array, items: { $ref: "#/components/schemas/ChatCitation" } }

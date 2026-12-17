@@ -4,6 +4,35 @@ use Kind::*;
 use gpui_kit_assets::IconName as Glyph;
 use vesper_client_workbenches::personal::agents::skills::*;
 
+#[derive(IntoElement)]
+struct ViewChanges {
+    key: String,
+    owner: WeakEntity<Workspace>,
+}
+
+impl RenderOnce for ViewChanges {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Mouse activation doesn't focus GPUI buttons. Track the exact button
+        // across renders so keyboard navigation can resume on the card.
+        let origin = w
+            .use_keyed_state(self.key.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        Button::new(self.key)
+            .small()
+            .label("View changes")
+            .debug_selector(|| "push-view-changes".into())
+            .track_focus(&origin)
+            .on_click(move |_, w, cx| {
+                let _ = self.owner.update(cx, |ws, cx| {
+                    ws.inspector_origin = Some(origin.clone());
+                    ws.inspect_chat(true, w, cx);
+                    w.focus(&ws.inspector_close, cx);
+                });
+            })
+    }
+}
+
 fn first<'a>(v: &'a Value, keys: &[&str]) -> &'a str {
     keys.iter()
         .map(|k| field(v, k))
@@ -764,12 +793,10 @@ impl Workspace {
             );
         }
         if kind == Push {
-            bar = bar.child(
-                Button::new(format!("{key}-changes"))
-                    .small()
-                    .label("View changes")
-                    .on_click(cx.listener(move |ws, _, w, cx| ws.inspect_chat(true, w, cx))),
-            );
+            bar = bar.child(ViewChanges {
+                key: format!("{key}-changes"),
+                owner: cx.weak_entity(),
+            });
         }
         let goal_editor = p.goal_editor.as_ref().filter(|e| e.source == t);
         if kind == Goal && v["draft_contract"].is_object() {

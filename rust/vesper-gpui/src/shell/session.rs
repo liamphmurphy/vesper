@@ -561,26 +561,51 @@ impl Workspace {
             .child(
                 div()
                     .flex_1()
-                    .child(format!("Add {} to this chat?", p.name))
+                    .min_w_0()
                     .child(
                         div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Create {} and add to this chat?", p.name)),
+                    )
+                    .child(div().text_sm().child(format!(
+                        "Proposed by {}. This saves a persona you can use in other chats.",
+                        p.proposer.as_deref().unwrap_or("an unknown proposer")
+                    )))
+                    .child(
+                        div()
+                            .id("persona-details")
+                            .max_h(rems(4.))
+                            .overflow_y_scroll()
                             .text_xs()
                             .text_color(rgb(MUTED))
                             .child(p.detail.clone()),
                     ),
             )
             .child(
-                Button::new("decline")
-                    .label("Decline")
-                    .disabled(!session.ready())
-                    .on_click(decision(false)),
-            )
-            .child(
-                Button::new("approve")
-                    .primary()
-                    .label("Approve")
-                    .disabled(!session.ready())
-                    .on_click(decision(true)),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .justify_end()
+                    .when(
+                        self.pane_width < 700.
+                            || gpui_component::Theme::global(cx).font_size > px(16.),
+                        |r| r.w_full(),
+                    )
+                    .child(
+                        Button::new("decline")
+                            .label("Decline")
+                            .disabled(!session.ready())
+                            .on_click(decision(false)),
+                    )
+                    .child(
+                        Button::new("approve")
+                            .primary()
+                            .label("Create and add")
+                            .disabled(!session.ready())
+                            .on_click(decision(true)),
+                    ),
             )
     }
 }

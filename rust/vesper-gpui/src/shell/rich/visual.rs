@@ -26,7 +26,8 @@ pub(super) struct Diagram {
     artwork: Mutex<Option<Artwork>>,
     pub(super) axis: Option<Vec<f64>>,
     pub(super) marks: Arc<marks::Marks>,
-    plot_spec: Option<Arc<RbPlotSpec>>,
+    pub(super) plot_spec: Option<Arc<RbPlotSpec>>,
+    curves: Vec<Vec<f64>>,
     graph: Option<Arc<graph::Graph>>,
     map: Option<Arc<map::Map>>,
     legend: Vec<(u32, String)>,
@@ -39,6 +40,7 @@ impl Diagram {
             title,
             subtitle,
             plot_spec: None,
+            curves: vec![],
             graph: None,
             map: None,
             legend: vec![],
@@ -288,6 +290,11 @@ fn sample(
 fn curve_dash(i: usize) -> &'static str {
     ["none", "7 4", "2 3", "9 3 2 3"][i % 4]
 }
+const PLOT_STEPS: usize = 400;
+fn plot_x(v: &RbPlotSpec, k: usize) -> f64 {
+    v.x_min + (v.x_max - v.x_min) * (k as f64 / PLOT_STEPS as f64)
+}
+
 pub(super) fn plot(v: RbPlotSpec) -> Diagram {
     let mut values = vec![];
     let mut body = grid();
@@ -308,15 +315,8 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
                 },
             ));
             let Some(ast) = &f.ast else { return vec![] };
-            (0..=400)
-                .map(|k| {
-                    sample(
-                        ast,
-                        v.x_min + (v.x_max - v.x_min) * (k as f64 / 400.),
-                        &v.parameters,
-                        &mut values,
-                    )
-                })
+            (0..=PLOT_STEPS)
+                .map(|k| sample(ast, plot_x(&v, k), &v.parameters, &mut values))
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
@@ -349,7 +349,7 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
                 continue;
             }
             if (0.0..=240.).contains(&y) {
-                let x = v.x_min + (v.x_max - v.x_min) * k as f64 / 400.;
+                let x = plot_x(&v, k);
                 hits.add(
                     20. + 1.5 * k as f64,
                     y,
@@ -377,6 +377,7 @@ pub(super) fn plot(v: RbPlotSpec) -> Diagram {
     Diagram {
         legend,
         marks: Arc::new(hits),
+        curves,
         plot_spec: Some(Arc::new(v.clone())),
         ..Diagram::new(v.title, v.subtitle, body)
     }

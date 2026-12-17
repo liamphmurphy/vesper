@@ -189,7 +189,8 @@ impl Workspace {
                     );
                 }
                 stack()
-                    .w(px(260.))
+                    .w(rems(16.25))
+                    .max_w(px(360.))
                     .p_2()
                     .rounded(px(12.))
                     .border_1()
@@ -198,7 +199,13 @@ impl Workspace {
                     .text_color(rgb(TEXT))
                     .shadow_xl()
                     .child(bubble::header("All tools", state))
-                    .child(list)
+                    .child(
+                        div()
+                            .id("all-tools-scroll")
+                            .max_h(px(400.))
+                            .overflow_y_scroll()
+                            .child(list),
+                    )
                     .child(muted("Pin a tool to keep it in the sidebar.").px_2().pt_1())
             })
     }
@@ -481,23 +488,21 @@ impl Workspace {
         href: String,
         cx: &mut Cx,
     ) -> Stateful<Div> {
-        let title_is_glance = href == "/mission";
         stack()
             .id(key)
             .w_full()
             .px_3()
             .py_2()
             .rounded_lg()
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .gap(px(3.))
-            .child(label(title).truncate())
-            .when(!detail.is_empty(), |v| {
-                v.child(muted(detail).when(!title_is_glance, |v| v.truncate()))
-            })
+            .child(label(title))
+            .when(!detail.is_empty(), |v| v.child(muted(detail)))
             .when(!href.is_empty(), |v| {
                 v.cursor_pointer()
                     .tab_index(0)
                     .role(Role::Button)
+                    .focus_visible(row_focus)
                     .hover(|v| v.bg(rgb(hig::HOVER)))
                     .on_click(cx.listener(move |s, _, w, cx| s.hub_open(&href, w, cx)))
             })
@@ -509,7 +514,7 @@ impl Workspace {
             } else {
                 "For you"
             })
-            .text_size(px(16.)),
+            .text_size(rems(1.)),
         );
         let mut any = false;
         for (i, c) in self
@@ -555,7 +560,7 @@ impl Workspace {
                     row()
                         .flex_wrap()
                         .px_3()
-                        .child(label(metric.to_owned()).text_size(px(26.)))
+                        .child(label(metric.to_owned()).text_size(rems(26. / 16.)))
                         .when(!delta.is_empty(), |v| {
                             v.child(
                                 muted(delta.to_owned())
@@ -615,6 +620,7 @@ impl Workspace {
         if let Some(slug) = self.hub.home.app.as_deref() {
             return self.app_screen(slug, width, cx);
         }
+        let scale = f32::from(gpui_component::Theme::global(cx).font_size) / 16.;
         let summary = self.hub.data("Home");
         let counts = &summary["counts"];
         let home = &self.hub.home;
@@ -631,14 +637,14 @@ impl Workspace {
             let (greeting, detail) = clock::welcome(&now, &self.account.name, home.lens, summary);
             let top = stack()
                 .gap_2()
-                .child(muted(now.strftime("%A, %B %-d").to_string()).text_size(px(13.)))
+                .child(muted(now.strftime("%A, %B %-d").to_string()).text_size(rems(13. / 16.)))
                 .child(
                     label(greeting)
                         .font_weight(FontWeight::BOLD)
-                        .text_size(px(if width < 600. { 26. } else { 34. })),
+                        .text_size(rems(if width < 600. * scale { 1.625 } else { 2.125 })),
                 )
                 .when(!detail.is_empty(), |v| {
-                    v.child(muted(detail).text_size(px(14.)).max_w(px(520.)))
+                    v.child(muted(detail).text_size(rems(14. / 16.)).max_w(px(520.)))
                 });
             content = content.child(top).child(self.home_prompt(cx));
             let runs = array(summary, "active_runs");
@@ -692,7 +698,7 @@ impl Workspace {
                     .flex_wrap()
                     .child(
                         button("home-mission", "Needs you")
-                            .text_size(px(16.))
+                            .text_size(rems(1.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .px_0()
                             .tooltip("Open Mission Control")
@@ -713,8 +719,23 @@ impl Workspace {
                     .child(filters),
             );
             if summary.is_null() {
-                if !self.hub.failed.contains(&"Home") && self.client.is_some() {
+                if self.hub.pending.contains_key("Home") {
                     waiting = waiting.child(muted("Loading your day…"));
+                } else if self.hub.failed.contains(&"Home") {
+                    waiting = waiting.child(
+                        row()
+                            .flex_wrap()
+                            .child(
+                                muted("Couldn’t load decisions and today’s agenda.")
+                                    .text_color(rgb(hig::ORANGE)),
+                            )
+                            .child(button("retry-home", "Retry").on_click(cx.listener(
+                                |ws, _, w, cx| {
+                                    ws.refresh_home_summary(w, cx);
+                                    cx.notify();
+                                },
+                            ))),
+                    );
                 }
             } else if items.is_empty() {
                 let (icon, tone) = if glance.is_clear {
@@ -790,7 +811,7 @@ impl Workspace {
                     };
                     link = link.child(
                         button(("open-waiting", i), action.to_owned())
-                            .text_size(px(12.))
+                            .text_size(rems(12. / 16.))
                             .text_color(rgb(BLUE))
                             .bg(rgb(hig::SELECTED))
                             .on_click(cx.listener(move |s, _, w, cx| {
@@ -825,7 +846,7 @@ impl Workspace {
             let mut today = stack().gap_3().child(
                 row()
                     .flex_wrap()
-                    .child(label("Today").text_size(px(16.)))
+                    .child(label("Today").text_size(rems(1.)))
                     .child(div().flex_1())
                     .child(
                         tool("Open calendar", hig::icon(Glyph::Calendar, MUTED, 16.))
@@ -856,11 +877,12 @@ impl Workspace {
                         .tab_index(0)
                         .role(Role::Button)
                         .aria_label(string(e, "title"))
+                        .focus_visible(row_focus)
                         .cursor_pointer()
                         .rounded(px(7.))
                         .py_1()
                         .hover(|v| v.bg(rgb(hig::HOVER)))
-                        .child(muted(time).w(px(72.)).flex_none())
+                        .child(muted(time).w(rems(4.5)).flex_none())
                         .child(
                             stack()
                                 .flex_1()
@@ -868,9 +890,9 @@ impl Workspace {
                                 .pl_3()
                                 .border_l(px(3.))
                                 .border_color(rgb([BLUE, GREEN, hig::PINK, hig::ORANGE][i % 4]))
-                                .child(label(string(e, "title")).truncate())
+                                .child(label(string(e, "title")))
                                 .when(!field(e, "location").is_empty(), |v| {
-                                    v.child(muted(string(e, "location")).truncate())
+                                    v.child(muted(string(e, "location")))
                                 }),
                         )
                         .child(hig::icon(Glyph::ChevronRight, MUTED, 14.))
@@ -912,7 +934,7 @@ impl Workspace {
                                     cx.notify()
                                 },
                             )))
-                            .child(label("Calendar").text_size(px(25.)))
+                            .child(label("Calendar").text_size(rems(25. / 16.)))
                             .child(today),
                     ),
                 );
@@ -934,7 +956,7 @@ impl Workspace {
                 right = right.child(
                     stack()
                         .gap_2()
-                        .child(label("Continue").text_size(px(16.)))
+                        .child(label("Continue").text_size(rems(1.)))
                         .children(
                             array(summary, "recent_coding_chats")
                                 .iter()
@@ -965,7 +987,7 @@ impl Workspace {
             }
             content = content.child(if !has_right {
                 left
-            } else if width >= 710. {
+            } else if width >= 710. * scale {
                 row()
                     .items_start()
                     .gap(px(34.))
@@ -1031,4 +1053,42 @@ mod sidebar_tests {
         assert_eq!(app_glyph("dollar"), Glyph::DollarSign);
         assert_eq!(app_glyph(""), Glyph::LayoutDashboard);
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn failed_home_can_retry_in_place(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1080.), px(810.)), |w, cx| {
+        let client = crate::live::documents_fixture(
+            cx,
+            |method, path, _| {
+                assert_eq!(method, Method::GET);
+                assert!(path.contains("home"));
+                json!({"waiting_items":[],"lens":"all"})
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.show_route(Route::Home, w, cx);
+            s.client = Some(client);
+            s.hub.failed.push("Home");
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let b = ui.debug_bounds("hub-Retry").unwrap();
+    ui.simulate_click(b.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let hub = &ws.read(cx).hub;
+        assert_eq!(hub.data("Home")["lens"], "all");
+        assert!(!hub.failed.contains(&"Home"));
+    });
+    assert!(ui.debug_bounds("hub-Retry").is_none());
 }

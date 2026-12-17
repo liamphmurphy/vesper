@@ -237,6 +237,7 @@ enum Editor {
 type Values = HashMap<&'static str, String>;
 pub(super) type Submit =
     dyn Fn(&mut Workspace, &Values, &mut Window, &mut Cx) -> Result<(), String>;
+type FieldValidator = fn(&str, &str) -> Option<&'static str>;
 struct Form {
     execution: Option<Value>,
     answers: Vec<String>,
@@ -246,6 +247,8 @@ struct Form {
     action: &'static str,
     fields: Vec<(&'static str, Editor)>,
     submit: Rc<Submit>,
+    validate: Option<FieldValidator>,
+    invalid: Option<&'static str>,
     error: Option<String>,
 }
 fn number(t: &str, lo: i64, hi: i64) -> Result<i64, String> {
@@ -342,6 +345,8 @@ impl Workspace {
             action,
             fields,
             submit: Rc::new(submit),
+            validate: None,
+            invalid: None,
             error: None,
         });
         cx.notify()
@@ -372,6 +377,21 @@ impl Workspace {
                 )
             })
             .collect();
+        if let Some(validate) = f.validate {
+            f.invalid = None;
+            f.error = None;
+            for &(name, ref editor) in &f.fields {
+                if validate(name, &vals[name]).is_some() {
+                    f.invalid = Some(name);
+                    if let Editor::Line(input) = editor {
+                        input.update(cx, |s, cx| s.focus(w, cx));
+                    }
+                    self.hub.tools.form = Some(f);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         if send {
             vals.insert("Send draft", String::new());
         }
@@ -489,7 +509,13 @@ impl Workspace {
                             if *name == "Known lesson keys" && !f.advanced {
                                 return div();
                             }
-                            let field = stack().gap_1().child(label(*name));
+                            let mut field = stack().gap_1().child(label(*name));
+                            if f.invalid == Some(*name)
+                                && let Some(validate) = f.validate
+                                && let Some(error) = validate(name, &f.line(name, cx))
+                            {
+                                field = field.child(muted(error).text_color(rgb(RED)));
+                            }
                             match e {
                                 Editor::Pairs(entries) => {
                                     let mut field = field;

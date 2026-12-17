@@ -105,9 +105,12 @@ pub(super) fn inspect(base: Div, graph: &visual::Diagram, state: &Entity<State>,
                 .border_2()
                 .border_color(rgb(TEXT))
                 .bg(rgb(BG).opacity(0.75))
-                .when(s.pinned, |v| v.bg(rgb(hig::BLUE))),
+                .when(s.pinned, |v| {
+                    v.bg(rgb(hig::BLUE)).debug_selector(|| "pinned-mark".into())
+                }),
         )
         .id("inspect-mark")
+        .debug_selector(|| "inspect-mark".into())
         .tab_index(0)
         .cursor_pointer()
         .role(Role::Button)

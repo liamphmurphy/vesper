@@ -5,6 +5,7 @@ use vesper_runner::personas::service::{NewInput, Owner, Service};
 async fn golden_spine_delivers_then_clears_inline_chat_references() {
     let specs = Arc::new(Mutex::new(Vec::new()));
     let recorder = RecordingTurnExecutor {
+        context_per_turn: 0,
         specs: specs.clone(),
     };
     let Some(spine) = Spine::start_with_executor(Some(Arc::new(recorder))).await else {
