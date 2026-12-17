@@ -1603,10 +1603,12 @@ impl Workspace {
             .top(px(base_top))
             .w(px(art_w))
             .h(px(art_h))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(rgb(hig::LINE))
-            .shadow_lg()
+            .when(p == Slides, |v| {
+                v.rounded(px(6.))
+                    .border_1()
+                    .border_color(rgb(hig::LINE))
+                    .shadow_lg()
+            })
             .child(
                 canvas(move |b, _, _| mark.set(b.origin), |_, _, _, _| {})
                     .absolute()
@@ -1614,12 +1616,16 @@ impl Workspace {
             )
             .when_some(active_image, |v, image_src| {
                 v.child(
-                    div().size_full().rounded(px(5.)).overflow_hidden().child(
-                        img(image_src)
-                            .w(px(art_w))
-                            .h(px(art_h))
-                            .object_fit(ObjectFit::Contain),
-                    ),
+                    div()
+                        .size_full()
+                        .when(p == Slides, |d| d.rounded(px(5.)))
+                        .overflow_hidden()
+                        .child(
+                            img(image_src)
+                                .w(px(art_w))
+                                .h(px(art_h))
+                                .object_fit(ObjectFit::Contain),
+                        ),
                 )
             });
 
@@ -1939,6 +1945,41 @@ impl Workspace {
             _ => CursorStyle::Crosshair,
         };
 
+        let pan_x = doc.canvas.pan.0;
+        let pan_y = doc.canvas.pan.1;
+        let dot_step = (24.0_f32 * zoom).clamp(12., 48.);
+        let dot_color = rgb(MUTED).opacity(0.28);
+        let grid_backdrop = (p == Designs).then(|| {
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let ox0 = f32::from(bounds.origin.x);
+                    let oy0 = f32::from(bounds.origin.y);
+                    let bw = f32::from(bounds.size.width);
+                    let bh = f32::from(bounds.size.height);
+                    let start_x = ((pan_x % dot_step) + dot_step) % dot_step;
+                    let start_y = ((pan_y % dot_step) + dot_step) % dot_step;
+                    let mut y = start_y;
+                    while y < bh {
+                        let mut x = start_x;
+                        while x < bw {
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(px(ox0 + x), px(oy0 + y)),
+                                    size(px(1.5), px(1.5)),
+                                ),
+                                dot_color,
+                            ));
+                            x += dot_step;
+                        }
+                        y += dot_step;
+                    }
+                },
+            )
+            .absolute()
+            .size_full()
+        });
+
         let stage = div()
             .id("layer-stage")
             .debug_selector(|| "layer-stage".into())
@@ -1950,6 +1991,7 @@ impl Workspace {
             .overflow_hidden()
             .bg(rgb(hig::SUNKEN))
             .cursor(tool_cursor)
+            .children(grid_backdrop)
             .child(artboard)
             .on_scroll(cx.listener(move |s, ev: &ScrollEvent, _, cx| {
                 let Some(d) = s.hub.tools.pages.document.as_mut() else {
