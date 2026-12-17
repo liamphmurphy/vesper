@@ -9,7 +9,10 @@ use vesper_transport::Method;
 mod canvases;
 mod changes;
 pub(super) use changes::push_allowed;
+mod overview;
 mod panels;
+mod threads;
+use gpui_kit_assets::IconName as Glyph;
 #[cfg(test)]
 mod tests;
 mod timeline;
@@ -82,6 +85,15 @@ pub(super) struct Review {
     thread: Option<String>,
     canvas: Option<canvases::Selection>,
     filter: Option<Entity<InputState>>,
+    result_filter: Option<Entity<InputState>>,
+    thread_filter: Option<Entity<InputState>>,
+    message_filter: Option<Entity<InputState>>,
+    tag: Option<&'static str>,
+    picking: bool,
+    capture: Option<String>,
+    parked: BTreeMap<&'static str, Target>,
+    drafts: BTreeMap<Target, Entity<InputState>>,
+    scrolls: std::cell::RefCell<BTreeMap<String, ScrollHandle>>,
     confirm: Option<(String, bool)>,
     push_confirm: Option<(Value, &'static str)>,
     prompt: Option<(Target, Entity<InputState>)>,
@@ -89,7 +101,7 @@ pub(super) struct Review {
     notice: Option<&'static str>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Target {
     Thread(String),
     Reply(String),
@@ -119,19 +131,33 @@ fn short(s: &str, n: usize) -> String {
     }
 }
 fn stack() -> Div {
-    div().flex().flex_col().gap_2().w_full()
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .w_full()
+        .min_w_0()
+        .flex_none()
 }
 fn card() -> Div {
-    stack().rounded_md().bg(rgb(SURFACE)).p_2()
+    stack()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(hig::LINE))
+        .bg(rgb(SURFACE))
+        .p_3()
 }
 fn muted(s: impl Into<SharedString>) -> Div {
     div()
         .text_color(rgb(MUTED))
-        .text_size(px(12.))
+        .text_size(rems(0.79))
         .child(s.into())
 }
 fn title(s: impl Into<SharedString>) -> Div {
-    div().font_weight(FontWeight::SEMIBOLD).child(s.into())
+    div()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(s.into())
 }
 fn row() -> Div {
     div().flex().items_center().gap_1()
@@ -140,12 +166,88 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).small().label(label)
 }
 
+fn section(s: impl Into<SharedString>) -> Div {
+    title(s).mt_3().text_size(rems(0.94))
+}
+fn heading(s: impl Into<SharedString>) -> Div {
+    title(s).text_base()
+}
+fn entry() -> Div {
+    stack()
+        .gap_1()
+        .py_2()
+        .border_b_1()
+        .border_color(rgb(hig::LINE))
+}
+fn pair(key: &str, value: impl Into<SharedString>) -> Div {
+    row()
+        .w_full()
+        .gap_3()
+        .items_start()
+        .child(muted(key.to_owned()).flex_none())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_right()
+                .font_weight(FontWeight::MEDIUM)
+                .child(value.into()),
+        )
+}
+fn when(s: &str) -> String {
+    s.parse::<jiff::Timestamp>()
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%b %-d · %-I:%M %p")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+fn query(edit: &Option<Entity<InputState>>, cx: &App) -> String {
+    edit.as_ref()
+        .map(|e| e.read(cx).value().trim().to_lowercase())
+        .unwrap_or_default()
+}
+fn search(edit: &Option<Entity<InputState>>) -> Div {
+    row()
+        .gap_2()
+        .child(hig::icon(Glyph::Search, MUTED, 15.))
+        .when_some(edit.as_ref(), |v, e| {
+            v.child(div().flex_1().child(Input::new(e)))
+        })
+}
+fn tabs() -> Div {
+    row()
+        .w_full()
+        .flex_wrap()
+        .p_1()
+        .bg(rgb(hig::SUNKEN))
+        .rounded_lg()
+}
+fn tab(label: impl Into<SharedString>, id: impl Into<ElementId>, active: bool) -> Button {
+    button(id, label)
+        .ghost()
+        .flex_1()
+        .when(active, |v| {
+            v.bg(rgb(SURFACE)).border_1().border_color(rgb(BORDER))
+        })
+        .when(!active, |v| v.text_color(rgb(MUTED)))
+}
+fn editor(label: &'static str, w: &mut Window, cx: &mut Context<Workspace>) -> Entity<InputState> {
+    let e = cx.new(|cx| InputState::new(w, cx).placeholder(label));
+    cx.observe(&e, |_, _, cx| cx.notify()).detach();
+    e
+}
+
 impl Review {
     pub(super) fn update_pins(&mut self, data: &Value) {
         self.data.insert("result-pins", data.clone());
     }
     fn get(&self, key: &str) -> &Value {
         self.data.get(key).unwrap_or(&Value::Null)
+    }
+    pub(super) fn enlarged_capture(&self) -> bool {
+        self.panel == Visual && self.capture.is_some()
     }
     fn running(&self) -> bool {
         field(self.get("chat"), "state") == "running"
@@ -183,11 +285,18 @@ impl Review {
             .w_full()
             .cursor_pointer()
             .rounded_sm()
-            .p_1()
+            .py_2()
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(label.clone())
             .hover(|d| d.bg(rgb(BORDER)))
             .flex()
             .items_center()
             .gap_2()
+            .when(self.panel == Branch && key.contains("-file-"), |v| {
+                v.child(style::icon(gpui_kit_assets::IconName::FileCode, MUTED, 15.))
+            })
+            .child(div().flex_1().min_w_0().child(label))
             .child(style::icon(
                 if open {
                     gpui_kit_assets::IconName::ChevronDown
@@ -197,10 +306,6 @@ impl Review {
                 MUTED,
                 13.,
             ))
-            .when(self.panel == Branch && key.contains("-file-"), |v| {
-                v.child(style::icon(gpui_kit_assets::IconName::FileCode, MUTED, 15.))
-            })
-            .child(div().flex_1().min_w_0().child(label))
             .on_click(cx.listener(move |ws, _, _, cx| {
                 let r = &mut ws.pages[ws.nav.current()].review;
                 if !r.expanded.remove(&key) {
@@ -243,12 +348,17 @@ impl Workspace {
         if r.sending {
             return;
         }
-        if r.panel == Outline && r.filter.is_none() {
-            let editor = cx.new(|cx| {
-                InputState::new(w, cx).placeholder("Filter messages, canvases, pins, links, diffs…")
-            });
-            cx.observe(&editor, |_, _, cx| cx.notify()).detach();
-            r.filter = Some(editor);
+        if r.panel == Outline {
+            r.filter
+                .get_or_insert_with(|| editor("Find in messages", w, cx));
+            r.result_filter
+                .get_or_insert_with(|| editor("Search results", w, cx));
+        }
+        if r.panel == Threads {
+            r.thread_filter
+                .get_or_insert_with(|| editor("Search threads", w, cx));
+            r.message_filter
+                .get_or_insert_with(|| editor("Find a message", w, cx));
         }
         r.confirm = None;
         r.push_confirm = None;
@@ -345,6 +455,7 @@ impl Workspace {
                 return;
             }
             if key == "asides"
+                && !r.errors.contains_key("asides")
                 && let Some(anchor) = r.thread.as_deref()
             {
                 let rows = list(r.get("asides"), "asides");
@@ -359,9 +470,14 @@ impl Workspace {
                         ws.refresh_inspector(index, w, cx);
                         return;
                     }
+                    r.park_prompt();
                     r.thread = None;
+                    r.data.remove("replies");
                     doc.notice = Some("This thread is no longer available.".into());
                 }
+            }
+            if key == "asides" && r.panel == Threads {
+                r.restore_prompt(w, cx);
             }
             if key == "canvases"
                 && let Some(path) = r.canvas_path()
@@ -434,6 +550,24 @@ impl Workspace {
                 })
                 .detach();
             }
+            if key == "visual-captures" {
+                let captures = list(r.get(key), "captures");
+                let shot = captures
+                    .iter()
+                    .find(|shot| field(shot, "content_type").starts_with("image/"))
+                    .and_then(crate::live::media::attachment_path);
+                if r.capture
+                    .as_ref()
+                    .is_some_and(|id| !captures.iter().any(|shot| field(shot, "id") == id))
+                {
+                    r.capture = None;
+                }
+                if let Some(path) = shot
+                    && matches!(ws.media.picture(&path), Ok(None))
+                {
+                    ws.load_preview(path, w, cx);
+                }
+            }
             cx.notify();
         });
     }
@@ -494,10 +628,23 @@ impl Workspace {
     fn select_panel(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
         let i = self.nav.current();
         let r = &mut self.pages[i].review;
-        if r.sending || r.prompt.is_some() {
+        if r.sending {
             return;
         }
-        r.panel = p;
+        if r.panel != p {
+            if let Some((target, _)) = &r.prompt {
+                r.parked.insert(r.panel.title(), target.clone());
+            }
+            r.park_prompt();
+            r.panel = p;
+            r.confirm = None;
+            r.push_confirm = None;
+            if let Some(target) = r.parked.remove(p.title()) {
+                r.open_prompt(target, w, cx);
+            } else {
+                r.restore_prompt(w, cx);
+            }
+        }
         if p.workbench() {
             r.last_mode = p;
         }
@@ -522,34 +669,23 @@ impl Workspace {
             .flex_none()
             .bg(rgb(crate::shell::SIDE))
             .text_color(rgb(TEXT))
-            .text_size(px(13.))
+            .text_size(rems(0.82))
             .border_l_1()
             .border_color(rgb(style::LINE));
         let mut header = row()
-            .h(px(46.))
+            .min_h(px(52.))
             .flex_none()
             .px_2()
             .border_b_1()
             .border_color(rgb(style::LINE));
-        if p.workbench() {
-            for mode in [Live, Branch, Visual, Trace] {
-                let b = button(mode.title(), mode.title())
-                    .disabled(!connected || r.sending || r.prompt.is_some())
-                    .on_click(cx.listener(move |ws, _, w, cx| ws.select_panel(mode, w, cx)));
-                header = header.child(
-                    b.ghost()
-                        .h(px(29.))
-                        .when(p == mode, |b| {
-                            b.bg(rgb(crate::shell::SURFACE))
-                                .border_1()
-                                .border_color(rgb(crate::shell::BORDER))
-                        })
-                        .when(p != mode, |b| b.text_color(rgb(MUTED))),
-                );
-            }
-        } else {
-            header = header.child(title(p.title()));
-        }
+        header = header.child(
+            heading(if p.workbench() {
+                "Turn workbench"
+            } else {
+                p.title()
+            })
+            .pl_2(),
+        );
         header = header.child(div().flex_1()).child(
             tool(
                 "Refresh inspector",
@@ -565,7 +701,7 @@ impl Workspace {
                 .text_color(rgb(MUTED))
                 .on_click(cx.listener(|ws, _, w, cx| ws.close_inspector(w, cx))),
         );
-        let mut body = stack().py_4().px(px(if width < 400. { 12. } else { 16. }));
+        let mut body = stack().py_4().px(px(if width < 340. { 12. } else { 16. }));
         if p == Goals && doc.proposals.has_hidden_goals() {
             body = body.child(
                 button("restore-goals", "Show hidden goals in chat")
@@ -596,6 +732,21 @@ impl Workspace {
             if let Some(note) = r.notice {
                 body = body.child(title(note));
             }
+            if !r.errors.is_empty() {
+                body = body.child(
+                    row()
+                        .flex_wrap()
+                        .child(hig::icon(Glyph::CircleAlert, hig::ORANGE, 16.))
+                        .child(title("Refresh failed"))
+                        .child(
+                            button("retry-inspector", "Retry")
+                                .disabled(r.pending > 0 || r.sending)
+                                .on_click(
+                                    cx.listener(move |ws, _, w, cx| ws.refresh_inspector(i, w, cx)),
+                                ),
+                        ),
+                );
+            }
             for (source, error) in &r.errors {
                 body = body.child(muted(format!("{source} · {error}")));
             }
@@ -605,14 +756,26 @@ impl Workspace {
                 }
                 Trace => r.trace(doc, cx),
                 Visual => r.visual(self, cx),
-                Goals => r.goals(),
+                Goals => r.goals(cx),
                 Outline => r.outline_tabs(self, doc, cx),
                 Threads => r.threads(doc, cx),
-                Panel::Usage => r.context_panel(doc, self),
+                Panel::Usage => r.context_panel(doc, self, cx),
             });
         }
+        let key = match p {
+            Threads => format!("thread-{:?}-{}", r.thread, r.picking),
+            Outline => format!("outline-{}", doc.results.showing),
+            _ => p.title().to_owned(),
+        };
+        let handle = r
+            .scrolls
+            .borrow_mut()
+            .entry(key.clone())
+            .or_default()
+            .clone();
         let scroll = div()
-            .id((SharedString::from(format!("inspector-{p:?}")), i))
+            .id((SharedString::from(key), i))
+            .track_scroll(&handle)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -623,15 +786,107 @@ impl Workspace {
                 4.,
                 self.hub.appearance.still || cx.reduce_motion(),
             ));
-        let mut main = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .child(header)
-            .child(scroll);
+        let mut main = div().flex().flex_col().flex_1().min_w_0().child(header);
+        if p.workbench() {
+            let mut modes = tabs();
+            for mode in [Live, Branch, Visual, Trace] {
+                modes = modes.child(
+                    tab(mode.title(), mode.title(), p == mode)
+                        .disabled(!connected || r.sending)
+                        .on_click(cx.listener(move |ws, _, w, cx| ws.select_panel(mode, w, cx))),
+                );
+            }
+            main = main.child(div().px_3().pt_3().flex_none().child(modes));
+        }
+        main = main.child(scroll);
+        if connected && !r.sending && r.pending == 0 {
+            let requests = list(r.get("push-requests"), "requests");
+            let actions = match p {
+                Push if requests.len() == 1
+                    && requests[0]["state"] == "pending"
+                    && valid(field(&requests[0], "id")) =>
+                {
+                    Some(r.push_actions(&requests[0], cx))
+                }
+                Outline if doc.results.showing => {
+                    doc.space_id.clone().map(|id| {
+                        let name = self
+                            .spaces
+                            .iter()
+                            .find(|s| s.id == id)
+                            .map_or("Space", |s| s.name.as_str());
+                        stack().child(
+                            button(
+                                "open-results-space",
+                                format!("Pinned to {name} · {}", r.pins().len()),
+                            )
+                            .icon(Glyph::Layers)
+                            .ghost()
+                            .text_color(rgb(hig::BLUE))
+                            .tooltip("Open Space")
+                            .on_click(cx.listener(
+                                move |ws, _, w, cx| ws.show_spaces(Some(id.clone()), w, cx),
+                            )),
+                        )
+                    })
+                }
+                Threads
+                    if !r.picking
+                        && r.thread.is_none()
+                        && field(r.get("space"), "coordinator_chat_id") == r.chat =>
+                {
+                    doc.space_id.clone().map(|space| {
+                        let n = list(r.get("proposals"), "proposals").len();
+                        let label = if n > 0 {
+                            format!("Space budgets and memory · {n} pending")
+                        } else {
+                            "Space budgets and memory".into()
+                        };
+                        stack().child(
+                            button("coord-space", label)
+                                .text_color(rgb(hig::BLUE))
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.show_spaces(Some(space.clone()), w, cx)
+                                })),
+                        )
+                    })
+                }
+                Branch if !requests.is_empty() => {
+                    let count = requests.iter().filter(|q| q["state"] == "pending").count();
+                    Some(
+                        stack().child(
+                            button("branch-push", format!("Push review · {count} pending"))
+                                .icon(Glyph::GitBranch)
+                                .text_color(rgb(hig::BLUE))
+                                .on_click(cx.listener(|ws, _, w, cx| ws.select_panel(Push, w, cx))),
+                        ),
+                    )
+                }
+                _ => None,
+            };
+            if let Some(actions) = actions {
+                main = main.child(
+                    div()
+                        .id("inspector-actions")
+                        .max_h(relative(0.5))
+                        .overflow_y_scroll()
+                        .p_3()
+                        .flex_none()
+                        .border_t_1()
+                        .border_color(rgb(hig::LINE))
+                        .child(actions),
+                );
+            }
+        }
         if connected && let Some((target, editor)) = &r.prompt {
-            main = main.child(r.composer(target, editor, cx));
+            main = main.child(
+                div()
+                    .flex_none()
+                    .p_3()
+                    .border_t_1()
+                    .border_color(rgb(hig::LINE))
+                    .child(r.composer(doc, target, editor, cx)),
+            );
         }
         pane.child(main)
     }
@@ -653,6 +908,10 @@ impl Workspace {
             .text_color(rgb(MUTED))
             .border_l_1()
             .border_color(rgb(style::LINE));
+        let needs_push = self.pages[self.nav.current()]
+            .pushes
+            .iter()
+            .any(|q| q["state"] == "pending");
         for (tab, name, icon) in [
             (r.last_mode, "Turn workbench", Glyph::Activity),
             (Push, "Push review", Glyph::GitBranch),
@@ -664,17 +923,36 @@ impl Workspace {
             let active = self.inspector && tab.same_rail_tab(p);
             rail = rail.child(
                 div()
+                    .relative()
                     .rounded_md()
-                    .when(active, |d| d.bg(rgb(hig::SELECTED)))
+                    .border_l_2()
+                    .border_color(rgb(SIDE))
+                    .when(active, |d| {
+                        d.bg(rgb(hig::SELECTED)).border_color(rgb(hig::BLUE))
+                    })
                     .child(
                         tool(
                             name,
                             style::icon(icon, if active { style::BLUE } else { MUTED }, 16.),
                         )
+                        .when(tab == Push && needs_push, |b| {
+                            b.tooltip("Push review · Needs your decision")
+                        })
                         .debug_selector(move || format!("inspector-rail-{name}"))
-                        .disabled(!tab.same_rail_tab(p) && (r.sending || r.prompt.is_some()))
+                        .disabled(!tab.same_rail_tab(p) && r.sending)
                         .on_click(cx.listener(move |ws, _, w, cx| ws.toggle_panel(tab, w, cx))),
-                    ),
+                    )
+                    .when(tab == Push && needs_push, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .top_0()
+                                .rounded_full()
+                                .bg(rgb(hig::ORANGE))
+                                .size(px(6.)),
+                        )
+                    }),
             );
         }
         rail
@@ -767,7 +1045,7 @@ impl Workspace {
             return;
         }
         if panel == Threads {
-            r.thread = thread.map(str::to_owned);
+            r.select_thread(thread.map(str::to_owned), w, cx);
             self.refresh_inspector(i, w, cx);
         } else if panel == Outline {
             self.pages[i].results.showing = false;

@@ -43,7 +43,7 @@ impl Workspace {
     }
 }
 impl Review {
-    fn summaries(&self) -> &[Value] {
+    pub(super) fn summaries(&self) -> &[Value] {
         list(self.get("canvases"), "canvases")
     }
 
@@ -172,7 +172,7 @@ impl Review {
     }
 
     pub(super) fn canvases(&self, query: &str, cx: &mut Context<Workspace>) -> Div {
-        let mut v = stack().child(title(format!("Canvases ({})", self.summaries().len())));
+        let mut v = stack().child(section(format!("Canvases ({})", self.summaries().len())));
         if self.errors.contains_key("canvases") {
             return v;
         }
@@ -199,7 +199,7 @@ impl Review {
             }
             matched = true;
             let selected = self.canvas.as_ref().filter(|s| s.id == id);
-            let mut item = card()
+            let mut item = entry()
                 .child(title(if name.is_empty() {
                     "Untitled canvas".into()
                 } else {
@@ -208,7 +208,7 @@ impl Review {
                 .child(muted(format!(
                     "{kind} · v{} · {}",
                     c["seq"],
-                    field(c, "updated_at")
+                    when(field(c, "updated_at"))
                 )))
                 .child(
                     button(

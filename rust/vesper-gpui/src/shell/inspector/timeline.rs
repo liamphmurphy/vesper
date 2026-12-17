@@ -243,13 +243,19 @@ impl Review {
         still: bool,
         cx: &mut Context<Workspace>,
     ) -> Div {
-        let mut v = stack().gap(px(19.)).child(title("Recent tool activity"));
+        let mut v = stack().gap(px(16.)).child(
+            row()
+                .flex_wrap()
+                .justify_between()
+                .child(heading("Recent activity"))
+                .child(muted("Latest first")),
+        );
         if calls.is_empty() && self.pending == 0 {
             return v.child(muted("No recorded activity."));
         }
-        let start = calls.len().saturating_sub(8);
-        let end = calls.len();
-        for (i, call) in calls.into_iter().enumerate().skip(start) {
+
+        let end = calls.len().min(8);
+        for (i, call) in calls.into_iter().rev().take(end).enumerate() {
             let first = &call.first["payload"];
             let last = &call.last["payload"];
             let name = first["tool"]
@@ -297,6 +303,10 @@ impl Review {
             };
             let mut line = row()
                 .id(key.clone())
+                .role(Role::Button)
+                .tab_index(0)
+                .aria_label(format!("Tool details · {name}"))
+                .focus(|v| v.bg(rgb(hig::SELECTED)))
                 .gap_2()
                 .min_h(px(37.))
                 .rounded_md()
@@ -318,7 +328,11 @@ impl Review {
                         }),
                 )
                 .when_some(call.duration(), |d, ms| {
-                    d.child(muted(elapsed(ms)).font_family("Menlo").text_size(px(11.)))
+                    d.child(
+                        muted(elapsed(ms))
+                            .font_family("Menlo")
+                            .text_size(rems(0.76)),
+                    )
                 })
                 .child(style::icon(status, ink, 13.))
                 .child(style::icon(
@@ -379,7 +393,7 @@ impl Review {
                             .flex_col()
                             .items_center()
                             .pt_1()
-                            .child(style::tile(g, c, 27.))
+                            .child(style::icon(g, c, 17.))
                             .when(i + 1 < end, |d| {
                                 d.child(div().w(px(1.)).bg(rgb(LINE)).flex_1().mb(px(-16.)))
                             }),
