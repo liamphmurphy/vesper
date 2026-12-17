@@ -53,6 +53,8 @@ pub(super) struct Cards {
     expanded: HashSet<(Kind, String)>,
     // The server returns the decision time, but doesn't distinguish manual
     // scopes on reload. Only describe a choice observed in this session.
+    expired_pushes: HashMap<String, String>,
+    confirmed_grants: HashSet<String>,
     push_choices: HashMap<String, Decision>,
     hidden_goals: HashSet<String>,
     goal_editor: Option<goal::Editor>,
@@ -125,6 +127,17 @@ impl Cards {
         if self.rows.get(&kind).map_or(&[][..], Vec::as_slice) == rows {
             return recovered;
         }
+        if kind == Kind::Push {
+            self.expired_pushes
+                .retain(|id, _| rows.iter().any(|r| r["id"] == *id));
+            for old in self.rows.get(&kind).into_iter().flatten() {
+                if rows.iter().any(|r| r["id"] == old["id"] && r != old) {
+                    self.expired_pushes
+                        .entry(field(old, "id").into())
+                        .or_insert_with(|| field(old, "head_sha").into());
+                }
+            }
+        }
         if self
             .input
             .as_ref()
@@ -154,7 +167,7 @@ impl Cards {
         use vesper_client_workbenches::engineering::tools::vm_deps::*;
         self.anchors.clear();
         let vm = self.rows.get(&Kind::Vm).map_or(&[][..], Vec::as_slice);
-        let jobs = [Kind::Audio, Kind::Video, Kind::Workflow];
+        let jobs = [Kind::Audio, Kind::Video, Kind::Workflow, Kind::Push];
         if vm.is_empty()
             && !jobs
                 .iter()
@@ -237,7 +250,7 @@ impl Document {
             })
             .filter(move |(k, v)| self.proposals.visible(*k, v))
             .filter(move |(k, v)| match k {
-                Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm => {
+                Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm | Kind::Push => {
                     self.proposals
                         .anchors
                         .get(field(v, "id"))
@@ -251,6 +264,9 @@ impl Document {
     pub(super) fn pending_card(&self) -> Option<usize> {
         if self.deleted || self.existing.as_ref() != Some(&self.proposals.chat) {
             return None;
+        }
+        if let Some(index) = self.meta.iter().position(|m| self.has_push(field(m, "id"))) {
+            return Some(index + usize::from(self.more));
         }
         let i = self.cards(None).position(|(k, v)| pending(k, v))?;
         let live = self
@@ -293,6 +309,10 @@ impl Workspace {
             .filter(|kind| topics.contains(&"reset") || topics.contains(&kind.topic()))
             .collect();
         self.read_cards(self.visible_chat(), kinds, w, cx);
+    }
+
+    pub(super) fn refresh_pushes(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.read_cards(i, HashSet::from([Kind::Push]), w, cx)
     }
 
     fn read_cards(
@@ -358,7 +378,10 @@ impl Workspace {
                         if kind == Kind::Vm {
                             p.hide_receipts(&ws.desktop.dismissed_receipts);
                         }
-                        if matches!(kind, Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm) {
+                        if matches!(
+                            kind,
+                            Kind::Audio | Kind::Video | Kind::Workflow | Kind::Vm | Kind::Push
+                        ) {
                             p.place(&d.meta, d.more)
                         }
                         let follow = d.scroll.at_end();
@@ -420,6 +443,7 @@ impl Workspace {
                     && !d.archived
                     && d.existing.as_ref() == Some(&p.chat)
                     && !p.failures.contains(&t.kind)
+                    && (t.kind != Kind::Push || p.expired_push(t.data()).is_none())
                     && p.rows.get(&t.kind).is_some_and(|rows| t.present(rows))
             })
     }
@@ -505,7 +529,19 @@ impl Workspace {
                     Kind::Secret => self.requires_touch("secret_approvals"),
                     _ => false,
                 });
-        let title = format!("{}?", ui::label(&t, a));
+        let (title, confirm) = if t.kind == Kind::Push {
+            match a {
+                Decision::Approve => ("Push this commit once?".to_owned(), "Push once"),
+                Decision::AlwaysPush => (
+                    format!("Always allow pushes to {}?", field(t.data(), "repository")),
+                    "Allow for this repository",
+                ),
+                Decision::Reject => ("Decline this push?".to_owned(), "Decline push"),
+                _ => unreachable!(),
+            }
+        } else {
+            (format!("{}?", ui::label(&t, a)), "Confirm")
+        };
         let description = if t.kind == Kind::Push {
             push::confirmation(t.data(), &self.pages[i].meta, a)
         } else {
@@ -515,7 +551,7 @@ impl Workspace {
             PromptLevel::Warning,
             &title,
             Some(&description),
-            &["Cancel", "Confirm"],
+            &["Cancel", confirm],
             cx,
         );
         cx.notify();
@@ -541,6 +577,9 @@ impl Workspace {
                     if !ws.current_cards(i,&epoch){return}
                     let current=res.ok().and_then(|v|t.kind.rows(&chat,v));
                     if !ws.card_allowed(i,&t) || !current.is_some_and(|rows|t.present(&rows)){
+                        if t.kind == Kind::Push {
+                            ws.pages[i].proposals.expired_pushes.insert(field(t.data(),"id").into(),field(t.data(),"head_sha").into());
+                        }
                         let msg="Could not verify this request. Review the latest card and try again.";
                         ws.finish_card(i,Some(msg),w,cx);
                         return
@@ -578,6 +617,11 @@ impl Workspace {
         let d = &mut self.pages[i];
         if t.kind == Kind::Push && v["id"] == t.data()["id"] {
             d.proposals.push_choices.insert(field(&v, "id").into(), a);
+            if let Some(row) = d.pushes.iter_mut().find(|r| r["id"] == v["id"])
+                && let (Some(current), Some(update)) = (row.as_object_mut(), v.as_object())
+            {
+                current.extend(update.clone());
+            }
         }
         // Keep jobs and partial batches until the authoritative refresh.
         if !matches!(
@@ -593,6 +637,9 @@ impl Workspace {
         let message = (!array(&v, "failed").is_empty()).then_some(
             "Some calendar changes could not be approved. Review the remaining requests.",
         );
+        if t.kind == Kind::Push && a == Decision::AlwaysPush && v["id"] == t.data()["id"] {
+            self.verify_push_policy(i, v, w, cx);
+        }
         self.finish_card(i, message, w, cx);
         self.refresh_context(i, w, cx);
         self.hub_changed(w, cx);
@@ -602,7 +649,7 @@ impl Workspace {
 #[cfg(any(test, feature = "snapshots"))]
 impl Cards {
     #[cfg(feature = "snapshots")]
-    pub(super) fn push_sample(&mut self) {
+    pub(super) fn push_sample(&mut self) -> Vec<Value> {
         self.chat = "review".into();
         self.receive(Kind::Push,Some(serde_json::json!({"requests":[{
             "id":"push-1", "message_id":"reply","state":"pending",
@@ -611,6 +658,7 @@ impl Cards {
             "title":"Show the scope of a repository approval", "draft":false,
             "files":[{},{}],"commits":[{},{},{}], "gate_report":{"status":"passed","require_override":false}
         }]})));
+        self.rows[&Kind::Push].clone()
     }
     pub(super) fn skill_sample(&mut self, locked: bool) {
         use serde_json::json;

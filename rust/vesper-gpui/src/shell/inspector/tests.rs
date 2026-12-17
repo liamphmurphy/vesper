@@ -449,32 +449,50 @@ fn thread_drafts_and_replies_stay_with_the_original_target(cx: &mut TestAppConte
 fn push_review_rejects_changed_request_after_confirmation(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
     let mut fixture = None;
-    let handle = cx.open_window(size(px(1280.), px(860.)), |w, cx| {
-        let (client, requests) = crate::live::review_fixture_with(cx, |_| json!({}));
-        let view = cx.new(|cx| {
-            let mut ws = Workspace::new(w, cx);
-            ws.client = Some(client);
-            ws.inspector = true;
-            let d = &mut ws.pages[0];
-            d.existing = Some("chat".into());
-            d.review.chat = "chat".into();
-            d.review.panel = Push;
+    let changed = Rc::new(std::cell::Cell::new(false));
+    let remote = changed.clone();
+    let handle=cx.open_window(size(px(1280.),px(900.)), |w,cx|{
+        let (client,requests)=crate::live::review_fixture_with(cx,move|path|{
+            if path.ends_with("/push-requests"){
+                let sha=if remote.get(){"second"}else{"first"};
+                return json!({"requests":[{"id":"r","head_sha":sha,"state":"pending","branch":"feat/a","repository":"example/test"}]});
+            }
+            json!({"proposals":[],"requests":[],"audio":[],"videos":[],"runs":[],"jobs":[]})
+        });
+        let view=cx.new(|cx|{
+            let mut ws=Workspace::new(w,cx);
+            ws.client=Some(client);
+            ws.pages[0].existing=Some("chat".into());
+            ws.open_panel(Push,w,cx);
             ws
         });
-        fixture = Some((view.clone(), requests));
-        gpui_component::Root::new(view, w, cx)
+        fixture=Some((view.clone(),requests));
+        gpui_component::Root::new(view,w,cx)
     });
     let (view, requests) = fixture.unwrap();
     let mut ui = VisualTestContext::from_window(handle.into(), cx);
-    ui.update(|w,cx|view.update(cx,|ws,cx|{
-        let original=json!({"id":"r","head_sha":"first","state":"pending","branch":"feat/a"});
-        let r=&mut ws.pages[0].review;
-        r.push_confirm=Some((original.clone(),"push"));
-        r.data.insert("push-requests",json!({"requests":[{"id":"r","head_sha":"second","state":"pending","branch":"feat/a"}]}));
-        ws.decide_push(&original,"push",w,cx);
-    }));
+    ui.update(|w, _| w.activate_window());
     ui.run_until_parked();
-    assert!(requests.try_recv().is_err());
+    let button = ui.debug_bounds("inspector-Approve").expect("Push once");
+    ui.simulate_click(button.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.has_pending_prompt());
+    changed.set(true);
+    ui.simulate_prompt_answer("Push once");
+    ui.run_until_parked();
+    assert!(requests.is_empty());
+    assert!(ui.debug_bounds("inspector-Approve").is_none());
+    assert!(ui.debug_bounds("inspector-latest").is_some());
+    ui.update(|_, cx| {
+        let doc = &view.read(cx).pages[0];
+        assert_eq!(doc.pushes[0]["head_sha"], "second");
+        assert!(
+            doc.proposals
+                .expired_push(&doc.pushes[0])
+                .unwrap()
+                .contains("first")
+        );
+    });
 }
 
 #[cfg(feature = "snapshots")]

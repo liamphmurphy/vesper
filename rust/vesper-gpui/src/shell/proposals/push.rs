@@ -39,7 +39,9 @@ const STANDING: &str =
 
 pub(super) fn confirmation(v: &Value, meta: &[Value], action: Decision) -> String {
     let scope = match action {
-        AlwaysPush => STANDING,
+        AlwaysPush => {
+            "This also approves the current push. Future eligible pushes to this repository won’t ask again until you revoke access in Settings → Repositories."
+        }
         Approve => "This push only. Future requests keep their current policy.",
         Reject => "Decline this request without publishing the branch.",
         _ => unreachable!(),
@@ -55,7 +57,12 @@ pub(super) fn confirmation(v: &Value, meta: &[Value], action: Decision) -> Strin
     }
     lines.push(format!("{} · {}", actor(v, meta), field(v, "title")));
     lines.push(format!("{} · {}", field(v, "repository"), branches(v)));
-    lines.push(field(v, "head_sha").into());
+    let files = array(v, "files").len();
+    lines.push(format!(
+        "{} · {files} file{} changed",
+        field(v, "head_sha"),
+        if files == 1 { "" } else { "s" }
+    ));
     lines.join("\n")
 }
 
@@ -141,7 +148,10 @@ impl Cards {
             .to_zoned(jiff::tz::TimeZone::system())
             .strftime("%b %-d, %-I:%M %p");
         let (choice, target) = match self.push_choices.get(field(v, "id")) {
-            Some(AlwaysPush) => ("Requested always", "repository"),
+            Some(AlwaysPush) if self.confirmed_grants.contains(field(v, "id")) => {
+                ("Repository allowed", "repository")
+            }
+            Some(AlwaysPush) => ("Repository permission unverified", "repository"),
             Some(Approve) => ("Once", "branch"),
             Some(Reject) => ("Denied", "branch"),
             _ if v["auto"] == true => ("Automatic", "repository"),
@@ -153,3 +163,231 @@ impl Cards {
 
 mod recovery;
 pub(in crate::shell) use recovery::{failure, interrupted};
+
+impl Cards {
+    pub(in crate::shell) fn push_failed(&self) -> bool {
+        self.failures.contains(&Kind::Push)
+    }
+
+    pub(in crate::shell) fn expired_push(&self, q: &Value) -> Option<String> {
+        if !pending(Kind::Push, q) {
+            return None;
+        }
+        let old = self.expired_pushes.get(field(q, "id"))?;
+        let current = field(q, "head_sha");
+        Some(
+            if !old.is_empty() && !current.is_empty() && old != current {
+                format!(
+                    "{} was replaced by {}. Review the new commit before deciding.",
+                    short_sha(old),
+                    short_sha(current)
+                )
+            } else {
+                "The previous review no longer applies. Check the latest request before deciding."
+                    .into()
+            },
+        )
+    }
+}
+
+pub(super) fn short_sha(value: &str) -> String {
+    value.chars().take(7).collect()
+}
+
+impl Document {
+    pub(in crate::shell) fn has_push(&self, mid: &str) -> bool {
+        !mid.is_empty()
+            && self
+                .proposals
+                .rows
+                .get(&Kind::Push)
+                .into_iter()
+                .flatten()
+                .any(|v| {
+                    self.proposals
+                        .anchors
+                        .get(field(v, "id"))
+                        .is_some_and(|id| id == mid)
+                })
+    }
+
+    fn push_locked(&self, q: &Value) -> bool {
+        let p = &self.proposals;
+        p.busy
+            || self.archived
+            || p.push_failed()
+            || self.existing.as_ref() != Some(&p.chat)
+            || !p.rows.get(&Kind::Push).is_some_and(|rows| rows.contains(q))
+    }
+
+    fn push_button(
+        &self,
+        q: &Value,
+        a: Decision,
+        rail: bool,
+        cx: &mut Context<Workspace>,
+    ) -> Option<Button> {
+        let t = Ticket {
+            kind: Kind::Push,
+            rows: vec![q.clone()],
+        };
+        t.post(&self.proposals.chat, a, "")?;
+        let label = match a {
+            Approve => "Push once…",
+            Reject => "Decline…",
+            AlwaysPush if rail => "Always allow for this repository…",
+            AlwaysPush => "Always for this repo…",
+            _ => return None,
+        };
+        let chat = self.proposals.chat.clone();
+        let prefix = if rail { "inspector" } else { "Push" };
+        Some(
+            Button::new(format!("{prefix}-{}-{a:?}", field(q, "id")))
+                .debug_selector(move || format!("{prefix}-{a:?}"))
+                .small()
+                .label(label)
+                .when(a == Approve, |b| b.primary())
+                .when(rail && a != AlwaysPush, |b| b.flex_1())
+                .when(a == AlwaysPush, |b| b.ghost().text_color(rgb(style::BLUE)))
+                .disabled(self.push_locked(q))
+                .on_click(cx.listener(move |ws, _, w, cx| {
+                    let i = ws.visible_chat();
+                    if ws.pages[i].proposals.chat == chat {
+                        ws.decide_card(i, t.clone(), a, w, cx);
+                    }
+                })),
+        )
+    }
+
+    pub(in crate::shell) fn repo_grant_button(
+        &self,
+        q: &Value,
+        rail: bool,
+        cx: &mut Context<Workspace>,
+    ) -> Option<Button> {
+        if self.proposals.expired_push(q).is_some() {
+            return None;
+        }
+        self.push_button(q, AlwaysPush, rail, cx)
+    }
+
+    pub(in crate::shell) fn push_buttons(
+        &self,
+        q: &Value,
+        rail: bool,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
+        let bar = div().flex().items_center().w_full().flex_wrap().gap_2();
+        if self.proposals.expired_push(q).is_some() {
+            let reviewed = q.clone();
+            let chat = self.proposals.chat.clone();
+            return bar.child(
+                Button::new(format!("latest-{rail}-{}", field(q, "id")))
+                    .debug_selector(move || {
+                        if rail {
+                            "inspector-latest".into()
+                        } else {
+                            "Push-details".into()
+                        }
+                    })
+                    .small()
+                    .label("Review latest changes")
+                    .disabled(self.push_locked(q))
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        let i = ws.visible_chat();
+                        let d = &mut ws.pages[i];
+                        if d.proposals.chat != chat || d.push_locked(&reviewed) {
+                            return;
+                        }
+                        let id = field(&reviewed, "id");
+                        d.proposals.expired_pushes.remove(id);
+                        d.scroll.invalidate();
+                        ws.inspect_chat(true, w, cx);
+                        ws.pages[i]
+                            .review
+                            .expanded
+                            .insert(format!("push-{id}-snapshot"));
+                        cx.notify();
+                    })),
+            );
+        }
+        let order = if rail {
+            [Reject, Approve]
+        } else {
+            [Approve, Reject]
+        };
+        bar.children(
+            order
+                .into_iter()
+                .filter_map(|a| self.push_button(q, a, rail, cx)),
+        )
+        .when(!rail, |v| v.children(self.repo_grant_button(q, false, cx)))
+    }
+}
+
+// A successful push does not guarantee the policy write succeeded. Only affirm
+// a repository-wide grant after reading it back for this exact repository.
+impl Workspace {
+    pub(super) fn verify_push_policy(
+        &self,
+        i: usize,
+        q: Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chat = self.pages[i].proposals.chat.clone();
+        self.request(
+            Method::GET,
+            "/api/v1/repository-push-policies".into(),
+            None,
+            w,
+            cx,
+            move |ws, res, _, cx| {
+                if let Some(doc) = ws.pages.get_mut(i)
+                    && doc.existing.as_ref() == Some(&chat)
+                    && let Ok(data) = res
+                    && doc.proposals.record_policy(&q, &data)
+                {
+                    doc.scroll.invalidate();
+                    cx.notify();
+                }
+            },
+        );
+    }
+}
+
+impl Cards {
+    pub(super) fn record_policy(&mut self, q: &Value, data: &Value) -> bool {
+        let repo = field(q, "repository");
+        !repo.is_empty()
+            && array(data, "policies")
+                .iter()
+                .any(|row| row["repository"] == repo && row["auto_push"] == true)
+            && self.confirmed_grants.insert(field(q, "id").into())
+    }
+
+    pub(in crate::shell) fn decision_summary(
+        &self,
+        q: &Value,
+    ) -> Option<(&'static str, &'static str)> {
+        if q["state"] == "declined" {
+            return Some(("Push declined", "No permission was granted."));
+        }
+        if !matches!(field(q, "state"), "pushed" | "pushing" | "failed") {
+            return None;
+        }
+        let id = field(q, "id");
+        match self.push_choices.get(id)? {
+            AlwaysPush if self.confirmed_grants.contains(id) => Some((
+                "Repository allowed",
+                "Future eligible pushes to this repository can proceed without asking.",
+            )),
+            AlwaysPush => Some((
+                "Push approved",
+                "Couldn’t verify future access. Check the repository in Settings.",
+            )),
+            Approve => Some(("Allowed once", "Only this branch and commit were approved.")),
+            _ => None,
+        }
+    }
+}

@@ -498,7 +498,7 @@ impl Workspace {
         {
             return;
         }
-        let budget = path.ends_with("/budget");
+
         r.sending = true;
         r.notice = None;
         let generation = r.generation.clone();
@@ -533,25 +533,9 @@ impl Workspace {
                         }
                         r.notice = Some(if target.is_some() {
                             "Message sent."
-                        } else if budget {
-                            "Thread budget updated."
                         } else {
-                            "Push decision submitted."
+                            "Thread budget updated."
                         });
-                        if target.is_none() && !budget {
-                            // Keep the transcript's inline push card in sync with this decision.
-                            if let Some(push) = doc
-                                .pushes
-                                .iter_mut()
-                                .find(|p| p["id"] == value["id"] && valid(field(&value, "id")))
-                            {
-                                *push = value;
-                            }
-                            r.data.remove("push-requests");
-                        }
-                        if target.is_none() && !budget {
-                            ws.sync_cards(i, w, cx)
-                        }
                         if ws.inspector && ws.nav.current() == i {
                             ws.refresh_inspector(i, w, cx);
                         }

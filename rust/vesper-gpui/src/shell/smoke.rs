@@ -628,8 +628,8 @@ impl Workspace {
             d.existing = Some("review".into());
             d.page.title = "Release checklist and desktop rollout review".into();
             if mode == "push-review" {
-                d.pushes.clear();
-                d.proposals.push_sample();
+                d.pushes = d.proposals.push_sample();
+                d.proposals.place(&d.meta, d.more);
             } else {
                 d.proposals.skill_sample(mode == "skill-locked");
             }

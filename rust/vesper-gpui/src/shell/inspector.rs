@@ -57,8 +57,8 @@ impl Panel {
     fn sources(self) -> &'static [&'static str] {
         match self {
             Live => &["code-review", "messages?limit=200", "steers"],
-            Branch => &["code-review", "push-requests"],
-            Push => &["push-requests"],
+            Branch => &["code-review"],
+            Push => &[],
             Visual => &["visual-captures", "playground", "canvases"],
             Trace => &[],
             Goals => &["goal"],
@@ -78,7 +78,7 @@ pub(super) struct Review {
     pending: usize,
     data: BTreeMap<&'static str, Value>,
     errors: BTreeMap<&'static str, &'static str>,
-    expanded: BTreeSet<String>,
+    pub(super) expanded: BTreeSet<String>,
     opened_first_file: bool,
     opened_branch: bool,
     run: Option<String>,
@@ -95,7 +95,6 @@ pub(super) struct Review {
     drafts: BTreeMap<Target, Entity<InputState>>,
     scrolls: std::cell::RefCell<BTreeMap<String, ScrollHandle>>,
     confirm: Option<(String, bool)>,
-    push_confirm: Option<(Value, &'static str)>,
     prompt: Option<(Target, Entity<InputState>)>,
     sending: bool,
     notice: Option<&'static str>,
@@ -361,7 +360,6 @@ impl Workspace {
                 .get_or_insert_with(|| editor("Find a message", w, cx));
         }
         r.confirm = None;
-        r.push_confirm = None;
         let generation = Rc::new(());
         r.generation = generation.clone();
         let root = format!("/api/v1/chats/{chat}");
@@ -393,8 +391,12 @@ impl Workspace {
             reads.iter().any(|(key, _)| key == k)
                 || (*k == "run" && matches!(r.panel, Live | Trace))
         });
+        let pushes = matches!(r.panel, Branch | Push);
         for (key, path) in reads {
             self.read_inspector(index, generation.clone(), key, path, w, cx);
+        }
+        if pushes {
+            self.refresh_pushes(index, w, cx);
         }
         cx.notify();
     }
@@ -612,7 +614,6 @@ impl Workspace {
         }
         self.overlay_sidebar = false;
         self.pages[self.nav.current()].review.confirm = None;
-        self.pages[self.nav.current()].review.push_confirm = None;
         cx.notify();
     }
 
@@ -638,7 +639,6 @@ impl Workspace {
             r.park_prompt();
             r.panel = p;
             r.confirm = None;
-            r.push_confirm = None;
             if let Some(target) = r.parked.remove(p.title()) {
                 r.open_prompt(target, w, cx);
             } else {
@@ -800,13 +800,13 @@ impl Workspace {
         }
         main = main.child(scroll);
         if connected && !r.sending && r.pending == 0 {
-            let requests = list(r.get("push-requests"), "requests");
+            let requests = &doc.pushes;
             let actions = match p {
                 Push if requests.len() == 1
                     && requests[0]["state"] == "pending"
                     && valid(field(&requests[0], "id")) =>
                 {
-                    Some(r.push_actions(&requests[0], cx))
+                    Some(doc.push_buttons(&requests[0], true, cx))
                 }
                 Outline if doc.results.showing => {
                     doc.space_id.clone().map(|id| {

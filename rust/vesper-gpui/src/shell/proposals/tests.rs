@@ -508,7 +508,7 @@ fn skipped_gates_allow_push_once_without_details(cx: &mut TestAppContext) {
     ui.run_until_parked();
     assert!(ui.has_pending_prompt());
     assert!(requests.is_empty());
-    ui.simulate_prompt_answer("Confirm");
+    ui.simulate_prompt_answer("Push once");
     ui.run_until_parked();
     assert_eq!(
         requests.try_recv().unwrap(),
@@ -566,11 +566,13 @@ fn repository_grant_needs_review_confirmation_and_the_same_request(cx: &mut Test
         visual.simulate_click(bounds.center(), Default::default());
         visual.run_until_parked();
     };
-    click(&mut visual, "Push-AlwaysPush");
-    assert!(!visual.has_pending_prompt());
-    click(&mut visual, "Push-details");
-    for (answer, edit) in [("Cancel", false), ("Confirm", true), ("Confirm", false)] {
+    for (answer, edit) in [
+        ("Cancel", false),
+        ("Allow for this repository", true),
+        ("Allow for this repository", false),
+    ] {
         if changed.get() {
+            assert!(visual.debug_bounds("Push-AlwaysPush").is_none());
             click(&mut visual, "Push-details");
         }
         click(&mut visual, "Push-AlwaysPush");
@@ -729,4 +731,50 @@ fn workflow_changes_require_one_time_review_even_with_skipped_gates() {
     }
     v["gate_report"]["status"] = Value::from("failed");
     assert!(push::review(&v, "push").is_none());
+}
+
+#[test]
+fn receipt_requires_a_verified_grant_for_this_repository() {
+    let mut cards = Cards::default();
+    let q = json!({"id":"p","repository":"example/test","state":"pushed"});
+    cards.push_choices.insert("p".into(), AlwaysPush);
+    for policies in [
+        json!([]),
+        json!([{"repository":"example/test","auto_push":false}]),
+        json!([{"repository":"example/other","auto_push":true}]),
+    ] {
+        assert!(!cards.record_policy(&q, &json!({"policies":policies})));
+        assert_eq!(cards.decision_summary(&q).unwrap().0, "Push approved");
+    }
+    assert!(cards.record_policy(
+        &q,
+        &json!({"policies":[{"repository":"example/test","auto_push":true}]})
+    ));
+    assert_eq!(cards.decision_summary(&q).unwrap().0, "Repository allowed");
+}
+
+#[test]
+fn push_stays_with_its_message_and_refresh_expires_both_decision_surfaces() {
+    let mut cards = Cards {
+        chat: "example".into(),
+        ..Default::default()
+    };
+    let mut q = json!({"id":"pr","message_id":"m","head_sha":"abc","state":"pending"});
+    let meta = [json!({"id":"m"})];
+    cards.receive(Push, Some(json!({"requests":[q]})));
+    cards.place(&meta, false);
+    assert_eq!(cards.anchors.get("pr").unwrap(), "m");
+    assert!(!cards.receive(Push, Some(json!({"requests":[q]}))));
+    assert!(cards.expired_push(&q).is_none());
+    q["head_sha"] = json!("def");
+    cards.receive(Push, Some(json!({"requests":[q]})));
+    let reason = cards.expired_push(&q).unwrap();
+    assert!(reason.contains("abc") && reason.contains("def"));
+    cards.receive(Push, None);
+    assert!(cards.push_failed());
+    q["state"] = json!("pushed");
+    cards.receive(Push, Some(json!({"requests":[q]})));
+    cards.place(&meta, false);
+    assert!(!cards.push_failed());
+    assert!(cards.anchors.is_empty() && cards.expired_pushes.is_empty());
 }

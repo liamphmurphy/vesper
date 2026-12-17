@@ -20,7 +20,9 @@ impl RenderOnce for ViewChanges {
             .clone();
         Button::new(self.key)
             .small()
-            .label("View changes")
+            .ghost()
+            .text_color(rgb(style::BLUE))
+            .label("Review changes")
             .debug_selector(|| "push-view-changes".into())
             .track_focus(&origin)
             .on_click(move |_, w, cx| {
@@ -505,18 +507,100 @@ impl Workspace {
         };
         let id = field(v, "id").to_owned();
         let key = format!("card-{i}-{kind:?}-{id}");
+        if kind == Push {
+            let mut panel = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_lg()
+                .bg(rgb(SURFACE))
+                .border_1()
+                .border_color(rgb(style::LINE))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(style::review_icon(Glyph::GitBranch, style::BLUE))
+                        .child(format!("{} wants to push", push::actor(v, &d.meta))),
+                )
+                .child(field(v, "title").to_owned())
+                .child(div().text_color(rgb(MUTED)).child(format!(
+                    "{} · {}",
+                    field(v, "repository"),
+                    push::branches(v)
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .justify_between()
+                        .items_center()
+                        .child(format!(
+                            "{} · {} files",
+                            push::short_sha(field(v, "head_sha")),
+                            array(v, "files").len()
+                        ))
+                        .child(ViewChanges {
+                            key: format!("{key}-changes"),
+                            owner: cx.weak_entity(),
+                        }),
+                );
+            let gate = &v["gate_report"];
+            if let Some(reason) = p.expired_push(v) {
+                panel = panel.child(div().text_color(rgb(style::ORANGE)).child(reason));
+            } else if !inspector::push_allowed(v) {
+                panel = panel.child(
+                    div()
+                        .text_color(rgb(style::RED))
+                        .child("Push blocked. Review quality gates in Push review."),
+                );
+            } else if gate["status"] == "skipped" {
+                panel = panel.child(
+                    div()
+                        .text_color(rgb(style::ORANGE))
+                        .child("Quality gates skipped"),
+                );
+            }
+            if gate["workflows_modified"] == true {
+                panel = panel.child(
+                    div()
+                        .text_color(rgb(style::ORANGE))
+                        .child("GitHub Actions workflows can run when pushed."),
+                );
+            }
+            panel = panel
+                .child(
+                    d.push_buttons(v, false, cx)
+                        .border_t_1()
+                        .border_color(rgb(style::LINE))
+                        .pt_2(),
+                )
+                .child(div().text_color(rgb(MUTED)).child(push::effect(v)));
+            if anchor.is_some() {
+                return div().w_full().my_2().child(panel).into_any_element();
+            }
+            return frame
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(self.hub.appearance.column()))
+                        .child(panel),
+                )
+                .into_any_element();
+        }
         let t = Ticket {
             kind,
             rows: vec![v.clone()],
         };
         let locked = p.busy || d.archived || p.failures.contains(&kind);
-        // A skipped gate report already has its push summary inline. Approval
-        // eligibility still comes from the ticket, including the staged commit.
-        let skipped_push = kind == Push && v["gate_report"]["status"] == "skipped";
-        let has_preview = kind != Mining && !skipped_push;
+        let has_preview = kind != Mining;
         let expanded = has_preview && p.expanded.contains(&(kind, id.clone()));
-        let needs_review =
-            has_preview && !expanded && matches!(kind, Push | Goal | Connector | Gate);
+        let needs_review = has_preview && !expanded && matches!(kind, Goal | Connector | Gate);
         let warn = kind == Skill && t.post(&p.chat, Approve, "").is_none();
         let (color, status) = review_status(&t, warn);
         let glyph = match kind {
@@ -654,16 +738,6 @@ impl Workspace {
                 panel = panel.child(stage.to_owned())
             }
         }
-        if kind == Push {
-            panel = panel.child(push::details(v, &d.meta));
-            if !inspector::push_allowed(v) {
-                panel = panel.child(
-                    div()
-                        .text_color(rgb(style::RED))
-                        .child("Push blocked. Review PR gates in the inspector."),
-                )
-            }
-        }
         if kind == Goal {
             let contract = if v["draft_contract"].is_object() {
                 &v["draft_contract"]
@@ -791,12 +865,6 @@ impl Workspace {
                     .text_color(rgb(MUTED))
                     .child("Review details before approving."),
             );
-        }
-        if kind == Push {
-            bar = bar.child(ViewChanges {
-                key: format!("{key}-changes"),
-                owner: cx.weak_entity(),
-            });
         }
         let goal_editor = p.goal_editor.as_ref().filter(|e| e.source == t);
         if kind == Goal && v["draft_contract"].is_object() {
@@ -934,17 +1002,6 @@ impl Workspace {
                     .on_click(cx.listener(move |ws, _, w, cx| ws.hub_open(&href, w, cx))),
             );
         }
-        if kind == Push {
-            panel = panel.child(bar);
-            bar = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .border_t_1()
-                .border_color(rgb(style::LINE))
-                .pt_3();
-        }
         if kind == Calendar && calendar_unresolved(v) {
             bar = bar.child(
                 Button::new(format!("refresh-{key}"))
@@ -983,9 +1040,7 @@ impl Workspace {
             if !possible && !(warn && action == Approve) {
                 continue;
             }
-            let text = if action == AlwaysPush {
-                "Always for this repo…".into()
-            } else if action == Approve && t.needs_secret() && editing.is_none() {
+            let text = if action == Approve && t.needs_secret() && editing.is_none() {
                 "Enter secret".into()
             } else {
                 label(&ticket, action)
@@ -997,9 +1052,6 @@ impl Workspace {
                 button
                     .small()
                     .label(text)
-                    .when(kind == Push && action == Reject, |b| {
-                        b.ghost().text_color(rgb(style::RED))
-                    })
                     .when(
                         matches!(action, Approve | WorkflowChoice("approve") | Scope("once")),
                         |b| b.primary(),

@@ -170,6 +170,137 @@ impl Workspace {
                 .tooltip(label)
                 .accessibility_label(label)
         };
+        let mid = meta["id"].as_str().unwrap_or_default();
+        let mut cards = self.message_cards(i, mid, cx);
+        let mut log = self.turn_steps(i, n, cx);
+        for (k, pr) in d.pushes.iter().enumerate().filter(|(_, p)| {
+            p["state"] != "pending" && meta["id"].is_string() && p["message_id"] == meta["id"]
+        }) {
+            let summary = d.proposals.decision_summary(pr);
+            if pr["state"] == "failed" {
+                cards.push(
+                    proposals::push::failure(
+                        pr,
+                        d.existing.as_deref().unwrap_or_default(),
+                        &d.pushes,
+                        false,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+                continue;
+            }
+            let sum = |key: &str| {
+                pr["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f[key].as_u64())
+                    .sum::<u64>()
+            };
+            let label = pr["pr_number"]
+                .as_u64()
+                .map(|n| format!("PR #{n}"))
+                .unwrap_or_else(|| "Push request".into());
+            let state = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .text_xs()
+                .child(
+                    div()
+                        .when(pr["state"] == "pushed", |v| v.text_color(rgb(hig::GREEN)))
+                        .flex()
+                        .gap_1()
+                        .items_center()
+                        .when(pr["state"] == "pushed", |v| {
+                            v.child(gpui_component::Icon::new(Glyph::CircleCheck).size(px(14.)))
+                        })
+                        .child(
+                            match pr["state"].as_str() {
+                                Some("pushed") => "Pushed",
+                                Some(s) => s,
+                                None => "Review",
+                            }
+                            .to_owned(),
+                        ),
+                )
+                .child(div().text_color(rgb(hig::BLUE)).child(label))
+                .when_some(d.proposals.push_receipt(pr), |v, text| {
+                    v.child(div().text_color(rgb(MUTED)).child(text))
+                })
+                .when_some(pr["files"].as_array(), |v, f| {
+                    v.child(gpui_component::Icon::new(Glyph::FileText).size(px(13.)))
+                        .child(format!(
+                            "{} file{}",
+                            f.len(),
+                            if f.len() == 1 { "" } else { "s" }
+                        ))
+                })
+                .child(
+                    div()
+                        .text_color(rgb(hig::GREEN))
+                        .child(format!("+{}", sum("additions"))),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(hig::RED))
+                        .child(format!("−{}", sum("deletions"))),
+                )
+                .when(live, |v| {
+                    v.child(div().flex_1()).child(
+                        Button::new(("review-pr", k))
+                            .small()
+                            .ghost()
+                            .text_color(rgb(hig::BLUE))
+                            .label(if summary.is_some() {
+                                "View decision"
+                            } else {
+                                "View changes ›"
+                            })
+                            .on_click(cx.listener(|this, _, w, cx| this.inspect_chat(true, w, cx))),
+                    )
+                });
+            cards.push(
+                div()
+                    .w_full()
+                    .my_2()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .bg(rgb(SURFACE))
+                    .border_1()
+                    .border_color(rgb(if summary.is_some() && pr["state"] != "declined" {
+                        hig::GREEN
+                    } else {
+                        BORDER
+                    }))
+                    .rounded_lg()
+                    .when_some(summary, |v, (label, scope)| {
+                        v.child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                            .child(div().text_color(rgb(MUTED)).child(format!(
+                                "{} · {}",
+                                pr["repository"].as_str().unwrap_or_default(),
+                                proposals::push::branches(pr)
+                            )))
+                            .child(scope)
+                    })
+                    .child(state)
+                    .into_any_element(),
+            );
+        }
+        if !cards.is_empty()
+            && m.author != "You"
+            && (d.has_push(mid) || d.pushes.iter().any(|v| v["message_id"] == mid))
+        {
+            log = div()
+                .w_full()
+                .children(std::mem::take(&mut cards))
+                .child(log);
+        }
         let mut row = div()
             .group("chat-message")
             .when(m.author == "You", |v| v.mb(px(-1.)))
@@ -185,12 +316,10 @@ impl Workspace {
                 None,
                 meta,
                 self.hub.appearance,
-                (self.turn_steps(i, n, cx), details),
+                (log, details),
             ));
         if self.nav.current() != i {
-            return row
-                .children(self.message_cards(i, meta["id"].as_str().unwrap_or_default(), cx))
-                .child(self.reply_controls(i, n, cx));
+            return row.children(cards).child(self.reply_controls(i, n, cx));
         }
         if live {
             let source = d.items[n].id.clone();
@@ -277,120 +406,7 @@ impl Workspace {
             }
             row = row.child(self.attachment(file, false, cx));
         }
-        for (k, pr) in d.pushes.iter().enumerate().filter(|(_, p)| {
-            p["state"] != "pending" && meta["id"].is_string() && p["message_id"] == meta["id"]
-        }) {
-            if pr["state"] == "failed" {
-                row = row.child(
-                    div()
-                        .w_full()
-                        .max_w(px(self.hub.appearance.column()))
-                        .pl(px(self.hub.appearance.diameter() + 10.))
-                        .py_2()
-                        .child(proposals::push::failure(
-                            pr,
-                            d.existing.as_deref().unwrap_or_default(),
-                            &d.pushes,
-                            false,
-                            cx,
-                        )),
-                );
-                continue;
-            }
-            let sum = |key: &str| {
-                pr["files"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|f| f[key].as_u64())
-                    .sum::<u64>()
-            };
-            let label = pr["pr_number"]
-                .as_u64()
-                .map(|n| format!("PR #{n}"))
-                .unwrap_or_else(|| "Push request".into());
-            row = row.child(
-                div()
-                    .flex()
-                    .w_full()
-                    .max_w(px(self.hub.appearance.column()))
-                    .pl(px(self.hub.appearance.diameter() + 10.))
-                    .py_2()
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .px_3()
-                            .py_2()
-                            .gap_2()
-                            .bg(rgb(SURFACE))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .rounded_lg()
-                            .flex_wrap()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .when(pr["state"] == "pushed", |v| {
-                                        v.text_color(rgb(hig::GREEN))
-                                    })
-                                    .flex()
-                                    .gap_1()
-                                    .items_center()
-                                    .when(pr["state"] == "pushed", |v| {
-                                        v.child(
-                                            gpui_component::Icon::new(Glyph::CircleCheck)
-                                                .size(px(14.)),
-                                        )
-                                    })
-                                    .child(
-                                        match pr["state"].as_str() {
-                                            Some("pushed") => "Pushed",
-                                            Some(s) => s,
-                                            None => "Review",
-                                        }
-                                        .to_owned(),
-                                    ),
-                            )
-                            .child(div().text_color(rgb(hig::BLUE)).child(label))
-                            .when_some(d.proposals.push_receipt(pr), |v, text| {
-                                v.child(div().text_color(rgb(MUTED)).child(text))
-                            })
-                            .when_some(pr["files"].as_array(), |v, f| {
-                                v.child(gpui_component::Icon::new(Glyph::FileText).size(px(13.)))
-                                    .child(format!(
-                                        "{} file{}",
-                                        f.len(),
-                                        if f.len() == 1 { "" } else { "s" }
-                                    ))
-                            })
-                            .child(
-                                div()
-                                    .text_color(rgb(hig::GREEN))
-                                    .child(format!("+{}", sum("additions"))),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(hig::RED))
-                                    .child(format!("−{}", sum("deletions"))),
-                            )
-                            .when(live, |v| {
-                                v.child(div().flex_1()).child(
-                                    Button::new(("review-pr", k))
-                                        .small()
-                                        .ghost()
-                                        .text_color(rgb(hig::BLUE))
-                                        .label("View changes ›")
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.inspect_chat(true, w, cx)
-                                        })),
-                                )
-                            }),
-                    ),
-            );
-        }
-        row.children(self.message_cards(i, meta["id"].as_str().unwrap_or_default(), cx))
+        row.children(cards)
             .child(self.research_controls(i, n, cx))
             .children(self.result_action(i, n, cx))
             .child(self.reply_bar(i, n, m, cx))
