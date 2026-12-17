@@ -5,6 +5,7 @@ use std::sync::Arc;
 use vesper_client_scenes::{designs as ds, slides as sl};
 mod artwork;
 mod author;
+mod canvas;
 mod layout;
 pub(in crate::shell) mod manipulation;
 mod mockup;
@@ -54,9 +55,8 @@ impl Workspace {
             return None;
         }
         let doc = self.hub.tools.pages.document.as_ref()?;
-        (matches!(doc.kind, Slides | Designs)
-            && save_path(doc.kind, self.meta(doc.kind)).as_deref() == Some(path))
-        .then(|| (doc.kind, doc.id.clone(), doc.seq, doc.json.clone()))
+        (save_path(doc.kind, self.meta(doc.kind)).as_deref() == Some(path))
+            .then(|| (doc.kind, doc.id.clone(), doc.seq, doc.json.clone()))
     }
     pub(in crate::shell::hub) fn accept_version(
         &mut self,
@@ -83,9 +83,9 @@ impl Workspace {
         doc.source = response["body"]
             .as_str()
             .map(str::to_owned)
-            .unwrap_or_else(|| sent.to_string());
+            .unwrap_or_else(|| document_text(&sent));
         doc.canvas.saved = Some(sent);
-        if active && doc.dirty() {
+        if active && kind != Canvases && doc.dirty() {
             self.schedule_document_autosave(w, cx);
         }
     }
@@ -216,6 +216,12 @@ fn editable_body(p: Destination, body: &str) -> Result<String, String> {
         _ => Ok(body.into()),
     }
 }
+fn document_text(value: &Value) -> String {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| value.to_string())
+}
 fn version_payload(seq: i64, body: String) -> Value {
     // The chat canvas handler reads base_version. Designs and the published
     // ChatCanvasSave schema read base_seq. Neither save can omit the base.
@@ -312,6 +318,14 @@ impl Workspace {
         {
             return;
         }
+        if p == Canvases {
+            // Text editing owns its own undo stack. Never intercept typing as scene commands.
+            if e.keystroke.modifiers.secondary(cx) && e.keystroke.key == "s" {
+                self.save_canvas(w, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         // Handle active inline on-canvas text editing first so typing never triggers studio shortcuts.
         if self
             .hub
@@ -406,9 +420,8 @@ impl Workspace {
                 _ => {}
             }
         }
-        if p == Canvases
-            || (e.keystroke.modifiers != Modifiers::default()
-                && e.keystroke.modifiers != Modifiers::shift())
+        if e.keystroke.modifiers != Modifiers::default()
+            && e.keystroke.modifiers != Modifiers::shift()
         {
             return;
         }
@@ -597,10 +610,10 @@ impl Workspace {
         }
         let staged = old.filter(|d| d.dirty()).map(draft_json);
         let source = string(v, "body");
-        let json = if matches!(p, Slides | Designs) {
-            serde_json::from_str(&source).unwrap_or_default()
+        let json = if p == Canvases {
+            Value::String(source.clone())
         } else {
-            Value::Null
+            serde_json::from_str(&source).unwrap_or_default()
         };
         let mut d = DocumentView {
             kind: p,
@@ -620,74 +633,54 @@ impl Workspace {
             presenter_started: None,
             presenting: old.map_or(self.hub.tools.pages.present, |d| d.presenting),
         };
-        if matches!(p, Slides | Designs) {
-            d.canvas.saved = Some(d.json.clone());
-        }
+        d.canvas.saved = Some(d.json.clone());
         let key = (p, d.id.clone());
         let mut should_autosave = false;
         let pages = &mut self.hub.tools.pages;
+        pages.incoming.remove(&key);
         if let Some(saved) = staged.or_else(|| pages.recovered.remove(&key)) {
-            let mine_val = &saved["body"];
-            let base_str = saved["base_source"].as_str().unwrap_or("");
-            let differs = if p == Canvases {
-                saved["source_text"].as_str().is_some_and(|s| s != d.source)
+            // Older text drafts used source_text and had a null JSON body.
+            let mine = if p == Canvases && !saved["body"].is_string() {
+                &saved["source_text"]
             } else {
-                *mine_val != d.json
+                &saved["body"]
             };
-            if differs && n(&saved, "seq") != seq {
-                let mine_owned = if p == Canvases {
-                    saved["source_text"].as_str().unwrap_or("").to_owned()
-                } else {
-                    mine_val.to_string()
-                };
-                if let Some(merged_body) =
-                    try_three_way_merge_document(p, base_str, &mine_owned, &d.source)
-                {
-                    d.index = n(&saved, "index") as usize;
-                    if p == Canvases {
-                        d.canvas
-                            .undo
-                            .push(manipulation::LayerEdit::Text(d.source.clone()));
-                        d.source = merged_body;
-                    } else if let Ok(parsed) = serde_json::from_str::<Value>(&merged_body) {
-                        d.stage_structure(parsed);
-                    }
-                    d.presenting = false;
-                    should_autosave = true;
-                } else {
-                    pages.incoming.insert(
-                        key.clone(),
-                        json!({"seq":seq,"body":if p == Canvases { json!(d.source) } else { d.json.clone() }}),
-                    );
-                    d.seq = n(&saved, "seq");
-                    d.index = n(&saved, "index") as usize;
-                    if p == Canvases {
-                        if let Some(txt) = saved["source_text"].as_str() {
-                            d.canvas
-                                .undo
-                                .push(manipulation::LayerEdit::Text(d.source.clone()));
-                            d.source = txt.to_owned();
-                        }
-                    } else {
-                        d.stage_structure(mine_val.clone());
-                    }
-                    d.presenting = false;
-                }
-            } else if differs {
+            if *mine != d.json && !mine.is_null() {
                 d.index = n(&saved, "index") as usize;
-                if p == Canvases {
-                    if let Some(txt) = saved["source_text"].as_str() {
-                        d.canvas
-                            .undo
-                            .push(manipulation::LayerEdit::Text(d.source.clone()));
-                        d.source = txt.to_owned();
-                    }
-                } else {
-                    d.stage_structure(mine_val.clone());
-                }
                 d.presenting = false;
+                let mut draft = mine.clone();
+                if n(&saved, "seq") != seq {
+                    let base = field(&saved, "base_source");
+                    let merged =
+                        try_three_way_merge_document(p, base, &document_text(mine), &d.source)
+                            .and_then(|body| {
+                                if p == Canvases {
+                                    Some(Value::String(body))
+                                } else {
+                                    serde_json::from_str(&body).ok()
+                                }
+                            });
+                    if let Some(merged) = merged {
+                        draft = merged;
+                        should_autosave = p != Canvases;
+                    } else {
+                        pages
+                            .incoming
+                            .insert(key.clone(), json!({"seq":seq,"body":d.json}));
+                        d.seq = n(&saved, "seq");
+                        d.source = base.to_owned();
+                    }
+                }
+                if p == Canvases {
+                    d.json = draft;
+                } else {
+                    d.stage_structure(draft);
+                }
             }
         }
+        let resume_edit = p == Canvases
+            && (pages.canvas_editor.take().is_some() || std::mem::take(&mut pages.edit_new_canvas))
+            && !pages.incoming.contains_key(&key);
         d.show(p, d.index);
         let seq = d.seq;
         let keys: Vec<_> = d.json["assets"]
@@ -697,6 +690,9 @@ impl Workspace {
             .collect();
         let id = d.id.clone();
         self.hub.tools.pages.document = Some(d);
+        if resume_edit {
+            self.edit_canvas(w, cx);
+        }
         if should_autosave {
             self.hub.notice = Some("Merged server changes automatically".into());
             self.schedule_document_autosave(w, cx);
@@ -815,16 +811,7 @@ impl Workspace {
                             && d.canvas.autosave_epoch == epoch
                             && d.dirty()
                     })
-                    .map(|d| {
-                        (
-                            d.seq,
-                            if kind == Canvases {
-                                d.source.clone()
-                            } else {
-                                d.json.to_string()
-                            },
-                        )
-                    })
+                    .map(|d| (d.seq, document_text(&d.json)))
                 else {
                     return;
                 };
@@ -1119,6 +1106,93 @@ impl Workspace {
         }
         d
     }
+    fn document_conflict(&self, doc: &DocumentView, remote: &Value, cx: &Cx) -> Div {
+        let p = doc.kind;
+        let key = (p, doc.id.clone());
+        let filename = match p {
+            Slides => "Slides draft.json",
+            Designs => "Design draft.json",
+            _ if self.meta(p)["kind"] == "svg" => "Canvas draft.svg",
+            _ => "Canvas draft.md",
+        };
+        fn display(body: &Value) -> String {
+            body.as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{body:#}"))
+        }
+        let incoming = remote.clone();
+        let draft = display(&doc.json);
+        card()
+            .child(label(
+                "A newer version is available. Your draft is protected.",
+            ))
+            .child(link(
+                "resolve-draft",
+                "Compare versions…",
+                cx,
+                move |s, w, cx| {
+                    let mut sheet = Sheet::new(
+                        "Resolve conflicting edits",
+                        "Copy the changes you want into your draft, then save it as a new version.",
+                    )
+                    .area("Latest version", display(&incoming["body"]), w, cx)
+                    .area("My draft", draft.clone(), w, cx)
+                    .action("Save draft copy…", move |s, f, w, cx| {
+                        let body = editable_body(p, &f[1])?;
+                        s.export_artwork(filename.into(), body.into_bytes(), w, cx);
+                        Ok(())
+                    });
+                    for keep in [true, false] {
+                        let key = key.clone();
+                        let incoming = incoming.clone();
+                        sheet = sheet.action(
+                            if keep {
+                                "Keep edited draft"
+                            } else {
+                                "Discard draft and reload"
+                            },
+                            move |s, f, w, cx| {
+                                let pages = &mut s.hub.tools.pages;
+                                if pages.incoming.get(&key) != Some(&incoming) {
+                                    return Err("Compare again with the latest version.".into());
+                                }
+                                let d = pages
+                                    .document
+                                    .as_mut()
+                                    .filter(|d| d.id == key.1 && d.kind == p)
+                                    .ok_or("Document changed")?;
+                                let draft = if !keep {
+                                    None
+                                } else if p == Canvases {
+                                    Some(Value::String(f[1].clone()))
+                                } else {
+                                    Some(read_json(&editable_body(p, &f[1])?)?)
+                                };
+                                d.seq = n(&incoming, "seq");
+                                d.source = document_text(&incoming["body"]);
+                                d.json = incoming["body"].clone();
+                                d.canvas = Default::default();
+                                d.canvas.saved = Some(d.json.clone());
+                                match draft {
+                                    Some(value) if p == Canvases => d.json = value,
+                                    Some(value) => d.stage_structure(value),
+                                    None => d.show(p, d.index),
+                                }
+                                pages.incoming.remove(&key);
+                                pages.canvas_editor = None;
+                                s.close_sheet(cx);
+                                if keep && p == Canvases {
+                                    s.edit_canvas(w, cx);
+                                }
+                                Ok(())
+                            },
+                        );
+                    }
+                    s.show_sheet(sheet, w, cx);
+                },
+            ))
+    }
+
     pub(super) fn document_page(&self, p: Destination, width: f32, cx: &mut Cx) -> Div {
         let id = self.selected(p);
         if id.is_empty() {
@@ -1138,7 +1212,14 @@ impl Workspace {
                     .primary(),
                 )
             }
-            return stack().gap_3().child(top).child(self.index_cards(p, cx));
+            if p == Canvases {
+                top = top.child(link("new-canvas", "New canvas", cx, Self::new_canvas).primary());
+            }
+            let mut index = stack().gap_3().child(top);
+            if let Some(filter) = self.hub.tools.pages.filters.get(&p) {
+                index = index.child(Input::new(filter).aria_label(format!("Filter {}", p.name())));
+            }
+            return index.child(self.index_cards(p, cx));
         }
         if p == Artifacts {
             return self.artifact_detail(cx);
@@ -1152,20 +1233,27 @@ impl Workspace {
             .as_ref()
             .filter(|d| d.id == id && d.kind == p && v["id"] == id)
         else {
-            return stack().child(muted(if self.hub.failed.contains(&"Document version") {
-                "Could not open the document. Refresh to retry."
-            } else {
-                "Loading document…"
-            }));
+            return stack().child(muted(
+                if self.hub.failed.contains(&"Document version")
+                    || self
+                        .hub
+                        .failed
+                        .contains(&if p == Designs { "Design" } else { "Canvas" })
+                {
+                    "Could not open the document. Refresh to retry."
+                } else {
+                    "Loading document…"
+                },
+            ));
         };
         let seq = doc.seq;
-        let mut d = stack().gap_3().child(
+        let d = stack().gap_3().child(
             row()
                 .w_full()
                 .child(heading(title(v)).flex_1().min_w_0())
                 .child(chip(format!("v{seq}"), BLUE).flex_shrink_0()),
         );
-        let mut actions = row().flex_wrap().child(link(
+        let actions = row().flex_wrap().child(link(
             "discussion",
             "Companion Chat",
             cx,
@@ -1173,33 +1261,9 @@ impl Workspace {
         ));
         let compact = width < 760.;
         if let Some(remote) = self.hub.tools.pages.incoming.get(&(p, id.to_string())) {
-            let local = doc.json.clone();
-            let incoming = remote.clone();
-            let key = (p, id.to_string());
-            return d.child(actions).child(card().child(label("Newer version available · local draft protected"))
-                .child(link("resolve-draft","Compare versions…",cx,move|s,w,cx|{
-                    let mut sh=Sheet::new("Resolve conflicting edits","Copy changes between versions before choosing. Keeping the draft stages it for an explicit save.")
-                        .area("Latest version",serde_json::to_string_pretty(&incoming["body"]).unwrap(),w,cx)
-                        .area("My draft",serde_json::to_string_pretty(&local).unwrap(),w,cx)
-                        .action("Save draft copy…",move|s,f,w,cx|{
-                            let body=editable_body(p,&f[1])?;
-                            s.export_artwork(if p==Slides{"Slides draft.json"}else{"Design draft.json"}.into(),body.into_bytes(),w,cx);
-                            Ok(())
-                        });
-                    for keep in [true,false]{
-                        let incoming=incoming.clone();let key=key.clone();
-                        sh=sh.action(if keep{"Keep edited draft"}else{"Discard draft and reload"},move|s,f,_,cx|{
-                            let pages=&mut s.hub.tools.pages;
-                            if pages.incoming.get(&key)!=Some(&incoming){return Err("Compare again with the latest version.".into())}
-                            let d=pages.document.as_mut().filter(|d| d.id==key.1&&d.kind==p).ok_or("Document changed")?;
-                            let body=if keep{Some(read_json(&editable_body(p,&f[1])?)?)}else{None};
-                            d.seq=n(&incoming,"seq");d.json=incoming["body"].clone();d.source=d.json.to_string();d.canvas=Default::default();if p!=Canvases {d.canvas.saved=Some(d.json.clone());}
-                            if let Some(body)=body{d.stage_structure(body)}else{d.show(p,d.index)}
-                            pages.incoming.remove(&key);s.close_sheet(cx);Ok(())
-                        })
-                    }
-                    s.show_sheet(sh,w,cx)
-                })));
+            return d
+                .child(actions)
+                .child(self.document_conflict(doc, remote, cx));
         }
         if p == Canvases && matches!(field(v, "kind"), "deck" | "design") {
             let kind = if v["kind"] == "deck" { Slides } else { Designs };
@@ -1211,68 +1275,8 @@ impl Workspace {
                 .primary(),
             );
         }
-        if !doc.presenting && p == Canvases {
-            actions = actions.child(link("source", "Edit…", cx, move |s, w, cx| {
-                let Some(doc) = s.hub.tools.pages.document.as_ref() else {
-                    return;
-                };
-                s.form(
-                    "Edit document",
-                    "Save version",
-                    vec![Field("Contents", doc.source.clone(), 18)],
-                    w,
-                    cx,
-                    move |s, f, w, cx| s.save_version(p, seq, f["Contents"].clone(), w, cx),
-                )
-            }));
-            let name = title(v);
-            actions = actions.child(link("export", "Export…", cx, move |s, w, cx| {
-                let Some(doc) = s.hub.tools.pages.document.as_ref() else {
-                    return;
-                };
-                if doc.images.len()
-                    != doc.json["assets"]
-                        .as_object()
-                        .map_or(0, |assets| assets.len())
-                {
-                    s.hub.notice =
-                        Some("Images aren’t ready. Refresh before exporting the document.".into());
-                    return;
-                }
-                s.export_artwork(format!("{name}.md"), doc.source.as_bytes().to_vec(), w, cx)
-            }));
-        }
         if p == Canvases {
-            d = d
-                .child(actions)
-                .child(rich::body(700001, &doc.source, false))
-                .child(label("Version history"));
-            let path = version_path(p, v).unwrap_or_default();
-            for (i, version) in self
-                .hub
-                .rows("Document version", "versions")
-                .iter()
-                .enumerate()
-            {
-                let ver = n(version, "seq");
-                d = d.child(
-                    row()
-                        .child(label(format!("v{ver}")))
-                        .child(muted(string(version, "note")).flex_1())
-                        .when(ver < seq, |r| {
-                            r.child(change(
-                                ("restore", i),
-                                "Restore…",
-                                cx,
-                                format!("Restore version {ver} as the latest version?"),
-                                Method::POST,
-                                format!("{path}/restore"),
-                                Some(json!({"version":ver})),
-                            ))
-                        }),
-                )
-            }
-            return d;
+            return d.child(self.canvas_content(doc, v, actions, cx));
         }
         if p == Slides || p == Designs {
             if doc.presenting {
@@ -1940,7 +1944,7 @@ fn draft_json(d: &DocumentView) -> Value {
         "id": d.id,
         "seq": d.seq,
         "body": d.json,
-        "source_text": d.source,
+        "source_text": d.json.as_str().unwrap_or(&d.source),
         "base_source": d.source,
         "index": d.index
     })

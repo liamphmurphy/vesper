@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 
 pub(in crate::shell::hub::tools::pages) enum LayerEdit {
     Structure(Value),
-    Text(String),
     Geometry(
         usize,
         &'static str,
@@ -235,7 +234,7 @@ pub(in crate::shell) struct CanvasState {
     pub(in crate::shell) selected: Option<usize>,
     pub(in crate::shell) selected_ids: Vec<String>,
     pub(in crate::shell::hub::tools::pages) undo: Vec<LayerEdit>,
-    pub(in crate::shell::hub::tools::pages) redo: Vec<(Value, String)>,
+    pub(in crate::shell::hub::tools::pages) redo: Vec<Value>,
     pub(in crate::shell::hub::tools::pages) autosave_epoch: u64,
     pub(in crate::shell) bounds: Option<(f32, f32, f32, f32)>,
     pub(in crate::shell) zoom: Option<f32>,
@@ -1012,7 +1011,7 @@ impl DocumentView {
     }
 
     pub(super) fn undo_layer(&mut self) {
-        let current_snapshot = (self.json.clone(), self.source.clone());
+        let current_snapshot = self.json.clone();
         let (i, a, x, b, y) = match self.canvas.undo.pop() {
             Some(LayerEdit::Structure(previous)) => {
                 self.canvas.redo.push(current_snapshot);
@@ -1020,11 +1019,6 @@ impl DocumentView {
                 self.canvas.clear_selection();
                 self.canvas.inline_edit = None;
                 self.show(self.kind, self.index);
-                return;
-            }
-            Some(LayerEdit::Text(previous_text)) => {
-                self.canvas.redo.push(current_snapshot);
-                self.source = previous_text;
                 return;
             }
             Some(LayerEdit::Geometry(i, a, x, b, y)) => (i, a, x, b, y),
@@ -1060,17 +1054,12 @@ impl DocumentView {
     }
 
     pub(super) fn redo_layer(&mut self) {
-        let Some((next_json, next_source)) = self.canvas.redo.pop() else {
+        let Some(next_json) = self.canvas.redo.pop() else {
             return;
         };
-        if self.kind == Canvases {
-            let prev = std::mem::replace(&mut self.source, next_source);
-            self.canvas.undo.push(LayerEdit::Text(prev));
-        } else {
-            let prev = std::mem::replace(&mut self.json, next_json);
-            self.canvas.undo.push(LayerEdit::Structure(prev));
-            self.show(self.kind, self.index);
-        }
+        let prev = std::mem::replace(&mut self.json, next_json);
+        self.canvas.undo.push(LayerEdit::Structure(prev));
+        self.show(self.kind, self.index);
     }
 }
 

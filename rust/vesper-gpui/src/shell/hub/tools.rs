@@ -731,6 +731,19 @@ impl Workspace {
         }
     }
     pub(super) fn refresh_tool(&mut self, r: Route, w: &mut Window, cx: &mut Cx) {
+        if let Route::Page(p @ (Destination::Artifacts | Destination::Canvases)) = r {
+            self.hub.tools.pages.filters.entry(p).or_insert_with(|| {
+                search(
+                    if p == Destination::Artifacts {
+                        "Filter by title, summary, type or ID…"
+                    } else {
+                        "Filter by title, kind or chat…"
+                    },
+                    w,
+                    cx,
+                )
+            });
+        }
         for (k, path) in self.tool_keys(r) {
             self.fetch_hub(k, path, w, cx)
         }

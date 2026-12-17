@@ -26,9 +26,9 @@ Run `python3 scripts/check-parity.py` in this directory after navigation changes
 | `/evals` | Configure suites, cases and candidates, inspect results. | JSON case editing. Check live scoring with credentials. |
 | `/http` | Work with collections, requests, import, history and responses. | Some fields use JSON. No external request was sent for verification. |
 | `/desktops` `/desktops/:id` | Manage server desktops, attach display or terminal, send keyboard and pointer input. | Local WebSocket tests only. Test real guests, key layouts, sound, clipboard and terminal fidelity. Local VM administration remains in SwiftUI. |
-| `/artifacts/:id` `/artifacts/:id/review` | Read current content and versions and submit review. | Shared detail view. Check interactive mockups and spatial annotations. |
+| `/artifacts/:id` `/artifacts/:id/review` | Browse and filter artifacts from Home, read versions and submit reviews. | Shared detail view. Check interactive mockups and spatial annotations. |
 | `/apps/slides` `/apps/slides/:id` `/present/slides/:id` | Open decks, change slides or layers, save versions, present with arrows and export. | Check embedded assets, complex PowerPoint exports and direct manipulation. |
-| `/apps/designs` `/apps/designs/:id` `/present/designs/:id` | Open artboards, edit layers, present and export SVG. Home also links to Canvases. | Forms handle geometry. Drag, resize, history and rendering fidelity need more work. |
+| `/apps/designs` `/apps/designs/:id` `/present/designs/:id` | Open artboards, edit layers, present and export SVG. | Forms handle geometry. Drag, resize, history and rendering fidelity need more work. |
 | `/apps/:slug` | Explicitly open an isolated Mac WebKit view. Check focus, navigation and scoped requests. | Limited bridge. Desktop APIs, sockets, media and authoring need separate checks. |
 | `/print/knowledge/:id` `/print/artifacts/:id` | Preview formatted text in the Mac reader. Printing requires another click. | Basic headings and inline Markdown. Complex attachments, pagination and printed output need comparison. |
 | `/native-debug` `/native-debug/:id` `/native-debug/markdown` `/native-debug/scenes` `/native-debug/embeds` | Swift development fixtures only. | No equivalent debug routes in the GPUI app. Use the snapshots build for diagnostics. |

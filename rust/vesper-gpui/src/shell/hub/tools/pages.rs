@@ -21,7 +21,7 @@ macro_rules! destinations {
             pub(in crate::shell) fn parse(s:&str)->Option<Self>{Some(match s{
                 $($slug=>$variant,)+
                 "costs"=>Reports,"scheduled-tasks"=>Scheduled,"recordings"=>Recorder,"courses"=>Learn,
-                "desktop"=>Desktops,"docs"=>Canvases,"decks"=>Slides,"artifact"=>Artifacts,"sheet"=>Sheets,_=>return None})}
+                "desktop"=>Desktops,"docs"|"canvas"=>Canvases,"decks"=>Slides,"artifact"=>Artifacts,"sheet"=>Sheets,_=>return None})}
             pub(in crate::shell) fn slug(self)->&'static str{match self {$($variant=>$slug),+}}
             fn index(self)->(&'static str,&'static str,&'static str){match self {$($variant=>($key,$path,$list)),+}}
         }
@@ -34,7 +34,7 @@ destinations! {
  Recorder,"recorder","Recorder",Mic,"Recordings","recordings","recordings";
  Learn,"learn","Learn",BookOpen,"Courses","learn/courses","";
  Artifacts,"artifacts","Artifacts",FileText,"Artifacts","artifacts","artifacts";
- Canvases,"canvases","Canvases",LayoutGrid,"Canvases","canvases","canvases";
+ Canvases,"canvases","Canvas",SquarePen,"Canvases","canvases","canvases";
  Slides,"slides","Slides",Presentation,"Slides","slides","decks";
  Designs,"designs","Designs",PenTool,"Designs","designs","designs";
  Sheets,"sheets","Sheets",Table,"Sheets","sheets","workbooks";
@@ -45,6 +45,10 @@ destinations! {
 #[derive(Default)]
 pub(in crate::shell) struct State {
     selected: HashMap<Destination, String>,
+    pub(super) filters: HashMap<Destination, Entity<InputState>>,
+    canvas_editor: Option<Entity<TextareaState>>,
+    canvas_history: bool,
+    edit_new_canvas: bool,
     sub: HashMap<Destination, String>,
     section: HashMap<Destination, usize>,
     pin: Option<(String, f32, f32)>,
@@ -285,6 +289,9 @@ impl Workspace {
             self.doc_chat.invalidate();
         }
         if matches!(p, Slides | Designs | Canvases) {
+            self.hub.tools.pages.canvas_editor = None;
+            self.hub.tools.pages.canvas_history = false;
+            self.hub.tools.pages.edit_new_canvas = false;
             self.hub.pending.remove("Document version");
             self.hub.tools.pages.present = false;
             let pages = &mut self.hub.tools.pages;
@@ -446,21 +453,17 @@ impl Workspace {
             self.hub.data.remove("Study queue");
         }
         let (_, root, _) = p.index();
-        if p == Canvases
-            && path.ends_with("/versions")
-            && let Some(doc) = self.hub.tools.pages.document.as_mut()
-            && doc.kind == Canvases
-        {
-            doc.canvas.undo.clear()
-        }
-        if path == root {
+        if path == root || (p == Canvases && path == "docs") {
             let id = match p {
                 Learn => field(&v["summary"], "id"),
                 Http => field(&v["workspace"], "id"),
                 _ => field(v, "id"),
             };
             if valid(id) {
-                self.set_page_id(p, id)
+                self.set_page_id(p, id);
+                if p == Canvases && path == "docs" {
+                    self.hub.tools.pages.edit_new_canvas = true;
+                }
             }
         } else if v.is_null() && path == format!("{root}/{}", self.selected(p)) {
             self.set_page_id(p, "")
@@ -479,7 +482,7 @@ impl Workspace {
         }
     }
     /// The tool pages that browse other tools (Reports, Calendar) list them
-    /// here. Document kinds live in Knowledge, not in this list.
+    /// here. Home and Knowledge provide their own document shortcuts.
     fn destination_links(&self, selected: Destination, cx: &Cx) -> Div {
         let mut nav = stack();
         for (group, p) in visible_destination_links() {
@@ -496,6 +499,8 @@ impl Workspace {
     }
     fn visible_entry(&self, p: Destination, v: &Value) -> bool {
         match (p, self.section(p)) {
+            (Artifacts, _) => valid(field(v, "id")) && v["type"] != "note",
+            (Canvases, _) => valid(field(v, "id")),
             (Scheduled, 1) => v["enabled"] == true,
             (Scheduled, 2) => v["enabled"] != true,
             (Desktops, 1) => v["state"] == "running" || v["status"] == "running",
@@ -541,6 +546,7 @@ impl Workspace {
             let id = string(v, "id");
             nav = nav.child(
                 side_item(("entry", i), title(v), id == self.selected(p))
+                    .when(matches!(p, Canvases | Artifacts), |b| b.pl(px(12.)))
                     .tooltip(title(v))
                     .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, &id, w, cx))),
             )
@@ -549,10 +555,23 @@ impl Workspace {
     }
     fn index_cards(&self, p: Destination, cx: &Cx) -> Div {
         let mut d = stack().gap_2();
+        let filter = self
+            .hub
+            .tools
+            .pages
+            .filters
+            .get(&p)
+            .map(|input| {
+                vesper_client_knowledge::core::types::fold_diacritics_lower(
+                    input.read(cx).value().trim(),
+                )
+            })
+            .unwrap_or_default();
         let mut rows = self
             .entries(p)
             .iter()
             .filter(|v| self.visible_entry(p, v))
+            .filter(|v| matches_document_filter(v, &filter))
             .peekable();
         if rows.peek().is_none() && !self.hub.data(p.index().0).is_null() {
             d = d.child(
@@ -561,6 +580,9 @@ impl Workspace {
                     .py_5()
                     .child(hig::tile(p.icon(), BLUE, 40.))
                     .child(label(match p {
+                        _ if !filter.is_empty() => "No matching results",
+                        Artifacts => "No artifacts yet",
+                        Canvases => "Create a canvas or open one from a chat.",
                         Scheduled => "No tasks in this view",
                         Learn => "No modules yet",
                         Http => "No workspaces yet",
@@ -588,6 +610,19 @@ impl Workspace {
                 .map(|k| field(v, k))
                 .find(|s| !s.is_empty())
                 .unwrap_or("");
+            let state = match (p, state) {
+                (Canvases, "text") => "Markdown",
+                (Canvases, "svg") => "SVG",
+                (Canvases, "deck") => "Slides",
+                (Canvases, "design") => "Design",
+                (Artifacts, "adr") => "ADR",
+                (Artifacts, "prd") => "PRD",
+                (Artifacts, "spec") => "Spec",
+                (Artifacts, "mockup") => "Mockup",
+                (Artifacts, "design") => "Design",
+                (Artifacts, "report") => "Report",
+                _ => state,
+            };
             let mut c = card().child(
                 row()
                     .child(hig::tile(
@@ -617,6 +652,9 @@ impl Workspace {
             );
             if !summary.is_empty() {
                 c = c.child(muted(summary.to_owned()).truncate())
+            }
+            if p == Artifacts && !field(v, "display_id").is_empty() {
+                c = c.child(muted(string(v, "display_id")));
             }
             if p == Learn {
                 let total = n(v, "lessons");
@@ -650,6 +688,7 @@ impl Workspace {
             }
             d = d.child(
                 c.id(("open", i))
+                    .debug_selector(move || format!("{}-item-{i}", p.slug()))
                     .role(Role::Button)
                     .tab_index(0)
                     .aria_label(title(v))
@@ -869,6 +908,20 @@ impl Workspace {
     }
 }
 
+fn matches_document_filter(v: &Value, filter: &str) -> bool {
+    filter.is_empty()
+        || [
+            "title",
+            "summary",
+            "type",
+            "display_id",
+            "kind",
+            "chat_title",
+        ]
+        .iter()
+        .any(|key| vesper_client_knowledge::core::types::contains_folded(field(v, key), filter))
+}
+
 fn visible_destination_links() -> Vec<(Option<&'static str>, Destination)> {
     let mut out = Vec::new();
     let mut active_group = None;
@@ -895,13 +948,13 @@ mod destination_link_tests {
     use super::*;
 
     #[core::prelude::v1::test]
-    fn tool_page_links_leave_document_kinds_to_knowledge() {
+    fn tool_page_links_leave_documents_to_home_and_knowledge() {
         let links = visible_destination_links();
         assert!(
             !links
                 .iter()
                 .any(|(_, p)| matches!(p, Artifacts | Canvases | Slides | Designs | Sheets)),
-            "document kinds open from Knowledge, not the tool sidebar"
+            "documents have dedicated shortcuts"
         );
         assert_eq!(links[0], (None, Calendar));
         assert_eq!(links[1], (Some("Personal"), Scheduled));
