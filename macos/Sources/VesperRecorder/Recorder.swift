@@ -78,6 +78,7 @@ private struct Metadata: Encodable {
     let notes: String
     let transcript: String
     let combined: Bool
+    let levels: [Int]
 }
 
 @main @MainActor
@@ -171,6 +172,7 @@ struct Recorder {
         panel.addButton(withTitle: "Finish")
         panel.addButton(withTitle: "Discard")
         var lastCaption = ""
+        var levels = [Int]()
         let timer = Timer(timeInterval: 0.2, repeats: true) { _ in
             MainActor.assumeIsolated {
                 if getppid() != owner { audio.stop(); app.abortModal() }
@@ -186,6 +188,7 @@ struct Recorder {
                 } else if let problem = speech.problem { caption.stringValue = problem.message }
                 audio.updateMeters()
                 meter.doubleValue = max(0, 60 + Double(audio.averagePower(forChannel: 0)))
+                if audio.isRecording { levels.append(Int(meter.doubleValue)) }
                 let elapsed = Int(audio.currentTime)
                 panel.messageText = audio.isRecording ? source + String(format: "   %02d:%02d", elapsed / 60, elapsed % 60) : "Recording stopped"
             }
@@ -258,7 +261,7 @@ struct Recorder {
             }
         }
         let meta = Metadata(duration: String(ms), segments: turns, clusters: clusters,
-                            notes: notes.string, transcript: turns.map(\.text).joined(separator: "\n"), combined: combined)
+                            notes: notes.string, transcript: turns.map(\.text).joined(separator: "\n"), combined: combined, levels: levels)
         guard getppid() == owner else { return }
         FileHandle.standardOutput.write(try JSONEncoder().encode(meta) + Data([10]))
         FileHandle.standardOutput.write(try Data(contentsOf: combined ? mix : url))

@@ -38,6 +38,15 @@ pub(super) enum Route {
     Page(Destination),
 }
 impl Route {
+    pub(super) fn workspace_tool(self) -> bool {
+        use Destination::*;
+        matches!(
+            self,
+            Self::Reviews
+                | Self::War
+                | Self::Page(Scheduled | Recorder | Reports | Evals | Http | Desktops)
+        )
+    }
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Home => "Home",
@@ -823,10 +832,9 @@ impl Workspace {
                 .child(studio_nav)
                 .when(self.client.is_none(), |v| v.child(connect(cx)));
         }
-        let base = stack()
-            .gap_1()
-            .flex_1()
-            .when(r != Route::Home || self.in_app(), |v| {
+        let base = stack().gap_1().flex_1().when(
+            !r.workspace_tool() && (r != Route::Home || self.in_app()),
+            |v| {
                 v.child(
                     label(if self.in_app() {
                         self.app_name()
@@ -840,7 +848,8 @@ impl Workspace {
                     .mt_2()
                     .mb_1(),
                 )
-            });
+            },
+        );
         let inner = match r {
             Route::Home => self.home_side(cx),
             Route::Mission => self.mission_side(cx),
@@ -859,6 +868,15 @@ impl Workspace {
                 .overflow_y_scroll()
                 .child(inner.flex_shrink_0()),
         )
+        .when(r.workspace_tool(), |v| {
+            v.child(
+                div()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .pt_2()
+                    .child(self.all_tools(cx)),
+            )
+        })
         .when(self.client.is_none(), |v| v.child(connect(cx)))
     }
     pub(super) fn hub_screen(&self, r: Route, cx: &mut Cx) -> Div {

@@ -69,11 +69,11 @@ pub(super) fn response(v: &Value, state: &State, idx: usize, cx: &Cx) -> Div {
                 .child(copy("error", "Copy error", error.into())),
         );
     }
-    let mut tabs = row().flex_wrap();
+    let mut tabs = strip();
     for (i, label) in ["Body", "Headers", "Sent request"].into_iter().enumerate() {
         let key = key.clone();
         tabs = tabs.child(
-            tab(format!("http-tab-{idx}-{i}"), label, view.tab == i).on_click(cx.listener(
+            strip_tab(format!("http-tab-{idx}-{i}"), label, view.tab == i).on_click(cx.listener(
                 move |ws, _, _, cx| {
                     ws.hub
                         .tools
@@ -86,6 +86,30 @@ pub(super) fn response(v: &Value, state: &State, idx: usize, cx: &Cx) -> Div {
                 },
             )),
         );
+    }
+    if view.tab == 0 {
+        tabs = tabs.child(div().flex_1());
+        for (raw, caption) in [(false, "Pretty"), (true, "Raw")] {
+            let id = key.clone();
+            tabs = tabs.child(
+                tab(
+                    format!("response-{idx}-{caption}"),
+                    caption,
+                    view.raw == raw,
+                )
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    ws.hub
+                        .tools
+                        .pages
+                        .http_views
+                        .entry(id.clone())
+                        .or_default()
+                        .raw = raw;
+                    cx.notify()
+                })),
+            );
+        }
+        tabs = tabs.child(copy("body", "Copy body", string(v, "response_body")));
     }
     panel = panel.child(tabs);
     if view.tab == 1 {
@@ -118,27 +142,6 @@ pub(super) fn response(v: &Value, state: &State, idx: usize, cx: &Cx) -> Div {
     }
     let raw = field(v, "response_body");
     panel
-        .child(
-            row()
-                .flex_wrap()
-                .child(link(
-                    ("format-response", idx),
-                    if view.raw { "Pretty" } else { "Raw" },
-                    cx,
-                    move |ws, _, cx| {
-                        let view = ws
-                            .hub
-                            .tools
-                            .pages
-                            .http_views
-                            .entry(key.clone())
-                            .or_default();
-                        view.raw = !view.raw;
-                        cx.notify()
-                    },
-                ))
-                .child(copy("body", "Copy body", raw.into())),
-        )
         .child(formatted(raw, !view.raw))
         .when(v["response_truncated"] == true || raw.len() >= 65536, |d| {
             d.child(muted("Response preview truncated."))

@@ -98,32 +98,146 @@ fn local(v: &Value, k: &str) -> String {
         .unwrap_or_default()
 }
 impl Workspace {
+    fn report_range(&self) -> (String, String) {
+        let state = &self.hub.tools.pages;
+        if let Some(custom) = &state.custom_dates {
+            return custom.clone();
+        }
+        let dates = sh_ws_reports_preset_range(
+            [7, 30, 90][state.period.min(2)],
+            jiff::Timestamp::now().as_second() as f64,
+        );
+        (dates.from, dates.to)
+    }
+    fn select_dates(&mut self, w: &mut Window, cx: &mut Cx) {
+        let (from, to) = self.report_range();
+        let sh = Sheet::new(
+            "Custom dates",
+            "Include both dates. Reporting days use UTC.",
+        )
+        .line("From · YYYY-MM-DD", &from, w, cx)
+        .line("To · YYYY-MM-DD", &to, w, cx)
+        .action("Apply dates", |s, fields, w, cx| {
+            let from = fields[0].trim().to_owned();
+            let to = fields[1].trim().to_owned();
+            if let Some(error) = sh_ws_reports_range_error(from.clone(), to.clone()) {
+                return Err(error);
+            }
+            s.hub.tools.pages.custom_dates = Some((from, to));
+            s.hub.tools.pages.spend_day = None;
+            s.close_sheet(cx);
+            s.refresh_tool(Route::Page(Reports), w, cx);
+            Ok(())
+        });
+        self.show_sheet(sh, w, cx)
+    }
+    fn inspect_costs(&mut self, day: Option<String>, w: &mut Window, cx: &mut Cx) {
+        let (from, to) = day
+            .clone()
+            .map(|d| (d.clone(), d))
+            .unwrap_or_else(|| self.report_range());
+        let partial = day.is_none();
+        let caption = day
+            .map(|d| format!("Runs · {d} UTC"))
+            .unwrap_or_else(|| "Unpriced runs".into());
+
+        self.show_sheet(Sheet::new(&caption, "Loading run costs…"), w, cx);
+        self.sheet_request(
+            Method::GET,
+            format!("/api/v1/costs?from={from}&to={to}&include_runs=true"),
+            None,
+            w,
+            cx,
+            move |s, result, w, cx| {
+                let rows = array(&result, "runs")
+                    .iter()
+                    .filter(|row| !partial || n(row, "unpriced_runs") > 0)
+                    .map(|r| {
+                        format!(
+                            "{}   ·   {}   ·   {} tokens   ·   {}\n{}",
+                            field(r, "label"),
+                            field(r, "detail"),
+                            n(r, "tokens"),
+                            sh_ws_reports_spend_label(n(r, "cost_micros"), n(r, "unpriced_runs")),
+                            field(r, "key")
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                s.result_sheet(
+                    &caption,
+                    if rows.is_empty() {
+                        "No run breakdown available.".to_owned()
+                    } else {
+                        rows.join("\n\n")
+                    }
+                    .as_str(),
+                    w,
+                    cx,
+                )
+            },
+        );
+    }
     pub(super) fn report_keys(&self) -> Keys {
-        let days = [7, 30, 90][self.hub.tools.pages.period.min(2)];
-        let dates = sh_ws_reports_preset_range(days, jiff::Timestamp::now().as_second() as f64);
-        let bounds = format!("from={}&to={}", dates.from, dates.to);
+        let (from, to) = self.report_range();
+        let bounds = format!("from={from}&to={to}");
         vec![
             ("Costs", format!("costs?{bounds}")),
             ("Highlights", format!("highlights?{bounds}")),
         ]
     }
     pub(super) fn report_page(&self, cx: &Cx) -> Div {
-        let mut top = row().flex_wrap().child(heading("Reports"));
+        let (from, to) = self.report_range();
+        let custom = self.hub.tools.pages.custom_dates.is_some();
+        let mut top = row().flex_wrap().child(
+            stack()
+                .flex_1()
+                .min_w(rems(12.))
+                .when(!self.roomy(cx), |v| v.w_full().flex_none())
+                .gap_2()
+                .child(title_text(if self.section(Reports) == 1 {
+                    "Highlights"
+                } else {
+                    "Costs"
+                }))
+                .child(meta(format!("{from} – {to}   ·   UTC"))),
+        );
         for (i, name) in ["7 days", "30 days", "90 days"].iter().enumerate() {
             top = top.child(
-                tab(("period", i), *name, self.hub.tools.pages.period == i).on_click(cx.listener(
-                    move |s, _, w, cx| {
-                        s.hub.tools.pages.period = i;
-                        s.hub.tools.pages.spend_day = None;
-                        s.choose_tool(Route::Page(Reports), w, cx)
-                    },
-                )),
+                tab(
+                    ("period", i),
+                    *name,
+                    !custom && self.hub.tools.pages.period == i,
+                )
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.hub.tools.pages.period = i;
+                    s.hub.tools.pages.custom_dates = None;
+                    s.hub.tools.pages.spend_day = None;
+                    s.choose_tool(Route::Page(Reports), w, cx)
+                })),
             )
         }
         let mut d = stack()
             .gap_3()
-            .child(top.child(self.tool_actions(Route::Page(Reports), cx)))
-            .child(self.page_tabs(Reports, &["Costs", "Highlights"], cx));
+            .child(
+                top.child(
+                    link(
+                        "report-custom",
+                        if custom {
+                            "Custom   ·   Dates…"
+                        } else {
+                            "Custom…"
+                        },
+                        cx,
+                        Self::select_dates,
+                    )
+                    .when(custom, |b| b.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))),
+                )
+                .child(self.tool_actions(Route::Page(Reports), cx)),
+            )
+            .child(rule())
+            .when(!self.sidebar_open, |d| {
+                d.child(self.page_tabs(Reports, &["Costs", "Highlights"], cx))
+            });
         if self.section(Reports) == 1 {
             let state = &self.hub.tools.pages;
             let all = self.hub.rows("Highlights", "buckets");
@@ -242,41 +356,39 @@ impl Workspace {
         let total = &data["total"];
         let mut stats = row().flex_wrap();
         let missing = n(data, "unpriced_runs");
-        for (k, val, subtitle) in [
+        for (name, value) in [
             (
-                "Total spend",
+                "Priced spend · USD",
                 sh_ws_reports_spend_label(n(total, "cost_micros"), missing),
-                format!("{} runs", n(total, "runs")),
             ),
-            (
-                "Tokens",
-                sh_ws_reports_compact_count(n(total, "tokens")),
-                if missing > 0 {
-                    format!("{missing} unpriced")
-                } else {
-                    "All priced".into()
-                },
-            ),
+            ("Runs", n(total, "runs").to_string()),
+            ("Tokens", sh_ws_reports_compact_count(n(total, "tokens"))),
         ] {
             stats = stats.child(
-                card()
+                stack()
                     .flex_1()
-                    .child(
-                        row()
-                            .child(hig::icon(
-                                if k == "Tokens" {
-                                    Glyph::Cpu
-                                } else {
-                                    Glyph::Activity
-                                },
-                                BLUE,
-                                16.,
-                            ))
-                            .child(muted(k)),
-                    )
-                    .child(label(val).text_size(px(26.)))
-                    .child(muted(subtitle)),
+                    .min_w(rems(9.))
+                    .gap_2()
+                    .child(meta(name))
+                    .child(label(value).whitespace_nowrap().text_size(rems(1.5))),
             );
+        }
+        if missing > 0 {
+            stats = stats.child(
+                stack()
+                    .gap_1()
+                    .child(
+                        meta(format!("⚠  {missing} runs have missing or partial prices"))
+                            .text_color(rgb(GOLD)),
+                    )
+                    .child(meta("Spend is a lower bound."))
+                    .child(
+                        link("inspect-unpriced", "Inspect  ›", cx, |s, w, cx| {
+                            s.inspect_costs(None, w, cx)
+                        })
+                        .text_color(rgb(BLUE)),
+                    ),
+            )
         }
         d = d.child(stats).child(self.daily_spend(data, cx));
         for (key, name) in [
@@ -316,117 +428,341 @@ impl Workspace {
         }
         d
     }
+    pub(super) fn schedule_side(&self, cx: &Cx) -> Div {
+        let mut d = stack().gap_1().child(sidebar_group("Tasks"));
+        let tasks = self.entries(Scheduled);
+        for (index, (name, icon)) in [
+            ("All tasks", Glyph::LayoutGrid),
+            ("Active", Glyph::Clock),
+            ("Paused", Glyph::CircleAlert),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let count = tasks
+                .iter()
+                .filter(|v| index == 0 || (v["enabled"] == true) == (index == 1))
+                .count();
+            d = d.child(
+                side_item(("tasks", index), name, self.section(Scheduled) == index)
+                    .icon(hig::icon(icon, MUTED, 16.))
+                    .child(muted(count.to_string()))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.hub.tools.pages.section.insert(Scheduled, index);
+                        s.hub.tools.pages.task_space.clear();
+                        s.open_page(Scheduled, "", w, cx)
+                    })),
+            );
+        }
+        let mut spaces = std::collections::BTreeMap::new();
+        for task in tasks {
+            if let Some(id) = task["space_id"].as_str() {
+                let name = field(task, "space_name");
+                let row = spaces.entry(id).or_insert((name, 0));
+                row.1 += 1;
+            }
+        }
+        if !spaces.is_empty() {
+            d = d.child(sidebar_group("Spaces"))
+        }
+        for (i, (key, (name, count))) in spaces.into_iter().enumerate() {
+            let id = key.to_owned();
+            d = d.child(
+                side_item(
+                    ("task-space", i),
+                    if name.is_empty() {
+                        id.clone()
+                    } else {
+                        name.to_owned()
+                    },
+                    id == self.hub.tools.pages.task_space,
+                )
+                .icon(hig::icon(Glyph::Folder, MUTED, 16.))
+                .child(muted(count.to_string()))
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.hub.tools.pages.task_space = if s.hub.tools.pages.task_space == id {
+                        String::new()
+                    } else {
+                        id.clone()
+                    };
+                    s.open_page(Scheduled, "", w, cx)
+                })),
+            )
+        }
+        d
+    }
+
     pub(super) fn schedules(&self, cx: &Cx) -> Div {
-        let p = Scheduled;
-        let mut d = stack().gap_3().child(
-            row()
-                .child(if self.selected(p).is_empty() {
-                    self.page_heading(p, cx)
-                } else {
-                    heading("Scheduled tasks")
+        let state = &self.hub.tools.pages;
+        let filter = state.filters.get(&Scheduled);
+        let query = filter
+            .map(|i| i.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let mut tasks = self
+            .entries(Scheduled)
+            .iter()
+            .filter(|t| {
+                self.visible_entry(Scheduled, t)
+                    && (state.task_space.is_empty() || t["space_id"] == state.task_space)
+                    && [title(t), string(t, "instructions"), string(t, "space_name")]
+                        .iter()
+                        .any(|s| s.to_lowercase().contains(&query))
+            })
+            .collect::<Vec<_>>();
+        tasks.sort_by_key(|t| (t["enabled"] != true, field(t, "next_run_at")));
+        let wide = self.roomy(cx);
+        let selected = tasks
+            .iter()
+            .find(|t| t["id"] == self.selected(Scheduled))
+            .copied()
+            .or_else(|| if wide { tasks.first().copied() } else { None });
+        let zone = jiff::tz::TimeZone::system();
+        let local = |t: &Value| {
+            field(t, "next_run_at")
+                .parse::<jiff::Timestamp>()
+                .ok()
+                .map(|ts| {
+                    ts.to_zoned(zone.clone())
+                        .strftime("%b %-d  ·  %-I:%M %p %Z")
+                        .to_string()
                 })
-                .child(
-                    link("new-task", "+ New task", cx, |s, w, cx| {
-                        s.task_form(Value::Null, w, cx)
-                    })
-                    .primary(),
-                ),
-        );
-        if self.selected(p).is_empty() {
+                .unwrap_or_else(|| "No next run".into())
+        };
+        let header = row()
+            .flex_wrap()
+            .child(
+                stack()
+                    .flex_1()
+                    .min_w(rems(11.))
+                    .gap_1()
+                    .child(title_text("Scheduled tasks"))
+                    .child(meta(
+                        jiff::Zoned::now()
+                            .strftime("%A, %B %-d  ·  Next run in %Z")
+                            .to_string(),
+                    )),
+            )
+            .child(
+                link("new-task", "+ New task…", cx, |s, w, cx| {
+                    s.task_form(Value::Null, w, cx)
+                })
+                .primary(),
+            );
+        let d = stack().gap_4().child(header).child(rule());
+        if !wide && let Some(task) = selected {
             return d
-                .child(self.page_tabs(p, &["All", "Active", "Paused"], cx))
-                .child(self.index_cards(p, cx));
+                .child(link("back-tasks", "‹ Tasks", cx, |s, w, cx| {
+                    s.open_page(Scheduled, "", w, cx)
+                }))
+                .child(self.schedule_inspector(task, cx));
         }
-        let v = self.current(p);
-        if v.is_null() {
-            return d.child(muted("Task unavailable."));
+        let mut list = stack()
+            .gap_2()
+            .when_some(filter, |v, i| {
+                v.child(Input::new(i).aria_label("Search tasks"))
+            })
+            .when(wide, |v| {
+                v.child(
+                    row()
+                        .px_3()
+                        .py_2()
+                        .child(meta("Task").flex_1())
+                        .child(meta("Next run").w(px(166.)))
+                        .child(meta("Last result").w(px(94.))),
+                )
+            });
+        if tasks.is_empty() {
+            return d.child(list).child(meta(if query.is_empty() {
+                "No tasks in this view."
+            } else {
+                "No matching tasks."
+            }));
         }
-        let path = format!("scheduled-tasks/{}", self.selected(p));
+        for (i, t) in tasks.iter().enumerate() {
+            let id = string(t, "id");
+            let on = selected.is_some_and(|s| s["id"] == id);
+            let last = array(t, "runs")
+                .first()
+                .map(|r| field(r, "state"))
+                .unwrap_or("No runs");
+            let next = if t["enabled"] == true {
+                local(t)
+            } else {
+                "Paused".into()
+            };
+            let detail = format!(
+                "{}  ·  {} {}",
+                field(t, "frequency"),
+                if field(t, "frequency") == "cron" {
+                    field(t, "cron")
+                } else {
+                    field(t, "at_time")
+                },
+                field(t, "timezone")
+            );
+            list = list
+                .child(
+                    row()
+                        .px_3()
+                        .py_3()
+                        .flex_wrap()
+                        .rounded_lg()
+                        .when(on, |v| v.bg(rgb(hig::SELECTED)))
+                        .child(
+                            stack()
+                                .gap_1()
+                                .flex_1()
+                                .min_w(rems(9.))
+                                .when(!wide, |v| v.flex_none().w_full())
+                                .child(label(title(t)))
+                                .child(meta(detail)),
+                        )
+                        .child(meta(next).when(wide, |v| v.w(px(166.))))
+                        .child(div().when(wide, |v| v.w(px(94.))).child(status(last)))
+                        .id(("scheduled-task", i))
+                        .role(Role::Button)
+                        .aria_label(title(t))
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .focus(row_focus)
+                        .hover(|v| v.bg(rgb(hig::HOVER)))
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.open_page(Scheduled, &id, w, cx)),
+                        ),
+                )
+                .child(rule());
+        }
+        d.child(
+            row()
+                .items_start()
+                .gap_4()
+                .child(list.flex_1())
+                .when_some(selected, |v, t| {
+                    v.child(self.schedule_inspector(t, cx).w(px(324.)).flex_none())
+                }),
+        )
+    }
+
+    fn schedule_inspector(&self, v: &Value, cx: &Cx) -> Div {
+        let id = field(v, "id");
+        let path = format!("scheduled-tasks/{id}");
         let old = v.clone();
         let on = v["enabled"] == true;
         let mut update = task_payload(v);
         update["enabled"] = json!(!on);
-        d = d.child(
-            card()
-                .child(row().child(heading(title(v))).child(status(if on {
-                    "enabled"
+        let mut d = inspector()
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(section_title(title(v)).flex_1())
+                    .child(link("edit", "Edit…", cx, move |s, w, cx| {
+                        s.task_form(old.clone(), w, cx)
+                    })),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(status(if on { "Active" } else { "Paused" }))
+                    .child(meta(string(v, "space_name"))),
+            )
+            .child(lines_view(string(v, "instructions")));
+        if on {
+            let upcoming = lines(v, "upcoming");
+            d = d
+                .child(rule())
+                .child(section_title(if upcoming.len() >= 3 {
+                    "Next three runs"
                 } else {
-                    "paused"
-                })))
-                .child(muted(format!(
-                    "{}   ·   {}   {}   {}   {}",
-                    field(v, "kind"),
+                    "Upcoming"
+                }))
+                .child(meta(format!(
+                    "{}  {}  {}  {}",
                     field(v, "frequency"),
                     field(v, "at_time"),
-                    field(v, "timezone"),
-                    field(v, "cron")
-                )))
-                .when_some(
-                    field(v, "next_run_at").parse::<jiff::Timestamp>().ok(),
-                    |d, t| {
-                        d.child(muted(format!(
-                            "Next run · {}",
-                            t.to_zoned(jiff::tz::TimeZone::system())
-                                .strftime("%a, %b %-d · %-I:%M %p %Z")
-                        )))
-                    },
-                )
-                .child(lines_view(string(v, "instructions")))
+                    field(v, "cron"),
+                    field(v, "timezone")
+                )));
+            for date in upcoming.iter().take(3) {
+                if let Ok(t) = date.parse::<jiff::Timestamp>() {
+                    d = d.child(meta(
+                        t.to_zoned(jiff::tz::TimeZone::system())
+                            .strftime("%a, %b %-d    %-I:%M %p %Z")
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        let runs = array(v, "runs");
+        for (i, r) in runs.iter().enumerate() {
+            if i == 1 {
+                d = d.child(section_title("Earlier runs"))
+            }
+            let href = string(r, "href");
+            let chat_id = string(r, "chat_id");
+            d = d
+                .child(rule())
                 .child(
                     row()
                         .flex_wrap()
-                        .child(link("edit", "Edit…", cx, move |s, w, cx| {
-                            s.task_form(old.clone(), w, cx)
-                        }))
-                        .child(change(
-                            "toggle",
-                            if on { "Pause…" } else { "Enable…" },
-                            cx,
-                            format!("{} {}?", if on { "Pause" } else { "Enable" }, title(v)),
-                            Method::PUT,
-                            path.clone(),
-                            Some(update),
-                        ))
-                        .child(change(
-                            "run",
-                            "Run now…",
-                            cx,
-                            format!("Run {} once now?", title(v)),
-                            Method::POST,
-                            format!("{path}/run"),
-                            None,
-                        ))
-                        .when(valid(field(v, "chat_id")), |b| {
-                            b.child(chat(string(v, "chat_id"), cx))
+                        .child(label(if i == 0 { "Last run" } else { "Run" }))
+                        .child(status(field(r, "state"))),
+                )
+                .child(meta(format!("{}  ·  {}", when(r, "started_at"), money(r))))
+                .when(!field(r, "summary").is_empty(), |d| {
+                    d.child(lines_view(string(r, "summary")))
+                })
+                .when(!field(r, "error").is_empty(), |d| {
+                    d.child(lines_view(string(r, "error")).text_color(rgb(RED)))
+                })
+                .when(!href.is_empty() || valid(&chat_id), |d| {
+                    d.child(
+                        link(("run-chat", i), "Open run  ›", cx, move |s, w, cx| {
+                            if href.is_empty() {
+                                s.hub_open(&format!("/chat/{chat_id}"), w, cx)
+                            } else {
+                                s.hub_open(&href, w, cx)
+                            }
                         })
-                        .child(clear("delete", path, v, cx)),
-                ),
-        );
-        d = d.child(label("Upcoming"));
-        for date in lines(v, "upcoming") {
-            d = d.child(muted(when(&json!({"time":date}), "time")))
-        }
-        d = d.child(label("Recent runs"));
-        for (i, r) in array(v, "runs").iter().enumerate() {
-            let id = string(r, "chat_id");
-            d = d.child(
-                card()
-                    .child(
-                        row()
-                            .child(status(field(r, "state")))
-                            .child(muted(when(r, "started_at")))
-                            .child(muted(money(r)))
-                            .when(valid(&id), |b| {
-                                b.child(link(("run-chat", i), "Chat", cx, move |s, w, cx| {
-                                    s.hub_open(&format!("/chat/{id}"), w, cx)
-                                }))
-                            }),
+                        .text_color(rgb(BLUE)),
                     )
-                    .child(lines_view(string(r, "summary")))
-                    .child(muted(string(r, "error")).text_color(rgb(RED))),
-            )
+                });
+            if i == 0 {
+                d = d.child(self.schedule_actions(v, on, &path, &update, cx))
+            }
         }
-        d
+        if runs.is_empty() {
+            d = d.child(self.schedule_actions(v, on, &path, &update, cx))
+        }
+        d.child(
+            row()
+                .flex_wrap()
+                .when(valid(field(v, "chat_id")), |r| {
+                    r.child(chat(string(v, "chat_id"), cx))
+                })
+                .child(clear("delete", path, v, cx)),
+        )
+    }
+    fn schedule_actions(&self, v: &Value, on: bool, path: &str, update: &Value, cx: &Cx) -> Div {
+        row()
+            .flex_wrap()
+            .child(change(
+                "toggle",
+                if on { "Pause…" } else { "Enable…" },
+                cx,
+                format!("{} {}?", if on { "Pause" } else { "Enable" }, title(v)),
+                Method::PUT,
+                path.into(),
+                Some(update.clone()),
+            ))
+            .child(change(
+                "run",
+                "Run once now…",
+                cx,
+                format!("Run {} once now?", title(v)),
+                Method::POST,
+                format!("{path}/run"),
+                None,
+            ))
     }
     pub(in crate::shell::hub::tools) fn task_form(
         &mut self,
@@ -955,7 +1291,7 @@ impl Workspace {
                 },
             )))
         }
-        let block = card().gap_2().child(top);
+        let block = stack().gap_4().p_5().child(top);
         let Ok(days) = serde_json::from_value(data["days"].clone()) else {
             return block.child(muted("Daily costs unavailable."));
         };
@@ -966,10 +1302,10 @@ impl Workspace {
             .map(|b| b.total_micros.0)
             .max()
             .unwrap_or(0);
-        if max <= 0 {
+        if stacked.bars.is_empty() || max <= 0 && n(data, "unpriced_runs") == 0 {
             return block.child(muted("No spend recorded in this range."));
         }
-        let max = sh_ws_reports_axis_max(max).max(max);
+        let max = sh_ws_reports_axis_max(max.max(1)).max(max).max(1);
         let colors = crate::shell::palette::SERIES;
         let selected = stacked
             .bars
@@ -986,7 +1322,15 @@ impl Workspace {
             .h(px(176.))
             .flex()
             .items_end()
-            .gap(px(if stacked.bars.len() > 30 { 1. } else { 2. }));
+            .gap(px(if stacked.bars.len() > 90 {
+                0.
+            } else if stacked.bars.len() > 30 {
+                1.
+            } else if stacked.bars.len() > 14 {
+                2.
+            } else {
+                8.
+            }));
         for tick in (0..=4).rev() {
             axis = axis.child(
                 muted(sh_ws_reports_usd(
@@ -1005,12 +1349,18 @@ impl Workspace {
             );
         }
         for (i, b) in stacked.bars.iter().enumerate() {
-            let mut column = stack()
-                .flex_1()
-                .h_full()
-                .justify_end()
-                .min_w_0()
-                .when(selected == i, |v| v.bg(rgb(hig::SELECTED)).rounded_t_md());
+            let mut column =
+                stack()
+                    .flex_1()
+                    .h_full()
+                    .justify_end()
+                    .min_w_0()
+                    .when(selected == i, |v| {
+                        v.bg(rgb(hig::SELECTED))
+                            .border_1()
+                            .border_color(rgb(BLUE))
+                            .rounded_md()
+                    });
             for (j, seg) in b.segments.iter().enumerate() {
                 if seg.cost_micros.0 > 0 {
                     column = column.child(
@@ -1064,18 +1414,25 @@ impl Workspace {
                     })),
             );
         }
-        controls = controls
-            .child(label(sh_ws_reports_format_utc_short_day(day.date.clone())))
-            .child(muted(format!("UTC  ·  {} runs", day.runs.0)))
-            .child(div().flex_1())
-            .child(label(sh_ws_reports_usd(day.total_micros.0)).text_size(px(16.)));
+        controls = controls.child(label(sh_ws_reports_format_utc_short_day(day.date.clone())));
         let names = array(data, "agents")
             .iter()
             .map(|v| (string(v, "key"), string(v, "label")))
             .collect::<HashMap<_, _>>();
-        let mut legend = row().flex_wrap();
+        let mut legend = stack().gap_3();
+        let mut series = row().flex_wrap().gap_4();
         for (i, seg) in day.segments.iter().enumerate() {
             let name = sh_ws_reports_series_label(seg.key.clone(), group.into(), names.clone());
+            series = series.child(
+                row()
+                    .child(
+                        div()
+                            .size(px(10.))
+                            .rounded(px(2.))
+                            .bg(rgb(colors[i % colors.len()])),
+                    )
+                    .child(meta(name.clone())),
+            );
             legend = legend.child(
                 row()
                     .gap_1()
@@ -1085,8 +1442,8 @@ impl Workspace {
                             .rounded(px(2.))
                             .bg(rgb(colors[i % colors.len()])),
                     )
-                    .child(muted(name).truncate())
-                    .child(label(sh_ws_reports_usd(seg.cost_micros.0)).text_size(px(12.))),
+                    .child(meta(name).flex_1().truncate())
+                    .child(label(sh_ws_reports_usd(seg.cost_micros.0)).text_size(rems(0.875))),
             );
         }
         let mut dates = row().gap_0();
@@ -1103,7 +1460,24 @@ impl Workspace {
                     .whitespace_nowrap(),
             );
         }
-        block
+        let date = day.date.clone();
+        let detail = inspector()
+            .child(controls)
+            .child(title_text(sh_ws_reports_usd(day.total_micros.0)))
+            .child(meta(format!("{} runs  ·  UTC", day.runs.0)))
+            .child(rule())
+            .child(legend)
+            .child(
+                link(
+                    "inspect-spend-day",
+                    format!("View all {} runs  ›", day.runs.0),
+                    cx,
+                    move |s, w, cx| s.inspect_costs(Some(date.clone()), w, cx),
+                )
+                .text_color(rgb(BLUE))
+                .disabled(day.runs.0 == 0),
+            );
+        let chart = block
             .child(
                 row()
                     .items_start()
@@ -1112,8 +1486,17 @@ impl Workspace {
                     .child(axis)
                     .child(stack().flex_1().gap_2().child(bars).child(dates)),
             )
-            .child(controls)
-            .child(legend)
+            .child(meta("Daily cost in USD   ·   UTC"))
+            .child(series);
+        panel().overflow_hidden().child(if self.roomy(cx) {
+            row()
+                .items_start()
+                .gap_0()
+                .child(chart.flex_1())
+                .child(detail.w(relative(0.38)).flex_none())
+        } else {
+            stack().child(chart).child(detail)
+        })
     }
 }
 

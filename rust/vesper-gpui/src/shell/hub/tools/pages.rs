@@ -7,7 +7,7 @@ pub(in crate::shell) mod documents;
 mod learning;
 mod recorder;
 mod spreadsheets;
-mod studios;
+pub(in crate::shell::hub::tools) mod studios;
 mod week;
 use Destination::*;
 
@@ -57,7 +57,10 @@ pub(in crate::shell) struct State {
     zoom_mockup: bool,
     http_views: HashMap<String, studios::ResponseView>,
     baseline: Option<(String, String)>,
+    eval_case: Option<String>,
     period: usize,
+    custom_dates: Option<(String, String)>,
+    task_space: String,
     report_persona: String,
     report_effort: String,
     by_model: bool,
@@ -75,12 +78,14 @@ pub(in crate::shell) struct State {
     pub(in crate::shell) pending_brief: Option<String>,
     pub(super) present: bool,
     console: Option<console::Console>,
+    desktop_more: bool,
     capture: bool,
     #[cfg(target_os = "linux")]
     stop_capture: Option<std::sync::mpsc::Sender<()>>,
     caption: String,
     recent_voices: Option<(String, Vec<Value>)>,
     confirm_discard: bool,
+    review_speakers: bool,
     pending_audio: Option<recorder::Recording>,
     playback: Option<recorder::playback::Session>,
 }
@@ -278,12 +283,6 @@ impl Workspace {
             self.hub.rows(key, list)
         }
     }
-    fn current(&self, p: Destination) -> &Value {
-        self.entries(p)
-            .iter()
-            .find(|v| v["id"] == self.selected(p))
-            .unwrap_or(&Value::Null)
-    }
     fn set_page_id(&mut self, p: Destination, id: &str) {
         self.stop_playback();
         self.detach_console();
@@ -307,9 +306,17 @@ impl Workspace {
         }
         let state = &mut self.hub.tools.pages;
         let same = state.selected.get(&p).is_some_and(|s| s == id);
+        if p == Desktops && !same {
+            state.desktop_more = false;
+        }
         state.selected.insert(p, id.into());
-        state.sub.remove(&p);
-        if p != Learn || !same {
+        if p != Evals || !same {
+            state.sub.remove(&p);
+        }
+        if p == Evals && !same {
+            state.eval_case = None;
+        }
+        if !matches!(p, Learn | Evals | Scheduled) || !same && p != Scheduled {
             state.section.remove(&p);
         }
         state.feedback = None;
@@ -495,6 +502,9 @@ impl Workspace {
     fn destination_links(&self, selected: Destination, cx: &Cx) -> Div {
         let mut nav = stack();
         for (group, p) in visible_destination_links() {
+            if selected == Reports && p == Reports {
+                continue;
+            }
             if let Some(title) = group {
                 nav = nav.child(sidebar_group(title));
             }
@@ -520,7 +530,34 @@ impl Workspace {
     }
     pub(super) fn page_side(&self, p: Destination, cx: &Cx) -> Div {
         let mut nav = stack().gap_1();
-        if matches!(p, Reports | Calendar) {
+        if let Some(name) = match p {
+            Evals => Some("Evaluation suites"),
+            Recorder => Some("Recordings"),
+            Desktops => Some("Fleet"),
+            Http => Some("Workspace"),
+            Scheduled => Some("Tasks"),
+            _ => None,
+        } {
+            nav = nav.child(sidebar_group(name));
+        }
+        if p == Scheduled {
+            return self.schedule_side(cx);
+        }
+        if p == Reports {
+            let mut d = stack().gap_1().child(sidebar_group("Reports"));
+            for (i, label) in ["Costs", "Highlights"].into_iter().enumerate() {
+                d = d.child(
+                    side_item(("report-view", i), label, self.section(p) == i)
+                        .icon(hig::icon(Glyph::Activity, MUTED, 16.))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.hub.tools.pages.section.insert(Reports, i);
+                            cx.notify()
+                        })),
+                );
+            }
+            return d.child(self.destination_links(p, cx));
+        }
+        if p == Calendar {
             return self.destination_links(p, cx);
         }
         nav = nav.child(
@@ -528,11 +565,12 @@ impl Workspace {
                 "all",
                 match p {
                     Learn => "Modules",
+                    Recorder if self.hub.tools.pages.pending_audio.is_some() => "Review take",
                     Recorder => "New recording",
                     Scheduled => "All tasks",
                     Http => "Workspaces",
-                    Evals => "Suites",
-                    Desktops => "Fleet",
+                    Evals => "All suites",
+                    Desktops => "All desktops",
                     Slides => "All decks",
                     Designs => "All designs",
                     Artifacts => "All artifacts",
@@ -545,6 +583,20 @@ impl Workspace {
             .icon(hig::icon(p.icon(), BLUE, 15.))
             .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx))),
         );
+        if p == Recorder {
+            nav = nav
+                .child(
+                    side_item("search-transcripts", "Search transcripts…", false)
+                        .icon(hig::icon(Glyph::Search, MUTED, 15.))
+                        .on_click(cx.listener(|s, _, w, cx| s.find_words(w, cx))),
+                )
+                .child(
+                    side_item("saved-voices", "Saved voices…", false)
+                        .icon(hig::icon(p.icon(), MUTED, 15.))
+                        .on_click(cx.listener(|s, _, w, cx| s.saved_voices(w, cx))),
+                )
+                .child(sidebar_group("Recent"));
+        }
         for (i, v) in self
             .entries(p)
             .iter()
@@ -555,10 +607,142 @@ impl Workspace {
             let id = string(v, "id");
             nav = nav.child(
                 side_item(("entry", i), title(v), id == self.selected(p))
+                    .when(matches!(p, Evals | Desktops | Recorder | Http), |b| {
+                        b.icon(hig::icon(p.icon(), MUTED, 15.))
+                    })
                     .when(matches!(p, Canvases | Artifacts), |b| b.pl(px(12.)))
                     .tooltip(title(v))
                     .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, &id, w, cx))),
             )
+        }
+        if p == Http && !self.selected(p).is_empty() {
+            let bundle = self.hub.data("Collection");
+            if bundle["workspace"]["id"] == self.selected(p) {
+                nav = nav.child(sidebar_group("Saved requests"));
+                for (i, r) in array(bundle, "requests").iter().enumerate() {
+                    let request = r.clone();
+                    nav = nav.child(
+                        side_item(
+                            ("http-request", i),
+                            format!("{}   {}", field(r, "method"), title(r)),
+                            self.hub
+                                .tools
+                                .form
+                                .as_ref()
+                                .is_some_and(|f| r["id"] == f.request_id),
+                        )
+                        .disabled(self.hub.tools.form.is_some())
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.request_form(request.clone(), w, cx)),
+                        ),
+                    );
+                }
+                nav = nav.child(
+                    link("new-request", "+ New request…", cx, |s, w, cx| {
+                        s.request_form(Value::Null, w, cx)
+                    })
+                    .disabled(self.hub.tools.form.is_some()),
+                );
+                nav = nav.child(sidebar_group("Workspace settings"));
+                for (i, name) in [(1, "Environments"), (2, "History")] {
+                    nav = nav.child(
+                        side_item(
+                            ("http-section", i),
+                            name,
+                            self.section(p) == i && self.hub.tools.form.is_none(),
+                        )
+                        .disabled(self.hub.tools.form.is_some())
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.hub.tools.pages.section.insert(Http, i);
+                            s.choose_tool(Route::Page(Http), w, cx)
+                        })),
+                    );
+                }
+                if self
+                    .hub
+                    .tools
+                    .form
+                    .as_ref()
+                    .is_some_and(|f| matches!(f.title.as_str(), "New request" | "Saved request"))
+                {
+                    nav = nav.child(link("http-auth", "Authentication", cx, |s, _, _| {
+                        if let Some(f) = &mut s.hub.tools.form {
+                            f.request_tab = 2
+                        }
+                    }));
+                }
+            }
+        }
+        if p == Desktops {
+            nav = nav.child(
+                link("add-guest", "+ New desktop…", cx, Self::new_desktop).disabled(
+                    self.hub.data("Desktops")["capabilities"]["available"] != true
+                        || self.hub.tools.form.is_some(),
+                ),
+            );
+        }
+        if p == Desktops && !self.selected(p).is_empty() {
+            let v = self.hub.data("Desktop");
+            if v["id"] == self.selected(p) {
+                nav = nav.child(sidebar_group("Snapshots"));
+                let root = format!("desktops/{}/snapshots", self.selected(p));
+                for (i, snap) in array(v, "snapshots").iter().enumerate() {
+                    let sid = field(snap, "id");
+                    if !valid(sid) {
+                        continue;
+                    }
+                    let path = format!("{root}/{sid}/restore");
+                    let prompt = format!(
+                        "Replace the current state of {} with snapshot {}?",
+                        title(v),
+                        title(snap)
+                    );
+                    nav = nav.child(
+                        side_item(("desktop-snap", i), title(snap), false)
+                            .icon(hig::icon(Glyph::Clock, MUTED, 16.))
+                            .tooltip("Restore snapshot…")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.ask(prompt.clone(), Method::POST, path.clone(), None, cx)
+                            })),
+                    );
+                }
+                nav = nav.child(
+                    link("add-snapshot", "+ New snapshot…", cx, move |s, w, cx| {
+                        studios::s_form(s, w, cx, "New snapshot", &root, "Name", "name")
+                    })
+                    .disabled(self.hub.tools.form.is_some()),
+                );
+            }
+        }
+        if p == Evals {
+            if !self.selected(p).is_empty() {
+                nav = nav.child(sidebar_group("Recent runs"));
+                for (i, r) in self
+                    .hub
+                    .rows("Evaluations", "runs")
+                    .iter()
+                    .filter(|r| r["suite_id"] == self.selected(p))
+                    .take(6)
+                    .enumerate()
+                {
+                    let rid = string(r, "id");
+                    nav = nav.child(
+                        side_item(("recent-run", i), string(r, "label"), self.sub(p) == rid)
+                            .icon(hig::icon(Glyph::Clock, MUTED, 15.))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.hub.tools.pages.sub.insert(Evals, rid.clone());
+                                s.hub.tools.pages.section.insert(Evals, 1);
+                                s.choose_tool(Route::Page(Evals), w, cx)
+                            })),
+                    );
+                }
+            }
+            nav = nav.child(link(
+                "sidebar-new-suite",
+                "+ New suite…",
+                cx,
+                |s, w, cx| s.eval_form(Value::Null, w, cx),
+            ));
         }
         nav
     }
@@ -763,7 +947,7 @@ impl Workspace {
                 .child(self.spreadsheets_page(width, cx));
         }
         let mut d = stack().gap_3().w_full().max_w(px(1080.));
-        if !selected_id.is_empty() {
+        if !selected_id.is_empty() && !matches!(p, Evals | Scheduled | Desktops) {
             d = d.child(
                 row()
                     .child(link(
@@ -775,7 +959,7 @@ impl Workspace {
                     .child(div().flex_1())
                     .child(self.tool_actions(Route::Page(p), cx)),
             )
-        } else if p == Recorder {
+        } else if p == Recorder && self.hub.tools.pages.pending_audio.is_none() {
             d = d.child(self.page_heading(p, cx).flex_none().w_full());
         }
         let content = match p {

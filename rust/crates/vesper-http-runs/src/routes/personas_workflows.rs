@@ -2409,6 +2409,9 @@ async fn to_scheduled_tasks(
             upcoming.push(next_at);
             if let Ok(second) = sc.next(next_at) {
                 upcoming.push(second);
+                if let Ok(third) = sc.next(second) {
+                    upcoming.push(third);
+                }
             }
         }
 

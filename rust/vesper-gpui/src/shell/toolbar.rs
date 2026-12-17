@@ -428,6 +428,7 @@ impl Workspace {
                 self.area = sidebar::Area::Knowledge;
                 return self.quick_switch(w, cx);
             }
+            Inspector if self.route().is_some_and(Route::workspace_tool) => return self.toggle_tool_details(cx),
             Inspector if self.in_app() => return self.toggle_app_inspector(cx),
             Inspector if self.has_doc_inspector() => return self.toggle_doc_inspector(w, cx),
             Inspector if self.nav.current() == NOTE && self.client.is_some() => {
@@ -786,6 +787,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         use Command::*;
+        let workspace_tool = self.route().is_some_and(Route::workspace_tool);
+        let wide_tool = workspace_tool
+            && viewport.width >= px(1080.)
+            && gpui_component::Theme::global(cx).font_size <= px(18.);
         let tight =
             viewport.width < px(920.) && gpui_component::Theme::global(cx).font_size > px(18.);
         let button = |title, icon, command| {
@@ -812,7 +817,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .h_full()
-                    .w(px(if tight {
+                    .w(px(if tight || wide_tool {
                         side_width.min(128.)
                     } else {
                         side_width
@@ -844,7 +849,9 @@ impl Workspace {
                     .track_scroll(&self.strip)
                     .children((0..self.nav.len()).map(|i| self.tab(i, cx))),
             )
-            .child(button("New Tab", IconName::Plus, New))
+            .when(!wide_tool, |v| {
+                v.child(button("New Tab", IconName::Plus, New))
+            })
             .child(drag())
             .when(self.nav.current() == NOTE && self.client.is_some(), |v| {
                 v.child(self.note_actions(cx))
@@ -860,6 +867,24 @@ impl Workspace {
                     .accessibility_label("Command palette")
                     .tooltip("Command palette")
                     .icon(IconName::Search)
+                    .when(wide_tool, |b| {
+                        b.min_w_0()
+                            .w(px(342.))
+                            .h(px(32.))
+                            .bg(rgb(hig::SUNKEN))
+                            .rounded(px(9.))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgb(MUTED))
+                                    .text_size(rems(0.8125))
+                                    .child("Search everywhere"),
+                            )
+                    })
                     .when(!tight, |b| {
                         b.child(
                             div()
@@ -877,9 +902,35 @@ impl Workspace {
                     })
                     .on_click(cx.listener(|s, _, w, cx| s.command(Search, w, cx))),
             )
+            .when(wide_tool, |v| {
+                v.child(drag())
+                    .child(button("New Tab", IconName::Plus, New))
+            })
+            .when(workspace_tool && !tight, |v| {
+                v.child(
+                    Button::new("split-tool")
+                        .ghost()
+                        .small()
+                        .tooltip("Split Pane Right")
+                        .accessibility_label("Split Pane Right")
+                        .child(
+                            div()
+                                .border_1()
+                                .rounded_sm()
+                                .border_color(rgb(MUTED))
+                                .w(px(16.))
+                                .h(px(14.))
+                                .flex()
+                                .justify_center()
+                                .child(div().h_full().w(px(1.)).bg(rgb(MUTED))),
+                        )
+                        .on_click(cx.listener(|ws, _, w, cx| ws.command(Split(false), w, cx))),
+                )
+            })
             .child(divider())
             .when(
-                self.pages[self.nav.current()].route.is_none()
+                workspace_tool
+                    || self.pages[self.nav.current()].route.is_none()
                     || self.in_app()
                     || self.has_doc_inspector(),
                 |v| v.child(button("Toggle Inspector", IconName::PanelRight, Inspector)),

@@ -960,6 +960,8 @@ struct CostsResponseDto {
     agents: Vec<CostSliceDto>,
     models: Vec<CostSliceDto>,
     purposes: Vec<CostSliceDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runs: Option<Vec<CostSliceDto>>,
 }
 
 // ============================================================================
@@ -4508,6 +4510,8 @@ async fn decide_approval(
 
 #[derive(Deserialize, Default)]
 struct CostsQuery {
+    #[serde(default)]
+    include_runs: bool,
     from: Option<String>,
     to: Option<String>,
     chat: Option<String>,
@@ -4580,6 +4584,33 @@ impl CostGroup {
     }
 }
 
+#[test]
+fn cost_breakdown_counts_a_partly_priced_run_once() {
+    let id = Uuid::nil();
+    let mut group = CostGroup::default();
+    for unpriced in [true, false, true] {
+        let unit = CostUnitRow {
+            run_id: Some(id),
+            day: NaiveDate::default(),
+            harness: String::new(),
+            model: String::new(),
+            cost_micros: if unpriced { 0 } else { 750 },
+            tokens: 75,
+            agent_id: id,
+            purpose: "chat".into(),
+            unpriced,
+        };
+        group.add(id.to_string(), "Reviewer".into(), "Chat".into(), id, &unit);
+    }
+    let rows = group.into_slices();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(
+        (row.runs, row.unpriced_runs, row.tokens, row.cost_micros),
+        (1, 1, 225, 750)
+    );
+}
+
 #[derive(Default)]
 struct CostDayAcc {
     cost: i64,
@@ -4626,6 +4657,12 @@ async fn get_costs(
         return Err(invalid("from", "give both from and to, or neither"));
     }
 
+    if q.include_runs && q.from.is_none() {
+        return Err(invalid(
+            "from",
+            "a run breakdown requires a bounded date range",
+        ));
+    }
     let mut from_day = None;
     let mut to_day = None;
     let mut days = Vec::new();
@@ -4674,6 +4711,7 @@ async fn get_costs(
     let mut by_agent = CostGroup::default();
     let mut by_model = CostGroup::default();
     let mut by_purpose = CostGroup::default();
+    let mut by_run = q.include_runs.then(CostGroup::default);
     let mut by_day: HashMap<NaiveDate, CostDayAcc> = HashMap::new();
 
     for r in &rows {
@@ -4685,6 +4723,15 @@ async fn get_costs(
             .get(&r.agent_id)
             .map(|a| (a.handle.clone(), a.name.clone()))
             .unwrap_or_default();
+        if let Some(group) = &mut by_run {
+            group.add(
+                run.to_string(),
+                a_name.clone(),
+                cost_purpose_label(&r.purpose).to_owned(),
+                run,
+                r,
+            );
+        }
         by_agent.add(a_handle.clone(), a_name, String::new(), run, r);
         let model_key = format!("{}/{}", r.harness, r.model);
         by_model.add(
@@ -4745,6 +4792,7 @@ async fn get_costs(
             agents: by_agent.into_slices(),
             models: by_model.into_slices(),
             purposes: by_purpose.into_slices(),
+            runs: by_run.map(CostGroup::into_slices),
         },
     ))
 }

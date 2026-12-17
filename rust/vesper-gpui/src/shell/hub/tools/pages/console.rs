@@ -12,6 +12,9 @@ pub(super) struct Console {
     selection: Option<(usize, usize)>,
     audio: bool,
     _blur: Subscription,
+    _focus: Subscription,
+    captured: bool,
+    connected: bool,
     focus: FocusHandle,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     pressed: Cell<bool>,
@@ -21,6 +24,10 @@ pub(super) struct Console {
     cursor: (u16, u16),
     error: Option<&'static str>,
     _task: Task<()>,
+}
+fn release_shortcut(key: &Keystroke) -> bool {
+    let m = &key.modifiers;
+    m.control && m.alt && !m.shift && !m.platform && key.key == "g"
 }
 fn key_sequence(key: &Keystroke) -> Option<Vec<u8>> {
     if key.modifiers.platform {
@@ -249,13 +256,13 @@ impl Console {
         let mut surface = div()
             .id("desktop-view")
             .relative()
-            .bg(rgb(hig::SUNKEN))
+            .bg(rgb(SIDE))
             .w_full()
-            .h(px(422.))
+            .h(px(350.))
             .overflow_hidden()
             .track_focus(&self.focus)
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(if self.captured { BLUE } else { BORDER }))
             .rounded_md()
             .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
                 let Some(c) = s.console() else { return };
@@ -304,7 +311,12 @@ impl Console {
                 MouseButton::Right,
                 cx.listener(|s, _, _, _| s.release_right()),
             )
-            .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if release_shortcut(&e.keystroke) {
+                    w.blur(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(c) = s.console()
                     && c.terminal
                     && e.keystroke.modifiers.platform
@@ -547,11 +559,15 @@ impl Workspace {
         self.detach_console();
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
+        let connection = focus.clone();
         let task = cx.spawn_in(w, async move |this, cx| {
             while let Ok(frame) = rx.recv().await {
                 if this
                     .update_in(cx, |s, _, cx| {
-                        if let Some(c) = &mut s.hub.tools.pages.console {
+                        if let Some(c) = &mut s.hub.tools.pages.console
+                            && c.focus == connection
+                        {
+                            c.connected = frame.is_ok();
                             match frame {
                                 Ok(Output::Terminal(text, cursor)) => {
                                     c.text = text;
@@ -575,10 +591,29 @@ impl Workspace {
                     break;
                 }
             }
+            let _ = this.update_in(cx, |s, _, cx| {
+                if let Some(c) = &mut s.hub.tools.pages.console
+                    && c.focus == connection
+                {
+                    c.connected = false;
+                    c.error.get_or_insert(
+                        "Connection closed. Select Display or Terminal to reconnect.",
+                    );
+                    cx.notify();
+                }
+            });
         });
-        let blur = cx.on_blur(&focus, w, |s, _, _| {
-            if let Some(c) = s.console() {
-                c.release()
+        let blur = cx.on_blur(&focus, w, |s, _, cx| {
+            if let Some(c) = &mut s.hub.tools.pages.console {
+                c.release();
+                c.captured = false;
+                cx.notify()
+            }
+        });
+        let on_focus = cx.on_focus(&focus, w, |s, _, cx| {
+            if let Some(c) = &mut s.hub.tools.pages.console {
+                c.captured = true;
+                cx.notify()
             }
         });
         self.hub.tools.pages.console = Some(Console {
@@ -588,6 +623,9 @@ impl Workspace {
             right: Cell::new(false),
             audio: false,
             _blur: blur,
+            _focus: on_focus,
+            captured: true,
+            connected: false,
             input,
             focus,
             bounds: Default::default(),
@@ -601,17 +639,44 @@ impl Workspace {
         });
         cx.notify()
     }
+    pub(super) fn console_actions(&self, mut r: Div, cx: &Cx) -> Div {
+        if self.console().is_some() {
+            r = r.child(link("split-display", "Chat alongside", cx, |s, w, cx| {
+                s.chat_with_display(false, w, cx)
+            }));
+            r = r.child(link("detach", "Disconnect", cx, |s, _, cx| {
+                s.detach_console();
+                cx.notify()
+            }));
+        }
+        r
+    }
     pub(super) fn console_panel(&self, cx: &Cx) -> Div {
-        let mut bar = row().flex_wrap();
+        let mut tabs = row().flex_wrap();
         for (terminal, label) in [(false, "Display"), (true, "Terminal")] {
-            bar = bar.child(
+            let current = self
+                .console()
+                .is_some_and(|c| c.terminal == terminal && c.error.is_none());
+            tabs = tabs.child(
                 link(label, label, cx, move |s, w, cx| {
                     s.connect_console(terminal, w, cx)
                 })
-                .disabled(self.client.is_none()),
+                .when(current, |b| b.bg(rgb(hig::RAISED)).text_color(rgb(TEXT)))
+                .disabled(self.client.is_none() || current),
             )
         }
         if let Some(c) = self.console() {
+            let mut bar = row().flex_wrap();
+            tabs = tabs
+                .child(if c.error.is_some() {
+                    meta("Disconnected").text_color(rgb(RED))
+                } else if c.connected {
+                    meta("✓ Connected").text_color(rgb(GREEN))
+                } else {
+                    meta("Connecting…")
+                })
+                .child(div().flex_1())
+                .child(meta("Disconnect leaves the desktop running."));
             if c.terminal {
                 bar = bar
                     .child(link(
@@ -628,12 +693,17 @@ impl Workspace {
                             }
                         },
                     ))
-                    .child(link("paste-terminal", "Paste", cx, |s, w, cx| {
-                        if let Some(c) = s.console() {
-                            w.focus(&c.focus, cx);
-                            c.paste(cx)
-                        }
-                    }))
+                    .child(link(
+                        "paste-terminal",
+                        "Paste from computer",
+                        cx,
+                        |s, w, cx| {
+                            if let Some(c) = s.console() {
+                                w.focus(&c.focus, cx);
+                                c.paste(cx)
+                            }
+                        },
+                    ))
                     .child(link("live-output", "Latest", cx, |s, _, cx| {
                         if let Some(c) = s.hub.tools.pages.console.as_mut() {
                             c.selection = None;
@@ -665,26 +735,68 @@ impl Workspace {
                         .disabled(c.frame.is_none()),
                     );
             }
-            bar = bar.child(link("split-display", "Chat alongside", cx, |s, w, cx| {
-                s.chat_with_display(false, w, cx)
-            }));
-            bar = bar.child(link("detach", "Disconnect", cx, |s, _, cx| {
-                s.detach_console();
-                cx.notify()
-            }));
-            stack()
-                .gap_2()
-                .child(bar)
-                .child(c.view(cx))
-                .child(muted("Disconnect leaves the desktop running."))
+            let guest = title(self.hub.data("Desktop"));
+            let keys = row()
+                .flex_wrap()
+                .px_3()
+                .py_2()
+                .bg(rgb(if c.captured { hig::SELECTED } else { SURFACE }))
+                .child(hig::icon(Glyph::SquareTerminal, BLUE, 16.))
+                .child(
+                    label(if c.captured {
+                        format!("Keyboard input goes to {guest}")
+                    } else {
+                        format!("Keyboard released from {guest}")
+                    })
+                    .flex_1()
+                    .min_w(px(154.)),
+                )
+                .when(c.captured, |r| r.child(meta("Ctrl + Alt + G")))
+                .child(link(
+                    "release-keys",
+                    if c.captured {
+                        "Release keyboard"
+                    } else {
+                        "Focus guest"
+                    },
+                    cx,
+                    |s, w, cx| {
+                        if let Some(c) = s.console() {
+                            if c.captured {
+                                w.blur(cx)
+                            } else {
+                                w.focus(&c.focus, cx)
+                            }
+                        }
+                    },
+                ));
+            stack().gap_2().child(tabs).child(
+                panel()
+                    .when(c.captured, |v| v.border_color(rgb(BLUE)))
+                    .overflow_hidden()
+                    .when(c.error.is_none(), |d| d.child(keys))
+                    .child(c.view(cx))
+                    .child(bar.px_2().py_1().when(c.terminal, |b| {
+                        b.child(meta("Clipboard shared only on copy or paste"))
+                    })),
+            )
         } else {
-            stack().gap_2().child(muted("Remote session · Display and Terminal connect to the guest. Manage local VMs separately in Virtual Machines.")).child(bar)
+            stack().gap_2().child(tabs).child(meta(
+                "Display and Terminal connect to the guest. Manage local VMs in Virtual Machines.",
+            ))
         }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_chord_does_not_intercept_guest_escape() {
+        assert!(release_shortcut(&Keystroke::parse("ctrl-alt-g").unwrap()));
+        for key in ["escape", "ctrl-g", "alt-g", "ctrl-alt-shift-g"] {
+            assert!(!release_shortcut(&Keystroke::parse(key).unwrap()));
+        }
+    }
     #[test]
     fn terminal_input_keeps_unicode_and_reserves_platform_shortcuts() {
         let mut key = Keystroke::parse("a").unwrap();

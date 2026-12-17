@@ -1251,6 +1251,7 @@ paths:
       parameters:
         - { name: from, in: query, description: First UTC day (inclusive), schema: { type: string, format: date } }
         - { name: to, in: query, description: Last UTC day (inclusive), schema: { type: string, format: date } }
+        - { name: include_runs, in: query, description: Include one slice per run for a bounded date range, schema: { type: boolean, default: false } }
         - { name: chat, in: query, description: Chat session id (every run segment of the chat), schema: { type: string, format: uuid } }
       responses:
         "200":
@@ -8913,6 +8914,7 @@ components:
         agents: { type: array, items: { $ref: "#/components/schemas/CostSlice" } }
         models: { type: array, description: "Keyed harness/model", items: { $ref: "#/components/schemas/CostSlice" } }
         purposes: { type: array, items: { $ref: "#/components/schemas/CostSlice" } }
+        runs: { type: array, description: Optional breakdown keyed by run ID with persona label and purpose detail, items: { $ref: "#/components/schemas/CostSlice" } }
     CostSlice:
       type: object
       description: One breakdown row; slices of a breakdown add up to the total. Runs can appear in several model slices.

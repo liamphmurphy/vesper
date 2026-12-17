@@ -693,46 +693,86 @@ impl Workspace {
         if v["id"] != id {
             return d.child(muted("Loading suite…"));
         }
-        let path = format!("evals/suites/{id}");
-
         let old = v.clone();
+        let section = self.section(Evals);
+        let runs = self.hub.rows("Evaluations", "runs");
+        let mut tabs = strip();
+        for (i, name) in [
+            format!("Cases   {}", array(v, "cases").len()),
+            format!("Runs   {}", runs.len()),
+            "Compare".into(),
+            "Source".into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tabs = tabs.child(strip_tab(("eval-section", i), name, section == i).on_click(
+                cx.listener(move |s, _, w, cx| {
+                    s.hub.tools.pages.section.insert(Evals, i);
+                    if i == 2 {
+                        s.default_pair();
+                    }
+                    s.refresh_tool(Route::Page(Evals), w, cx);
+                    cx.notify()
+                }),
+            ));
+        }
         d = d
-            .child(heading(title(v)))
-            .child(lines_view(string(v, "description")))
             .child(
                 row()
                     .flex_wrap()
-                    .child(link(
-                        "edit",
-                        "Suite settings & JSON…",
-                        cx,
-                        move |s, w, cx| s.eval_form(old.clone(), w, cx),
-                    ))
+                    .child(title_text(title(v)).flex_1().min_w(px(150.)))
+                    .child(link("edit", "Edit suite…", cx, move |s, w, cx| {
+                        s.eval_form(old.clone(), w, cx)
+                    }))
                     .child(
                         link("run", "Run suite…", cx, Self::run_evaluation)
                             .disabled(array(v, "cases").is_empty())
                             .primary(),
-                    )
-                    .child(clear("del", path, v, cx)),
-            );
-        let suite = v.clone();
-        d = d.child(link("add-case", "Add case…", cx, move |s, w, cx| {
-            s.case_editor(suite.clone(), None, w, cx)
-        }));
-        for (index, case) in array(v, "cases").iter().enumerate() {
-            let suite = v.clone();
-            d = d.child(
-                card()
-                    .child(row().child(label(title(case))).child(link(
-                        ("edit-case", index),
-                        "Edit case…",
-                        cx,
-                        move |s, w, cx| s.case_editor(suite.clone(), Some(index), w, cx),
-                    )))
-                    .child(muted(string(case, "prompt"))),
+                    ),
             )
+            .child(meta(string(v, "description")))
+            .child(tabs);
+        if section == 3 {
+            let suite = v.clone();
+            return d
+                .child(
+                    row()
+                        .flex_wrap()
+                        .child(link("edit-source", "Edit JSON…", cx, move |s, w, cx| {
+                            s.eval_form(suite.clone(), w, cx)
+                        }))
+                        .child(clear("del", format!("evals/suites/{id}"), v, cx)),
+                )
+                .child(panel().p_4().font_family("Menlo").child(format!("{v:#}")));
         }
-        d = d.child(label("Runs"));
+        if section == 2 {
+            return d.child(self.comparison_panel(cx));
+        }
+        if section == 0 {
+            let suite = v.clone();
+            d = d.child(link("add-case", "Add case…", cx, move |s, w, cx| {
+                s.case_editor(suite.clone(), None, w, cx)
+            }));
+            for (index, case) in array(v, "cases").iter().enumerate() {
+                let suite = v.clone();
+                d = d.child(
+                    card()
+                        .child(row().child(label(title(case))).child(link(
+                            ("edit-case", index),
+                            "Edit case…",
+                            cx,
+                            move |s, w, cx| s.case_editor(suite.clone(), Some(index), w, cx),
+                        )))
+                        .child(muted(string(case, "prompt"))),
+                )
+            }
+            return d;
+        }
+        if runs.is_empty() {
+            return d.child(meta("No runs yet. Run the suite to see case results."));
+        }
+        d = d.child(section_title("Runs"));
         for (i, r) in self.hub.rows("Evaluations", "runs").iter().enumerate() {
             let rid = string(r, "id");
             let baseline = (id.to_owned(), rid.clone());
@@ -759,19 +799,6 @@ impl Workspace {
                         },
                     )),
             )
-        }
-        let comparison = self.hub.data("Evaluation comparison");
-        if let Some((suite, base)) = &self.hub.tools.pages.baseline
-            && suite == id
-            && comparison["baseline_run"]["id"] == *base
-            && comparison["candidate_run"]["id"] == self.sub(Evals)
-            && base != self.sub(Evals)
-        {
-            d = d.child(evaluations::comparison_panel(
-                comparison,
-                self.hub.data("Baseline evaluation"),
-                self.hub.data("Evaluation"),
-            ));
         }
         let detail = self.hub.data("Evaluation");
         if detail["run"]["id"] == self.sub(Evals) {
