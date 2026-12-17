@@ -126,20 +126,25 @@ impl Workspace {
                     })),
             )
         }
-        d.child(sidebar_group("Recent sessions")).children(
-            self.hub
-                .rows("Sessions", "sessions")
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    let id = string(v, "id");
-                    side_item(("session", i), string(v, "title"), id == r.session)
-                        .icon(hig::icon(Glyph::MessageSquare, MUTED, 16.))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.hub_open(&format!("/war-room/{id}"), w, cx)
-                        }))
-                }),
-        )
+        d.child(sidebar_group("Recent sessions"))
+            .children(
+                self.hub
+                    .rows("Sessions", "sessions")
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let id = string(v, "id");
+                        side_item(("session", i), string(v, "title"), id == r.session)
+                            .icon(hig::icon(Glyph::MessageSquare, MUTED, 16.))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.hub_open(&format!("/war-room/{id}"), w, cx)
+                            }))
+                    }),
+            )
+            .child(link("new-session", "+ New session…", cx, |s, w, cx| {
+                s.hub.tools.room.open("");
+                s.choose_tool(Route::War, w, cx)
+            }))
     }
     fn launcher(&self, cx: &Cx) -> Div {
         let room = &self.hub.tools.room;
@@ -445,10 +450,16 @@ impl Workspace {
                     .child(actions),
             )
             .child(meta(format!(
-                "{}   ·   {} responses   ·   {} red team reviews",
-                field(session, "status").replace('_', " "),
+                "{}   ·   {} response{}   ·   {} red team review{}",
+                if session["status"] == "ready" {
+                    "Synthesis ready".to_owned()
+                } else {
+                    field(session, "status").replace('_', " ")
+                },
                 blind.len(),
-                red.len()
+                if blind.len() == 1 { "" } else { "s" },
+                red.len(),
+                if red.len() == 1 { "" } else { "s" }
             )))
             .child(tabs);
         if !field(session, "error_message").is_empty() {

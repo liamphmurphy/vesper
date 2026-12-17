@@ -789,34 +789,41 @@ impl Workspace {
         let mut footer = None;
         let stops = array(&v["guide"], "stops");
         if !stops.is_empty() {
+            let index = rev
+                .stop
+                .filter(|i| *i < stops.len() && stops[*i]["path"] == rev.filename)
+                .or_else(|| stops.iter().position(|s| s["path"] == rev.filename));
             let mut guide = row()
-                .flex_wrap()
-                .px_2()
-                .child(
-                    link("prior-stop", "↑", cx, |s, _, cx| s.step_guide(-1, cx))
-                        .tooltip("Previous risk · ⌥↑"),
-                )
-                .child(
-                    link("next-stop", "Next risk ↓", cx, |s, _, cx| {
-                        s.step_guide(1, cx)
+                .px_3()
+                .gap_2()
+                .child(hig::icon(Glyph::CircleAlert, GOLD, 15.));
+            if let Some(i) = index {
+                let stop = &stops[i];
+                let mut detail = lines(stop, "reasons");
+                detail.extend(array(stop, "evidence").iter().map(|e| string(e, "label")));
+                let why = format!(
+                    "Risk {} of {}  ·  L{}  {}",
+                    i + 1,
+                    stops.len(),
+                    n(stop, "line"),
+                    detail.join(" · ")
+                );
+                guide = guide.child(meta(why).flex_1().min_w_0().truncate());
+            } else {
+                guide = guide.child(meta(format!("{} risks in other files", stops.len())).flex_1());
+            }
+            for (id, name, delta, tip) in [
+                ("prior-stop", "↑", -1isize, "Previous risk · ⌥↑"),
+                ("next-stop", "Next risk ↓", 1, "Next risk · ⌥↓"),
+            ] {
+                guide = guide.child(
+                    link(id, name, cx, move |s, _, cx| {
+                        s.hub.tools.pr.stop = index;
+                        s.step_guide(delta, cx);
                     })
-                    .tooltip("Next risk · ⌥↓"),
-                )
-                .child(muted(format!(
-                    "{} / {}",
-                    rev.stop.map_or(0, |n| n + 1),
-                    stops.len()
-                )));
-            if let Some(stop) = rev.stop.and_then(|n| stops.get(n)) {
-                let why = lines(stop, "reasons").join(" · ");
-                let evidence = array(stop, "evidence")
-                    .iter()
-                    .map(|x| field(x, "label"))
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                guide = guide
-                    .child(label(format!("L{} · {}", stop["line"], why)))
-                    .child(muted(evidence));
+                    .tooltip(tip)
+                    .text_color(rgb(BLUE)),
+                );
             }
             footer = Some(guide.border_t_1().border_color(rgb(BORDER)).py_1());
         }
@@ -866,7 +873,7 @@ impl Workspace {
         let (bg, sign) = match line.kind.as_str() {
             "addition" => (hig::POSITIVE, "+"),
             "deletion" => (hig::NEGATIVE, "−"),
-            "hunk" => (hig::SELECTED, "@"),
+            "hunk" => (hig::SELECTED, ""),
             _ => (BG, " "),
         };
         let (side, no) = if left || line.new_line.is_none() {
@@ -884,11 +891,16 @@ impl Workspace {
             .bg(rgb(bg))
             .child(number(if pr.split { no } else { line.old_line }))
             .when(!pr.split, |c| c.child(number(line.new_line)))
-            .child(muted(sign).w(rems(1.)).text_color(rgb(match sign {
-                "+" => GREEN,
-                "−" => RED,
-                _ => MUTED,
-            })))
+            .child(
+                muted(sign)
+                    .w(rems(1.))
+                    .flex_none()
+                    .text_color(rgb(match sign {
+                        "+" => GREEN,
+                        "−" => RED,
+                        _ => MUTED,
+                    })),
+            )
             .child(
                 div()
                     .flex_1()
@@ -939,7 +951,7 @@ impl Workspace {
                     .child(
                         row()
                             .child(
-                                meta(format!("Draft  ·  {} {}", field(c, "side"), n(c, "line")))
+                                meta(format!("Draft  ·  Line {}", n(c, "line")))
                                     .text_color(rgb(BLUE))
                                     .flex_1(),
                             )
