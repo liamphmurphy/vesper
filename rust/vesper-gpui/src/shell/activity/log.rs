@@ -1149,7 +1149,7 @@ mod tests {
 
     #[cfg(feature = "snapshots")]
     #[gpui::test]
-    fn turn_details_popover_opens_without_expanding_work_log(cx: &mut TestAppContext) {
+    fn turn_details_in_action_bar_opens_without_expanding_work_log(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
         let handle = cx.open_window(size(px(900.), px(900.)), |w, cx| {
             let view = cx.new(|cx| {
@@ -1171,11 +1171,11 @@ mod tests {
         let mut visual = VisualTestContext::from_window(handle.into(), cx);
         visual.run_until_parked();
         let details = visual
-            .debug_bounds("turn-info-1")
-            .expect("missing turn-info-1");
+            .debug_bounds("turn-details-btn-1")
+            .expect("missing turn-details-btn-1");
         visual.simulate_click(details.center(), Default::default());
         visual.run_until_parked();
-        assert!(visual.debug_bounds("turn-details-popup-1").is_some());
+        assert!(visual.debug_bounds("turn-details-panel-1").is_some());
         assert!(visual.debug_bounds("chapter-0").is_none());
     }
 

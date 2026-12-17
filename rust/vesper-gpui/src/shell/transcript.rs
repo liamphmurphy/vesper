@@ -1,7 +1,6 @@
 use super::*;
 use crate::shell::style as hig;
 use gpui_kit_assets::IconName as Glyph;
-use vesper_transport::Method;
 
 impl Workspace {
     pub(super) fn chat_info(&self, i: usize, narrow: bool, cx: &mut Context<Self>) -> Div {
@@ -444,18 +443,100 @@ impl Workspace {
                     ),
             );
         }
+        let is_assistant = meta["role"] == "assistant";
+        let turn_key = meta["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| n.to_string(), str::to_owned);
+        let details_open = is_assistant && d.open_turn_details.contains(&turn_key);
+        let details_label = if details_open {
+            "Hide turn details"
+        } else {
+            "Turn details"
+        };
         row.children(self.message_cards(i, meta["id"].as_str().unwrap_or_default(), cx))
             .child(self.research_controls(i, n, cx))
             .children(self.result_action(i, n, cx))
             .child(
                 actions
                     .child(self.media_actions(i, n, cx))
+                    .when(is_assistant, |v| {
+                        let a11y = format!(
+                            "{details_label} · {} · {}",
+                            row::turn_summary(meta),
+                            row::turn_details(meta)
+                        );
+                        v.child(
+                            Button::new(("turn-details", n))
+                                .small()
+                                .ghost()
+                                .icon(Glyph::Info)
+                                .tooltip(details_label)
+                                .accessibility_label(a11y)
+                                .when(details_open, |b| b.text_color(rgb(hig::BLUE)))
+                                .debug_selector(move || format!("turn-details-btn-{n}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let open = &mut this.pages[i].open_turn_details;
+                                    if !open.remove(&turn_key) {
+                                        open.insert(turn_key.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when(m.author == "You", |v| {
                         v.opacity(0.)
                             .group_hover("chat-message", |v| v.opacity(1.))
                             .in_focus(|v| v.opacity(1.))
                     }),
             )
+            .when(details_open, |v| {
+                let mut list = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .bg(rgb(SURFACE))
+                    .border_1()
+                    .border_color(rgb(BORDER));
+                for (label, value, mono) in row::turn_detail_rows(meta) {
+                    let mut val = div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.5))
+                        .text_color(rgb(TEXT));
+                    if mono {
+                        val = val.font_family("Menlo").text_size(px(12.));
+                    }
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_3()
+                            .py(px(1.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(64.))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(hig::SOFT))
+                                    .child(label),
+                            )
+                            .child(val.child(value)),
+                    );
+                }
+                v.child(
+                    div()
+                        .debug_selector(move || format!("turn-details-panel-{n}"))
+                        .w_full()
+                        .max_w(px(self.hub.appearance.column()))
+                        .pl(px(self.hub.appearance.diameter() + 10.))
+                        .pt_1()
+                        .child(list),
+                )
+            })
             .child(self.reply_controls(i, n, cx))
     }
     pub(super) fn edit_last(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -473,30 +554,6 @@ impl Workspace {
             });
         }
         cx.notify();
-    }
-    pub(super) fn remove_queued(
-        &mut self,
-        i: usize,
-        id: &str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(chat) = &self.pages[i].existing else {
-            return;
-        };
-        self.request(
-            Method::DELETE,
-            format!("/api/v1/chats/{chat}/followups/{id}"),
-            None,
-            w,
-            cx,
-            move |this, result, w, cx| {
-                if let Err(e) = result {
-                    this.pages[i].notice = Some(e.into());
-                }
-                this.refresh_context(i, w, cx);
-            },
-        );
     }
     pub(super) fn rail(&self, i: usize, cx: &mut Context<Self>) -> Div {
         let d = &self.pages[i];
@@ -524,23 +581,10 @@ impl Workspace {
                     })),
             );
         }
-        for (k, q) in d.followups.iter().enumerate() {
-            let (Some(id), Some(body)) = (q["id"].as_str(), q["body"].as_str()) else {
-                continue;
-            };
-            let id = id.to_owned();
-            bar = bar.child(
-                Button::new(("queued", k))
-                    .small()
-                    .label(format!(
-                        "Queued · {}",
-                        body.chars().take(60).collect::<String>()
-                    ))
-                    .icon(IconName::Close)
-                    .tooltip("Remove follow-up")
-                    .on_click(cx.listener(move |this, _, w, cx| this.remove_queued(i, &id, w, cx))),
-            );
-        }
         bar
     }
 }
+
+#[cfg(test)]
+#[path = "transcript_tests.rs"]
+mod tests;

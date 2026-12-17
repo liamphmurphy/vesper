@@ -278,7 +278,7 @@ impl Workspace {
         if self.account.demo && tab.existing.is_none() {
             tab.options.harness = Some("claude-code".into());
         }
-        tab.editor = cx.new(|cx| TextareaState::new(window, cx).rows(2));
+        tab.editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 7));
         cx.observe(&tab.editor, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(
             &tab.editor,
@@ -400,6 +400,7 @@ impl Workspace {
                 }
             }
             Update::Accepted(text, edit) => {
+                tab.interruptions = Default::default();
                 if edit && let Some(i) = tab.page.messages.iter().rposition(|m| m.author == "You") {
                     tab.page.messages.truncate(i);
                     tab.items.truncate(i);
@@ -506,9 +507,21 @@ impl Workspace {
                                 != messages.items.last().map(|m| &m.id)));
                 session.syncing = false;
                 session.error = None;
+                if messages.active_run.is_some()
+                    && (!session.busy
+                        || (session.partial_run.is_some()
+                            && session.partial_run != messages.active_run))
+                {
+                    // Another client or a queued follow-up started a new turn.
+                    tab.interruptions = Default::default();
+                }
                 session.busy = messages.active_run.is_some();
                 tab.running = session.busy;
                 session.proposal = proposal;
+                if !session.busy {
+                    tab.interruptions
+                        .settle(session.partial.as_deref(), &messages.items);
+                }
                 if !session.busy || session.partial_run != messages.active_run {
                     // Keep chart inspection, expansion and source mode across
                     // settlement, scoped to the same run and Markdown prefix.
@@ -572,6 +585,7 @@ impl Workspace {
             self.refresh_usage(window, cx);
         }
         if sync {
+            self.refresh_speaker(page, window, cx);
             self.sync_activity(page, window, cx);
             self.sync_permissions(page, window, cx);
             self.sync_cards(page, window, cx);
@@ -598,6 +612,10 @@ impl Workspace {
             cx.notify();
             return;
         };
+        if self.pages[index].session.as_ref().is_some_and(|s| s.busy) && !text.trim().is_empty() {
+            self.intervene_with(index, "followups", Some(text), window, cx);
+            return;
+        }
         let tab = &mut self.pages[index];
         if tab.pasting > 0 || text.trim().is_empty() {
             return;
@@ -961,3 +979,6 @@ mod delivery_tests;
 
 #[cfg(all(test, feature = "snapshots"))]
 mod streaming_tests;
+
+#[cfg(all(test, feature = "snapshots"))]
+mod interruption_tests;

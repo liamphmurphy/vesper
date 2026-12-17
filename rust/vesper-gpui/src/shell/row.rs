@@ -1,93 +1,5 @@
 use super::*;
 use crate::shell::style as hig;
-use gpui_kit_assets::IconName as Glyph;
-use std::{cell::Cell, rc::Rc};
-
-#[derive(IntoElement)]
-struct TurnDetails {
-    id: usize,
-    still: bool,
-    rows: Vec<(&'static str, String, bool)>,
-    summary: String,
-}
-
-impl RenderOnce for TurnDetails {
-    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let y = w
-            .use_keyed_state(format!("turn-details-y-{}", self.id), cx, |_, _| {
-                Rc::new(Cell::new(px(0.)))
-            })
-            .read(cx)
-            .clone();
-        let above = y.get() > w.viewport_size().height * 0.5;
-        let id = self.id;
-        let rows = self.rows;
-        let trigger = Button::new(("turn-info", id))
-            .small()
-            .ghost()
-            .rounded(px(6.))
-            .text_color(rgb(hig::SOFT))
-            .icon(Glyph::Info)
-            .label("Details")
-            .tooltip("Turn details")
-            .accessibility_label(format!("Turn details · {}", self.summary))
-            .debug_selector(move || format!("turn-info-{id}"))
-            .child(
-                canvas(move |b, _, _| y.set(b.center().y), |_, _, _, _| {})
-                    .absolute()
-                    .inset_0()
-                    .size_full(),
-            );
-        bubble::popup(
-            format!("turn-details-{id}"),
-            above,
-            trigger,
-            self.still,
-            move |state, _, _| {
-                let mut list = div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pt_2()
-                    .px_2()
-                    .pb_1()
-                    .border_t_1()
-                    .border_color(rgb(hig::LINE));
-                for (label, value, mono) in rows {
-                    let mut val = div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(12.5))
-                        .text_color(rgb(TEXT));
-                    if mono {
-                        val = val.font_family("Menlo").text_size(px(12.));
-                    }
-                    list = list.child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap_3()
-                            .py(px(2.))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(px(64.))
-                                    .text_size(px(12.))
-                                    .text_color(rgb(hig::SOFT))
-                                    .child(label),
-                            )
-                            .child(val.child(value)),
-                    );
-                }
-                div()
-                    .debug_selector(move || format!("turn-details-popup-{id}"))
-                    .w(px(320.))
-                    .child(bubble::header("Turn details", state))
-                    .child(list)
-            },
-        )
-    }
-}
 
 fn compact_tokens(n: u64) -> String {
     if n < 1_000 {
@@ -114,34 +26,48 @@ fn environment_of(meta: &Value) -> &str {
     .unwrap_or("not recorded")
 }
 
-fn harness_label(raw: &str) -> String {
-    vesper_client_chat::companion::activity::cc_comp_activity_harness_label(raw.trim().to_owned())
-}
-
-fn turn_summary(meta: &Value) -> String {
+pub(super) fn turn_summary(meta: &Value) -> String {
     let environment = environment_of(meta);
-    let cap = meta["effective_auto_rollover_tokens"]
-        .as_u64()
-        .or_else(|| meta["context_window_tokens"].as_u64())
-        .filter(|n| *n > 0);
     let context = meta["context_tokens"]
         .as_u64()
         .filter(|n| *n > 0)
-        .map_or_else(
-            || "context not recorded".into(),
-            |n| match cap {
-                Some(limit) => format!("{} / {}", compact_tokens(n), compact_tokens(limit)),
-                None => format!("{} context", compact_tokens(n)),
-            },
-        );
-    format!("{environment} · {context}")
+        .map_or_else(|| "not recorded".into(), |n| format!("{n} tokens"));
+    format!("Execution {environment} · Context {context}")
 }
 
-fn turn_detail_rows(meta: &Value) -> Vec<(&'static str, String, bool)> {
+pub(super) fn turn_details(meta: &Value) -> String {
+    let mut facts = Vec::new();
+    for key in ["harness", "model", "effort", "git_branch", "git_commit_sha"] {
+        if let Some(value) = meta[key].as_str().filter(|s| !s.is_empty()) {
+            facts.push(value.to_owned());
+        }
+    }
+    for (key, label) in [
+        ("input_tokens", "Input"),
+        ("output_tokens", "Output"),
+        ("cached_input_tokens", "Cached"),
+    ] {
+        let value = meta[key]
+            .as_u64()
+            .map_or_else(|| "unknown".into(), |v| format!("{v} tokens"));
+        facts.push(format!("{label} {value}"));
+    }
+    if let Some(cost) = meta["cost_usd"].as_f64() {
+        facts.push(format!("${cost:.4}"));
+    }
+    facts.join(" · ")
+}
+
+/// Structured key-value rows for the assistant turn details card.
+pub(super) fn turn_detail_rows(meta: &Value) -> Vec<(&'static str, String, bool)> {
     let mut rows = Vec::new();
     let mut engine = Vec::new();
     if let Some(h) = meta["harness"].as_str().filter(|s| !s.trim().is_empty()) {
-        engine.push(harness_label(h));
+        engine.push(
+            vesper_client_chat::companion::activity::cc_comp_activity_harness_label(
+                h.trim().to_owned(),
+            ),
+        );
     }
     if let Some(m) = meta["model"].as_str().filter(|s| !s.trim().is_empty()) {
         let model = match meta["effort"].as_str().filter(|s| !s.trim().is_empty()) {
@@ -168,6 +94,25 @@ fn turn_detail_rows(meta: &Value) -> Vec<(&'static str, String, bool)> {
     if !git.is_empty() {
         rows.push(("Branch", git.join(" · "), true));
     }
+    let cap = meta["effective_auto_rollover_tokens"]
+        .as_u64()
+        .or_else(|| meta["context_window_tokens"].as_u64())
+        .filter(|n| *n > 0);
+    let context = meta["context_tokens"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .map_or_else(
+            || "not recorded".into(),
+            |n| match cap {
+                Some(limit) => format!("{} / {}", compact_tokens(n), compact_tokens(limit)),
+                None => format!("{} tokens", compact_tokens(n)),
+            },
+        );
+    rows.push((
+        "Context",
+        format!("{} · {context}", environment_of(meta)),
+        true,
+    ));
     let tokens = [
         ("input_tokens", "In"),
         ("output_tokens", "Out"),
@@ -183,25 +128,10 @@ fn turn_detail_rows(meta: &Value) -> Vec<(&'static str, String, bool)> {
     .collect::<Vec<_>>()
     .join(" · ");
     rows.push(("Tokens", tokens, true));
-    let mut cost_line = Vec::new();
     if let Some(cost) = meta["cost_usd"].as_f64() {
-        cost_line.push(format!("${cost:.4}"));
-    }
-    let env = environment_of(meta);
-    if env != "not recorded" {
-        cost_line.push(env.to_owned());
-    }
-    if !cost_line.is_empty() {
-        rows.push(("Run", cost_line.join(" · "), true));
+        rows.push(("Cost", format!("${cost:.4}"), true));
     }
     rows
-}
-
-fn turn_details_summary(rows: &[(&'static str, String, bool)]) -> String {
-    rows.iter()
-        .map(|(k, v, _)| format!("{k} {v}"))
-        .collect::<Vec<_>>()
-        .join(" · ")
 }
 
 #[cfg(test)]
@@ -209,19 +139,11 @@ fn turn_details_summary(rows: &[(&'static str, String, bool)]) -> String {
 fn reply_summary_requires_turn_specific_usage() {
     assert_eq!(
         turn_summary(&serde_json::json!({"execution_backend":"contained","context_tokens":1700})),
-        "contained · 1.7k context"
-    );
-    assert_eq!(
-        turn_summary(&serde_json::json!({
-            "execution_backend": "contained",
-            "context_tokens": 38_000,
-            "effective_auto_rollover_tokens": 200_000
-        })),
-        "contained · 38k / 200k"
+        "Execution contained · Context 1700 tokens"
     );
     assert_eq!(
         turn_summary(&serde_json::json!({"input_tokens":3000})),
-        "not recorded · context not recorded"
+        "Execution not recorded · Context not recorded"
     );
 }
 
@@ -240,23 +162,28 @@ fn turn_detail_rows_normalize_every_harness_and_format_fields() {
             "effort": "high",
             "git_branch": "feat/turn-output",
             "git_commit_sha": "6040eaac123456",
+            "context_tokens": 38_000,
+            "effective_auto_rollover_tokens": 200_000,
             "input_tokens": 31_200,
             "output_tokens": 2_100,
             "cached_input_tokens": 24_800,
             "cost_usd": 0.0412,
             "execution_backend": "contained"
         }));
-        assert_eq!(rows[0].0, "Harness");
-        assert_eq!(rows[0].1, format!("{expected} · test-model (high)"));
+        assert_eq!(
+            rows[0],
+            ("Harness", format!("{expected} · test-model (high)"), false)
+        );
         assert_eq!(
             rows[1],
             ("Branch", "feat/turn-output · 6040eaa".into(), true)
         );
+        assert_eq!(rows[2], ("Context", "contained · 38k / 200k".into(), true));
         assert_eq!(
-            rows[2],
+            rows[3],
             ("Tokens", "In 31k · Out 2.1k · Cached 25k".into(), true)
         );
-        assert_eq!(rows[3], ("Run", "$0.0412 · contained".into(), true));
+        assert_eq!(rows[4], ("Cost", "$0.0412".into(), true));
     }
 }
 
@@ -270,7 +197,6 @@ pub(super) fn message(
     log: Div,
 ) -> impl IntoElement + use<> {
     let streaming = live.is_some();
-    let still = appearance.still || live.as_ref().is_some_and(|v| v.still);
     let avatar = character::avatar(
         id,
         author,
@@ -278,7 +204,7 @@ pub(super) fn message(
         live.as_ref().is_some_and(|v| v.writing && !v.still),
         appearance.diameter(),
     );
-    let mut name = div()
+    let name = div()
         .font_weight(FontWeight::SEMIBOLD)
         .mb(px(7.))
         .flex()
@@ -303,37 +229,10 @@ pub(super) fn message(
                         .text_size(px(12.5))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(rgb(hig::SOFT))
-                        .child(format!("· {}", local.strftime(fmt))),
+                        .child(local.strftime(fmt).to_string()),
                 )
             },
         );
-    name = name
-        .when(streaming && meta["execution_backend"].is_string(), |v| {
-            v.child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(rgb(hig::SOFT))
-                    .child(format!("· {}", turn_summary(meta))),
-            )
-        })
-        .when(!streaming && meta["role"] == "assistant", |v| {
-            let rows = turn_detail_rows(meta);
-            let summary = turn_details_summary(&rows);
-            v.child(
-                div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(rgb(hig::SOFT))
-                    .child(format!("· {}", turn_summary(meta))),
-            )
-            .child(div().ml_auto().child(TurnDetails {
-                id,
-                still,
-                rows,
-                summary,
-            }))
-        });
     let text = div()
         .debug_selector(|| format!("body-{id}"))
         .child(rich::message_body(id, body, live));

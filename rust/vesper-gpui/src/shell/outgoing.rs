@@ -183,10 +183,40 @@ impl Document {
         w: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        if self.session.is_none() {
+            return;
+        }
+        let next = self.outgoing.take().and_then(|o| o.saved.next);
+        self.dispatch_message(raw, body, self.options.clone());
+        if let Some(next) = next {
+            self.replace_draft(next, w, cx);
+        } else {
+            self.options.files.clear();
+            self.options.context_refs.clear();
+            self.options.research = false;
+            self.editor.update(cx, |s, cx| {
+                s.set_value("", w, cx);
+                s.focus(w, cx)
+            });
+        }
+    }
+
+    // Continue is a new, explicit text turn. Keep the next draft, selection,
+    // context and attachments in place, including on a failed delivery.
+    pub(super) fn continue_reply(&mut self) {
+        let mut choices = self.options.clone();
+        choices.files.clear();
+        choices.context_refs.clear();
+        choices.research = false;
+        choices.voice = false;
+        let prompt = "Continue from where you stopped.".to_owned();
+        self.dispatch_message(prompt.clone(), prompt, choices);
+    }
+
+    fn dispatch_message(&mut self, raw: String, body: String, mut choices: Choices) {
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        let mut choices = self.options.clone();
         choices.space = self.space_id.clone();
         let mut pending = Outgoing::restored(Saved {
             draft: Draft { text: raw, choices },
@@ -200,22 +230,10 @@ impl Document {
                 .unwrap_or_default(),
         });
         pending.dispatch(session);
-        let next = self.outgoing.take().and_then(|o| o.saved.next);
         self.outgoing = Some(pending);
         self.dismissed = false;
         self.last_activity = Some(jiff::Timestamp::now());
         self.scroll.scroll_to_bottom();
-        if let Some(next) = next {
-            self.replace_draft(next, w, cx);
-        } else {
-            self.options.files.clear();
-            self.options.context_refs.clear();
-            self.options.research = false;
-            self.editor.update(cx, |s, cx| {
-                s.set_value("", w, cx);
-                s.focus(w, cx)
-            });
-        }
     }
 
     fn replace_draft(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Workspace>) {

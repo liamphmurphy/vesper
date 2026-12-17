@@ -17,6 +17,7 @@ mod intake;
 pub mod linux;
 use hub::Route;
 mod inspector;
+mod interruptions;
 mod knowledge;
 mod media;
 mod permissions;
@@ -117,6 +118,7 @@ struct Document {
     canvases: Vec<Value>,
     execution: Value,
     followups: Vec<Value>,
+    interruptions: interruptions::Interruptions,
     dismissed: bool,
     jump: Option<String>,
     loading_more: bool,
@@ -124,6 +126,7 @@ struct Document {
     generation: u64,
     mutating: bool,
     prompt: Option<actions::Prompt>,
+    open_turn_details: std::collections::HashSet<String>,
 }
 
 impl Document {
@@ -135,7 +138,7 @@ impl Document {
                     .rows(14)
                     .default_value("# Desktop notes\n\nTry typing here, then switch tabs.\n")
             } else {
-                state.rows(2).placeholder("Message Judy…")
+                state.auto_grow(1, 7).placeholder("Message Judy…")
             }
         });
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
@@ -183,6 +186,7 @@ impl Document {
             canvases: vec![],
             execution: Value::Null,
             followups: vec![],
+            interruptions: Default::default(),
             dismissed: false,
             jump: None,
             loading_more: false,
@@ -190,6 +194,7 @@ impl Document {
             generation: 0,
             mutating: false,
             prompt: None,
+            open_turn_details: Default::default(),
         }
     }
 }

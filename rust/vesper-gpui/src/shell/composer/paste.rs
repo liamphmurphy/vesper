@@ -60,8 +60,8 @@ impl Workspace {
         if paths.is_empty() && image.is_none() {
             return false;
         }
-        if d.deleted || d.archived || d.editing || d.session.as_ref().is_some_and(|s| s.busy) {
-            d.notice = Some("Paste images into an idle chat before sending.".into());
+        if d.deleted || d.archived || d.editing {
+            d.notice = Some("Finish editing or open a writable chat to paste an image.".into());
         } else if d.options.files.len() + d.pasting >= 5 {
             d.notice = Some("Attach up to five files per message".into());
         } else if !paths.is_empty() {
@@ -100,7 +100,7 @@ impl Workspace {
 
     pub(in crate::shell) fn attachments(&self, i: usize, cx: &Context<Self>) -> Div {
         let d = &self.pages[i];
-        let locked = d.session.as_ref().is_some_and(|s| s.busy);
+        let locked = d.deleted || d.archived;
         div()
             .flex()
             .flex_wrap()
