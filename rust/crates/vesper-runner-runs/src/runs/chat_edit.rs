@@ -137,7 +137,10 @@ impl Service {
                 false,
                 self.handoff_budget(),
                 0,
-                ChatTurnOptions::default(),
+                ChatTurnOptions {
+                    person_initiated: true,
+                    ..ChatTurnOptions::default()
+                },
             )
             .await?;
         qc::set_chat_message_turn(

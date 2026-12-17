@@ -506,6 +506,9 @@ impl Service {
             },
         )
         .await)?;
+        // Coordinator child threads are steered by the coordinator, not the
+        // person directly, so only top-level human chats stay eligible for host.
+        let person_initiated = chat.parent_coordinator_chat_id.is_none();
         let (_, run, turn) = self
             .start_classified_chat_turn(
                 conn,
@@ -517,7 +520,10 @@ impl Service {
                 false,
                 handoff_chars,
                 0,
-                ChatTurnOptions::default(),
+                ChatTurnOptions {
+                    person_initiated,
+                    ..ChatTurnOptions::default()
+                },
             )
             .await?;
         qc::set_chat_message_turn(
