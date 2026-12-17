@@ -98,7 +98,9 @@ impl Workspace {
         }
         if let Some(session) = &d.session {
             count += usize::from(
-                session.partial.is_some()
+                d.stopped()
+                    || session.partial.is_some()
+                    || d.interruptions.steer.is_some()
                     || (session.busy && !d.pending_send() && d.activity.has_steps()),
             );
         }
@@ -201,7 +203,9 @@ impl Workspace {
         }
         ix -= tab.page.messages.len();
         if let Some(live) = &tab.session
-            && (live.partial.is_some()
+            && (tab.stopped()
+                || live.partial.is_some()
+                || tab.interruptions.steer.is_some()
                 || (live.busy && !tab.pending_send() && tab.activity.has_steps()))
         {
             if ix == 0 {
@@ -210,8 +214,11 @@ impl Workspace {
                     .proposal
                     .as_ref()
                     .map_or(speaker.as_str(), |p| p.name.as_str());
-                let (log, text) =
-                    self.live_log(index, live.partial.as_deref().unwrap_or_default(), cx);
+                let (log, text) = if tab.stopped() {
+                    (div(), tab.stopped_text().unwrap_or_default())
+                } else {
+                    self.live_log(index, live.partial.as_deref().unwrap_or_default(), cx)
+                };
                 return row::message(
                     tab.page.messages.len(),
                     author,
@@ -219,12 +226,13 @@ impl Workspace {
                     Some(rich::Live {
                         cards: live.live_cards.clone(),
                         display: live.display(tab.existing.as_deref(), text),
-                        writing: !live.interrupted(),
+                        writing: !live.interrupted() && !tab.interruptions.stopping(),
                         still: self.hub.appearance.still || cx.reduce_motion(),
                     }),
                     &tab.extra,
                     self.hub.appearance,
-                    log.child(self.recovery(index, cx)),
+                    log.child(self.reply_status(index, cx))
+                        .child(self.recovery(index, cx)),
                 )
                 .into_any_element();
             }

@@ -482,7 +482,7 @@ impl Workspace {
                             ws.intervene(0,"followups",w,cx);
                         }
                         2=>{
-                            assert_eq!(d.notice.as_deref(),Some("Follow-up queued"));
+                            assert_eq!(d.notice,None);
                             let Some(id)=d.followups.first().and_then(|q|q["id"].as_str()).map(str::to_owned)else{return false;};
                             d.notice=None;
                             ws.remove_queued(0,&id,w,cx);
@@ -490,17 +490,18 @@ impl Workspace {
                         3=>{
                             assert_eq!(d.notice,None);
                             if !d.followups.is_empty(){return false;}
+                            assert_eq!(d.editor.read(cx).value().as_ref(),"Queue this");
                             d.editor.update(cx,|s,cx|s.set_value("Review the tests first",w,cx));
                             ws.intervene(0,"steer",w,cx);
                         }
                         4=>{
-                            assert_eq!(d.notice.as_deref(),Some("Steer sent"));
+                            assert_eq!(d.interruptions.steer.as_deref(),Some("Review the tests first"));
                             assert!(d.editor.read(cx).value().is_empty());
                             d.editor.update(cx,|s,cx|s.set_value("Unsent while stopping",w,cx));
                             ws.intervene(0,"cancel",w,cx);
                         }
                         5=>{
-                            assert_eq!(d.notice.as_deref(),Some("Stop requested"));
+                            assert!(d.interruptions.stopping());
                             if !s.ready(){return false;}
                             assert_eq!(d.editor.read(cx).value().as_ref(),"Unsent while stopping");
                             assert!(d.items.iter().all(|it|it.body_md!="Queue this"));

@@ -90,10 +90,16 @@ impl Workspace {
         if let Some(explicit) = d.options.persona.as_deref().and_then(name) {
             d.persona = Some(explicit);
         }
-        let label = format!(
-            "Message {}… (/ for commands, @ for personas)",
-            d.speaker(self.account.demo)
-        );
+        let label = if d.editing {
+            "Edit your message…".into()
+        } else if d.session.as_ref().is_some_and(|s| s.busy) {
+            "Write a follow-up…".into()
+        } else {
+            format!(
+                "Message {}… (/ for commands, @ for personas)",
+                d.speaker(self.account.demo)
+            )
+        };
         d.editor.update(cx, |s, cx| s.set_placeholder(label, w, cx));
     }
 }

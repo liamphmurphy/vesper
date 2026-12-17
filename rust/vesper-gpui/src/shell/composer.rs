@@ -12,6 +12,20 @@ use gpui_component::input::{Escape, IndentInline, MoveDown, MoveUp};
 use gpui_kit_assets::IconName as Glyph;
 use std::path::PathBuf;
 
+#[derive(IntoElement)]
+struct ComposerPanel {
+    panel: gpui::Stateful<Div>,
+    editor: FocusHandle,
+}
+
+impl RenderOnce for ComposerPanel {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        self.panel.when(self.editor.is_focused(w), |v| {
+            v.border_color(rgb(hig::VIOLET)).shadow_lg()
+        })
+    }
+}
+
 #[derive(Clone)]
 enum Choice {
     Persona(Option<String>, String),
@@ -74,6 +88,7 @@ impl Workspace {
             Choice::Research => d.options.research = !d.options.research,
             Choice::Temporary if d.existing.is_none() => d.options.temporary = !d.options.temporary,
             Choice::Attach => {
+                let editor = d.editor.entity_id();
                 let paths = cx.prompt_for_paths(PathPromptOptions {
                     files: true,
                     directories: false,
@@ -83,8 +98,15 @@ impl Workspace {
                 cx.spawn_in(w, async move |this, cx| {
                     if let Ok(Ok(Some(files))) = paths.await {
                         let _ = this.update_in(cx, |this, _, cx| {
-                            this.pages[i].add_files(files);
-                            cx.notify();
+                            if let Some(d) = this.pages.get_mut(i)
+                                && d.editor.entity_id() == editor
+                                && !d.deleted
+                                && !d.archived
+                                && !d.editing
+                            {
+                                d.add_files(files);
+                                cx.notify();
+                            }
                         });
                     }
                 })
@@ -183,6 +205,12 @@ impl Workspace {
         let chat = doc.session.as_ref();
         let busy = chat.is_some_and(|s| s.busy);
         let draft = doc.editor.read(cx).value();
+        let stopping = doc.interruptions.stopping() && !doc.pending_send();
+        let blocked = draft.trim().is_empty()
+            || doc.mutating
+            || stopping
+            || doc.pasting > 0
+            || doc.editor.read(cx).is_composing();
         let locked =
             chat.is_some_and(|s| !s.ready() || s.proposal.is_some()) || doc.archived || doc.deleted;
         let speaker = if home {
@@ -197,6 +225,8 @@ impl Workspace {
         let mut add = vec![];
         if home {
             add.push(("Attach files…".into(), Choice::Attach));
+        } else if busy && !doc.editing && !doc.archived && !doc.deleted {
+            add.push(("Attach to next message…".into(), Choice::Attach));
         } else if chat.is_some() && !busy {
             if !doc.editing {
                 add.push(("Attach files…".into(), Choice::Attach));
@@ -342,7 +372,7 @@ impl Workspace {
                     })
             })
             .when(
-                !small && chat.is_some_and(|s| s.busy && s.partial.is_some() && !s.interrupted()),
+                !small && !stopping && chat.is_some_and(|s| s.busy && !s.interrupted()),
                 |v| {
                     v.child(
                         div()
@@ -356,15 +386,23 @@ impl Workspace {
                                     .size(px(14.))
                                     .text_color(rgb(style::VIOLET)),
                             )
-                            .child("Working"),
+                            .child(if doc.pending_send() {
+                                "Sending"
+                            } else {
+                                "Working"
+                            }),
                     )
                 },
             )
             .when(busy && !doc.pending_send(), |v| {
                 v.child(
-                    button("Queue follow-up")
+                    Button::new(("queue-followup", i))
+                        .small()
+                        .debug_selector(|| "queue-followup".into())
+                        .accessibility_label("Queue follow-up")
+                        .tooltip("Send after this reply (Enter)")
                         .label("Queue")
-                        .disabled(draft.trim().is_empty() || doc.mutating)
+                        .disabled(blocked || !doc.followups.is_empty())
                         .on_click(
                             cx.listener(move |this, _, w, cx| {
                                 this.intervene(i, "followups", w, cx)
@@ -372,9 +410,13 @@ impl Workspace {
                         ),
                 )
                 .child(
-                    button("Steer turn")
+                    Button::new(("steer-turn", i))
+                        .small()
+                        .debug_selector(|| "steer-turn".into())
+                        .accessibility_label("Steer turn")
+                        .tooltip("Guide the current reply")
                         .label("Steer")
-                        .disabled(draft.trim().is_empty() || doc.mutating)
+                        .disabled(blocked)
                         .on_click(
                             cx.listener(move |this, _, w, cx| this.intervene(i, "steer", w, cx)),
                         ),
@@ -383,8 +425,20 @@ impl Workspace {
             .when(busy, |v| {
                 v.child(
                     Button::new("stop")
+                        .primary()
+                        .with_size(px(31.))
+                        .debug_selector(|| "stop-turn".into())
+                        .tooltip(if doc.pending_send() {
+                            "Cancel send"
+                        } else {
+                            "Stop response"
+                        })
                         .rounded(px(18.))
-                        .icon(Icon::new(Glyph::Square))
+                        .size(px(31.))
+                        .p_0()
+                        .bg(rgb(TEXT))
+                        .border_color(rgb(TEXT))
+                        .child(div().size(px(11.)).rounded(px(2.)).bg(rgb(BG)))
                         .accessibility_label(if doc.pending_send() {
                             "Cancel send"
                         } else {
@@ -395,7 +449,7 @@ impl Workspace {
                                 .as_ref()
                                 .is_some_and(outgoing::Outgoing::can_cancel)
                         } else {
-                            doc.existing.is_none() || doc.mutating
+                            doc.existing.is_none() || doc.mutating || stopping
                         })
                         .on_click(
                             cx.listener(move |this, _, w, cx| this.intervene(i, "cancel", w, cx)),
@@ -442,7 +496,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let doc = &self.pages[i];
         let session = doc.session.as_ref();
-        let locked = session.is_some_and(|s| s.busy);
+        let locked = doc.deleted || doc.archived;
         let editor = doc.editor.clone();
         let inline = self.is_inline_draft(i);
         let panel =
@@ -463,7 +517,6 @@ impl Workspace {
                 .when(self.model_picker == Some(i), |v| {
                     v.border_color(rgb(hig::BLUE))
                 })
-                .in_focus(|v| v.border_color(rgb(hig::BLUE)).shadow_lg())
                 .on_drop(cx.listener(move |this, paths: &ExternalPaths, w, cx| {
                     let doc = &mut this.pages[i];
                     if doc.session.is_some() {
@@ -483,6 +536,15 @@ impl Workspace {
                     editor.update(cx, |s, cx| s.focus(w, cx));
                     cx.notify();
                 }))
+                .when(!doc.followups.is_empty(), |v| {
+                    v.child(
+                        div()
+                            .id(("queued-followups", i))
+                            .max_h(px(110.))
+                            .overflow_y_scroll()
+                            .child(self.queue_shelf(i, cx)),
+                    )
+                })
                 .when(!doc.options.files.is_empty() || doc.pasting > 0, |v| {
                     v.child(self.attachments(i, cx))
                 })
@@ -552,11 +614,8 @@ impl Workspace {
                                 .on_paste(self.paste_handler(i, cx))
                                 .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
                                 .appearance(false)
-                                .h(px(if doc.editor.read(cx).value().contains('\n') {
-                                    64.
-                                } else {
-                                    38.
-                                })),
+                                .min_h(px(38.))
+                                .max_h(px(if small { 140. } else { 180. })),
                         ),
                 )
                 .child(self.composer_bar(i, small, cx));
@@ -591,7 +650,10 @@ impl Workspace {
             .w_full()
             .when(!inline, |v| v.px_6())
             .when(!status.is_empty(), |v| v.child(controls))
-            .child(panel)
+            .child(ComposerPanel {
+                panel,
+                editor: doc.editor.focus_handle(cx),
+            })
     }
 }
 

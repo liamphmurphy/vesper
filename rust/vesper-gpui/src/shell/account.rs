@@ -59,6 +59,28 @@ impl Workspace {
             &mut Context<Workspace>,
         ) + 'static,
     ) {
+        self.request_background(method, path, body, w, cx, move |ws, result, w, cx| {
+            callback(ws, result, w, cx);
+            cx.notify();
+        });
+    }
+
+    // Cached reads can finish in a burst when switching tabs. The caller
+    // invalidates the view only if the result changed what is displayed.
+    pub(super) fn request_background(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<Value>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        callback: impl FnOnce(
+            &mut Workspace,
+            Result<Value, &'static str>,
+            &mut Window,
+            &mut Context<Workspace>,
+        ) + 'static,
+    ) {
         let epoch = self.account.epoch;
         // Run and push decisions can originate in chat, Mission Control or the inspector.
         // Authenticate the exact pending write before it reaches the transport.
@@ -111,9 +133,9 @@ impl Workspace {
                 }
                 if result == Err(live::EXPIRED) {
                     view.desktop.expired = true;
+                    cx.notify();
                 }
                 callback(view, result, w, cx);
-                cx.notify();
             });
         })
         .detach();

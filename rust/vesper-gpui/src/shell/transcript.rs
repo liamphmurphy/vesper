@@ -1,7 +1,6 @@
 use super::*;
 use crate::shell::style as hig;
 use gpui_kit_assets::IconName as Glyph;
-use vesper_transport::Method;
 
 impl Workspace {
     pub(super) fn chat_info(&self, i: usize, narrow: bool, cx: &mut Context<Self>) -> Div {
@@ -530,30 +529,6 @@ impl Workspace {
         }
         cx.notify();
     }
-    pub(super) fn remove_queued(
-        &mut self,
-        i: usize,
-        id: &str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(chat) = &self.pages[i].existing else {
-            return;
-        };
-        self.request(
-            Method::DELETE,
-            format!("/api/v1/chats/{chat}/followups/{id}"),
-            None,
-            w,
-            cx,
-            move |this, result, w, cx| {
-                if let Err(e) = result {
-                    this.pages[i].notice = Some(e.into());
-                }
-                this.refresh_context(i, w, cx);
-            },
-        );
-    }
     pub(super) fn rail(&self, i: usize, cx: &mut Context<Self>) -> Div {
         let d = &self.pages[i];
         let mut bar = div()
@@ -578,23 +553,6 @@ impl Workspace {
                         this.pages[i].notice = None;
                         cx.notify();
                     })),
-            );
-        }
-        for (k, q) in d.followups.iter().enumerate() {
-            let (Some(id), Some(body)) = (q["id"].as_str(), q["body"].as_str()) else {
-                continue;
-            };
-            let id = id.to_owned();
-            bar = bar.child(
-                Button::new(("queued", k))
-                    .small()
-                    .label(format!(
-                        "Queued · {}",
-                        body.chars().take(60).collect::<String>()
-                    ))
-                    .icon(IconName::Close)
-                    .tooltip("Remove follow-up")
-                    .on_click(cx.listener(move |this, _, w, cx| this.remove_queued(i, &id, w, cx))),
             );
         }
         bar
