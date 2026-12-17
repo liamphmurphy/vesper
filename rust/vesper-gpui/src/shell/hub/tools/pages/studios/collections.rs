@@ -108,7 +108,7 @@ pub(super) fn pairs_field(label: &'static str, v: &Value, key: &str) -> Field {
     let entries=array(v,key).iter().enumerate().map(|(i,row)|{
         let name=field(row,"key");
         let hidden=protected(name)||!field(row,"secret_handle").is_empty();
-        json!({"key":name,"value":if hidden{HIDDEN}else{field(row,"value")},"enabled":row["enabled"]!=false,"original":i})
+        json!({"key":name,"value":if hidden{HIDDEN}else{field(row,"value")},"enabled":row["enabled"]!=false,"original":i,"hidden":hidden})
     }).collect::<Vec<_>>();
     area(label, json!(entries).to_string())
 }

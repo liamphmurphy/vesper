@@ -135,8 +135,23 @@ impl Workspace {
                 .any(|r| r["id"] == id && send_prompt(bundle, r) == prompt)
     }
 
-    pub(in crate::shell::hub::tools) fn http_draft_target(&self, url: &str) -> String {
-        destination(self.hub.data("Collection"), url)
+    pub(in crate::shell::hub::tools) fn http_draft_target(
+        &self,
+        url: &str,
+        environment: Option<&str>,
+    ) -> String {
+        let bundle = self.hub.data("Collection");
+        if let Some(id) = environment {
+            let Some(env) = array(bundle, "environments").iter().find(|e| e["id"] == id) else {
+                return "Environment unavailable".into();
+            };
+            destination(
+                &json!({"workspace":{"active_environment_id":id,"default_vars":bundle["workspace"]["default_vars"]},"environments":[env]}),
+                url,
+            )
+        } else {
+            destination(bundle, url)
+        }
     }
     pub(in crate::shell::hub::tools) fn draft_execution(&self, v: &Value, cx: &Cx) -> Div {
         response(v, &self.hub.tools.pages, 0, cx)
@@ -206,6 +221,7 @@ impl Workspace {
                     .to_string(),
             ),
         ];
+        let request_id = id.to_owned();
         let title = if id.is_empty() {
             "New request"
         } else {
@@ -231,11 +247,25 @@ impl Workspace {
                     data[key] = v[key].clone()
                 }
             }
-            if f.contains_key("Send draft") && method == Method::PUT {
+            if let Some(choice) = f.get("Send draft")
+                && method == Method::PUT
+            {
+                let bundle = s.hub.data("Collection");
+                let environment = if choice.is_empty() {
+                    bundle["workspace"]["active_environment_id"].clone()
+                } else {
+                    if !array(bundle, "environments")
+                        .iter()
+                        .any(|e| e["id"] == choice.as_str())
+                    {
+                        return Err("Choose an available environment.".into());
+                    }
+                    json!(choice)
+                };
                 s.hub_write(
                     Method::POST,
                     format!("{path}/run"),
-                    Some(json!({"override":data,"environment_id":s.hub.data("Collection")["workspace"]["active_environment_id"]})),
+                    Some(json!({"override":data,"environment_id":environment})),
                     w,
                     cx,
                 );
@@ -243,7 +273,10 @@ impl Workspace {
                 s.hub_write(method.clone(), path.clone(), Some(data), w, cx);
             }
             Ok(())
-        })
+        });
+        if let Some(f) = &mut self.hub.tools.form {
+            f.request_id = request_id;
+        }
     }
     pub(super) fn http_page(&self, cx: &Cx) -> Div {
         let id = self.selected(Http);
@@ -684,7 +717,7 @@ fn draft_send_preserves_edits_for_resend(cx: &mut TestAppContext) {
                 if method == Method::POST {
                     assert_eq!(path, "/api/v1/http/requests/req/run");
                     assert_eq!(body["override"]["body"], "EDITED");
-                    assert_eq!(body["environment_id"], "prod");
+                    assert_eq!(body["environment_id"], if sent.get()==0 {"prod"}else{"stage"});
                     sent.set(sent.get() + 1);
                     if sent.get() == 2 {
                         return Err("offline");
@@ -705,7 +738,7 @@ fn draft_send_preserves_edits_for_resend(cx: &mut TestAppContext) {
             s.hub.appearance.still = true;
             s.open_page(Http, "demo", w, cx);
             s.client = Some(client);
-            let bundle = json!({"workspace":{"active_environment_id":"prod"}});
+            let bundle = json!({"workspace":{"active_environment_id":"prod"},"environments":[{"id":"stage","name":"Staging"},{"id":"prod","name":"Production"}]});
             s.hub.data.insert("Collection", bundle);
             let request = json!({"id":"req","method":"POST","url":"https://example.org",
                 "name":"Test","body_mode":"text","body":"SAVED"});
@@ -725,6 +758,18 @@ fn draft_send_preserves_edits_for_resend(cx: &mut TestAppContext) {
     let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
     ui.run_until_parked();
     for attempt in 1..=3 {
+        if attempt == 2 {
+            ui.update(|_, cx| {
+                ws.update(cx, |s, cx| {
+                    s.hub.tools.form.as_mut().unwrap().request_environment = Some("stage".into());
+                    assert_eq!(
+                        s.hub.data("Collection")["workspace"]["active_environment_id"],
+                        "prod"
+                    );
+                    cx.notify()
+                })
+            });
+        }
         let pos = ui.debug_bounds("hub-Send without saving").unwrap().center();
         ui.simulate_click(pos, Default::default());
         ui.run_until_parked();

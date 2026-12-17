@@ -625,7 +625,11 @@ impl Workspace {
                         side_item(
                             ("http-request", i),
                             format!("{}   {}", field(r, "method"), title(r)),
-                            false,
+                            self.hub
+                                .tools
+                                .form
+                                .as_ref()
+                                .is_some_and(|f| r["id"] == f.request_id),
                         )
                         .disabled(self.hub.tools.form.is_some())
                         .on_click(
@@ -639,6 +643,34 @@ impl Workspace {
                     })
                     .disabled(self.hub.tools.form.is_some()),
                 );
+                nav = nav.child(sidebar_group("Workspace settings"));
+                for (i, name) in [(1, "Environments"), (2, "History")] {
+                    nav = nav.child(
+                        side_item(
+                            ("http-section", i),
+                            name,
+                            self.section(p) == i && self.hub.tools.form.is_none(),
+                        )
+                        .disabled(self.hub.tools.form.is_some())
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.hub.tools.pages.section.insert(Http, i);
+                            s.choose_tool(Route::Page(Http), w, cx)
+                        })),
+                    );
+                }
+                if self
+                    .hub
+                    .tools
+                    .form
+                    .as_ref()
+                    .is_some_and(|f| matches!(f.title.as_str(), "New request" | "Saved request"))
+                {
+                    nav = nav.child(link("http-auth", "Authentication", cx, |s, _, _| {
+                        if let Some(f) = &mut s.hub.tools.form {
+                            f.request_tab = 2
+                        }
+                    }));
+                }
             }
         }
         if p == Desktops {

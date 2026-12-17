@@ -200,29 +200,35 @@ struct Pair {
 }
 impl Pair {
     fn new(v: Value, w: &mut Window, cx: &mut Cx) -> Self {
+        use gpui_component::input::InputEvent;
+        use pages::studios::collections::protected;
+        let key = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("Key")
+                .default_value(string(&v, "key"))
+        });
+        let hidden = v["hidden"] == true || protected(field(&v, "key"));
+        let value = cx.new(|cx| {
+            InputState::new(w, cx)
+                .masked(hidden)
+                .placeholder("Value")
+                .default_value(string(&v, "value"))
+        });
+        let target = value.downgrade();
+        cx.subscribe_in(&key, w, move |_, k, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(input) = target.upgrade()
+            {
+                let masked = hidden || protected(&k.read(cx).value());
+                input.update(cx, |i, cx| i.set_masked(masked, w, cx));
+                cx.notify()
+            }
+        })
+        .detach();
+        cx.observe(&value, |_, _, cx| cx.notify()).detach();
         Self {
-            key: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .placeholder("Key")
-                    .default_value(string(&v, "key"))
-            }),
-            value: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .masked(
-                        pages::studios::collections::protected(field(&v, "key"))
-                            || v["secret_handle"].is_string()
-                            || matches!(
-                                field(&v, "key").to_ascii_lowercase().as_str(),
-                                "authorization"
-                                    | "proxy-authorization"
-                                    | "cookie"
-                                    | "set-cookie"
-                                    | "x-api-key"
-                            ),
-                    )
-                    .placeholder("Value")
-                    .default_value(string(&v, "value"))
-            }),
+            key,
+            value,
             enabled: v["enabled"].as_bool().unwrap_or(true),
             source: v,
         }
@@ -247,6 +253,9 @@ type FieldValidator = fn(&str, &str) -> Option<&'static str>;
 struct Form {
     execution: Option<Value>,
     request_tab: usize,
+    request_id: String,
+    request_environment: Option<String>,
+    initial_request: Values,
     answers: Vec<String>,
     advanced: bool,
     key: Option<String>,
@@ -301,10 +310,18 @@ impl Workspace {
         } else {
             self.route().and_then(|r| self.draft_key(r))
         };
+        let title = title.into();
+        let request = matches!(title.as_str(), "Saved request" | "New request");
+        let initial_request = if request {
+            fields.iter().map(|f| (f.0, f.1.clone())).collect()
+        } else {
+            Values::new()
+        };
         let fields = fields
             .into_iter()
             .map(|Field(label, value, rows)| {
-                let editor = if matches!(label, "Headers" | "Parameters" | "Form data")
+                let editor = if request
+                    && matches!(label, "Headers" | "Parameters" | "Form data")
                     && rows > 1
                     && let Ok(entries) = serde_json::from_str::<Vec<Value>>(&value)
                     && entries.iter().all(Value::is_object)
@@ -321,23 +338,28 @@ impl Workspace {
                             .default_value(value)
                     }))
                 };
-                if matches!(
-                    label,
-                    "Time zone"
-                        | "Frequency"
-                        | "Time · HH:MM"
-                        | "Month day"
-                        | "Weekdays"
-                        | "Cron expression"
-                        | "Name"
-                        | "Method"
-                        | "URL"
-                        | "Authentication"
-                        | "Branch route"
-                        | "Harness override"
-                        | "Task kind"
-                        | "App slug"
-                ) && let Editor::Line(ref i) = editor
+                if request && let Editor::Area(i) = &editor {
+                    cx.observe(i, |_, _, cx| cx.notify()).detach();
+                }
+                if (request
+                    || matches!(
+                        label,
+                        "Time zone"
+                            | "Frequency"
+                            | "Time · HH:MM"
+                            | "Month day"
+                            | "Weekdays"
+                            | "Cron expression"
+                            | "Name"
+                            | "Method"
+                            | "URL"
+                            | "Authentication"
+                            | "Branch route"
+                            | "Harness override"
+                            | "Task kind"
+                            | "App slug"
+                    ))
+                    && let Editor::Line(ref i) = editor
                 {
                     cx.observe(i, |_, _, cx| cx.notify()).detach();
                 }
@@ -348,10 +370,13 @@ impl Workspace {
         self.hub.tools.form = Some(Form {
             execution: None,
             request_tab: 1,
+            request_id: String::new(),
+            request_environment: None,
+            initial_request,
             answers: Vec::new(),
             advanced: false,
             key,
-            title: title.into(),
+            title,
             action,
             fields,
             submit: Rc::new(submit),
@@ -403,7 +428,10 @@ impl Workspace {
             }
         }
         if send {
-            vals.insert("Send draft", String::new());
+            vals.insert(
+                "Send draft",
+                f.request_environment.clone().unwrap_or_default(),
+            );
         }
         self.hub.tools.submitting = Some(f.submit.clone());
         let result = (f.submit)(self, &vals, w, cx);
@@ -422,7 +450,11 @@ impl Workspace {
     fn form_view(&self, f: &Form, cx: &Cx) -> Div {
         let request = matches!(f.title.as_str(), "New request" | "Saved request");
         let mut d = if request {
-            self.request_header(f, cx)
+            stack()
+                .flex_1()
+                .p_5()
+                .gap_3()
+                .when(self.roomy(cx), |d| d.child(self.request_header(f, cx)))
         } else {
             stack().gap_3().p_4().child(
                 row()
@@ -456,6 +488,9 @@ impl Workspace {
                         .w_full()
                         .max_w(px(if request { 1080. } else { 760. }))
                         .gap_3()
+                        .when(request && !self.roomy(cx), |d| {
+                            d.child(self.request_header(f, cx))
+                        })
                         .children(
                             f.fields
                                 .iter()

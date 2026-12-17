@@ -15,7 +15,30 @@ impl Workspace {
     pub(super) fn request_header(&self, f: &Form, cx: &Cx) -> Div {
         let saved = f.title == "Saved request";
         let name = f.line("Name", cx);
-        let mut d = stack().p_5().gap_3().child(
+        let changed = f.fields.iter().any(|(key, editor)| {
+            let Some(initial) = f.initial_request.get(key) else {
+                return false;
+            };
+            match editor {
+                Editor::Line(i) => i.read(cx).value().as_ref() != initial.as_str(),
+                Editor::Area(i) => i.read(cx).value().as_ref() != initial.as_str(),
+                Editor::Pairs(rows) => {
+                    rows.iter().map(|r| r.read(cx)).collect::<Vec<_>>()
+                        != serde_json::from_str::<Vec<Value>>(initial).unwrap_or_default()
+                }
+            }
+        });
+        let bundle = self.hub.data("Collection");
+        let env = f
+            .request_environment
+            .as_deref()
+            .unwrap_or_else(|| field(&bundle["workspace"], "active_environment_id"));
+        let options = array(bundle, "environments")
+            .iter()
+            .map(|e| (string(e, "id"), string(e, "name")))
+            .collect::<Vec<_>>();
+        let target = self.http_draft_target(&f.line("URL", cx), f.request_environment.as_deref());
+        let mut d = stack().gap_3().child(
             row()
                 .flex_wrap()
                 .child(
@@ -27,7 +50,29 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(140.)),
                 )
-                .child(meta(self.http_draft_target(&f.line("URL", cx))))
+                .when(changed, |r| {
+                    r.child(meta("•  Unsaved edits").text_color(rgb(GOLD)))
+                })
+                .when(saved && !options.is_empty(), |r| {
+                    r.child(model_picker(
+                        "request-environment".into(),
+                        "Draft environment".into(),
+                        if env.is_empty() {
+                            "No environment"
+                        } else {
+                            env
+                        },
+                        options,
+                        self.hub.busy,
+                        cx,
+                        |s, id, _, cx| {
+                            if let Some(f) = &mut s.hub.tools.form {
+                                f.request_environment = Some(id)
+                            }
+                            cx.notify()
+                        },
+                    ))
+                })
                 .child(
                     link(
                         "close-form",
@@ -77,7 +122,7 @@ impl Workspace {
                 .disabled(self.hub.busy),
             )
         }
-        d = d.child(address);
+        d = d.child(meta(target).max_w_full().truncate()).child(address);
         let mut tabs = strip();
         for (index, text) in ["Parameters", "Headers", "Auth", "Body", "Options"]
             .iter()
@@ -125,7 +170,48 @@ impl Workspace {
                 .disabled(self.hub.busy),
             );
         }
+        if let Some((idx, (name, _))) = f
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, (n, e))| visible(f.request_tab, n) && matches!(e, Editor::Pairs(_)))
+        {
+            let key = *name;
+            tabs = tabs.child(div().flex_1()).child(
+                link("edit-pairs", "Edit as text", cx, move |s, w, cx| {
+                    s.edit_pairs(idx, key, w, cx)
+                })
+                .text_color(rgb(BLUE))
+                .disabled(self.hub.busy),
+            );
+        }
         d.child(tabs)
+    }
+    fn edit_pairs(&mut self, idx: usize, name: &'static str, w: &mut Window, cx: &mut Cx) {
+        let Some(rows) = self.request_rows(idx) else {
+            return;
+        };
+        let original = rows.iter().map(|r| r.read(cx)).collect::<Vec<_>>();
+        let content = editable_rows(&original);
+        self.show_sheet(
+            Sheet::new(
+                name,
+                "Edit the JSON rows. Keep each masked value with its original key.",
+            )
+            .area("Rows", format!("{content:#}"), w, cx)
+            .action("Apply", move |s, vals, w, cx| {
+                let edited = restore_rows(&vals[0], &original)?;
+                let rows = s.request_rows(idx).ok_or("Draft closed.")?;
+                if rows.iter().map(|r| r.read(cx)).collect::<Vec<_>>() != original {
+                    return Err("Draft changed. Reopen the editor.".into());
+                }
+                *rows = edited.into_iter().map(|r| Pair::new(r, w, cx)).collect();
+                s.close_sheet(cx);
+                Ok(())
+            }),
+            w,
+            cx,
+        );
     }
     fn request_rows(&mut self, idx: usize) -> Option<&mut Vec<Pair>> {
         match &mut self.hub.tools.form.as_mut()?.fields.get_mut(idx)?.1 {
@@ -142,15 +228,25 @@ impl Workspace {
     ) -> Div {
         let mut d = stack().gap_2().child(
             row()
+                .flex_wrap()
                 .child(meta("Use").w(px(50.)))
-                .child(meta(name).flex_1())
+                .child(meta(if name == "Headers" { "Header" } else { "Key" }).flex_1())
                 .child(meta("Value").flex_1())
                 .child(
-                    link(("add-row", idx), "+ Add row", cx, move |s, w, cx| {
-                        if let Some(items) = s.request_rows(idx) {
-                            items.push(Pair::new(json!({}), w, cx))
-                        }
-                    })
+                    link(
+                        ("add-row", idx),
+                        if name == "Headers" {
+                            "+ Add header"
+                        } else {
+                            "+ Add row"
+                        },
+                        cx,
+                        move |s, w, cx| {
+                            if let Some(items) = s.request_rows(idx) {
+                                items.push(Pair::new(json!({}), w, cx))
+                            }
+                        },
+                    )
                     .disabled(self.hub.busy),
                 ),
         );
@@ -191,6 +287,10 @@ impl Workspace {
                                 .disabled(self.hub.busy),
                         ),
                     )
+                    .when(
+                        p.source["hidden"] == true && p.value.read(cx).value().as_ref() == "••••••",
+                        |r| r.child(meta("Protected value")),
+                    )
                     .child(
                         link(format!("remove-{idx}-{j}"), "×", cx, move |s, _, _| {
                             if let Some(items) = s.request_rows(idx)
@@ -206,4 +306,79 @@ impl Workspace {
         }
         d
     }
+}
+
+// Use a distinct opaque reference per row. Duplicate keys may refer to different secrets.
+fn sensitive(row: &Value) -> bool {
+    row["hidden"] == true || pages::studios::collections::protected(field(row, "key"))
+}
+fn editable_rows(rows: &[Value]) -> Value {
+    Value::Array(
+        rows.iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let mut row = json!({"key":r["key"],"enabled":r["enabled"]});
+                if sensitive(r) {
+                    row["masked"] = json!(i + 1)
+                } else {
+                    row["value"] = r["value"].clone()
+                }
+                row
+            })
+            .collect(),
+    )
+}
+fn restore_rows(text: &str, original: &[Value]) -> Result<Vec<Value>, String> {
+    let rows: Vec<Value> = serde_json::from_str(text).map_err(|_| "Enter a JSON array of rows.")?;
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter()
+        .map(|r| {
+            let key = required(field(&r, "key"))?;
+            let enabled = r
+                .get("enabled")
+                .map_or(Some(true), Value::as_bool)
+                .ok_or("Use true or false for enabled.")?;
+            if let Some(token) = r.get("masked") {
+                let idx = token
+                    .as_u64()
+                    .and_then(|i| i.checked_sub(1))
+                    .ok_or("Invalid masked row.")? as usize;
+                let mut restored = original
+                    .get(idx)
+                    .filter(|o| {
+                        sensitive(o)
+                            && o["key"] == key
+                            && seen.insert(idx)
+                            && r.get("value").is_none()
+                    })
+                    .ok_or("Keep each masked row with its original key.")?
+                    .clone();
+                restored["enabled"] = json!(enabled);
+                Ok(restored)
+            } else {
+                let value = r["value"]
+                    .as_str()
+                    .ok_or("Each row needs a string value.")?;
+                Ok(json!({"key":key,"value":value,"enabled":enabled}))
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn bulk_edit_keeps_secrets_opaque_and_bound_to_their_keys() {
+    let rows = [
+        json!({"key":"X-Token","value":"sensitive","enabled":true,"original":1}),
+        json!({"key":"Accept","value":"text/plain","enabled":false}),
+    ];
+    let mut editable = editable_rows(&rows);
+    assert!(!editable.to_string().contains("sensitive"));
+    editable.as_array_mut().unwrap().reverse();
+    assert_eq!(
+        restore_rows(&editable.to_string(), &rows).unwrap()[1],
+        rows[0]
+    );
+    editable[1]["key"] = json!("Other");
+    assert!(restore_rows(&editable.to_string(), &rows).is_err());
 }
