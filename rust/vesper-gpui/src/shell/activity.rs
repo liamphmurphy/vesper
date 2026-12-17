@@ -15,8 +15,29 @@ mod progress;
 mod rows;
 mod scene;
 mod steps;
+#[cfg(test)]
+mod tests;
 pub(super) use steps::Run as ExportRun;
 use steps::{Run, Step};
+
+/// Copy shown on the live activity card when no tool calls or reply text have
+/// arrived yet: distinguishes a queued turn waiting for an open runner slot
+/// from a running turn that is actively thinking.
+fn waiting_status(
+    queued: bool,
+    backend: Option<&str>,
+) -> (&'static str, &'static str, Option<&'static str>) {
+    if !queued {
+        return ("thinking", "Thinking", None);
+    }
+    let detail = match backend {
+        Some("host") => "Waiting for an open slot on This Mac",
+        Some("contained") => "Waiting for an open contained host slot",
+        Some("microvm") => "Waiting for an open microVM slot",
+        _ => "Waiting for an open runner slot",
+    };
+    ("thinking", "Queued", Some(detail))
+}
 
 #[derive(Default)]
 pub(super) struct Activity {
@@ -158,6 +179,9 @@ impl Workspace {
                     if v["persona"].is_object() {
                         doc.extra["persona"] = v["persona"].clone();
                     }
+                    if v["execution_backend"].is_string() {
+                        doc.extra["execution_backend"] = v["execution_backend"].clone();
+                    }
                     doc.activity.live = v["current_run_id"]
                         .as_str()
                         .filter(|s| valid(s))
@@ -277,7 +301,7 @@ impl Workspace {
                     Err(_) => history.failed = true,
                 }
                 if live {
-                    if history.active.is_none() {
+                    if history.active.is_none() && !history.queued {
                         doc.activity.live = None;
                     }
                     this.poll_activity(i, w, cx);
@@ -296,13 +320,12 @@ impl Workspace {
             return div();
         };
         let a = &d.activity;
-        let calls = a
-            .live
-            .as_ref()
-            .and_then(|id| a.runs.get(id))
+        let live_run = a.live.as_ref().and_then(|id| a.runs.get(id));
+        let calls = live_run
             .and_then(|run| run.turns.get(&run.active?))
             .map(Vec::as_slice)
             .unwrap_or_default();
+        let queued = live_run.is_some_and(|run| run.queued);
         #[cfg(target_os = "macos")]
         if self.desktop.embedded
             && !a.has_steps()
@@ -330,7 +353,9 @@ impl Workspace {
             })
             .filter(|s| s.kind != "thinking");
         let completed;
+        let mut detail = None;
         let (kind, label) = if let Some(call) = active {
+            detail = Some(call.live_detail());
             (call.scene.kind.as_str(), call.heading())
         } else if let Some(s) = reply {
             (s.kind.as_str(), s.phrase.as_str())
@@ -347,7 +372,10 @@ impl Workspace {
         } else if !calls.is_empty() {
             ("next-step", "Planning the next step")
         } else {
-            ("thinking", "Thinking")
+            let (kind, label, wait_detail) =
+                waiting_status(queued, d.extra["execution_backend"].as_str());
+            detail = wait_detail.map(str::to_owned);
+            (kind, label)
         };
         use vesper_client_chat::chat::character_state::{
             CcChatCharacterState as Actor, cc_chat_character_state_for_activity,
@@ -375,13 +403,13 @@ impl Workspace {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(format!("{author} · {label}")),
         );
-        if let Some(call) = active {
+        if let Some(detail) = detail {
             info = info.child(
                 div()
                     .truncate()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(call.live_detail()),
+                    .child(detail),
             );
         }
         let card = div()

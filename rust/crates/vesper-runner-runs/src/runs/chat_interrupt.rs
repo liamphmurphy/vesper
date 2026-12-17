@@ -13,6 +13,7 @@ use vesper_core::error::AppError;
 
 use super::chat::{ChatTurnOptions, one};
 use super::chat_personas::{relay_limit_in, route_human_message};
+use crate::execution::{is_host_class, run_isolation};
 use crate::runs::{Service, event};
 use crate::store::chat::{AppendChatMessageParams, SetChatMessageTurnParams, SetChatSpeakerParams};
 use crate::store::models::{ChatSession, Run, RunTurn};
@@ -149,6 +150,10 @@ impl Service {
         )
         .await)?;
         let chat = one(qc::set_chat_run_state(&mut *conn, chat.id, None, "idle").await)?;
+        // Preserve host/contained execution when the restarted segment was
+        // already authorized for host, without escalating an automated microVM
+        // segment.
+        let person_initiated = is_host_class(run_isolation(&run.resolved_spec));
         let (_, next, next_turn) = self
             .start_classified_chat_turn(
                 conn,
@@ -160,7 +165,10 @@ impl Service {
                 false,
                 0,
                 0,
-                ChatTurnOptions::default(),
+                ChatTurnOptions {
+                    person_initiated,
+                    ..ChatTurnOptions::default()
+                },
             )
             .await?;
         qc::set_chat_message_turn(
@@ -219,6 +227,7 @@ impl Service {
             },
         )
         .await)?;
+        let person_initiated = chat.parent_coordinator_chat_id.is_none();
         let (_, run, turn) = self
             .start_classified_chat_turn(
                 conn,
@@ -230,7 +239,10 @@ impl Service {
                 false,
                 handoff_chars,
                 0,
-                ChatTurnOptions::default(),
+                ChatTurnOptions {
+                    person_initiated,
+                    ..ChatTurnOptions::default()
+                },
             )
             .await?;
         qc::set_chat_message_turn(

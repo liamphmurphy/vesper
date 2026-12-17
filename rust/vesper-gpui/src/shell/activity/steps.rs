@@ -7,6 +7,7 @@ pub(in crate::shell) struct Run {
     pub cursor: u64,
     pub(super) cards: HashMap<u64, progress::TurnCards>,
     pub active: Option<u64>,
+    pub queued: bool,
     pub reply: Option<(u64, TaStatusInfo)>,
     pub started: HashMap<u64, i64>,
     pub notes: HashMap<u64, Vec<Note>>,
@@ -460,15 +461,18 @@ impl Run {
                     instant(t["started_at"].as_str()?),
                     t["seq"].as_u64()?,
                     t["status"].as_str(),
+                    t["process_started_at"].is_string(),
                 ))
             })
             .collect::<Vec<_>>();
         windows.sort_unstable();
-        self.active = windows
+        let active_turn = windows
             .iter()
             .rev()
-            .find(|t| matches!(t.2, Some("running" | "pending")))
-            .map(|t| t.1);
+            .find(|t| matches!(t.2, Some("running" | "pending")));
+        self.active = active_turn.map(|t| t.1);
+        self.queued = active_turn.is_some_and(|t| t.2 == Some("pending") && !t.3)
+            || (active_turn.is_none() && data["run"]["state"].as_str() == Some("queued"));
         for e in data["events"].as_array().into_iter().flatten() {
             let Some(seq) = e["seq"].as_u64().filter(|s| *s > self.cursor) else {
                 continue;
