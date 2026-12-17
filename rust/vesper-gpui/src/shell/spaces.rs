@@ -144,6 +144,14 @@ impl Workspace {
         self.show_spaces(None, w, cx);
         self.edit_space(w, cx);
     }
+    pub(super) fn resume_spaces(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.space_view.generation == 0 {
+            self.show_spaces(None, w, cx);
+        } else {
+            self.navigate(SPACES, w, cx);
+        }
+    }
+
     pub(super) fn show_spaces(
         &mut self,
         id: Option<String>,

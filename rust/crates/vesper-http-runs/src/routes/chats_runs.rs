@@ -65,7 +65,7 @@ use vesper_runner::store::chat_spaces as q_spaces;
 use vesper_runner::store::coordinator as q_coord;
 use vesper_runner::store::models::{
     ApprovalRequest, ChatAttachment, ChatMessage, ChatRepository as StoreChatRepository,
-    ChatSession, ChatSteer, PersonaCharacterProposal, PersonaProposal, Run, RunTurn,
+    ChatSession, ChatSteer, PersonaCharacterProposal, PersonaProposal, Run,
 };
 use vesper_runner::store::runner as q_runner;
 use vesper_runner::store::runs::{self as q_runs, ListRunsParams};
@@ -578,6 +578,10 @@ struct ChatMessageDto {
     run_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     turn_seq: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_backend: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     harness: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1772,18 +1776,36 @@ async fn to_messages(
     user: &User,
     msgs: &[ChatMessage],
 ) -> Result<Vec<ChatMessageDto>, ApiError> {
-    let mut turns_by_id: HashMap<Uuid, RunTurn> = HashMap::new();
-    let mut seen_runs: HashSet<Uuid> = HashSet::new();
-    for m in msgs {
-        if let (Some(rid), Some(_)) = (m.run_id, m.run_turn_id)
-            && seen_runs.insert(rid)
-        {
-            let turns = q_runs::list_turns(pool, rid)
-                .await
-                .map_err(|e| db_err("list turns", e))?;
-            for t in turns {
-                turns_by_id.insert(t.id, t);
-            }
+    // A chat can span several execution environments. Read the frozen run
+    // option and the producing turn's usage, never the chat's current values.
+    #[derive(sqlx::FromRow)]
+    struct MessageTurn {
+        id: Uuid,
+        run_id: Uuid,
+        seq: i32,
+        effort: Option<String>,
+        effort_level: Option<String>,
+        effort_reasons: Vec<String>,
+        execution_backend: Option<String>,
+        context_tokens: Option<Value>,
+    }
+    let ids: Vec<_> = msgs.iter().filter_map(|m| m.run_turn_id).collect();
+    let mut turns_by_id = HashMap::new();
+    if !ids.is_empty() {
+        let turns = sqlx::query_as::<_, MessageTurn>(
+            "SELECT t.id, t.run_id, t.seq, t.effort, t.effort_level, t.effort_reasons,
+                    r.resolved_spec #>> '{harness_options,isolation}' AS execution_backend,
+                    t.usage -> 'context_tokens' AS context_tokens
+             FROM run_turns t JOIN runs r ON r.id = t.run_id
+             WHERE t.id = ANY($1) AND r.workspace_id = $2",
+        )
+        .bind(&ids)
+        .bind(user.workspace_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| db_err("load message turns", e))?;
+        for t in turns {
+            turns_by_id.insert((t.run_id, t.id), t);
         }
     }
 
@@ -1854,15 +1876,28 @@ async fn to_messages(
     let mut out = Vec::with_capacity(msgs.len());
     for m in msgs {
         let mut turn_seq = None;
+        let mut execution_backend = None;
+        let mut context_tokens = None;
         let mut effort = None;
         let mut effort_level = None;
         let mut effort_reasons = None;
-        if let Some(tid) = m.run_turn_id
+        if let (Some(rid), Some(tid)) = (m.run_id, m.run_turn_id)
             && (m.role == "assistant" || m.role == "system")
-            && let Some(t) = turns_by_id.get(&tid)
+            && let Some(t) = turns_by_id.get(&(rid, tid))
         {
             turn_seq = Some(t.seq);
             if m.role == "assistant" {
+                execution_backend = Some(
+                    vesper_runner::execution::normalize_isolation(
+                        t.execution_backend.as_deref().unwrap_or_default(),
+                    )
+                    .to_owned(),
+                );
+                context_tokens = t
+                    .context_tokens
+                    .as_ref()
+                    .and_then(Value::as_i64)
+                    .filter(|n| *n > 0);
                 effort = t.effort.clone();
                 if let Some(lvl) = &t.effort_level {
                     effort_level = Some(lvl.clone());
@@ -1986,6 +2021,8 @@ async fn to_messages(
             body_md: m.body_md.clone(),
             run_id: m.run_id,
             turn_seq,
+            execution_backend,
+            context_tokens,
             harness: m.harness.clone(),
             model: m.model.clone(),
             effort,

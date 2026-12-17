@@ -85,7 +85,7 @@ pub(super) fn badge(text: impl Into<SharedString>, color: u32, g: Glyph) -> Div 
         .flex()
         .items_center()
         .gap(px(5.))
-        .text_size(px(12.))
+        .text_xs()
         .px(px(7.))
         .py(px(3.))
         .rounded(px(6.))

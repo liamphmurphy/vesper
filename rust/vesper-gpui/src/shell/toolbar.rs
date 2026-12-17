@@ -505,7 +505,7 @@ impl Workspace {
             Sidebar => return self.toggle_sidebar(w, cx),
             Inspector => {
                 if self.inspector {
-                    self.close_inspector(cx);
+                    self.close_inspector(w, cx);
                 } else {
                     self.inspector = true;
                     self.overlay_sidebar = false;
@@ -640,14 +640,15 @@ impl Workspace {
             .debug_selector(move || format!("tab-{index}"))
             .flex()
             .items_center()
-            .h(px(30.))
+            .h(rems(1.875))
+            .max_h(px(50.))
             .pl(px(10.))
             .pr_1()
             .gap(px(6.))
             .w(px(if self.compact || active { 174. } else { 136. }))
-            .min_w(px(110.))
+            .min_w(rems(6.875))
             .rounded(px(6.))
-            .text_size(px(12.))
+            .text_xs()
             .text_color(rgb(if active { TEXT } else { MUTED }))
             .when(active, |v| {
                 v.bg(rgb(hig::SELECTED))
@@ -682,13 +683,18 @@ impl Workspace {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().line_height(px(14.)).child(title.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .line_height(rems(0.875))
+                            .child(title.clone()),
+                    )
                     .when(!folder.is_empty(), |v| {
                         v.child(
                             div()
                                 .truncate()
-                                .text_size(px(10.))
-                                .line_height(px(11.))
+                                .text_xs()
+                                .line_height(rems(0.8125))
                                 .text_color(rgb(MUTED))
                                 .child(folder),
                         )
@@ -767,6 +773,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         use Command::*;
+        let tight =
+            viewport.width < px(920.) && gpui_component::Theme::global(cx).font_size > px(18.);
         let button = |title, icon, command| {
             tool(title, icon)
                 .on_click(cx.listener(move |this, _, w, cx| this.command(command, w, cx)))
@@ -791,7 +799,11 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .h_full()
-                    .w(px(side_width))
+                    .w(px(if tight {
+                        side_width.min(128.)
+                    } else {
+                        side_width
+                    }))
                     .flex_shrink_0()
                     .pr_3()
                     .mr_2()
@@ -835,19 +847,21 @@ impl Workspace {
                     .accessibility_label("Command palette")
                     .tooltip("Command palette")
                     .icon(IconName::Search)
-                    .child(
-                        div()
-                            .text_xs()
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .rounded(px(5.))
-                            .px_1()
-                            .child(if cfg!(target_os = "macos") {
-                                "⌘K"
-                            } else {
-                                "Ctrl K"
-                            }),
-                    )
+                    .when(!tight, |b| {
+                        b.child(
+                            div()
+                                .text_xs()
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .rounded(px(5.))
+                                .px_1()
+                                .child(if cfg!(target_os = "macos") {
+                                    "⌘K"
+                                } else {
+                                    "Ctrl K"
+                                }),
+                        )
+                    })
                     .on_click(cx.listener(|s, _, w, cx| s.command(Search, w, cx))),
             )
             .child(divider())

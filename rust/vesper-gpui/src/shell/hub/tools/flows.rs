@@ -725,10 +725,11 @@ impl Workspace {
                     })),
             )
         }
+        let name = string(v, "name");
         d.child(self.run_rows(Some(&key), cx)).child(
             link("delete", "Delete workflow…", cx, move |s, _, cx| {
                 s.ask(
-                    "Delete this workflow?".into(),
+                    format!("Delete “{name}”? This permanently removes the workflow, including its draft, published versions and automations. You can’t undo this."),
                     Method::DELETE,
                     format!("workflows/{key}"),
                     None,
@@ -1184,4 +1185,37 @@ fn disconnect_rechecks_the_named_workflow_revision(cx: &mut TestAppContext) {
                 .contains("workflow changed")
         )
     });
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn workflow_deletion_names_the_target_and_can_be_cancelled(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1300.), px(2100.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.hub.appearance.still = true;
+            s.show_route(Route::Workflows, w, cx);
+            s.tool_fixture(Route::Workflows, 0, cx);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let delete = ui.debug_bounds("hub-Delete workflow…").unwrap();
+    ui.simulate_click(delete.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let title = &ws.read(cx).hub.confirmation.as_ref().unwrap().title;
+        assert!(title.contains("Release readiness") && title.contains("automations"));
+    });
+    assert!(ui.debug_bounds("hub-Delete workflow").is_some());
+    assert!(ui.debug_bounds("hub-Confirm").is_none());
+    let cancel = ui.debug_bounds("hub-Cancel").unwrap();
+    ui.simulate_click(cancel.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| assert!(ws.read(cx).hub.confirmation.is_none()));
 }

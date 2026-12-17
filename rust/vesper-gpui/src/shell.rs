@@ -231,6 +231,8 @@ pub struct Workspace {
     compact: bool,
     focus: FocusHandle,
     inspector: bool,
+    inspector_close: FocusHandle,
+    inspector_origin: Option<FocusHandle>,
     model_picker: Option<usize>,
     palette: Option<toolbar::palette::Palette>,
     searching: bool,
@@ -325,6 +327,8 @@ impl Workspace {
             excerpt: None,
             matches: Default::default(),
             inspector: false,
+            inspector_close: cx.focus_handle(),
+            inspector_origin: None,
             model_picker: None,
             palette: None,
             side_slide: Default::default(),
@@ -378,6 +382,7 @@ impl Workspace {
         self.overlay_sidebar = false;
         self.model_picker = None;
         self.palette = None;
+        self.inspector_origin = None;
         self.stop_playback();
         self.detach_console();
         self.sync_split();
@@ -514,6 +519,8 @@ impl Render for Workspace {
         } else {
             toolbar::SIDEBAR
         };
+        let scale = f32::from(window.rem_size()) / 16.;
+        let side_width = side_width + (scale - 1.).max(0.) * 80.;
         let chat = route.is_none() && !matches!(index, NOTE | SPACES);
         let rail_width = if chat { inspector::RAIL_WIDTH } else { 0. };
         let right_width = if width <= 1250. { 386. } else { 416. } - rail_width;

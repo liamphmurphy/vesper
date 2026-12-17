@@ -174,6 +174,7 @@ impl Editor {
     }
 }
 
+#[cfg(test)]
 #[test]
 fn source_image_links_require_https_without_credentials() {
     assert!(valid_image_url("https://example.org/photo.png?size=2"));

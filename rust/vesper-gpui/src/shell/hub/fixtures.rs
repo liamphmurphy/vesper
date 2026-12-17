@@ -103,7 +103,7 @@ impl Workspace {
     pub(in crate::shell) fn bench_anchor(&self) -> ListOffset {
         let handle = match self.route() {
             Some(Route::Home) => self.hub.home.scroll.clone(),
-            Some(Route::Mission) => self.hub.mission.scroll.0.borrow().base_handle.clone(),
+            Some(Route::Mission) => return self.hub.mission.scroll.logical_scroll_top(),
             Some(Route::Library) => self.hub.library.scroll.0.borrow().base_handle.clone(),
             Some(Route::Reviews) => self.diff_scroll(),
             _ => return self.pages[0].scroll.state.logical_scroll_top(),

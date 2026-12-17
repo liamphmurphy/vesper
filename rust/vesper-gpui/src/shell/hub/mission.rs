@@ -26,7 +26,7 @@ pub(super) struct Mission {
     selected: usize,
     expanded: bool,
     requested: Option<String>,
-    pub(super) scroll: UniformListScrollHandle,
+    pub(super) scroll: ListState,
     pub(super) cleared: Value,
     tray: bool,
     updates: bool,
@@ -61,7 +61,7 @@ impl Mission {
             selected: 0,
             expanded: false,
             requested: None,
-            scroll: UniformListScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, px(240.)),
             cleared: Value::Null,
             tray: false,
             updates: false,
@@ -141,15 +141,22 @@ impl Workspace {
             .as_ref()
             .and_then(|id| q.items.iter().position(|r| r.id == *id));
         let ix = wanted.unwrap_or(ix);
+        if m.scroll.item_count() != q.items.len() {
+            m.scroll.reset(q.items.len());
+            m.scroll.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
+        }
         if let Some(ix) = wanted {
             if self.hub.pending.is_empty() {
                 self.hub.mission.requested = None;
             }
             self.hub.mission.expanded = true;
-            self.hub
-                .mission
-                .scroll
-                .scroll_to_item(ix, ScrollStrategy::Center);
+            self.hub.mission.scroll.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
         } else if self.hub.pending.is_empty() && self.hub.mission.requested.take().is_some() {
             self.hub.notice = Some("That item is no longer in the queue.".into());
         }
@@ -173,7 +180,7 @@ impl Workspace {
         m.requested = None;
         m.selected = 0;
         m.query.update(cx, |s, cx| s.set_value("", w, cx));
-        m.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        m.scroll.scroll_to(ListOffset::default());
         self.hub.confirmation = None;
         self.rebuild_mission(cx);
         w.focus(&self.focus, cx);
@@ -200,8 +207,10 @@ impl Workspace {
                     .small()
                     .ghost()
                     .w_full()
-                    .h(px(33.))
-                    .px_2()
+                    .h_auto()
+                    .min_h(rems(2.0625))
+                    .py(px(4.))
+                    .px(px(6.))
                     .rounded(px(7.))
                     .accessibility_label(*name)
                     .when(m.lane == i && m.inbox.is_none() && !m.rules, |b| {
@@ -210,6 +219,8 @@ impl Workspace {
                     .child(
                         row()
                             .flex_1()
+                            .min_w_0()
+                            .gap(px(5.))
                             .child(hig::icon(
                                 [
                                     Glyph::Inbox,
@@ -221,10 +232,19 @@ impl Workspace {
                                 [BLUE, hig::ORANGE, BLUE, hig::GREEN, MUTED][i],
                                 15.,
                             ))
-                            .child(div().flex_1().truncate().text_size(px(13.)).child(*name))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
+                                    .text_size(rems(13. / 16.))
+                                    .child(*name),
+                            )
                             .when(counts[i] > 0, |v| {
                                 v.child(
-                                    muted(counts[i].to_string()).font_weight(FontWeight::SEMIBOLD),
+                                    muted(counts[i].to_string())
+                                        .flex_none()
+                                        .font_weight(FontWeight::SEMIBOLD),
                                 )
                             }),
                     )
@@ -383,12 +403,12 @@ impl Workspace {
             "1" | "2" | "3" | "4" | "5" => {
                 self.choose_lane((key.as_bytes()[0] - b'1') as usize, None, w, cx)
             }
-            "j" | "down" | "k" | "up" => {
+            "j" | "down" | "k" | "up" if !m.items().is_empty() => {
                 m.selected = m
                     .selected
                     .saturating_add_signed(if matches!(key, "j" | "down") { 1 } else { -1 })
                     .min(m.items().len().saturating_sub(1));
-                m.scroll.scroll_to_item(m.selected, ScrollStrategy::Center);
+                m.scroll.scroll_to_reveal_item(m.selected);
             }
             "enter" | "a" | "d" | "u" | "e" | "r" => {
                 let key = if key == "r" { "always" } else { key };
@@ -466,17 +486,14 @@ impl Workspace {
         let details = stack()
             .flex_1()
             .gap_1()
-            .child(
-                muted(format!(
-                    "{}  ·  {}   {}",
-                    item.lane.to_uppercase(),
-                    item.kind_label,
-                    item.scope
-                ))
-                .truncate(),
-            )
-            .child(label(item.title.clone()).truncate())
-            .child(muted(item.subtitle.clone()).truncate());
+            .child(muted(format!(
+                "{}  ·  {}   {}",
+                item.lane.to_uppercase(),
+                item.kind_label,
+                item.scope
+            )))
+            .child(label(item.title.clone()).text_size(rems(14. / 16.)))
+            .child(muted(item.subtitle.clone()));
         let block = row()
             .child(hig::tile(glyph, tone, 32.))
             .child(details)
@@ -485,7 +502,7 @@ impl Workspace {
                 if i == m.selected { BLUE } else { MUTED },
                 15.,
             ));
-        div().px_4().py_1().h(px(90.)).child(
+        div().px_4().py(px(5.)).child(
             block
                 .id(("queue-item", i))
                 .role(Role::Button)
@@ -493,8 +510,8 @@ impl Workspace {
                 .aria_label(format!("Review {}", item.title))
                 .border_1()
                 .border_color(rgb(if i == m.selected { BLUE } else { BORDER }))
-                .focus(|v| v.border_color(rgb(BLUE)))
-                .size_full()
+                .focus_visible(row_focus)
+                .w_full()
                 .px_3()
                 .py_2()
                 .rounded_lg()
@@ -580,7 +597,7 @@ impl Workspace {
                     .when_some(actor, |v, name| v.child(label(name.to_owned())))
                     .child(muted(item.scope.clone())),
             )
-            .child(label(item.title.clone()).text_size(px(15.)));
+            .child(label(item.title.clone()).text_size(rems(15. / 16.)));
         if item.payload_kind == "pushRequest" {
             detail = detail.child(push::details(payload, &[]));
         } else {
@@ -691,11 +708,13 @@ impl Workspace {
         root = root.child(
             row()
                 .px_4()
-                .h(px(52.))
+                .min_h(px(52.))
+                .py(px(4.))
+                .flex_wrap()
                 .flex_shrink_0()
                 .border_b_1()
                 .border_color(rgb(BORDER))
-                .child(label(head.to_owned()).text_size(px(20.)).truncate())
+                .child(label(head.to_owned()).text_size(rems(1.25)))
                 .child(
                     muted(if width > 810. {
                         headline
@@ -844,10 +863,9 @@ impl Workspace {
             );
         } else {
             let owner = cx.entity();
-            let list = uniform_list("mission-queue", m.items().len(), move |range, _, cx| {
-                owner.update(cx, |s, cx| range.map(|i| s.mission_row(i, cx)).collect())
+            let list = list(m.scroll.clone(), move |i, _, cx| {
+                owner.update(cx, |s, cx| s.mission_row(i, cx).into_any_element())
             })
-            .track_scroll(&m.scroll)
             .flex_1()
             .min_h_0()
             .min_w_0();
@@ -862,7 +880,7 @@ impl Workspace {
                     button("back-queue", "‹ Back to queue").on_click(cx.listener(|s, _, _, cx| {
                         let m = &mut s.hub.mission;
                         m.expanded = false;
-                        m.scroll.scroll_to_item(m.selected, ScrollStrategy::Center);
+                        m.scroll.scroll_to_reveal_item(m.selected);
                         cx.notify()
                     })),
                 ));
@@ -874,7 +892,7 @@ impl Workspace {
                             v.w(relative(0.46)).border_l_1().border_color(rgb(BORDER))
                         })
                         .when(width < 830. && !m.expanded, |v| {
-                            v.h(relative(0.67)).flex_shrink_0()
+                            v.h(relative(0.53)).flex_shrink_0()
                         })
                         .when(width < 830. && m.expanded, |v| v.flex_1().min_h_0())
                         .bg(rgb(SURFACE))
@@ -883,7 +901,31 @@ impl Workspace {
             }
             root = root.child(split);
         }
-        root.child(muted("J K  move     A  approve     D  deny     E  done     U  undo     ↵  open     /  filter     1–5  lists").truncate().border_t_1().border_color(rgb(BORDER)).px_4().py_2())
+        root.child(
+            row()
+                .flex_wrap()
+                .flex_shrink_0()
+                .gap_x_3()
+                .gap_y_1()
+                .border_t_1()
+                .border_color(rgb(BORDER))
+                .px_4()
+                .py_2()
+                .children(
+                    [
+                        "J K  move",
+                        "A  approve",
+                        "D  deny",
+                        "E  done",
+                        "U  undo",
+                        "↵  open",
+                        "/  filter",
+                        "1–5  lists",
+                    ]
+                    .into_iter()
+                    .map(|hint| muted(hint).flex_none()),
+                ),
+        )
     }
 }
 

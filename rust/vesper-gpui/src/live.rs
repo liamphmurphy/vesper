@@ -79,6 +79,7 @@ pub enum Intent {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Proposal {
+    pub proposer: Option<String>,
     pub id: String,
     pub name: String,
     pub detail: String,
@@ -686,6 +687,10 @@ async fn pending(app: &VesperAppRuntime, chat: &str) -> Result<Option<Proposal>>
         .filter(|p| p["state"] == "pending" && p["chat_id"] == chat)
         .find_map(|p| {
             Some(Proposal {
+                proposer: p["proposed_by"]["name"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned),
                 id: p["id"].as_str()?.into(),
                 name: p["name"].as_str()?.into(),
                 detail: format!(
