@@ -2444,6 +2444,14 @@ fn plain_preview(md: &str) -> String {
     out
 }
 
+#[test]
+fn thread_preview_omits_code_and_bounds_unicode_text() {
+    let long = "🪐".repeat(200);
+    let body = format!("### **Reply**\n```rust\nprivate example\n```\n{long}");
+    assert_eq!(plain_preview(&body), format!("Reply {}", "🪐".repeat(154)));
+    assert!(plain_preview("~~~\ncode only\n~~~").is_empty());
+}
+
 async fn attach_chat_previews(pool: &PgPool, chats: &mut [ChatSessionDto]) -> Result<(), ApiError> {
     if chats.is_empty() {
         return Ok(());
@@ -3939,7 +3947,9 @@ async fn list_chat_asides(
         .list_chat_asides(u.workspace_id, u.id, id)
         .await
         .map_err(ApiError::from)?;
-    let asides = to_chats(&state, u, &rows).await?;
+    let mut asides = to_chats(&state, u, &rows).await?;
+    // Reuse the bounded, batched preview for the authorized child sessions.
+    attach_chat_previews(&state.pool, &mut asides).await?;
     #[derive(Serialize)]
     struct Resp {
         asides: Vec<ChatSessionDto>,
