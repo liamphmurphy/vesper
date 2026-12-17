@@ -1094,6 +1094,11 @@ struct ChatGalleryCardView: View {
 
 struct ChatProductCardView: View {
     let spec: ChatProductSpec
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var vizPalette: VizPalette {
+        colorScheme == .dark ? .dark : .light
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1102,6 +1107,7 @@ struct ChatProductCardView: View {
             }
             ForEach(Array(spec.items.enumerated()), id: \.offset) { _, item in
                 VStack(alignment: .leading, spacing: 6) {
+                    artworkView(for: item)
                     HStack(alignment: .top) {
                         Text(item.name).font(.callout.weight(.semibold))
                         Spacer()
@@ -1138,6 +1144,68 @@ struct ChatProductCardView: View {
         }
         .padding(12)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder
+    private func artworkView(for item: ChatProductItem) -> some View {
+        if let raw = item.image, let url = URL(string: raw) {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image):
+                    image
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 120)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                case .failure:
+                    svgFallbackView(item.svg)
+                case .empty:
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.secondary.opacity(0.12))
+                        .frame(height: 120)
+                @unknown default:
+                    EmptyView()
+                }
+            }
+        } else {
+            svgFallbackView(item.svg)
+        }
+    }
+
+    @ViewBuilder
+    private func svgFallbackView(_ rawSVG: String?) -> some View {
+        if let rawSVG, let frame = compiledSVGFrame(rawSVG) {
+            ZStack(alignment: .bottomLeading) {
+                NativeSVGView(document: frame.document, background: .clear)
+                    .padding(10)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 120)
+                Text("Illustration")
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(6)
+            }
+            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func compiledSVGFrame(_ svg: String) -> ChatSVGFrame? {
+        let themed = emSvgIsThemed(source: svg)
+        let key = EmbedCacheKey(
+            kind: .svgImage,
+            messageID: "product-fallback",
+            theme: themed ? vizPalette.fingerprint : "plain",
+            source: svg,
+            variant: ""
+        )
+        return ChatSVGNative.frame(
+            key,
+            source: ChatSVGNative.frameSource(svg, palette: vizPalette, themed: themed, step: nil)
+        )
     }
 }
 

@@ -201,6 +201,71 @@ fn media_cards_load_the_assistant_message_preview(cx: &mut TestAppContext) {
 
 #[cfg(feature = "snapshots")]
 #[gpui::test]
+fn product_svg_fallback_renders_only_when_no_real_photo_loads(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let svg = "<svg viewBox='0 0 240 160'><rect x='40' y='30' width='160' height='100' rx='12' fill='#7aa2f7'/></svg>";
+    let body = format!(
+        "```product\n{}\n```",
+        serde_json::json!({
+            "title": "CPUs",
+            "items": [
+                {
+                    "name": "Has Photo",
+                    "url": "https://example.org/with-photo",
+                    "svg": svg
+                },
+                {
+                    "name": "Missing Photo",
+                    "url": "https://example.org/no-photo",
+                    "svg": svg
+                },
+                {
+                    "name": "No Media",
+                    "url": "https://example.org/empty"
+                }
+            ]
+        })
+    );
+    let handle = cx.open_window(size(px(950.), px(930.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            let doc = &mut ws.pages[0];
+            doc.page.messages[1].body = body.clone();
+            doc.items[1].body_md = body.clone();
+            doc.meta[1]["body_md"] = body.clone().into();
+            let (client, _) = crate::live::review_fixture_with(cx, |path| {
+                assert_eq!(path, "/api/v1/chat-messages/reply/link-previews");
+                serde_json::json!({"previews": [
+                    {
+                        "url": "https://example.org/with-photo",
+                        "image_url": "/api/v1/link-previews/cover/image"
+                    },
+                    {
+                        "url": "https://example.org/no-photo"
+                    },
+                    {
+                        "url": "https://example.org/empty"
+                    }
+                ]})
+            });
+            ws.client = Some(client);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("media-photo-0").is_some());
+    assert!(visual.debug_bounds("media-svg-0").is_none());
+    assert!(visual.debug_bounds("media-photo-1").is_none());
+    assert!(visual.debug_bounds("media-svg-1").is_some());
+    assert!(visual.debug_bounds("media-photo-2").is_none());
+    assert!(visual.debug_bounds("media-svg-2").is_none());
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
 fn product_columns_compare_and_gallery_focus_follow_real_clicks(cx: &mut TestAppContext) {
     struct Fixture(Arc<card::Card>);
     impl Render for Fixture {
