@@ -14,57 +14,6 @@ pub(super) fn document_input(title: &str, template: &str) -> Value {
     body
 }
 
-/// One row in Knowledge's Artifacts view.
-#[derive(Debug, PartialEq)]
-pub(super) struct ArtifactRow {
-    pub(super) id: String,
-    pub(super) title: String,
-    pub(super) detail: String,
-}
-
-/// Artifacts for the Artifacts view, newest first as the API sends them.
-/// Notes are skipped: each is already a Knowledge page under Documents.
-pub(super) fn artifact_rows(list: &[Value], filter: &str) -> Vec<ArtifactRow> {
-    use vesper_client_knowledge::core::types::{contains_folded, fold_diacritics_lower};
-    let filter = fold_diacritics_lower(filter.trim());
-    list.iter()
-        .filter(|a| a["type"] != "note")
-        .filter_map(|a| {
-            let id = a["id"].as_str().filter(|id| valid(id))?.to_owned();
-            let title = a["title"].as_str().unwrap_or("").trim();
-            let kind = match a["type"].as_str().unwrap_or("") {
-                "prd" => "PRD",
-                "spec" => "Spec",
-                "adr" => "ADR",
-                "report" => "Report",
-                "design" => "Design",
-                "mockup" => "Mockup",
-                _ => "Artifact",
-            };
-            let display = a["display_id"].as_str().unwrap_or("");
-            let detail = if display.is_empty() || kind == display {
-                kind.to_owned()
-            } else {
-                format!("{kind} \u{00B7} {display}")
-            };
-            let summary = a["summary"].as_str().unwrap_or("");
-            let matches = filter.is_empty()
-                || [title, summary, display, kind]
-                    .iter()
-                    .any(|f| contains_folded(f, &filter));
-            matches.then(|| ArtifactRow {
-                id,
-                title: if title.is_empty() {
-                    "Untitled artifact".into()
-                } else {
-                    title.into()
-                },
-                detail,
-            })
-        })
-        .collect()
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Feed {
     Pages,
@@ -286,8 +235,6 @@ impl Vault {
                             .as_deref()
                             .is_some_and(|s| !s.is_empty())
                 }
-                // Artifacts aren't Knowledge pages; their pane lists them separately.
-                Pane::Artifacts => false,
                 Pane::Tag(tag) => kn::tags_of(&p.properties).contains(tag),
                 Pane::Unresolved => self
                     .links

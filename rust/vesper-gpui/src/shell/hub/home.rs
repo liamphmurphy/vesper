@@ -260,10 +260,18 @@ impl Workspace {
                     .icon(quiet(Glyph::Workflow))
                     .on_click(cx.listener(|s, _, w, cx| s.hub_open("/workflows", w, cx))),
             )
-            .child(
-                side_item("go-learn", "Learn", false)
-                    .icon(quiet(Destination::Learn.icon()))
-                    .on_click(cx.listener(|s, _, w, cx| s.hub_open("/learn", w, cx))),
+            .children(
+                [
+                    Destination::Learn,
+                    Destination::Artifacts,
+                    Destination::Canvases,
+                ]
+                .map(|p| {
+                    side_item(p.slug(), p.name(), false)
+                        .debug_selector(move || format!("home-{}", p.slug()))
+                        .icon(quiet(p.icon()))
+                        .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx)))
+                }),
             )
             .children(
                 pinned_home_tools(&self.desktop.preferences["home"])
@@ -1041,7 +1049,7 @@ mod sidebar_tests {
                         | Destination::Sheets
                 )
             )),
-            "document kinds live in Knowledge"
+            "fixed Home links and Knowledge shortcuts must not appear again as pins"
         );
     }
 

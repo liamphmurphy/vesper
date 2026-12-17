@@ -35,7 +35,6 @@ pub(in crate::shell) enum Pane {
     Designs,
     Canvases,
     Sheets,
-    Artifacts,
     Inbox,
     Review,
     Proposals,
@@ -71,7 +70,6 @@ pub(in crate::shell) struct Home {
     sheet_title: Entity<InputState>,
     sheet_desc: Entity<InputState>,
     workbooks_list: Vec<Value>,
-    artifacts_list: Vec<Value>,
     capture: Entity<TextareaState>,
     capturing: bool,
     filing: Option<String>,
@@ -176,7 +174,6 @@ impl Home {
                 Some(Workspace::home_submit_sheet_blank),
             ),
             workbooks_list: vec![],
-            artifacts_list: vec![],
             capture,
             capturing: false,
             filing: None,
@@ -213,7 +210,6 @@ impl Home {
             Pane::Designs => "Designs".into(),
             Pane::Canvases => "Canvases".into(),
             Pane::Sheets => "Sheets".into(),
-            Pane::Artifacts => "Artifacts".into(),
             Pane::Inbox => "Inbox".into(),
             Pane::Review => "Reviews".into(),
             Pane::Proposals => "Proposals".into(),
@@ -247,7 +243,6 @@ impl Workspace {
         for feed in Feed::ALL {
             self.home_fetch(feed, 0, w, cx);
         }
-        self.load_home_artifacts(w, cx);
         cx.notify();
     }
 
@@ -313,7 +308,6 @@ impl Workspace {
             "canvas" | "canvases" | "doc" | "docs" => Pane::Canvases,
             "sheet" | "sheets" => Pane::Sheets,
             "base" | "bases" => Pane::Bases,
-            "artifact" | "artifacts" => Pane::Artifacts,
             _ => Pane::Documents,
         };
         self.go_note(super::Destination::Home, w, cx);
@@ -331,7 +325,6 @@ impl Workspace {
         let is_canvases = pane == Pane::Canvases;
         let is_sheets = pane == Pane::Sheets;
         let is_bases = pane == Pane::Bases;
-        let is_artifacts = pane == Pane::Artifacts;
         self.knowledge.home.navigate(pane, w, cx);
         if is_bases {
             self.open_bases(false, w, cx);
@@ -341,8 +334,6 @@ impl Workspace {
             self.load_home_canvases(w, cx);
         } else if is_sheets {
             self.load_home_workbooks(w, cx);
-        } else if is_artifacts {
-            self.load_home_artifacts(w, cx);
         }
     }
 
@@ -420,27 +411,6 @@ impl Workspace {
                     && let Some(arr) = val["workbooks"].as_array()
                 {
                     ws.knowledge.home.workbooks_list = arr.clone();
-                    cx.notify();
-                }
-            },
-        );
-    }
-
-    fn load_home_artifacts(&self, w: &mut Window, cx: &mut Cx) {
-        if self.client.is_none() {
-            return;
-        }
-        self.note_request(
-            Method::GET,
-            "/api/v1/artifacts".into(),
-            None,
-            w,
-            cx,
-            |ws, res, _, cx| {
-                if let Ok(val) = res
-                    && let Some(arr) = val["artifacts"].as_array()
-                {
-                    ws.knowledge.home.artifacts_list = arr.clone();
                     cx.notify();
                 }
             },
