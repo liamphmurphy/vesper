@@ -229,6 +229,7 @@ pub(super) enum ActiveCanvasDrag {
 
 #[derive(Default)]
 pub(in crate::shell) struct CanvasState {
+    pub(super) saved: Option<Value>,
     pub(super) compact_rail: bool,
     pub(super) compact_inspector: bool,
     pub(in crate::shell) selected: Option<usize>,
@@ -1030,11 +1031,7 @@ impl DocumentView {
             None => return,
         };
         self.canvas.redo.push(current_snapshot);
-        if self.canvas.undo.is_empty() {
-            if let Ok(original) = serde_json::from_str(&self.source) {
-                self.json = original
-            }
-        } else {
+        {
             let item = &mut self.json[page_key(self.kind)][self.index][elements(self.kind)][i];
             let frame = if self.kind == Slides {
                 &mut item["frame"]

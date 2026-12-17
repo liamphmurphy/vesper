@@ -49,7 +49,7 @@ pub(in crate::shell) struct State {
     section: HashMap<Destination, usize>,
     pin: Option<(String, f32, f32)>,
     zoom_mockup: bool,
-    pub(super) raw_http: bool,
+    http_views: HashMap<String, studios::ResponseView>,
     baseline: Option<(String, String)>,
     period: usize,
     report_persona: String,
@@ -289,7 +289,7 @@ impl Workspace {
             self.hub.tools.pages.present = false;
             let pages = &mut self.hub.tools.pages;
             if let Some(doc) = pages.document.take()
-                && !doc.canvas.undo.is_empty()
+                && doc.dirty()
             {
                 pages.canvas_drafts.insert((doc.kind, doc.id.clone()), doc);
             }
@@ -394,6 +394,7 @@ impl Workspace {
                 }
                 Desktops => keys.push(("Desktop", format!("desktops/{id}"))),
                 Evals => {
+                    keys.push(("Personas", "personas".into()));
                     keys.push(("Suite", format!("evals/suites/{id}")));
                     keys.push(("Evaluations", format!("evals/suites/{id}/runs")));
                     let run = self.sub(p);
@@ -404,6 +405,7 @@ impl Workspace {
                             && valid(base)
                             && base != run
                         {
+                            keys.push(("Baseline evaluation", format!("evals/runs/{base}")));
                             keys.push((
                                 "Evaluation comparison",
                                 format!("evals/compare?baseline={base}&candidate={run}"),
@@ -444,9 +446,10 @@ impl Workspace {
             self.hub.data.remove("Study queue");
         }
         let (_, root, _) = p.index();
-        if path.ends_with("/versions")
+        if p == Canvases
+            && path.ends_with("/versions")
             && let Some(doc) = self.hub.tools.pages.document.as_mut()
-            && doc.kind == p
+            && doc.kind == Canvases
         {
             doc.canvas.undo.clear()
         }

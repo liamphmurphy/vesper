@@ -130,7 +130,7 @@ impl Workspace {
         header_left = header_left
             .child(label(name.clone()).text_size(px(14.)).min_w_0().truncate())
             .child(chip(format!("v{seq}"), BLUE).flex_shrink_0());
-        if !doc.canvas.undo.is_empty() {
+        if doc.dirty() {
             header_left = header_left
                 .child(chip("Unsaved", hig::ORANGE).flex_shrink_0())
                 .child(
@@ -389,6 +389,7 @@ impl Workspace {
                         .tooltip("Insert image"),
                 );
         } else {
+            use gpui_kit_assets::IconName as Glyph;
             let design_tools = [
                 (
                     "tool-select",

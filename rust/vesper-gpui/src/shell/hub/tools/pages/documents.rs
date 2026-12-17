@@ -34,6 +34,62 @@ pub(in crate::shell) struct DocumentView {
     shortcuts: bool,
     pub(in crate::shell) canvas: manipulation::CanvasState,
 }
+impl DocumentView {
+    pub(super) fn dirty(&self) -> bool {
+        self.canvas
+            .saved
+            .as_ref()
+            .map_or_else(|| !self.canvas.undo.is_empty(), |saved| saved != &self.json)
+    }
+}
+
+// Capture the exact editor state before the request. A design's wire body may
+// be canonicalized, so comparing that string to the live editor is unreliable.
+impl Workspace {
+    pub(in crate::shell::hub) fn version_submission(
+        &self,
+        path: &str,
+    ) -> Option<(Destination, String, i64, Value)> {
+        if !path.ends_with("/versions") {
+            return None;
+        }
+        let doc = self.hub.tools.pages.document.as_ref()?;
+        (matches!(doc.kind, Slides | Designs)
+            && save_path(doc.kind, self.meta(doc.kind)).as_deref() == Some(path))
+        .then(|| (doc.kind, doc.id.clone(), doc.seq, doc.json.clone()))
+    }
+    pub(in crate::shell::hub) fn accept_version(
+        &mut self,
+        (kind, id, base, sent): (Destination, String, i64, Value),
+        response: &Value,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let seq = n(response, "seq");
+        let pages = &mut self.hub.tools.pages;
+        let active = pages
+            .document
+            .as_ref()
+            .is_some_and(|d| d.kind == kind && d.id == id);
+        let doc = if active {
+            pages.document.as_mut()
+        } else {
+            pages.canvas_drafts.get_mut(&(kind, id))
+        };
+        let Some(doc) = doc.filter(|d| d.seq == base && seq > base) else {
+            return;
+        };
+        doc.seq = seq;
+        doc.source = response["body"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| sent.to_string());
+        doc.canvas.saved = Some(sent);
+        if active && doc.dirty() {
+            self.schedule_document_autosave(w, cx);
+        }
+    }
+}
 fn export_pptx(mut deck: sl::SlDeck, images: &Artwork) -> Vec<u8> {
     let assets = images
         .iter()
@@ -536,10 +592,10 @@ impl Workspace {
             .as_ref()
             .filter(|d| d.id == id && d.kind == p);
         let index = old.map_or(0, |d| d.index);
-        if old.is_some_and(|d| d.seq == seq) {
+        if old.is_some_and(|d| d.seq >= seq) {
             return;
         }
-        let staged = old.filter(|d| !d.canvas.undo.is_empty()).map(draft_json);
+        let staged = old.filter(|d| d.dirty()).map(draft_json);
         let source = string(v, "body");
         let json = if matches!(p, Slides | Designs) {
             serde_json::from_str(&source).unwrap_or_default()
@@ -564,6 +620,9 @@ impl Workspace {
             presenter_started: None,
             presenting: old.map_or(self.hub.tools.pages.present, |d| d.presenting),
         };
+        if matches!(p, Slides | Designs) {
+            d.canvas.saved = Some(d.json.clone());
+        }
         let key = (p, d.id.clone());
         let mut should_autosave = false;
         let pages = &mut self.hub.tools.pages;
@@ -698,6 +757,17 @@ impl Workspace {
         }
         let path = save_path(p, meta).ok_or("Missing document reference")?;
         let data = version_payload(seq, editable_body(p, &body)?);
+        if self.hub.busy {
+            return Err("Wait for the previous save to finish.".into());
+        }
+        if matches!(p, Slides | Designs) {
+            let next = read_json(&body)?;
+            if let Some(doc) = self.hub.tools.pages.document.as_mut()
+                && doc.json != next
+            {
+                doc.stage_structure(next);
+            }
+        }
         self.hub_write(Method::POST, path, Some(data), w, cx);
         Ok(())
     }
@@ -710,7 +780,7 @@ impl Workspace {
         let Some(doc) = self.hub.tools.pages.document.as_mut() else {
             return;
         };
-        if doc.canvas.undo.is_empty()
+        if !doc.dirty()
             || self
                 .hub
                 .tools
@@ -730,7 +800,7 @@ impl Workspace {
                 .timer(std::time::Duration::from_millis(900))
                 .await;
             let _ = this.update_in(cx, |ws, w, cx| {
-                if ws.account.epoch != acct_epoch || ws.hub.busy || ws.desktop.offline {
+                if ws.account.epoch != acct_epoch || ws.desktop.offline {
                     return;
                 }
                 let Some((seq, payload_str)) = ws
@@ -743,7 +813,7 @@ impl Workspace {
                         d.kind == kind
                             && d.id == id
                             && d.canvas.autosave_epoch == epoch
-                            && !d.canvas.undo.is_empty()
+                            && d.dirty()
                     })
                     .map(|d| {
                         (
@@ -759,7 +829,11 @@ impl Workspace {
                     return;
                 };
                 if !ws.hub.tools.pages.incoming.contains_key(&(kind, id)) {
-                    let _ = ws.save_version(kind, seq, payload_str, w, cx);
+                    if ws.hub.busy {
+                        ws.schedule_document_autosave(w, cx);
+                    } else if let Err(error) = ws.save_version(kind, seq, payload_str, w, cx) {
+                        ws.hub.notice = Some(error);
+                    }
                 }
             });
         })
@@ -1119,7 +1193,7 @@ impl Workspace {
                             if pages.incoming.get(&key)!=Some(&incoming){return Err("Compare again with the latest version.".into())}
                             let d=pages.document.as_mut().filter(|d| d.id==key.1&&d.kind==p).ok_or("Document changed")?;
                             let body=if keep{Some(read_json(&editable_body(p,&f[1])?)?)}else{None};
-                            d.seq=n(&incoming,"seq");d.json=incoming["body"].clone();d.source=d.json.to_string();d.canvas=Default::default();
+                            d.seq=n(&incoming,"seq");d.json=incoming["body"].clone();d.source=d.json.to_string();d.canvas=Default::default();if p!=Canvases {d.canvas.saved=Some(d.json.clone());}
                             if let Some(body)=body{d.stage_structure(body)}else{d.show(p,d.index)}
                             pages.incoming.remove(&key);s.close_sheet(cx);Ok(())
                         })
@@ -1881,7 +1955,7 @@ impl Workspace {
                 p.canvas_drafts
                     .values()
                     .chain(p.document.iter())
-                    .filter(|d| !d.canvas.undo.is_empty())
+                    .filter(|d| d.dirty())
                     .map(draft_json),
             )
             .collect()
