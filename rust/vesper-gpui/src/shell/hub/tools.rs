@@ -856,6 +856,8 @@ impl Workspace {
         }
         stack()
             .flex_1()
+            .min_h_0()
+            .min_w_0()
             .when(!matches!(r, Route::Settings | Route::Page(_)), |v| {
                 v.child(
                     row()

@@ -688,8 +688,49 @@ impl Workspace {
             .child(self.tool_actions(Route::Page(p), cx))
     }
     pub(super) fn page_screen(&self, p: Destination, width: f32, cx: &mut Cx) -> Div {
+        let selected_id = self.selected(p);
+        let studio_full_bleed = matches!(p, Slides | Designs)
+            && !selected_id.is_empty()
+            && !self
+                .hub
+                .tools
+                .pages
+                .incoming
+                .contains_key(&(p, selected_id.to_owned()))
+            && self
+                .hub
+                .tools
+                .pages
+                .document
+                .as_ref()
+                .is_some_and(|d| d.id == selected_id && d.kind == p);
+        if studio_full_bleed {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                .child(self.document_page(p, width, cx));
+        }
+        let sheet_full_bleed = p == Sheets
+            && !selected_id.is_empty()
+            && self.hub.data("Workbook")["workbook"]["id"].as_str() == Some(selected_id);
+        if sheet_full_bleed {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .overflow_hidden()
+                .child(self.spreadsheets_page(width, cx));
+        }
         let mut d = stack().gap_3().w_full().max_w(px(1080.));
-        if !self.selected(p).is_empty() {
+        if !selected_id.is_empty() {
             d = d.child(
                 row()
                     .child(link(
@@ -717,12 +758,7 @@ impl Workspace {
             _ => self.document_page(p, width, cx),
         };
         body(
-            SharedString::from(format!(
-                "{}-{}-{}",
-                p.name(),
-                self.selected(p),
-                self.section(p)
-            )),
+            SharedString::from(format!("{}-{}-{}", p.name(), selected_id, self.section(p))),
             stack().items_center().child(d.child(content)),
         )
     }
@@ -738,6 +774,58 @@ impl Workspace {
             return;
         }
         if std::env::var_os("VESPER_GPUI_DETAIL").is_some() {
+            if p == Sheets {
+                self.set_page_id(Sheets, "fixture");
+                let sheet = json!({
+                    "id": "sheet-1",
+                    "name": "Q4 Budget",
+                    "cells": {
+                        "A1": {"raw": "Category", "format": {"bold": true}},
+                        "B1": {"raw": "Planned", "format": {"bold": true}},
+                        "C1": {"raw": "Actual", "format": {"bold": true}},
+                        "A2": {"raw": "Infrastructure"},
+                        "B2": {"raw": "4200", "format": {"kind": "currency"}},
+                        "C2": {"raw": "3890", "format": {"kind": "currency"}},
+                        "A3": {"raw": "Design tools"},
+                        "B3": {"raw": "1200", "format": {"kind": "currency"}},
+                        "C3": {"raw": "1180", "format": {"kind": "currency"}},
+                        "A4": {"raw": "Total", "format": {"bold": true}},
+                        "B4": {"raw": "=SUM(B2:B3)", "format": {"bold": true, "kind": "currency"}},
+                        "C4": {"raw": "=SUM(C2:C3)", "format": {"bold": true, "kind": "currency"}}
+                    }
+                });
+                let eval = json!({
+                    "id": "sheet-1",
+                    "name": "Q4 Budget",
+                    "cells": {
+                        "A1": {"display": "Category"},
+                        "B1": {"display": "Planned"},
+                        "C1": {"display": "Actual"},
+                        "A2": {"display": "Infrastructure"},
+                        "B2": {"display": "$4,200"},
+                        "C2": {"display": "$3,890"},
+                        "A3": {"display": "Design tools"},
+                        "B3": {"display": "$1,200"},
+                        "C3": {"display": "$1,180"},
+                        "A4": {"display": "Total"},
+                        "B4": {"display": "$5,400"},
+                        "C4": {"display": "$5,070"}
+                    }
+                });
+                self.hub.data.insert(
+                    "Sheets",
+                    json!({"workbooks":[{"id":"fixture","title":"Q4 Budget","version":3}]}),
+                );
+                self.hub.data.insert(
+                    "Workbook",
+                    json!({
+                        "workbook": {"id":"fixture","title":"Q4 Budget","version":3,"sheets":[sheet]},
+                        "evaluated": {"sheets":[eval]},
+                        "proposals": []
+                    }),
+                );
+                return;
+            }
             if p == Learn {
                 self.set_page_id(Learn, "course");
                 self.hub.data.insert("Course",json!({"summary":{"id":"course","topic":"Color and contrast","state":"ready","studyable":true},"goal":"Improve readability","chat_id":"study-chat",
