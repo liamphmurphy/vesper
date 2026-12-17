@@ -15,6 +15,7 @@ mod vault;
 pub(in crate::shell) use sheets::Sheet;
 mod flows;
 pub(in crate::shell) mod pages;
+mod request;
 mod workspace;
 use workspace::*;
 mod reviews;
@@ -208,7 +209,8 @@ impl Pair {
             value: cx.new(|cx| {
                 InputState::new(w, cx)
                     .masked(
-                        v["secret_handle"].is_string()
+                        pages::studios::collections::protected(field(&v, "key"))
+                            || v["secret_handle"].is_string()
                             || matches!(
                                 field(&v, "key").to_ascii_lowercase().as_str(),
                                 "authorization"
@@ -244,6 +246,7 @@ pub(super) type Submit =
 type FieldValidator = fn(&str, &str) -> Option<&'static str>;
 struct Form {
     execution: Option<Value>,
+    request_tab: usize,
     answers: Vec<String>,
     advanced: bool,
     key: Option<String>,
@@ -326,6 +329,8 @@ impl Workspace {
                         | "Month day"
                         | "Weekdays"
                         | "Cron expression"
+                        | "Name"
+                        | "Method"
                         | "URL"
                         | "Authentication"
                         | "Branch route"
@@ -342,6 +347,7 @@ impl Workspace {
         self.hub.confirmation = None;
         self.hub.tools.form = Some(Form {
             execution: None,
+            request_tab: 1,
             answers: Vec::new(),
             advanced: false,
             key,
@@ -414,80 +420,27 @@ impl Workspace {
         cx.notify()
     }
     fn form_view(&self, f: &Form, cx: &Cx) -> Div {
-        let actions = row()
-            .flex_wrap()
-            .child(heading(f.title.clone()))
-            .when(
-                f.title == "Saved request" || f.title == "New request",
-                |v| {
-                    v.child(
-                        link("format-body", "Format JSON", cx, |s, w, cx| {
-                            if let Some(f) = &mut s.hub.tools.form
-                                && let Some((_, Editor::Area(i))) =
-                                    f.fields.iter().find(|(name, _)| *name == "Body")
-                            {
-                                match serde_json::from_str::<Value>(&i.read(cx).value()) {
-                                    Ok(value) => {
-                                        i.update(cx, |e, cx| {
-                                            e.set_value(format!("{value:#}"), w, cx)
-                                        });
-                                        f.error = None
-                                    }
-                                    Err(_) => {
-                                        f.error = Some("Body must be valid JSON to format.".into())
-                                    }
-                                }
-                            }
+        let request = matches!(f.title.as_str(), "New request" | "Saved request");
+        let mut d = if request {
+            self.request_header(f, cx)
+        } else {
+            stack().gap_3().p_4().child(
+                row()
+                    .flex_wrap()
+                    .child(heading(f.title.clone()))
+                    .child(
+                        link("close-form", "Cancel", cx, |s, _, _| {
+                            s.hub.tools.form = None
                         })
                         .disabled(self.hub.busy),
                     )
-                },
+                    .child(
+                        link("save-form", f.action, cx, Self::submit_form)
+                            .primary()
+                            .disabled(self.hub.busy),
+                    ),
             )
-            .when(f.title == "Saved request", |v| {
-                v.child(
-                    link("send-draft", "Send without saving", cx, |s, w, cx| {
-                        s.submit_as(true, w, cx)
-                    })
-                    .disabled(self.hub.busy),
-                )
-            })
-            .child(
-                link(
-                    "close-form",
-                    if f.title == "Saved request" {
-                        "Discard edits"
-                    } else {
-                        "Cancel"
-                    },
-                    cx,
-                    |s, _, _| s.hub.tools.form = None,
-                )
-                .disabled(self.hub.busy),
-            )
-            .child(
-                link("save-form", f.action, cx, Self::submit_form)
-                    .primary()
-                    .disabled(self.hub.busy),
-            );
-        let mut d = stack().gap_3().p_4().child(actions);
-        if f.title == "Saved request" {
-            d = d.child(label(self.http_draft_target(&f.line("URL", cx))));
-            if let Some(v) = &f.execution {
-                let sent = if field(v, "error").is_empty() {
-                    "Sent · draft unsaved"
-                } else {
-                    "Send failed · draft unsaved"
-                };
-                d = d.child(
-                    stack()
-                        .id("draft-response")
-                        .max_h(px(220.))
-                        .overflow_y_scroll()
-                        .child(label(sent))
-                        .child(self.draft_execution(v, cx).flex_shrink_0()),
-                );
-            }
-        }
+        };
         if let Some(err) = &f.error {
             d = d.child(muted(err.clone()).text_color(rgb(RED)))
         }
@@ -498,228 +451,189 @@ impl Workspace {
                 .flex_1()
                 .items_center()
                 .child(
-                    card()
+                    (if request { stack() } else { card() })
                         .flex_shrink_0()
                         .w_full()
-                        .max_w(px(760.))
+                        .max_w(px(if request { 1080. } else { 760. }))
                         .gap_3()
-                        .children(f.fields.iter().enumerate().map(|(idx, (name, e))| {
-                            if *name == "Tool arguments" && f.line("Task kind", cx) != "custom_app"
-                                || *name == "Instructions"
-                                    && f.line("Task kind", cx) == "custom_app"
-                            {
-                                return div();
-                            }
-                            if *name == "Known lesson keys" && !f.advanced {
-                                return div();
-                            }
-                            let mut field = stack().gap_1().child(label(*name));
-                            if f.invalid == Some(*name)
-                                && let Some(validate) = f.validate
-                                && let Some(error) = validate(name, &f.line(name, cx))
-                            {
-                                field = field.child(muted(error).text_color(rgb(RED)));
-                            }
-                            match e {
-                                Editor::Pairs(entries) => {
-                                    let mut field = field;
-                                    for (j, p) in entries.iter().enumerate() {
-                                        field = field.child(
-                                            row()
-                                                .child(
-                                                    link(
-                                                        format!("enabled-{idx}-{j}"),
-                                                        if p.enabled { "On" } else { "Off" },
-                                                        cx,
-                                                        move |s, _, _| {
-                                                            if let Some(Editor::Pairs(items)) = s
-                                                                .hub
-                                                                .tools
-                                                                .form
-                                                                .as_mut()
-                                                                .and_then(|f| f.fields.get_mut(idx))
-                                                                .map(|p| &mut p.1)
-                                                                && let Some(p) = items.get_mut(j)
-                                                            {
-                                                                p.enabled = !p.enabled
-                                                            }
-                                                        },
-                                                    )
-                                                    .disabled(self.hub.busy),
-                                                )
-                                                .child(
-                                                    Input::new(&p.key)
-                                                        .aria_label("Key")
-                                                        .disabled(self.hub.busy),
-                                                )
-                                                .child(
-                                                    Input::new(&p.value)
-                                                        .aria_label("Value")
-                                                        .disabled(self.hub.busy),
-                                                )
-                                                .child(
-                                                    link(
-                                                        format!("remove-{idx}-{j}"),
-                                                        "Remove",
-                                                        cx,
-                                                        move |s, _, _| {
-                                                            if let Some(Editor::Pairs(items)) = s
-                                                                .hub
-                                                                .tools
-                                                                .form
-                                                                .as_mut()
-                                                                .and_then(|f| f.fields.get_mut(idx))
-                                                                .map(|p| &mut p.1)
-                                                                && j < items.len()
-                                                            {
-                                                                items.remove(j);
-                                                            }
-                                                        },
-                                                    )
-                                                    .disabled(self.hub.busy),
-                                                ),
-                                        );
+                        .children(
+                            f.fields
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, (name, _))| {
+                                    !request || request::visible(f.request_tab, name)
+                                })
+                                .map(|(idx, (name, e))| {
+                                    if *name == "Tool arguments"
+                                        && f.line("Task kind", cx) != "custom_app"
+                                        || *name == "Instructions"
+                                            && f.line("Task kind", cx) == "custom_app"
+                                    {
+                                        return div();
                                     }
-                                    field.child(
-                                        link(("add-row", idx), "+ Add row", cx, move |s, w, cx| {
-                                            if let Some(Editor::Pairs(items)) = s
-                                                .hub
-                                                .tools
-                                                .form
-                                                .as_mut()
-                                                .and_then(|f| f.fields.get_mut(idx))
-                                                .map(|p| &mut p.1)
+                                    if *name == "Known lesson keys" && !f.advanced {
+                                        return div();
+                                    }
+                                    let mut field = stack().gap_1().child(label(*name));
+                                    if f.invalid == Some(*name)
+                                        && let Some(validate) = f.validate
+                                        && let Some(error) = validate(name, &f.line(name, cx))
+                                    {
+                                        field = field.child(muted(error).text_color(rgb(RED)));
+                                    }
+                                    match e {
+                                        Editor::Pairs(entries) => {
+                                            self.pair_rows(idx, name, entries, cx)
+                                        }
+                                        Editor::Line(i) => {
+                                            self.choice_field(f, idx, field, name, i, cx)
+                                        }
+                                        Editor::Area(i) => {
+                                            let mut field = field;
+                                            if *name == "Selected line"
+                                                && f.action == "Save comment"
                                             {
-                                                items.push(Pair::new(json!({}), w, cx))
-                                            }
-                                        })
-                                        .disabled(self.hub.busy),
-                                    )
-                                }
-                                Editor::Line(i) => self.choice_field(f, idx, field, name, i, cx),
-                                Editor::Area(i) => {
-                                    let mut field = field;
-                                    if *name == "Selected line" && f.action == "Save comment" {
-                                        return field.child(
-                                            card().child(
-                                                div()
-                                                    .child(i.read(cx).value().to_string())
-                                                    .font_family("Menlo"),
-                                            ),
-                                        );
-                                    }
-                                    if matches!(*name, "Units and lessons" | "Cases · JSON") {
-                                        if *name == "Units and lessons" {
-                                            field = field.child(self.outline_rows(i, f, cx));
-                                        } else if let Ok(cases) =
-                                            serde_json::from_str::<Vec<Value>>(&i.read(cx).value())
-                                        {
-                                            field = stack()
-                                                .gap_1()
-                                                .child(label("Existing cases"))
-                                                .children(
-                                                    cases.iter().map(|v| muted(string(v, "name"))),
+                                                return field.child(
+                                                    card().child(
+                                                        div()
+                                                            .child(i.read(cx).value().to_string())
+                                                            .font_family("Menlo"),
+                                                    ),
                                                 );
-                                        }
-                                        field = field.child(link(
-                                            "raw-editor",
-                                            if f.advanced {
-                                                "Hide advanced fields"
-                                            } else {
-                                                "Advanced fields…"
-                                            },
-                                            cx,
-                                            |s, _, _| {
-                                                if let Some(f) = s.hub.tools.form.as_mut() {
-                                                    f.advanced = !f.advanced
-                                                }
-                                            },
-                                        ));
-                                        if !f.advanced {
-                                            return field;
-                                        }
-                                    }
-                                    if *name == "Choose one" {
-                                        for (ix, opt) in f.answers.iter().enumerate() {
-                                            let editor = i.clone();
-                                            let opt = opt.clone();
-                                            field = field.child(
-                                                tab(
-                                                    ("option", ix),
-                                                    opt.clone(),
-                                                    i.read(cx).value().as_ref() == opt.as_str(),
-                                                )
-                                                .disabled(self.hub.busy)
-                                                .on_click(cx.listener(move |_, _, w, cx| {
-                                                    editor.update(cx, |s, cx| {
-                                                        s.set_value(opt.clone(), w, cx)
-                                                    });
-                                                    cx.notify()
-                                                })),
-                                            );
-                                        }
-                                        return field;
-                                    }
-                                    if *name == "Arrange in order" {
-                                        let values = serde_json::from_str::<Vec<String>>(
-                                            &i.read(cx).value(),
-                                        )
-                                        .unwrap_or_default();
-                                        for (ix, opt) in values.iter().enumerate() {
-                                            let mut line = row().child(
-                                                label(format!("{}. {opt}", ix + 1)).flex_1(),
-                                            );
-                                            for (delta, caption) in
-                                                [(-1isize, "Move up"), (1, "Move down")]
+                                            }
+                                            if matches!(*name, "Units and lessons" | "Cases · JSON")
                                             {
-                                                let editor = i.clone();
-                                                let dest = ix
-                                                    .checked_add_signed(delta)
-                                                    .filter(|j| *j < values.len());
-                                                line =
-                                                    line.child(
-                                                        link(
-                                                            format!("order-{ix}-{delta}"),
-                                                            caption,
-                                                            cx,
-                                                            move |_, w, cx| {
-                                                                if let Some(j) = dest
-                                                                    && let Ok(mut v) =
-                                                                        serde_json::from_str::<
-                                                                            Vec<String>,
-                                                                        >(
-                                                                            &editor
-                                                                                .read(cx)
-                                                                                .value(),
-                                                                        )
-                                                                    && ix < v.len()
-                                                                    && j < v.len()
-                                                                {
-                                                                    v.swap(ix, j);
-                                                                    editor.update(cx, |s, cx| {
-                                                                        s.set_value(
-                                                                            json!(v).to_string(),
-                                                                            w,
-                                                                            cx,
-                                                                        )
-                                                                    });
-                                                                }
-                                                            },
+                                                if *name == "Units and lessons" {
+                                                    field =
+                                                        field.child(self.outline_rows(i, f, cx));
+                                                } else if let Ok(cases) =
+                                                    serde_json::from_str::<Vec<Value>>(
+                                                        &i.read(cx).value(),
+                                                    )
+                                                {
+                                                    field = stack()
+                                                        .gap_1()
+                                                        .child(label("Existing cases"))
+                                                        .children(
+                                                            cases
+                                                                .iter()
+                                                                .map(|v| muted(string(v, "name"))),
+                                                        );
+                                                }
+                                                field = field.child(link(
+                                                    "raw-editor",
+                                                    if f.advanced {
+                                                        "Hide advanced fields"
+                                                    } else {
+                                                        "Advanced fields…"
+                                                    },
+                                                    cx,
+                                                    |s, _, _| {
+                                                        if let Some(f) = s.hub.tools.form.as_mut() {
+                                                            f.advanced = !f.advanced
+                                                        }
+                                                    },
+                                                ));
+                                                if !f.advanced {
+                                                    return field;
+                                                }
+                                            }
+                                            if *name == "Choose one" {
+                                                for (ix, opt) in f.answers.iter().enumerate() {
+                                                    let editor = i.clone();
+                                                    let opt = opt.clone();
+                                                    field = field.child(
+                                                        tab(
+                                                            ("option", ix),
+                                                            opt.clone(),
+                                                            i.read(cx).value().as_ref()
+                                                                == opt.as_str(),
                                                         )
-                                                        .disabled(dest.is_none() || self.hub.busy)
-                                                        .accessibility_label(format!(
-                                                            "{caption} {opt}"
+                                                        .disabled(self.hub.busy)
+                                                        .on_click(cx.listener(
+                                                            move |_, _, w, cx| {
+                                                                editor.update(cx, |s, cx| {
+                                                                    s.set_value(opt.clone(), w, cx)
+                                                                });
+                                                                cx.notify()
+                                                            },
                                                         )),
                                                     );
+                                                }
+                                                return field;
                                             }
-                                            field = field.child(line);
+                                            if *name == "Arrange in order" {
+                                                let values = serde_json::from_str::<Vec<String>>(
+                                                    &i.read(cx).value(),
+                                                )
+                                                .unwrap_or_default();
+                                                for (ix, opt) in values.iter().enumerate() {
+                                                    let mut line = row().child(
+                                                        label(format!("{}. {opt}", ix + 1))
+                                                            .flex_1(),
+                                                    );
+                                                    for (delta, caption) in
+                                                        [(-1isize, "Move up"), (1, "Move down")]
+                                                    {
+                                                        let editor = i.clone();
+                                                        let dest = ix
+                                                            .checked_add_signed(delta)
+                                                            .filter(|j| *j < values.len());
+                                                        line = line.child(
+                                                            link(
+                                                                format!("order-{ix}-{delta}"),
+                                                                caption,
+                                                                cx,
+                                                                move |_, w, cx| {
+                                                                    if let Some(j) = dest
+                                                                        && let Ok(mut v) =
+                                                                            serde_json::from_str::<
+                                                                                Vec<String>,
+                                                                            >(
+                                                                                &editor
+                                                                                    .read(cx)
+                                                                                    .value(),
+                                                                            )
+                                                                        && ix < v.len()
+                                                                        && j < v.len()
+                                                                    {
+                                                                        v.swap(ix, j);
+                                                                        editor.update(
+                                                                            cx,
+                                                                            |s, cx| {
+                                                                                s.set_value(
+                                                                                    json!(v)
+                                                                                        .to_string(
+                                                                                        ),
+                                                                                    w,
+                                                                                    cx,
+                                                                                )
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                },
+                                                            )
+                                                            .disabled(
+                                                                dest.is_none() || self.hub.busy,
+                                                            )
+                                                            .accessibility_label(format!(
+                                                                "{caption} {opt}"
+                                                            )),
+                                                        );
+                                                    }
+                                                    field = field.child(line);
+                                                }
+                                                return field;
+                                            }
+                                            field.child(Textarea::new(i).disabled(self.hub.busy))
                                         }
-                                        return field;
                                     }
-                                    field.child(Textarea::new(i).disabled(self.hub.busy))
-                                }
-                            }
-                        })),
+                                }),
+                        )
+                        .when_some(f.execution.as_ref(), |v, e| {
+                            v.child(section_title("Last response"))
+                                .child(self.draft_execution(e, cx))
+                        }),
                 ),
         )
     }

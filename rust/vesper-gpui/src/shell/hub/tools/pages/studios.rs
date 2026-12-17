@@ -47,7 +47,7 @@ fn request_auth(old: &Value, f: &Values) -> Result<Value, String> {
     Ok(auth)
 }
 
-mod collections;
+pub(in crate::shell::hub::tools) mod collections;
 use collections::*;
 mod response;
 pub(super) use response::ResponseView;
@@ -217,13 +217,13 @@ impl Workspace {
                 "name": required(&f["Name"])?,
                 "method": required(&f["Method"])?.to_uppercase(),
                 "url": required(&f["URL"])?,
-                "params": pairs(&f["Parameters"], &v, "params")?,
-                "headers": pairs(&f["Headers"], &v, "headers")?,
+                "params": request_pairs(&f["Parameters"], &v, "params")?,
+                "headers": request_pairs(&f["Headers"], &v, "headers")?,
                 "body": f["Body"],
                 "body_mode": f["Body mode"],
                 "timeout_ms": timeout,
                 "auth": request_auth(&v["auth"], f)?,
-                "body_form": pairs(&f["Form data"], &v, "body_form")?,
+                "body_form": request_pairs(&f["Form data"], &v, "body_form")?,
                 "follow_redirects": f["Follow redirects"] == "Yes"
             });
             for key in ["folder_id", "sort_order"] {

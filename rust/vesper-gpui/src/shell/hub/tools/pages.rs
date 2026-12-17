@@ -7,7 +7,7 @@ pub(in crate::shell) mod documents;
 mod learning;
 mod recorder;
 mod spreadsheets;
-mod studios;
+pub(in crate::shell::hub::tools) mod studios;
 mod week;
 use Destination::*;
 
@@ -578,6 +578,32 @@ impl Workspace {
                     .tooltip(title(v))
                     .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, &id, w, cx))),
             )
+        }
+        if p == Http && !self.selected(p).is_empty() {
+            let bundle = self.hub.data("Collection");
+            if bundle["workspace"]["id"] == self.selected(p) {
+                nav = nav.child(sidebar_group("Saved requests"));
+                for (i, r) in array(bundle, "requests").iter().enumerate() {
+                    let request = r.clone();
+                    nav = nav.child(
+                        side_item(
+                            ("http-request", i),
+                            format!("{}   {}", field(r, "method"), title(r)),
+                            false,
+                        )
+                        .disabled(self.hub.tools.form.is_some())
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.request_form(request.clone(), w, cx)),
+                        ),
+                    );
+                }
+                nav = nav.child(
+                    link("new-request", "+ New request…", cx, |s, w, cx| {
+                        s.request_form(Value::Null, w, cx)
+                    })
+                    .disabled(self.hub.tools.form.is_some()),
+                );
+            }
         }
         if p == Evals {
             if !self.selected(p).is_empty() {
