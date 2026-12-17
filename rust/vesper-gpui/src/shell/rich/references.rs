@@ -484,7 +484,7 @@ fn source_rows(
             let menu = mode.clone();
             actions = actions.child(bubble::more(n).on_click(move |_, w, cx| {
                 menu.update(cx, |m, _| {
-                    *m = if matches!(m,Mode::Options(i) if *i==n) {
+                    *m = if matches!(m, Mode::Options(i) if *i == n) {
                         Mode::List
                     } else {
                         Mode::Options(n)
@@ -492,7 +492,7 @@ fn source_rows(
                 });
                 w.refresh();
             }));
-            if matches!(mode.read(cx),Mode::Options(i) if *i==n) {
+            if matches!(mode.read(cx), Mode::Options(i) if *i == n) {
                 let preview = mode.clone();
                 let edit = mode.clone();
                 let reset = mode.clone();
@@ -552,8 +552,9 @@ fn source_rows(
                         }),
                 );
             }
-            if matches!(mode.read(cx),Mode::Detail(i) if *i==n) {
+            if matches!(mode.read(cx), Mode::Detail(i) if *i == n) {
                 let url = hint.clone();
+                let edit = mode.clone();
                 return div()
                     .flex()
                     .flex_col()
@@ -569,6 +570,7 @@ fn source_rows(
                             .gap_1()
                             .child(
                                 Button::new("back-sources")
+                                    .debug_selector(|| "source-back".into())
                                     .small()
                                     .ghost()
                                     .label("Back")
@@ -578,7 +580,23 @@ fn source_rows(
                                     }),
                             )
                             .child(div().flex_1())
-                            .children(reply.save_link(format!("save-detail-{id}"), &hint, cx))
+                            .child(
+                                Button::new("detail-image")
+                                    .small()
+                                    .ghost()
+                                    .label("Change image")
+                                    .on_click(move |_, w, cx| {
+                                        let input = Editor::new(w, cx);
+                                        edit.update(cx, |m, _| *m = Mode::Edit(n, input));
+                                        w.refresh();
+                                    }),
+                            )
+                            .when(meta["saved"] == true, |v| {
+                                v.child(style::icon(Glyph::Check, style::BLUE, 16.))
+                            })
+                            .when(meta["saved"] != true, |v| {
+                                v.children(reply.save_link(format!("save-detail-{id}"), &hint, cx))
+                            })
                             .child(
                                 Button::new("open-source")
                                     .small()
@@ -622,6 +640,7 @@ fn source_rows(
             .when(web, |v| {
                 v.child(style::icon(Glyph::ArrowUpRight, MUTED, 11.))
             });
+        let preview = mode.clone();
         let source = div()
             .flex()
             .items_center()
@@ -630,9 +649,11 @@ fn source_rows(
             .min_w_0()
             .child(
                 Button::new(key)
+                    .debug_selector(move || format!("source-card-{n}"))
                     .small()
                     .ghost()
                     .h(px(65.))
+                    .gap(px(10.))
                     .flex_1()
                     .min_w_0()
                     .justify_start()
@@ -654,13 +675,18 @@ fn source_rows(
                     })
                     .on_click(move |_, w, cx| {
                         cx.stop_propagation();
-                        bubble::dismiss(&popup, w, cx);
                         let _ = target.owner.update(cx, |ws, cx| {
                             if target.current(ws).is_none() {
                                 return;
                             }
+                            if !web {
+                                bubble::dismiss(&popup, w, cx);
+                            }
                             match &to {
-                                Destination::Web(url) => cx.open_url(url),
+                                Destination::Web(_) => {
+                                    preview.update(cx, |m, _| *m = Mode::Detail(n));
+                                    w.refresh();
+                                }
                                 Destination::Local(href) => ws.hub_open(href, w, cx),
                                 Destination::Page(path) => {
                                     let tab = ws.wants_tab(w, cx);
@@ -931,6 +957,8 @@ fn source_image_requires_a_preview_and_can_be_reset(cx: &mut TestAppContext) {
     };
     for id in [
         "sources-pill",
+        "source-card-0",
+        "source-back",
         "source-options-0",
         "source-edit",
         "source-url",
