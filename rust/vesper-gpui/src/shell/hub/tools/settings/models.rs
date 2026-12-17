@@ -8,8 +8,32 @@ type Rules = HashMap<String, ShSetSubagentTierModels>;
 
 /// Keep stable identifiers separate from display labels, including saved IDs
 /// that have since disappeared from the provider's catalog.
-pub(in crate::shell) fn picker(
+pub(in crate::shell) fn shared_picker(
     id: String,
+    name: String,
+    selected: &str,
+    options: Choices,
+    disabled: bool,
+    cx: &Cx,
+    change: impl Fn(&mut Workspace, String, &mut Window, &mut Cx) + 'static,
+) -> AnyElement {
+    menu((id, false), name, selected, options, disabled, cx, change)
+}
+
+pub(super) fn picker(
+    id: String,
+    name: String,
+    selected: &str,
+    options: Choices,
+    disabled: bool,
+    cx: &Cx,
+    change: impl Fn(&mut Workspace, String, &mut Window, &mut Cx) + 'static,
+) -> AnyElement {
+    menu((id, true), name, selected, options, disabled, cx, change)
+}
+
+fn menu(
+    (id, settings): (String, bool),
     name: String,
     selected: &str,
     options: Choices,
@@ -29,10 +53,14 @@ pub(in crate::shell) fn picker(
     } else {
         title.to_owned()
     };
-    button(SharedString::from(id), caption)
+    let control = button(SharedString::from(id), caption);
+    let control = if settings {
+        pref_button(control).min_w(rems(10.)).justify_between()
+    } else {
+        control.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))
+    };
+    control
         .dropdown_caret(true)
-        .bg(rgb(hig::SELECTED))
-        .text_color(rgb(BLUE))
         .tooltip(format!("{name} · {title}"))
         .accessibility_label(format!("{name} · {title}"))
         .disabled(disabled || options.is_empty())
@@ -117,11 +145,11 @@ impl Workspace {
         let on = runner["subagent_tier_routing"] != false;
         let busy = self.saving_setting("Runner");
         let hint = if on {
-            "Scale effort on the parent model or choose a model for each tier. The parent tier sets the ceiling."
+            "Use the parent model with scaled effort, or set a model for each tier."
         } else {
             "Helpers inherit the parent model and effort. Explorers use their fast default. Chat Auto is separate."
         };
-        let toggle = tab("routing", if on { "✓  On" } else { "Off" }, on)
+        let toggle = pref_switch("routing", "Automatic subagent routing", on)
             .accessibility_label("Automatic subagent tier routing")
             .disabled(busy)
             .on_click(cx.listener(move |s, _, w, cx| {
@@ -135,11 +163,10 @@ impl Workspace {
             }));
         #[cfg(all(test, feature = "snapshots"))]
         let toggle = toggle.debug_selector(|| "toggle-routing".to_owned());
-        let mut panel = card().child(
-            row()
-                .child(setting("Automatic subagent tier routing", hint))
-                .child(toggle),
-        );
+        let mut panel = stack()
+            .gap_3()
+            .child(pref_header("Automatic subagent routing").child(toggle))
+            .child(meta(hint));
         if !on {
             return panel;
         }
@@ -149,7 +176,32 @@ impl Workspace {
             ));
         };
         let groups = self.hub.data("Models").as_array();
-        for (i, harness) in sh_set_subagent_harnesses().into_iter().enumerate() {
+        let mut harnesses = sh_set_subagent_harnesses();
+        harnesses.sort_by_key(|h| h.id != "codex");
+        let active = self.hub.tools.prefs.harness.as_deref().unwrap_or("codex");
+        let mut segments = row()
+            .flex_wrap()
+            .gap_0()
+            .bg(rgb(hig::SUNKEN))
+            .p(px(2.))
+            .rounded(px(8.));
+        for (i, h) in harnesses.iter().enumerate() {
+            let key = h.id.clone();
+            segments = segments.child(
+                tab(("tier-harness", i), h.label.clone(), key == active)
+                    .min_w(rems(8.))
+                    .min_h(rems(1.75))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.hub.tools.prefs.harness = Some(key.clone());
+                        cx.notify()
+                    })),
+            );
+        }
+        if let Some((i, harness)) = harnesses
+            .into_iter()
+            .enumerate()
+            .find(|(_, h)| h.id == active)
+        {
             let key = harness.id;
             let group = groups
                 .into_iter()
@@ -159,27 +211,21 @@ impl Workspace {
             let choices = catalog(group);
             let entry = rules.get(&key);
             let custom = sh_set_subagent_has_custom_rules(entry.cloned());
-            let mut header = row().child(label(harness.label.clone())).child(if custom {
-                chip("Custom", GREEN)
-            } else {
-                chip("Effort only", MUTED)
-            });
+            let mut header = row().flex_wrap().child(segments).child(div().flex_1());
             if custom {
                 let h = key.clone();
                 header = header.child(
-                    link(("reset-tiers", i), "Reset", cx, move |s, w, cx| {
-                        s.set_tier(&h, None, w, cx)
-                    })
+                    link(
+                        ("reset-tiers", i),
+                        format!("Reset {} tiers…", harness.label),
+                        cx,
+                        move |s, w, cx| s.set_tier(&h, None, w, cx),
+                    )
                     .disabled(busy)
                     .accessibility_label(format!("Reset {} tiers", harness.label)),
                 );
             }
-            let mut block = stack()
-                .gap_2()
-                .pt_2()
-                .border_t_1()
-                .border_color(rgb(BORDER))
-                .child(header);
+            let mut block = pref_group().p_5().gap_4().child(header);
             let mut tiers = row().flex_wrap();
             let mut stale = false;
             for tier in ["deep", "standard", "fast"] {
@@ -208,25 +254,19 @@ impl Workspace {
                 tiers = tiers.child(
                     stack()
                         .gap_1()
-                        .flex_grow(1.)
-                        .min_w(px(138.))
-                        .items_start()
+                        .flex_1()
+                        .min_w(rems(10.))
                         .child(muted(if missing {
                             format!("{title} · Unlisted")
                         } else {
                             title
                         }))
-                        .child(control)
-                        .child(muted(if missing {
-                            "Unavailable · check override"
-                        } else if id.is_empty() {
-                            "Inherits parent · scales effort"
-                        } else {
-                            "Override · parent ceiling applies"
-                        })),
+                        .child(control),
                 );
             }
-            block = block.child(tiers);
+            block = block.child(tiers).child(rule()).child(meta(
+                "The parent sets the effort ceiling. These choices do not change Chat Auto.",
+            ));
             if stale {
                 block = block.child(
                     muted("Unlisted models fall back to the parent model with scaled effort.")
@@ -265,11 +305,7 @@ impl Workspace {
                 options.push((id.into(), id.into()))
             }
         }
-        let mut panel = stack().gap_2().child(muted(format!(
-            "{} discovered models  ·  {}",
-            array(v, "discovered_models").len(),
-            field(v, "last_status")
-        )));
+        let mut panel = stack().gap_2();
         if options.is_empty() {
             return panel.child(muted(
                 "Test the connection to discover models or enter model IDs in Edit.",
@@ -298,10 +334,9 @@ impl Workspace {
             );
             tiers = tiers.child(
                 stack()
-                    .flex_grow(1.)
-                    .min_w(px(138.))
+                    .flex_1()
+                    .min_w(rems(10.))
                     .gap_1()
-                    .items_start()
                     .child(muted(tier))
                     .child(control),
             );
