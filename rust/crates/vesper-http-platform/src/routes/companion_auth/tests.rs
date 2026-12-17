@@ -46,3 +46,13 @@ async fn verify_page_offers_passkey_sign_in_without_a_session() {
     assert!(!html.contains("Approve"));
     db.close().await;
 }
+
+#[test]
+fn github_signin_scope_is_never_inferred() {
+    let parse = |value| serde_json::from_value::<super::StartSignInIn>(value);
+    let plain = parse(serde_json::json!({"provider":"github"})).unwrap();
+    assert!(!plain.github_workflow);
+    let explicit = parse(serde_json::json!({"provider":"github","github_workflow":true})).unwrap();
+    assert!(explicit.github_workflow);
+    assert!(parse(serde_json::json!({"provider":"github","github_workflow":"true"})).is_err());
+}

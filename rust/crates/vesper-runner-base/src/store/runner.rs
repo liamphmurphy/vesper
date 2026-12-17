@@ -1452,6 +1452,7 @@ WHERE workspace_id = $1 AND until > now()",
 /// Settings, which a runner carries out.
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct SignInRow {
+    pub github_workflow: bool,
     pub id: Uuid,
     pub workspace_id: Uuid,
     pub provider: String,
@@ -1477,7 +1478,7 @@ pub async fn claim_sign_in<'e>(
         "UPDATE sign_ins SET status = 'running', runner_id = $1, updated_at = now()
 WHERE id = (SELECT s.id FROM sign_ins s WHERE s.status = 'pending' AND s.expires_at > now()
             ORDER BY s.created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-RETURNING id, workspace_id, provider, status, url, user_code, pasted_code, error, runner_id, requested_by, created_at, updated_at, expires_at",
+RETURNING id, workspace_id, provider, status, url, user_code, pasted_code, error, runner_id, requested_by, created_at, updated_at, expires_at, github_workflow",
     )
     .bind(runner_id)
     .fetch_optional(db)

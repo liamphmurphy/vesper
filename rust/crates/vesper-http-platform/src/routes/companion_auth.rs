@@ -3457,6 +3457,8 @@ struct SignInOut {
 #[derive(Deserialize)]
 struct StartSignInIn {
     provider: String,
+    #[serde(default)]
+    github_workflow: bool,
 }
 
 #[derive(Deserialize)]
@@ -3500,6 +3502,14 @@ async fn handle_start_sign_in(
 ) -> Handled {
     let user = acting_user(&extensions)?;
     let input: StartSignInIn = read_json_body(body, 8 * 1024).await?;
+    if input.github_workflow && input.provider != "github" {
+        return Err(ApiError::with_field(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Invalid,
+            "Workflow access requires GitHub sign-in.",
+            "github_workflow",
+        ));
+    }
     if !matches!(
         input.provider.as_str(),
         "claude" | "codex" | "github" | "antigravity"
@@ -3553,13 +3563,14 @@ async fn handle_start_sign_in(
     .await
     .map_err(|e| ApiError::internal("cancel active sign_ins", e))?;
     let row: SignInRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO sign_ins (workspace_id, provider, requested_by, expires_at) \
-         VALUES ($1, $2, $3, $4) RETURNING {SIGN_IN_COLUMNS}"
+        "INSERT INTO sign_ins (workspace_id, provider, requested_by, expires_at, github_workflow) \
+         VALUES ($1, $2, $3, $4, $5) RETURNING {SIGN_IN_COLUMNS}"
     )))
     .bind(user.workspace_id)
     .bind(&input.provider)
     .bind(user.id)
     .bind(Utc::now() + TimeDelta::seconds(SIGN_IN_TTL_SECS))
+    .bind(input.github_workflow)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| ApiError::internal("create sign_in", e))?;
