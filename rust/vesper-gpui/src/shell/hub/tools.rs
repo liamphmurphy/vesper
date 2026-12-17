@@ -15,6 +15,8 @@ mod vault;
 pub(in crate::shell) use sheets::Sheet;
 mod flows;
 pub(in crate::shell) mod pages;
+mod workspace;
+use workspace::*;
 mod reviews;
 mod settings;
 pub(in crate::shell) use settings::model_picker;
@@ -31,6 +33,7 @@ impl Route {
 pub(in crate::shell) struct Tools {
     pub(super) serial: u64,
     poll: u64,
+    details: Vec<Route>,
     sheet: Option<Sheet>,
     form: Option<Form>,
     submitting: Option<Rc<Submit>>,
@@ -85,6 +88,7 @@ impl Tools {
         Self {
             serial: 0,
             poll: 0,
+            details: Vec::new(),
             sheet: None,
             form: None,
             submitting: None,
@@ -925,6 +929,12 @@ impl Workspace {
         if r == Route::Settings {
             return d.child(self.settings_side(cx));
         }
+        if r == Route::Reviews {
+            return self.pr_side(cx);
+        }
+        if r == Route::War {
+            return self.war_side(cx);
+        }
         for dest in [Route::Workflows, Route::Reviews, Route::War] {
             d = d.child(
                 side_item(dest.name(), dest.name(), dest == r)
@@ -956,7 +966,7 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .when(!matches!(r, Route::Settings | Route::Page(_)), |v| {
+            .when(r == Route::Workflows, |v| {
                 v.child(
                     row()
                         .px_5()
@@ -971,6 +981,7 @@ impl Workspace {
                         .child(self.tool_actions(r, cx)),
                 )
             })
+            .when(r.workspace_tool(), |v| v.text_size(rems(0.875)))
             .child(match r {
                 Route::Page(p) => self.page_screen(p, width, cx),
                 Route::Workflows => self.flow_screen(width, cx),
@@ -978,13 +989,33 @@ impl Workspace {
                 Route::War => self.war_screen(width, cx),
                 _ => self.settings_screen(width, cx),
             })
+            .when(
+                r.workspace_tool() && self.hub.tools.details.contains(&r),
+                |v| {
+                    v.child(
+                        row()
+                            .border_t_1()
+                            .border_color(rgb(BORDER))
+                            .bg(rgb(hig::CHROME))
+                            .px_4()
+                            .py_2()
+                            .flex_wrap()
+                            .child(label(r.name()))
+                            .child(self.tool_actions(r, cx))
+                            .child(div().flex_1())
+                            .child(link("dismiss-tool-details", "Close", cx, |s, _, cx| {
+                                s.toggle_tool_details(cx)
+                            })),
+                    )
+                },
+            )
     }
 }
 
 #[cfg(feature = "snapshots")]
 impl Workspace {
-    pub(super) fn diff_scroll(&self) -> ScrollHandle {
-        self.hub.tools.pr.scroll.0.borrow().base_handle.clone()
+    pub(super) fn diff_scroll(&self) -> ListOffset {
+        self.hub.tools.pr.scroll.logical_scroll_top()
     }
     pub(in crate::shell) fn tool_fixture(&mut self, r: Route, count: usize, _: &mut Cx) {
         if let Route::Page(p) = r {

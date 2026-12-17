@@ -14,7 +14,8 @@ pub(super) struct Review {
     captions: Vec<String>,
     rows: Vec<DiffRow>,
     paired: Vec<diff_reading::SplitRowIndices>,
-    pub(in crate::shell::hub) scroll: UniformListScrollHandle,
+    pub(in crate::shell::hub) scroll: Rc<ListState>,
+    wrap: bool,
     split: bool,
     log: Option<i64>,
     filename: String,
@@ -77,6 +78,31 @@ fn slug(p: &Value) -> String {
         n(p, "number")
     )
 }
+fn edit_comment(i: usize, c: &Value, cx: &Cx) -> Button {
+    let path = format!("github/prs/comments/{}", field(c, "id"));
+    let text = string(c, "body");
+    link(("edit-comment", i), "Edit…", cx, move |s, w, cx| {
+        let path = path.clone();
+        s.form(
+            "Edit inline comment",
+            "Save",
+            vec![area("Comment", text.clone())],
+            w,
+            cx,
+            move |s, v, w, cx| {
+                let body = required(&v["Comment"])?;
+                s.hub_write(
+                    Method::PATCH,
+                    path.clone(),
+                    Some(json!({"body":body})),
+                    w,
+                    cx,
+                );
+                Ok(())
+            },
+        )
+    })
+}
 impl Review {
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
         Self {
@@ -89,7 +115,8 @@ impl Review {
             captions: vec![],
             rows: vec![],
             paired: vec![],
-            scroll: UniformListScrollHandle::new(),
+            scroll: Rc::new(ListState::new(0, ListAlignment::Top, px(200.))),
+            wrap: true,
             split: false,
             log: None,
             filename: String::new(),
@@ -110,7 +137,7 @@ impl Review {
         self.order.clear();
         self.captions.clear();
         self.paired.clear();
-        self.scroll = UniformListScrollHandle::new()
+        self.scroll.reset(0)
     }
     pub(super) fn keys(&self) -> Keys {
         if self.target.is_empty() {
@@ -131,6 +158,44 @@ impl Review {
             ))
         }
         k
+    }
+    fn count(&self) -> usize {
+        if self.split {
+            self.paired.len()
+        } else {
+            self.rows.len()
+        }
+    }
+    fn display_mode(&mut self, split: bool) {
+        if self.split == split {
+            return;
+        }
+        let top = self.scroll.logical_scroll_top().item_ix;
+        let original = if self.split {
+            self.paired
+                .get(top)
+                .and_then(|r| r.left_index.or(r.right_index))
+                .unwrap_or(0)
+        } else {
+            top
+        };
+        self.split = split;
+        let pos = if split {
+            self.paired
+                .iter()
+                .position(|r| {
+                    r.left_index.is_some_and(|i| i >= original)
+                        || r.right_index.is_some_and(|i| i >= original)
+                })
+                .unwrap_or(0)
+        } else {
+            original
+        };
+        self.scroll.reset(self.count());
+        self.scroll.scroll_to(ListOffset {
+            item_ix: pos,
+            offset_in_item: px(0.),
+        });
     }
     fn focus_stop(&self, stop: &Value) {
         let Some(line) = stop["line"].as_i64().filter(|l| *l > 0) else {
@@ -156,7 +221,7 @@ impl Review {
         } else {
             idx
         };
-        self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+        self.scroll.scroll_to_reveal_item(index);
     }
     fn file_rows(&mut self, v: &Value, idx: usize) {
         self.file = idx;
@@ -178,7 +243,7 @@ impl Review {
         self.paired =
             diff_reading::split_rows(&self.rows.iter().map(|r| r.kind.clone()).collect::<Vec<_>>());
 
-        self.scroll = UniformListScrollHandle::new();
+        self.scroll = Rc::new(ListState::new(self.count(), ListAlignment::Top, px(200.)));
     }
 }
 fn readiness(p: &Value) -> merge::EnPrMergeReadiness {
@@ -220,7 +285,8 @@ impl Workspace {
             .position(|n| n == &pr.filename)
             .or_else(|| pr.order.first().copied())
             .unwrap_or_default();
-        pr.file_rows(d, idx)
+        pr.file_rows(d, idx);
+        pr.scroll.remeasure();
     }
     pub(super) fn pr_written(&mut self, path: &str, res: &Value) {
         if path.ends_with("/merge") {
@@ -231,13 +297,13 @@ impl Workspace {
             })
         } else if path.ends_with("/fix-loop") && valid(field(res, "chat_id")) {
             self.hub.notice = Some("Follow-up chat started".into())
-        } else if path.ends_with("/comments") || path.ends_with("/prereview") {
+        } else if path.ends_with("/prereview") {
             self.hub.tools.pr.panel = "Review"
         }
     }
     pub(super) fn pr_side(&self, cx: &Cx) -> Div {
         let pr = &self.hub.tools.pr;
-        let mut d = stack().gap_1().child(muted("PULL REQUESTS").mt_4());
+        let mut d = stack().gap_1().child(sidebar_group("Pull requests"));
         for (k, name) in [
             ("all", "All"),
             ("review_requested", "Needs my review"),
@@ -245,23 +311,60 @@ impl Workspace {
             ("failing_ci", "Failing CI"),
         ] {
             d = d.child(
-                side_item(k, name, pr.scope == k && pr.target.is_empty()).on_click(cx.listener(
-                    move |s, _, w, cx| {
+                side_item(k, name, pr.scope == k && pr.target.is_empty())
+                    .icon(hig::icon(
+                        match k {
+                            "review_requested" => Glyph::Inbox,
+                            "failing_ci" => Glyph::CircleAlert,
+                            _ => Glyph::GitPullRequest,
+                        },
+                        MUTED,
+                        16.,
+                    ))
+                    .on_click(cx.listener(move |s, _, w, cx| {
                         s.hub.tools.pr.scope = k;
                         s.hub.tools.pr.open(String::new());
                         s.choose_tool(Route::Reviews, w, cx)
-                    },
-                )),
+                    })),
             )
         }
         if !pr.target.is_empty() {
             let v = self.hub.data("PR detail");
-            d = d.child(muted("FILES BY RISK").mt_3());
+            let files = array(&v["guide"], "files");
+            let viewed = files.iter().filter(|f| f["view"] == "viewed").count();
+            let total = pr.order.len();
+            d = d
+                .child(
+                    row()
+                        .mt_4()
+                        .px_2()
+                        .child(muted("Files by risk").flex_1())
+                        .child(muted(format!("{viewed} of {total}"))),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .py_2()
+                        .child(hig::meter(viewed as f32 / total.max(1) as f32, GREEN)),
+                );
             for &i in &pr.order {
                 let name = string(&v["pr"]["files"][i], "filename");
                 let short = pr.captions.get(i).unwrap_or(&name).clone();
                 d = d.child(
                     side_item(("pr-file", i), short, i == pr.file)
+                        .icon(
+                            if files
+                                .iter()
+                                .any(|f| f["path"] == name && f["view"] == "viewed")
+                            {
+                                hig::icon(Glyph::Check, GREEN, 15.)
+                            } else {
+                                hig::icon(Glyph::FileText, MUTED, 15.)
+                            },
+                        )
+                        .when_some(v["pr"]["files"][i]["additions"].as_i64(), |b, n| {
+                            b.child(muted(format!("+{n}")))
+                        })
                         .tooltip(name)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if let Some(v) = s.hub.data.get("PR detail") {
@@ -406,44 +509,50 @@ impl Workspace {
                 .p_5()
                 .child(muted("Waiting for pull request details…"));
         }
-        let mut tabs = row()
-            .flex_wrap()
-            .child(link("queue", "‹ Queue", cx, |s, w, cx| {
-                s.hub.tools.pr.open(String::new());
-                s.choose_tool(Route::Reviews, w, cx)
-            }));
+        let mut tabs = strip().child(link("queue", "‹ Queue", cx, |s, w, cx| {
+            s.hub.tools.pr.open(String::new());
+            s.choose_tool(Route::Reviews, w, cx)
+        }));
         for mode in ["Files", "Review", "Checks", "Threads", "Merge"] {
-            tabs = tabs.child(tab(mode, mode, mode == rev.panel).on_click(cx.listener(
-                move |s, _, _, cx| {
-                    s.hub.tools.pr.panel = mode;
-                    cx.notify()
-                },
-            )))
+            tabs = tabs.child(
+                strip_tab(mode, mode, mode == rev.panel).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        s.hub.tools.pr.panel = mode;
+                        cx.notify()
+                    },
+                )),
+            )
         }
         let files = n(p, "changed_files");
         let header = stack()
-            .p_3()
-            .gap_1()
+            .flex_none()
+            .gap_2()
+            .pt_5()
             .child(
                 row()
+                    .flex_wrap()
+                    .child(title_text(string(p, "title")).flex_1().min_w(px(180.)))
+                    .child(status(field(&p["ci"], "state")))
                     .child(
-                        label(format!("#{}   {}", n(p, "number"), field(p, "title")))
-                            .flex_1()
-                            .truncate(),
+                        link("review-draft", "Review draft…", cx, |s, _, _| {
+                            s.hub.tools.pr.panel = "Review"
+                        })
+                        .primary(),
                     )
-                    .child(status(field(&p["ci"], "state"))),
+                    .child(self.tool_actions(Route::Reviews, cx)),
             )
             .child(
-                muted(format!(
-                    "{}   ·   {} → {}   ·   {files} {}   +{}  −{}",
-                    field(p, "repository"),
-                    field(p, "head_ref"),
-                    field(p, "base_ref"),
-                    if files == 1 { "file" } else { "files" },
-                    n(p, "additions"),
-                    n(p, "deletions")
-                ))
-                .truncate(),
+                row()
+                    .flex_wrap()
+                    .child(meta(format!(
+                        "{}   ·   #{}   ·   {} → {}   ·   {files} files",
+                        field(p, "repository"),
+                        n(p, "number"),
+                        field(p, "head_ref"),
+                        field(p, "base_ref")
+                    )))
+                    .child(meta(format!("+{}", n(p, "additions"))).text_color(rgb(GREEN)))
+                    .child(meta(format!("−{}", n(p, "deletions"))).text_color(rgb(RED))),
             )
             .child(tabs);
         let inner = match rev.panel {
@@ -453,7 +562,13 @@ impl Workspace {
             "Threads" => body("threads", self.threads(p, cx)),
             _ => body("merge", self.merge_pr(p, cx)),
         };
-        stack().flex_1().child(header).child(inner)
+        stack()
+            .flex_1()
+            .px(px(if self.roomy(cx) { 28. } else { 12. }))
+            .pb_4()
+            .gap_4()
+            .child(header)
+            .child(inner)
     }
     pub(in crate::shell) fn guide_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Cx) {
         if self.hub.tools.form.is_some()
@@ -514,7 +629,10 @@ impl Workspace {
             .p_2()
             .bg(rgb(SURFACE))
             .child(
-                label(rev.captions.get(rev.file).unwrap_or(&name).clone())
+                div()
+                    .font_family("Menlo")
+                    .text_size(rems(0.8125))
+                    .child(name.clone())
                     .min_w(px(105.))
                     .truncate()
                     .flex_1(),
@@ -562,21 +680,27 @@ impl Workspace {
                 .accessibility_label(hint),
             )
         }
+        for (key, split) in [("Unified", false), ("Split", true)] {
+            bar = bar.child(tab(key, key, rev.split == split).on_click(cx.listener(
+                move |s, _, _, cx| {
+                    s.hub.tools.pr.display_mode(split);
+                    cx.notify()
+                },
+            )));
+        }
         bar = bar
             .child(link(
-                "split",
-                if rev.split { "Unified" } else { "Split" },
+                "wrap",
+                if rev.wrap {
+                    "Wrap lines ✓"
+                } else {
+                    "Wrap lines"
+                },
                 cx,
                 |s, _, _| {
-                    let p = &mut s.hub.tools.pr;
-                    p.split = !p.split;
-                    p.scroll = UniformListScrollHandle::new();
-                    if let Some(stop) = p
-                        .stop
-                        .and_then(|n| s.hub.data.get("PR detail")?["guide"]["stops"].get(n))
-                    {
-                        p.focus_stop(stop)
-                    }
+                    let pr = &mut s.hub.tools.pr;
+                    pr.wrap = !pr.wrap;
+                    pr.scroll.remeasure();
                 },
             ))
             .child(
@@ -596,7 +720,8 @@ impl Workspace {
                 )
                 .disabled(field(g, "patch_hash").is_empty()),
             );
-        let mut root = stack().flex_1().child(bar);
+        let mut root = panel().flex_1().overflow_hidden().child(bar);
+        let mut footer = None;
         let stops = array(&v["guide"], "stops");
         if !stops.is_empty() {
             let mut guide = row()
@@ -628,59 +753,48 @@ impl Workspace {
                     .child(label(format!("L{} · {}", stop["line"], why)))
                     .child(muted(evidence));
             }
-            root = root.child(guide);
+            footer = Some(guide.border_t_1().border_color(rgb(BORDER)).py_1());
         }
         let split = rev.split;
-        let count = if split {
-            rev.paired.len()
-        } else {
-            rev.rows.len()
-        };
-        if count == 0 {
+        if rev.count() == 0 {
             return root.child(muted("No text patch available for this file.").p_5());
         }
         let owner = cx.entity();
         root = root.child(
-            uniform_list("pr-patch", count, move |range, _, cx| {
+            list((*rev.scroll).clone(), move |i, _, cx| {
                 owner.update(cx, |s, cx| {
-                    range
-                        .map(|i| {
-                            let pr = &s.hub.tools.pr;
-                            let mut line = row().gap_0().w_full().h(px(24.)).overflow_hidden();
-                            if split {
-                                if let Some(pair) = pr.paired.get(i) {
-                                    line = line
-                                        .child(s.code_cell(pair.left_index, true, cx))
-                                        .child(s.code_cell(pair.right_index, false, cx))
-                                }
-                            } else {
-                                line = line.child(s.code_cell(Some(i), false, cx))
-                            }
-                            line
-                        })
-                        .collect()
+                    let pr = &s.hub.tools.pr;
+                    let mut line = row().items_start().gap_0().w_full().flex_none();
+                    if split {
+                        if let Some(pair) = pr.paired.get(i) {
+                            line = line
+                                .child(s.code_cell(pair.left_index, true, cx))
+                                .child(s.code_cell(pair.right_index, false, cx));
+                        }
+                    } else {
+                        line = line.child(s.code_cell(Some(i), false, cx));
+                    }
+                    line.into_any_element()
                 })
             })
-            .track_scroll(&rev.scroll)
             .flex_1()
             .min_h_0(),
         );
-        root.child(
-            muted("Select a line to read it in full or add an inline comment.")
-                .px_3()
-                .py_1(),
-        )
+        root.children(footer)
     }
     fn code_cell(&self, idx: Option<usize>, left: bool, cx: &Cx) -> Div {
         let cell = row()
             .gap_1()
-            .flex_1()
-            .h_full()
-            .overflow_hidden()
+            .items_start()
+            .flex_none()
+            .min_h(rems(1.5))
+            .w_full()
+            .pr_2()
             .font_family("Menlo")
-            .text_size(px(12.));
+            .text_size(rems(0.875))
+            .line_height(rems(1.5));
         let pr = &self.hub.tools.pr;
-        let Some(i) = idx else { return cell };
+        let Some(i) = idx else { return cell.flex_1() };
         let Some(line) = pr.rows.get(i) else {
             return cell;
         };
@@ -695,23 +809,81 @@ impl Workspace {
         } else {
             ("RIGHT", line.new_line)
         };
+        let number = |n: Option<i64>| {
+            muted(n.map(|x| x.to_string()).unwrap_or_default())
+                .w(rems(2.6))
+                .flex_none()
+                .text_right()
+        };
         let c = cell
             .bg(rgb(bg))
+            .child(number(if pr.split { no } else { line.old_line }))
+            .when(!pr.split, |c| c.child(number(line.new_line)))
+            .child(muted(sign).w(rems(1.)).text_color(rgb(match sign {
+                "+" => GREEN,
+                "−" => RED,
+                _ => MUTED,
+            })))
             .child(
-                muted(no.map(|x| x.to_string()).unwrap_or_default())
-                    .w(px(46.))
-                    .text_right(),
-            )
-            .child(muted(sign))
-            .child(div().flex_1().truncate().child(line.text.clone()));
-        let Some(no) = no else { return c };
-        div().flex_1().min_w_0().h_full().child(
-            c.child(muted("+").px_2())
-                .id((if left { "left" } else { "right" }, i))
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(!pr.wrap, |v| v.truncate())
+                    .when(pr.wrap, |v| v.whitespace_normal())
+                    .child(line.text.clone()),
+            );
+        let Some(no) = no else {
+            return stack().flex_1().child(c);
+        };
+        let mut result = stack().flex_1().child(
+            c.id((if left { "left" } else { "right" }, i))
                 .cursor_pointer()
                 .hover(|v| v.bg(rgb(hig::HOVER)))
                 .on_click(cx.listener(move |s, _, w, cx| s.inline(i, side, no, w, cx))),
-        )
+        );
+        let active = &self.hub.data("PR detail")["active_review"];
+        for (j, c) in array(active, "comments").iter().enumerate() {
+            if !matches!(field(c, "status"), "draft" | "promoted")
+                || c["path"] != pr.filename
+                || !valid(field(c, "id"))
+            {
+                continue;
+            }
+            let is_left = c["side"] == "LEFT";
+            if if pr.split {
+                left != is_left || n(c, "line") != no
+            } else {
+                (if is_left {
+                    line.old_line
+                } else {
+                    line.new_line
+                }) != Some(n(c, "line"))
+            } {
+                continue;
+            }
+            if c["review_id"] != active["draft"]["id"] || active["draft"]["head_sha"] != pr.head {
+                continue;
+            }
+            result = result.child(
+                stack()
+                    .bg(rgb(hig::RAISED))
+                    .mx_4()
+                    .my_1()
+                    .p_3()
+                    .rounded_lg()
+                    .child(
+                        row()
+                            .child(
+                                meta(format!("Draft  ·  {} {}", field(c, "side"), n(c, "line")))
+                                    .text_color(rgb(BLUE))
+                                    .flex_1(),
+                            )
+                            .child(edit_comment(j, c, cx)),
+                    )
+                    .child(div().child(string(c, "body"))),
+            );
+        }
+        result
     }
     fn inline(&mut self, i: usize, side: &'static str, no: i64, w: &mut Window, cx: &mut Cx) {
         let pr = &self.hub.tools.pr;
@@ -856,28 +1028,7 @@ impl Workspace {
             if matches!(field(c, "status"), "draft" | "promoted") && valid(field(c, "id")) {
                 let path = format!("github/prs/comments/{}", field(c, "id"));
                 let delete = path.clone();
-                let text = string(c, "body");
-                let edit = link(("edit-comment", i), "Edit…", cx, move |s, w, cx| {
-                    let path = path.clone();
-                    s.form(
-                        "Edit inline comment",
-                        "Save",
-                        vec![area("Comment", text.clone())],
-                        w,
-                        cx,
-                        move |s, v, w, cx| {
-                            let body = required(&v["Comment"])?;
-                            s.hub_write(
-                                Method::PATCH,
-                                path.clone(),
-                                Some(json!({"body":body})),
-                                w,
-                                cx,
-                            );
-                            Ok(())
-                        },
-                    )
-                });
+                let edit = edit_comment(i, c, cx);
                 let remove = link(("delete-comment", i), "Delete…", cx, move |s, _, cx| {
                     s.ask(
                         "Delete this draft comment?".into(),
@@ -1129,7 +1280,7 @@ mod tests {
                     json!({"draft":{"id":"draft","head_sha":"older","draft_event":"APPROVE"}});
                 s.prepare_diff();
                 assert_eq!(s.hub.tools.pr.file, 1);
-                assert!(std::rc::Rc::ptr_eq(&old.0, &s.hub.tools.pr.scroll.0));
+                assert!(std::rc::Rc::ptr_eq(&old, &s.hub.tools.pr.scroll));
                 let file = s.hub.tools.pr.filename.clone();
                 s.hub.data.get_mut("PR detail").unwrap()["guide"]["stops"] = json!([
                     {"path":file,"line":1,"reason":"First"},
@@ -1137,7 +1288,7 @@ mod tests {
                 ]);
                 s.step_guide(1, cx);
                 assert_eq!(s.hub.tools.pr.stop, Some(0));
-                s.hub.tools.pr.split = true;
+                s.hub.tools.pr.display_mode(true);
                 s.step_guide(1, cx);
                 assert_eq!(s.hub.tools.pr.stop, Some(1));
                 s.hub.data.get_mut("PR detail").unwrap()["pr"]["head_sha"] = json!("changed");
