@@ -75,7 +75,7 @@ impl Workspace {
             let label = title.to_owned();
             let per_source = row().when(wide, |r| r.w(rems(16.)));
             options = options.child(if known {
-                per_source.child(model_picker(
+                per_source.child(models::picker(
                     id,
                     format!("{title} · Where it can be used"),
                     if local { "local" } else { "cloud" },

@@ -52,7 +52,7 @@ impl Workspace {
         let disabled =
             self.saving_setting("Policies") || policy.is_some_and(|p| !p["auto_push"].is_boolean());
         let policy = policy.cloned();
-        model_picker(
+        models::picker(
             format!("{key}-{repo}"),
             label.into(),
             selected,

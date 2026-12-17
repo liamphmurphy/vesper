@@ -289,6 +289,7 @@ impl Workspace {
                 self.hub.tools.flow.workflow, self.hub.tools.flow.run
             )),
             Route::Reviews => Some(format!("review/{}", self.hub.tools.pr.target)),
+            Route::Settings => Some(format!("settings/{}", self.hub.tools.prefs.page)),
             Route::War => Some(format!("war/{}", self.hub.tools.room.session)),
             _ => None,
         }

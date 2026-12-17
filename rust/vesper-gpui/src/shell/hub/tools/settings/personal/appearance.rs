@@ -73,6 +73,15 @@ impl Workspace {
             }));
         for (i, (id, name, hint)) in entries.enumerate() {
             let active = pref.palette == id;
+            let hint = if focused {
+                match id.as_str() {
+                    "macos" => "Matches this Mac".into(),
+                    "neutral" => "Balanced gray and violet".into(),
+                    _ => hint,
+                }
+            } else {
+                hint
+            };
             let sample = ShSetAppearancePreference {
                 palette: id.clone(),
                 ..pref.clone()
@@ -123,7 +132,14 @@ impl Workspace {
             let tile = Button::new(("palette", i))
                 .ghost()
                 .w_full()
-                .h(if narrow { rems(4.75) } else { rems(4.125) })
+                .h_auto()
+                .min_h(if focused {
+                    rems(3.8)
+                } else if narrow {
+                    rems(4.75)
+                } else {
+                    rems(4.125)
+                })
                 .rounded(px(10.))
                 .border_1()
                 .when_some(focus, |b, handle| b.track_focus(handle).border_2())
@@ -137,10 +153,11 @@ impl Workspace {
                 .tooltip(hint.clone())
                 .child(if narrow {
                     row()
-                        .gap_4()
+                        .gap(px(20.))
+                        .flex_wrap()
                         .w_full()
                         .child(strip)
-                        .child(setting(&name, hint))
+                        .child(setting(&name, hint).min_w(rems(8.)))
                         .when(active, |r| r.child(hig::icon(Glyph::Check, BLUE, 16.)))
                 } else {
                     stack()
@@ -185,6 +202,7 @@ impl Workspace {
                                 cx,
                                 |s, _, cx| s.pref_editor("appearance", cx),
                             )
+                            .text_color(rgb(BLUE))
                             .disabled(!host::managed())
                             .tooltip("Customize light and dark colors in the Mac app."),
                         ),

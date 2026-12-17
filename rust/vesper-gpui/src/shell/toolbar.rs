@@ -346,10 +346,12 @@ impl Workspace {
     // Use the same compact decision for rendering and every toggle entry point.
     pub(super) fn sidebar_overlays(&self, width: f32) -> bool {
         let index = self.nav.current();
-        (width <= 1060.
-            && self.inspector
-            && self.route().is_none()
-            && !matches!(index, NOTE | SPACES))
+        (self.route() == Some(Route::Settings)
+            && (width < 820. || width < 1024. && self.interface_scale > 1.25))
+            || (width <= 1060.
+                && self.inspector
+                && self.route().is_none()
+                && !matches!(index, NOTE | SPACES))
             || (width < 950. && index == NOTE && self.client.is_some() && self.note_panel_visible())
             || ((900. ..1160.).contains(&width)
                 && self.split.is_some_and(|s| !s.zoom && !s.vertical))

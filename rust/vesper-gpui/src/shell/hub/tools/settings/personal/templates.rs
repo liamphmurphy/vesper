@@ -23,7 +23,7 @@ impl Workspace {
                     .when(self.roomy(cx), |d| d.flex_1())
                     .when(!self.roomy(cx), |d| d.w_full()),
             )
-            .child(model_picker(
+            .child(models::picker(
                 "template-space".into(),
                 "Space".into(),
                 &prefs.template_space,
@@ -35,7 +35,7 @@ impl Workspace {
                     cx.notify()
                 },
             ))
-            .child(model_picker(
+            .child(models::picker(
                 "template-persona".into(),
                 "Persona".into(),
                 &prefs.template_persona,

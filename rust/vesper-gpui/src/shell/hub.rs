@@ -43,6 +43,7 @@ impl Route {
         matches!(
             self,
             Self::Reviews
+                | Self::Settings
                 | Self::War
                 | Self::Page(Scheduled | Recorder | Reports | Evals | Http | Desktops)
         )
@@ -885,7 +886,21 @@ impl Workspace {
                 .overflow_y_scroll()
                 .child(inner.flex_shrink_0()),
         )
-        .when(r.workspace_tool(), |v| {
+        .when(r == Route::Settings, |v| {
+            v.child(
+                row()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .pt_3()
+                    .px_2()
+                    .child(hig::icon(Glyph::Info, MUTED, 14.))
+                    .child(muted(format!(
+                        "Vesper {}",
+                        include_str!("../../../../VERSION").trim()
+                    ))),
+            )
+        })
+        .when(r.workspace_tool() && r != Route::Settings, |v| {
             v.child(
                 div()
                     .border_t_1()
