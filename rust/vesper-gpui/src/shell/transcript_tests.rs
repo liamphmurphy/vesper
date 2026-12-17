@@ -100,6 +100,8 @@ fn copy_and_bookmark_recovery_are_local_to_the_reply(cx: &mut TestAppContext) {
             ws.reference(true, w, cx);
             ws.client = Some(client);
             ws.hub.appearance.still = true;
+            ws.hub.appearance.contrast = true;
+            ws.hub.appearance.reading_scale = 1.75;
             ws
         });
         view = Some(v.clone());

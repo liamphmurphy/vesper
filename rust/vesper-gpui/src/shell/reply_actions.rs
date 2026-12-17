@@ -8,6 +8,19 @@ use serde_json::json;
 use std::{collections::HashMap, rc::Rc, time::Duration};
 use vesper_transport::Method;
 
+#[derive(Clone, Copy)]
+enum Command {
+    Save,
+    Thread,
+    Opinion,
+    Fork,
+    Eval,
+    Speak,
+    Link,
+    Details,
+    Other,
+}
+
 #[derive(Default)]
 pub(super) struct Feedback {
     flash: Option<(String, &'static str, Rc<()>)>,
@@ -197,7 +210,7 @@ impl Workspace {
                 let Some(meta) = d.meta.iter_mut().find(|m| m["id"] == id) else {
                     return;
                 };
-                if result.is_ok_and(|v| v["bookmarked"] == desired) {
+                if result.is_ok_and(|v| v["message_id"] == id && v["bookmarked"] == desired) {
                     meta["bookmarked"] = json!(desired);
                     ws.reply_feedback(
                         i,
@@ -319,21 +332,63 @@ impl Workspace {
                     .icon(Glyph::Ellipsis)
                     .debug_selector(move || format!("reply-more-{n}"))
                     .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
-                        for (name, icon, show, enabled) in [
-                            ("Save to Knowledge…", Glyph::BookOpen, true, true),
-                            ("Start a thread…", Glyph::MessagesSquare, true, true),
-                            ("Second opinion…", Glyph::MessagesSquare, true, editable),
-                            ("Fork conversation…", Glyph::GitBranch, true, editable),
-                            ("Promote to Eval…", Glyph::Target, assistant, true),
-                            ("Read aloud", Glyph::Volume2, read, true),
-                            ("Copy chat link", Glyph::Link, link, true),
-                            ("Turn details", Glyph::Info, assistant, true),
-                            ("Message actions…", Glyph::Ellipsis, true, true),
+                        for (command, name, icon, show, enabled) in [
+                            (
+                                Command::Save,
+                                "Save to Knowledge…",
+                                Glyph::BookOpen,
+                                true,
+                                true,
+                            ),
+                            (
+                                Command::Thread,
+                                "Start a thread…",
+                                Glyph::MessagesSquare,
+                                true,
+                                true,
+                            ),
+                            (
+                                Command::Opinion,
+                                "Second opinion…",
+                                Glyph::MessagesSquare,
+                                true,
+                                editable,
+                            ),
+                            (
+                                Command::Fork,
+                                "Fork conversation…",
+                                Glyph::GitBranch,
+                                true,
+                                editable,
+                            ),
+                            (
+                                Command::Eval,
+                                "Promote to Eval…",
+                                Glyph::Target,
+                                assistant,
+                                true,
+                            ),
+                            (Command::Speak, "Read aloud", Glyph::Volume2, read, true),
+                            (Command::Link, "Copy chat link", Glyph::Link, link, true),
+                            (
+                                Command::Details,
+                                "Turn details",
+                                Glyph::Info,
+                                assistant,
+                                true,
+                            ),
+                            (
+                                Command::Other,
+                                "Message actions…",
+                                Glyph::Ellipsis,
+                                true,
+                                true,
+                            ),
                         ] {
                             if !show {
                                 continue;
                             }
-                            if matches!(name, "Read aloud" | "Turn details") {
+                            if matches!(command, Command::Speak | Command::Details) {
                                 menu = menu.separator()
                             }
                             let (view, id, chat) = (weak.clone(), key.clone(), chat.clone());
@@ -353,28 +408,22 @@ impl Workspace {
                                             else {
                                                 return;
                                             };
-                                            match name {
-                                                "Save to Knowledge…" => {
-                                                    ws.share_chat(i, Some(n), w, cx)
-                                                }
-                                                "Start a thread…" => {
+                                            match command {
+                                                Command::Save => ws.share_chat(i, Some(n), w, cx),
+                                                Command::Thread => {
                                                     ws.start_reply_thread(id.clone(), w, cx)
                                                 }
-                                                "Second opinion…"
+                                                Command::Opinion
                                                     if ws.pages[i].editable_reply() =>
                                                 {
                                                     ws.second_opinion(i, Some(n), w, cx)
                                                 }
-                                                "Fork conversation…"
-                                                    if ws.pages[i].editable_reply() =>
-                                                {
+                                                Command::Fork if ws.pages[i].editable_reply() => {
                                                     ws.fork_at(i, n, w, cx)
                                                 }
-                                                "Promote to Eval…" => {
-                                                    ws.capture_eval(i, n, w, cx)
-                                                }
-                                                "Read aloud" => ws.start_reading(i, n, w, cx),
-                                                "Copy chat link" => {
+                                                Command::Eval => ws.capture_eval(i, n, w, cx),
+                                                Command::Speak => ws.start_reading(i, n, w, cx),
+                                                Command::Link => {
                                                     if let Some(url) = ws.chat_link_for_reply(n) {
                                                         cx.write_to_clipboard(
                                                             ClipboardItem::new_string(url),
@@ -387,17 +436,15 @@ impl Workspace {
                                                         )
                                                     }
                                                 }
-                                                "Turn details" => {
+                                                Command::Details => {
                                                     let open = &mut ws.pages[i].open_turn_details;
                                                     if !open.remove(&id) {
                                                         open.insert(id.clone());
                                                     }
                                                     cx.notify()
                                                 }
-                                                "Message actions…" => {
-                                                    ws.message_actions(i, n, w, cx)
-                                                }
-                                                _ => {}
+                                                Command::Other => ws.message_actions(i, n, w, cx),
+                                                Command::Opinion | Command::Fork => {}
                                             }
                                         });
                                     }),
