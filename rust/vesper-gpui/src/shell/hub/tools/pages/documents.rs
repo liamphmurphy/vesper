@@ -21,6 +21,8 @@ pub(in crate::shell) struct DocumentView {
     images: Artwork,
     image: Option<Arc<RenderImage>>,
     presenting: bool,
+    jump: String,
+    shortcuts: bool,
     pub(in crate::shell) canvas: manipulation::CanvasState,
 }
 fn export_pptx(mut deck: sl::SlDeck, images: &Artwork) -> Vec<u8> {
@@ -1526,6 +1528,8 @@ mod tests {
             images: Artwork::new(),
             image: None,
             presenting: false,
+            jump: String::new(),
+            shortcuts: false,
             canvas: Default::default(),
         };
         doc_view.stage_structure(mine_deck.clone());
@@ -1680,6 +1684,8 @@ fn presentation_skips_private_slides() {
         images: Artwork::new(),
         image: None,
         presenting: true,
+        jump: String::new(),
+        shortcuts: false,
         canvas: Default::default(),
     };
     doc.show(Slides, 0);
