@@ -334,6 +334,23 @@ impl Workspace {
         for (k, pr) in d.pushes.iter().enumerate().filter(|(_, p)| {
             p["state"] != "pending" && meta["id"].is_string() && p["message_id"] == meta["id"]
         }) {
+            if pr["state"] == "failed" {
+                row = row.child(
+                    div()
+                        .w_full()
+                        .max_w(px(self.hub.appearance.column()))
+                        .pl(px(self.hub.appearance.diameter() + 10.))
+                        .py_2()
+                        .child(proposals::push::failure(
+                            pr,
+                            d.existing.as_deref().unwrap_or_default(),
+                            &d.pushes,
+                            false,
+                            cx,
+                        )),
+                );
+                continue;
+            }
             let sum = |key: &str| {
                 pr["files"]
                     .as_array()

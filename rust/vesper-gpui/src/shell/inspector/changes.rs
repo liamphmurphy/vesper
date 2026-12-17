@@ -63,11 +63,14 @@ pub(in crate::shell) fn push_allowed(req: &Value) -> bool {
     // approval here whatever `require_override` says. A failed secrets scan
     // still reports `failed` and stays blocked.
     let skipped_on_request = gate["gates_skipped"] == true && field(gate, "status") == "skipped";
+    // A workflow change needs a one-time human decision even on green
+    // checks. require_override applies to a failure, never a passed check.
+    let workflow_passed = gate["workflows_modified"] == true && gate["status"] == "passed";
     field(req, "state") == "pending"
         && valid(field(req, "id"))
         && (gate.is_null()
             || (matches!(field(gate, "status"), "passed" | "skipped")
-                && (gate["require_override"] == false || skipped_on_request)
+                && (gate["require_override"] == false || skipped_on_request || workflow_passed)
                 && (field(gate, "head_sha").is_empty()
                     || field(gate, "head_sha") == field(req, "head_sha"))))
 }
@@ -322,15 +325,28 @@ impl Review {
         let id = field(q, "id").to_owned();
         let mut v = card()
             .child(title(field(q, "title").to_owned()))
-            .child(muted(field(q, "state").to_owned()))
-            .child(push::details(q, &[]));
+            .child(muted(field(q, "state").to_owned()));
+        if q["state"] == "failed" {
+            v = v.child(push::failure(
+                q,
+                &self.chat,
+                list(self.get("push-requests"), "requests"),
+                true,
+                cx,
+            ));
+        } else {
+            v = v.child(push::details(q, &[]));
+        }
         for k in ["body", "pr_url", "error"] {
-            if !field(q, k).is_empty() {
-                v = v.child(field(q, k).to_owned());
+            if !field(q, k).is_empty() && !(k == "error" && q["state"] == "failed") {
+                v = v.child(gpui_base::SelectableText::new(
+                    format!("push-{id}-{k}"),
+                    field(q, k).to_owned(),
+                ));
             }
         }
         let gate = &q["gate_report"];
-        if !gate.is_null() {
+        if !gate.is_null() && !push::interrupted(q) {
             v = v.child(title(format!("Quality gates · {}", field(gate, "status"))));
             for check in list(gate, "checks") {
                 let key = format!("gate-{id}-{}", field(check, "id"));
@@ -348,7 +364,9 @@ impl Review {
                 }
             }
         }
-        v = v.child(self.snapshot(&format!("push-{id}"), q, cx));
+        if q["state"] != "failed" || !list(q, "files").is_empty() {
+            v = v.child(self.snapshot(&format!("push-{id}"), q, cx));
+        }
         if q["state"] != "pending" || !valid(&id) || self.pending > 0 || self.sending {
             return v;
         }

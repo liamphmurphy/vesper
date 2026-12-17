@@ -100,7 +100,7 @@ impl Provider {
         }
     }
 
-    pub fn argv(self) -> Vec<String> {
+    pub fn argv(self, github_workflow: bool) -> Vec<String> {
         let v: &[&str] = match self {
             // A wide terminal keeps the long sign-in URL on one line.
             // --claudeai requests user:profile alongside user:inference so
@@ -117,11 +117,21 @@ impl Provider {
                 "-c",
                 r#"cli_auth_credentials_store="file""#,
             ],
-            Provider::Github => &[
-                "sh",
-                "-c",
-                "gh auth login --web --hostname github.com --git-protocol https --skip-ssh-key && printf '\\nVESPER_GH_TOKEN=%s\\n' \"$(gh auth token --hostname github.com)\"",
-            ],
+            Provider::Github => {
+                // Only fixed, server-selected arguments reach the shell.
+                let extra = if github_workflow {
+                    " --scopes workflow"
+                } else {
+                    ""
+                };
+                return vec![
+                    "sh".into(),
+                    "-c".into(),
+                    format!(
+                        r#"gh auth login --web --hostname github.com --git-protocol https --skip-ssh-key{extra} && printf '\nVESPER_GH_TOKEN=%s\n' "$(gh auth token --hostname github.com)""#
+                    ),
+                ];
+            }
             // A wide terminal keeps the long OAuth URL on one line.
             Provider::Antigravity => &["sh", "-c", "stty cols 2000; exec agy acp --login"],
         };
@@ -191,9 +201,9 @@ impl Provider {
 
     /// The payload of the node job that runs this provider's CLI.
     #[must_use]
-    pub fn job_payload(self, label: &str) -> Value {
+    pub fn job_payload(self, label: &str, github_workflow: bool) -> Value {
         let mut p = json!({
-            "argv": self.argv(),
+            "argv": self.argv(github_workflow),
             "tty": self.tty(),
             "label": label,
         });
@@ -628,7 +638,7 @@ pub async fn drive_node_sign_in(
         job_id: job_id.clone(),
         workspace_id: s.workspace_id.to_string(),
         kind: NodeJobKind::SignIn,
-        payload: prov.job_payload(&job_id),
+        payload: prov.job_payload(&job_id, s.github_workflow),
         secrets: std::collections::BTreeMap::new(),
     };
     let until_expiry = (s.expires_at - chrono::Utc::now())
@@ -914,7 +924,7 @@ impl Runner {
                 LoginSpec {
                     name: format!("vesper-signin-{}", s.id),
                     label: format!("signin-{}", s.id),
-                    argv: prov.argv(),
+                    argv: prov.argv(s.github_workflow),
                     env: HashMap::new(),
                     tty: prov.tty(),
                 },

@@ -790,6 +790,10 @@ paths:
               required: [provider]
               properties:
                 provider: { $ref: "#/components/schemas/SignInProvider" }
+                github_workflow:
+                  type: boolean
+                  default: false
+                  description: Request the GitHub workflow OAuth scope with explicit consent. Only valid for GitHub.
       responses:
         "201":
           description: Started

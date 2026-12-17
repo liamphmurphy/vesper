@@ -347,23 +347,23 @@ const CODEX_CREDS: &str = r#"{"auth_mode":"chatgpt","tokens":{"refresh_token":"r
 
 #[test]
 fn job_payloads_name_where_each_login_lives() {
-    let c = Provider::Claude.job_payload("signin-1");
+    let c = Provider::Claude.job_payload("signin-1", false);
     assert_eq!(c["tty"], true);
     assert_eq!(c["label"], "signin-1");
-    assert_eq!(c["argv"], serde_json::json!(Provider::Claude.argv()));
+    assert_eq!(c["argv"], serde_json::json!(Provider::Claude.argv(false)));
     assert_eq!(
         c["cred_path"],
         format!("{HOME_PATH}/{CLAUDE_AUTH_PATH}").as_str()
     );
-    let x = Provider::Codex.job_payload("l");
+    let x = Provider::Codex.job_payload("l", false);
     assert_eq!(x["tty"], false);
     assert_eq!(
         x["cred_path"],
         format!("{HOME_PATH}/{CODEX_AUTH_PATH}").as_str()
     );
-    let g = Provider::Github.job_payload("l");
+    let g = Provider::Github.job_payload("l", false);
     assert!(g.get("cred_path").is_none() && g.get("antigravity_bundle").is_none());
-    let a = Provider::Antigravity.job_payload("l");
+    let a = Provider::Antigravity.job_payload("l", false);
     assert_eq!(a["antigravity_bundle"], true);
     assert!(a.get("cred_path").is_none());
 }
@@ -650,5 +650,50 @@ async fn a_node_sign_in_without_a_capable_node_fails_clearly() {
         error.starts_with("Signing in needs an active Vesper runner"),
         "{error}"
     );
+    e.finish().await;
+}
+
+#[test]
+fn workflow_scope_is_opt_in_and_github_only() {
+    for provider in [
+        Provider::Claude,
+        Provider::Codex,
+        Provider::Antigravity,
+        Provider::Github,
+    ] {
+        let normal = provider.job_payload("login", false);
+        assert!(!normal.to_string().contains("--scopes"));
+        let opted_in = provider.job_payload("login", true);
+        if provider == Provider::Github {
+            let script = opted_in["argv"][2].as_str().unwrap();
+            assert!(script.contains("--scopes workflow &&"));
+            assert_eq!(
+                script.replace(" --scopes workflow", ""),
+                normal["argv"][2].as_str().unwrap()
+            );
+        } else {
+            assert_eq!(normal, opted_in);
+        }
+    }
+}
+
+#[tokio::test]
+async fn github_consent_lasts_only_for_the_requested_sign_in() {
+    let Some(e) = setup().await else { return };
+    for workflow in [true, false] {
+        sqlx::query("INSERT INTO sign_ins (workspace_id, provider, requested_by, expires_at, github_workflow)
+            VALUES ($1, 'github', $2, now() + interval '5 minutes', $3)")
+            .bind(e.ws).bind(e.me).bind(workflow).execute(&e.pool).await.unwrap();
+        let s = qr::claim_sign_in(&e.pool, "runner-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.github_workflow, workflow);
+        sqlx::query("UPDATE sign_ins SET status = 'cancelled' WHERE id = $1")
+            .bind(s.id)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+    }
     e.finish().await;
 }

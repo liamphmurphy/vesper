@@ -200,3 +200,65 @@ fn cancel_upload_targets_the_outgoing_file_and_keeps_the_follow_up(cx: &mut Test
     assert!(ui.debug_bounds("retry-send").is_some());
     assert!(requests.is_empty());
 }
+
+#[gpui::test]
+fn github_push_retry_confirms_in_the_original_chat_without_losing_a_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut workspace = None;
+    let (commands, requests) = async_channel::bounded(1);
+    let reason = "refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope";
+    let handle = cx.open_window(size(px(760.), px(825.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        view.update(cx, |ws, cx| {
+            ws.reference(true,w,cx);
+            let d = &mut ws.pages[0];
+            d.session = Some(Session { commands, ..Session::fixture() });
+            d.pushes = vec![json!({"message_id":"reply","id":"failed-1","state":"failed","error":reason,
+                "repository":"https://github.com/example/desktop.git","branch":"fix/ci","gate_report":{"status":"running"}})];
+            d.editor.update(cx, |e,cx| e.set_value("Unrelated draft",w,cx));
+        });
+        workspace = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = workspace.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let click = |ui: &mut VisualTestContext, button: &'static str| {
+        let b = ui
+            .debug_bounds(button)
+            .unwrap_or_else(|| panic!("Missing {button}"));
+        ui.simulate_click(b.center(), Default::default());
+        ui.run_until_parked();
+    };
+    click(&mut ui, "push-copy-error");
+    ui.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some(reason)
+        )
+    });
+    click(&mut ui, "push-reconnect");
+    assert!(ui.debug_bounds("hub-Continue to GitHub").is_some());
+    click(&mut ui, "hub-Close");
+    click(&mut ui, "push-retry");
+    click(&mut ui, "hub-Send retry request");
+    assert!(requests.is_empty());
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            let d = &mut ws.pages[0];
+            assert_eq!(d.editor.read(cx).value().as_ref(), "Unrelated draft");
+            d.editor.update(cx, |e, cx| e.set_value("", w, cx));
+            d.existing = Some("other".into());
+        })
+    });
+    click(&mut ui, "hub-Send retry request");
+    assert!(requests.is_empty());
+    ui.update(|_, cx| view.update(cx, |ws, _| ws.pages[0].existing = Some("fixture".into())));
+    click(&mut ui, "hub-Send retry request");
+    let Intent::Send { text, options, .. } = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(text.contains("fix/ci") && text.contains("example/desktop"));
+    assert!(!text.contains(reason));
+    assert!(options.files.is_empty() && requests.is_empty());
+}
