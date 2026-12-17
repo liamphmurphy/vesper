@@ -557,7 +557,7 @@ impl Workspace {
                 }
             }
             New => return self.new_in_space(self.default_space(), w, cx),
-            Duplicate => self.nav.open(self.nav.current()),
+            Duplicate => self.duplicate_tab(self.nav.active(),cx),
             Reopen => self.nav.reopen(),
             Close => self.close(self.nav.active(), w, cx),
             Next | Previous => self.nav.cycle(command == Next),
@@ -589,7 +589,11 @@ impl Workspace {
         self.focus_document(w, cx);
     }
 
-    fn new_chat(pages: &mut Vec<Document>, w: &mut Window, cx: &mut Context<Self>) -> usize {
+    pub(super) fn new_chat(
+        pages: &mut Vec<Document>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
         let page = pages.len();
         pages.push(Document::new(Page::chat("New chat"), false, w, cx));
         page
@@ -605,6 +609,23 @@ impl Workspace {
         }
     }
 
+    fn duplicate_tab(&mut self, index: usize, cx: &App) {
+        let page = self.nav.page(index);
+        let space = (page == SPACES).then(|| self.tab_space(index, cx));
+        let targets = self
+            .desktop
+            .targets
+            .get(&self.nav.note_slot(index))
+            .cloned();
+        self.nav.open(page);
+        let slot = self.nav.note_slot(self.nav.active());
+        if let Some(space) = space {
+            self.remember_space(slot, space);
+        }
+        if let Some(targets) = targets {
+            self.desktop.targets.insert(slot, targets);
+        }
+    }
     fn tab_action(
         &mut self,
         index: usize,
@@ -625,7 +646,7 @@ impl Workspace {
                 }
             }
             TabAction::Move => return self.new_window(Some(index), w, cx),
-            TabAction::Duplicate => self.nav.open(self.nav.page(index)),
+            TabAction::Duplicate => self.duplicate_tab(index, cx),
             TabAction::Reopen => self.nav.reopen(),
         }
         self.focus_document(w, cx);

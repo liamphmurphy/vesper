@@ -300,7 +300,13 @@ impl Workspace {
             "enter" => {
                 let chat = field(value, "chat_id");
                 if valid(chat) {
-                    self.hub_open(&format!("/chat/{chat}"), w, cx)
+                    let path = format!("/chat/{chat}");
+                    let target = item
+                        .open_href
+                        .as_deref()
+                        .filter(|href| href.split('?').next() == Some(path.as_str()))
+                        .unwrap_or(&path);
+                    self.hub_open(target, w, cx)
                 } else if let Some(href) = &item.open_href {
                     self.hub_open(href, w, cx)
                 }

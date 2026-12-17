@@ -1,5 +1,6 @@
 use super::*;
 use crate::shell::style as hig;
+mod commands;
 mod context;
 mod models;
 mod paste;

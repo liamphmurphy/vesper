@@ -55,6 +55,7 @@ impl Review {
             .find(|c| field(c, "id") == selected.id)
         else {
             self.canvas = None;
+            self.notice = Some("This canvas is no longer available.");
             return None;
         };
         let Some(latest) = version(&summary["seq"]) else {
@@ -268,6 +269,15 @@ impl Review {
             v = v.child(muted("No matching canvases."));
         }
         v
+    }
+}
+
+impl Review {
+    pub(super) fn target_canvas(&mut self, id: &str) {
+        self.canvas = Some(Selection {
+            id: id.into(),
+            ..Default::default()
+        });
     }
 }
 

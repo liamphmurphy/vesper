@@ -105,11 +105,13 @@ impl Workspace {
         } else {
             selected
         };
-        let scale = flow.zoom.unwrap_or_else(|| {
+        let unit = self.interface_scale.max(1.);
+        let zoom = flow.zoom.unwrap_or_else(|| {
             ((self.pane_width - 72.).max(220.) / width)
                 .min(350. / height)
                 .clamp(0.3, 1.)
         });
+        let scale = zoom * unit;
         let mut navigator = row().flex_wrap();
         for (id, name, factor) in [
             ("fit-flow", "Fit", 0.),
@@ -121,13 +123,13 @@ impl Workspace {
                 let f = &mut s.hub.tools.flow;
                 let viewport = f.graph_scroll.bounds().size;
                 let z = if factor == 0. {
-                    (f32::from(viewport.width) / width)
-                        .min(350. / height)
+                    (f32::from(viewport.width) / (width * unit))
+                        .min(350. / (height * unit))
                         .min(1.)
                 } else if factor == 1. {
                     1.
                 } else {
-                    scale * factor
+                    zoom * factor
                 };
                 f.zoom = Some(z.clamp(0.05, 2.));
                 f.graph_scroll.set_offset(Point::default());
@@ -140,8 +142,8 @@ impl Workspace {
                 let size = f.graph_scroll.bounds().size;
                 f.zoom = Some(1.25);
                 f.graph_scroll.set_offset(point(
-                    size.width * 0.5 - px((x + 88.) * 1.25),
-                    size.height * 0.5 - px((y + 36.) * 1.25),
+                    size.width * 0.5 - px((x + 88.) * 1.25 * unit),
+                    size.height * 0.5 - px((y + 36.) * 1.25 * unit),
                 ));
             }));
         }
@@ -337,6 +339,7 @@ impl Workspace {
                 .map(|s| string(s, "state").to_uppercase())
                 .or(node.eyebrow)
                 .unwrap_or_default();
+            let detail = format!("{} · {}", node.title, node.subtitle);
             let content = stack()
                 .absolute()
                 .left(px(x * scale))
@@ -351,19 +354,29 @@ impl Workspace {
                 .border_color(rgb(if active { BLUE } else { BORDER }))
                 .bg(rgb(if active { hig::SELECTED } else { SURFACE }))
                 .when(scale >= 0.84, |v| {
-                    v.child(muted(eyebrow).text_color(rgb(tint)).truncate())
+                    v.child(
+                        muted(eyebrow)
+                            .text_size(px(12. * scale))
+                            .text_color(rgb(tint))
+                            .truncate(),
+                    )
                 })
                 .child(
                     label(node.title.clone())
-                        .text_size(px((14. * scale).clamp(10., 18.)))
+                        .text_size(px((14. * scale).max(10.)))
                         .truncate(),
                 )
-                .when(scale >= 0.9, |v| v.child(muted(node.subtitle).truncate()))
+                .when(scale >= 0.9, |v| {
+                    v.child(muted(node.subtitle).text_size(px(12. * scale)).truncate())
+                })
                 .id(("node", i))
                 .debug_selector(move || format!("workflow-step-{i}"))
                 .tab_index(0)
                 .role(Role::Button)
-                .aria_label(node.title.clone())
+                .aria_label(detail.clone())
+                .tooltip(move |w, cx| {
+                    gpui_component::tooltip::Tooltip::new(detail.clone()).build(w, cx)
+                })
                 .focus(|d| d.border_color(rgb(BLUE)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |s, _, _, cx| {

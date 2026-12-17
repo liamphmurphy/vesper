@@ -295,6 +295,36 @@ impl Workspace {
                     })
                 }
             }
+            if t.span.start == 0 {
+                for command in cc_chat_composer_slash_commands() {
+                    let name = command.name;
+                    if !name.starts_with(&q)
+                        || !matches!(
+                            name.as_str(),
+                            "new"
+                                | "stop"
+                                | "queue"
+                                | "steer"
+                                | "aside"
+                                | "outline"
+                                | "memory"
+                                | "model"
+                                | "effort"
+                                | "persona"
+                                | "compact"
+                                | "design"
+                                | "schedule"
+                        )
+                    {
+                        continue;
+                    }
+                    let label = format!("/{name}");
+                    rows.push(Row {
+                        action: Apply::Text(format!("{label} ")),
+                        label,
+                    });
+                }
+            }
             return rows;
         }
         let candidates = self
@@ -547,6 +577,19 @@ impl Workspace {
             return;
         };
         cx.stop_propagation();
+        if key == "enter"
+            && menu.trigger.span.start == 0
+            && menu.trigger.slash
+            && cc_chat_composer_slash_commands().iter().any(|c| {
+                c.name == menu.trigger.query
+                    && c.args.is_none()
+                    && (c.name != "temp" || d.existing.is_some() || d.options.temporary)
+            })
+        {
+            self.pages[i].ctx_picker.active = None;
+            self.send(w, cx);
+            return;
+        }
         let n = menu.rows.len();
         match key {
             "escape" => d.ctx_picker.active = None,

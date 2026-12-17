@@ -8,6 +8,7 @@ pub(super) struct Week {
     selected: Option<String>,
     alternate: Option<(String, Timestamp)>,
     weekend: bool,
+    scroll: ScrollHandle,
     agenda: bool,
     receipt: Option<(Value, Value)>,
 }
@@ -654,6 +655,28 @@ impl Workspace {
                 main = main.child(entry);
             }
         } else {
+            let unit = self.interface_scale;
+            let available = if side.is_some() && width >= 890. {
+                width - 312.
+            } else {
+                width
+            };
+            if available < (days as f32 * 126. + 68.) * unit {
+                let mut jump = row().flex_wrap().gap_1();
+                for day in 0..days {
+                    let date = first + Span::new().days(day);
+                    let label = date.strftime("%a").to_string();
+                    jump = jump.child(
+                        link(("show-day", day as usize), label, cx, move |s, _, cx| {
+                            let scroll = &s.hub.tools.pages.week.scroll;
+                            scroll.set_offset(point(px(-126. * unit * day as f32), px(0.)));
+                            cx.notify();
+                        })
+                        .tooltip(date.strftime("%A, %B %-d").to_string()),
+                    );
+                }
+                main = main.child(jump);
+            }
             main = main.child(self.week_grid(first, days, events, preview, cx))
         }
         main = main.child(
@@ -794,8 +817,9 @@ impl Workspace {
             }
             columns.push((date, rb_week_assign_columns(day_blocks)));
         }
-        let height = HOUR * (end - start) as f32;
-        let offset = |min: f64| px((min as f32 / 60. - start as f32) * HOUR);
+        let hour_height = HOUR * self.interface_scale.max(1.);
+        let height = hour_height * (end - start) as f32;
+        let offset = |min: f64| px((min as f32 / 60. - start as f32) * hour_height);
         let mut ticks = div().relative().h(px(height));
         for h in start..=end {
             let hour = match h {
@@ -806,16 +830,16 @@ impl Workspace {
             };
             ticks = ticks.child(
                 muted(hour)
+                    .whitespace_nowrap()
                     .absolute()
                     .right_2()
-                    .top(px((h - start) as f32 * HOUR - 8.)),
+                    .top(px((h - start) as f32 * hour_height - 8.)),
             );
         }
         let mut grid = row()
             .items_start()
             .gap_0()
-            .min_w(px(days as f32 * 92. + 59.))
-            .child(stack().w(px(59.)).child(div().h_12()).child(ticks));
+            .min_w(px(days as f32 * 126. * self.interface_scale));
         for (date, column) in columns {
             let mut day = div()
                 .relative()
@@ -827,7 +851,7 @@ impl Workspace {
                 day = day.child(
                     div()
                         .absolute()
-                        .top(px((h - start) as f32 * HOUR))
+                        .top(px((h - start) as f32 * hour_height))
                         .w_full()
                         .border_t_1()
                         .border_color(rgb(BORDER)),
@@ -845,11 +869,7 @@ impl Workspace {
                 } else {
                     block.title
                 };
-                let time = if compact {
-                    a.strftime("%-I:%M").to_string()
-                } else {
-                    time
-                };
+                let detail = format!("{} · {time}", block.title);
                 let mut tile = stack()
                     .rounded_md()
                     .bg(rgb(block.color).opacity(0.15))
@@ -873,6 +893,10 @@ impl Workspace {
                     tile = div().size_full().child(
                         tile.id(format!("event-{date}-{}", b.item_index))
                             .cursor_pointer()
+                            .aria_label(detail.clone())
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(detail.clone()).build(w, cx)
+                            })
                             .hover(|d| d.bg(rgb(hig::HOVER)))
                             .on_click(cx.listener(move |ws, _, w, cx| {
                                 ws.event_form(event.clone(), false, w, cx)
@@ -908,12 +932,28 @@ impl Workspace {
             .gap_1()
             .child(row().flex_wrap().children(all_day))
             .child(
-                div()
-                    .id("week-scroll")
+                row()
+                    .items_start()
+                    .gap_0()
                     .w_full()
-                    .overflow_x_scroll()
-                    .pb_5()
-                    .child(grid),
+                    .min_w_0()
+                    .child(
+                        stack()
+                            .w(rems(4.25))
+                            .flex_none()
+                            .child(div().h_12())
+                            .child(ticks),
+                    )
+                    .child(
+                        div()
+                            .id("week-scroll")
+                            .track_scroll(&self.hub.tools.pages.week.scroll)
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_x_scroll()
+                            .pb_5()
+                            .child(grid),
+                    ),
             )
     }
 }

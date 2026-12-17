@@ -68,7 +68,14 @@ impl Workspace {
         .into_iter()
         .filter_map(Value::as_object)
         .flat_map(|v| v.keys())
-        .filter(|k| k.starts_with("os."))
+        .filter(|k| {
+            k.starts_with("os.")
+                && (!cfg!(target_os = "macos")
+                    || !matches!(
+                        k.as_str(),
+                        "os.clipboard" | "os.notifications" | "os.file_picker"
+                    ))
+        })
         .cloned()
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
@@ -485,7 +492,7 @@ impl Workspace {
 
     fn app_permissions(&self, app: &Value, cx: &Cx) -> Div {
         let mut body = stack().gap_3().child(muted(if cfg!(target_os="macos"){
-            "This desktop supports scoped SQL, API and connector requests. Check the requested permissions below before running an app. Other bridge operations are unavailable."
+            "Review permissions for data, connectors, network access, notifications, clipboard and file selection. Ask prompts before each use."
         }else{"This build can inspect app details and permissions. Interactive custom apps need the Mac host."}));
         let slug = string(app, "slug");
         let mounts = app["mounts"].clone();

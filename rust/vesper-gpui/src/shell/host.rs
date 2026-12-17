@@ -130,7 +130,10 @@ pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
                 }
                 let host = cx.global_mut::<Host>();
                 host.windows.retain(|w| !w.is_closed());
-                if event["action"] == "refresh-settings" {
+                if matches!(
+                    event["action"].as_str(),
+                    Some("refresh-settings" | "app-notice")
+                ) {
                     for window in &host.windows {
                         let _ = window.try_send(event.clone());
                     }
@@ -287,6 +290,8 @@ impl Workspace {
                     } else if let Some(action) = event["action"].as_str() {
                         if matches!(action,"activate"|"toggle"|"files"|"screenshot"){cx.set_activation_policy(ActivationPolicy::Regular)}
                         match action {
+                            #[cfg(target_os="macos")]
+                            "app-notice"=>ws.notice_reply(&event),
                             "files"=>{
                                 if let Ok(paths)=serde_json::from_value::<Vec<std::path::PathBuf>>(event["paths"].clone()){
                                     ws.desktop.pending_files.extend(paths);
@@ -300,12 +305,10 @@ impl Workspace {
                             "hide" => cx.hide(),
                             "toggle" if w.is_window_active() => cx.hide(),
                             "toggle" | "activate" => { cx.activate(true); w.activate_window(); }
-                            "screenshot" if ws.client.is_some() => {
+                            "screenshot" => {
                                 if let Some(path) = event["file"].as_str() {
-                                    ws.open_chat(w,cx);
-                                    ws.pages[ws.nav.current()].add_files(vec![path.into()]);
-                                    cx.activate(true);
-                                    w.activate_window();
+                                    ws.desktop.pending_shots.push(path.into());
+                                    ws.open_pending_links(w,cx);
                                 }
                             }
                             _ => {}
@@ -345,14 +348,17 @@ impl Workspace {
                 self.desktop.links.extend(links);
             }
             let files = std::mem::take(&mut self.desktop.pending_files);
-            if !files.is_empty() && self.desktop.preferences["files"]["dockDrop"] == true {
+            let shots = std::mem::take(&mut self.desktop.pending_shots);
+            let files = if self.desktop.preferences["files"]["dockDrop"] == true {
+                files
+            } else {
+                vec![]
+            };
+            if !files.is_empty() || !shots.is_empty() {
                 cx.set_activation_policy(ActivationPolicy::Regular);
                 cx.activate(true);
                 w.activate_window();
-                for group in files.chunks(5) {
-                    self.open_chat(w, cx);
-                    self.pages[self.nav.current()].add_files(group.to_vec());
-                }
+                self.review_files(files, shots, w, cx);
             }
         }
         for path in std::mem::take(&mut self.desktop.links) {
@@ -384,15 +390,61 @@ impl Workspace {
             let Some(path) = path.as_str().filter(|p| internal(p)) else {
                 continue;
             };
-            let mut parts = path.trim_start_matches('/').split(['/', '#', '?']);
-            let area = parts.next().unwrap_or("");
+            let location = path.split('#').next().unwrap_or_default();
+            let (path, query) = location.split_once('?').unwrap_or((location, ""));
+            let mut parts = path.trim_start_matches('/').split('/');
+            let mut area = parts.next().unwrap_or("");
+            if matches!(area, "apps" | "present") {
+                area = parts.next().unwrap_or("");
+                if !matches!(area, "slides" | "sheets" | "designs" | "docs") {
+                    continue;
+                }
+            }
             let id = parts.next().unwrap_or("");
+            if !id.is_empty() && !matches!(area, "wiki" | "knowledge") && !hub::valid(id) {
+                continue;
+            }
+
             let index = match area {
-                "chat" | "chats" => self
+                "chat" | "chats" if !id.is_empty() => self
                     .pages
                     .iter()
                     .position(|doc| doc.existing.as_deref() == Some(id))
-                    .unwrap_or(0),
+                    .unwrap_or_else(|| {
+                        // Loading the tab attaches the same session used for a sidebar chat.
+                        let i = Self::new_chat(&mut self.pages, w, cx);
+                        self.pages[i].existing = Some(id.into());
+                        self.pages[i].page.title = "Restored chat".into();
+                        i
+                    }),
+                "chat" | "chats" => {
+                    let params = url::form_urlencoded::parse(query.as_bytes())
+                        .into_owned()
+                        .collect::<std::collections::HashMap<_, _>>();
+                    let persona = if let Some(id) = params.get("persona") {
+                        let Some(p) = self
+                            .personas
+                            .iter()
+                            .find(|p| &p.id == id && !self.hidden_personas.contains(id))
+                        else {
+                            self.desktop.warning =
+                                Some("A restored chat requested an unavailable persona.");
+                            continue;
+                        };
+                        Some((p.id.clone(), p.name.clone()))
+                    } else {
+                        None
+                    };
+                    let index = Self::new_chat(&mut self.pages, w, cx);
+                    self.attach_chat(index, w, cx);
+                    self.pages[index].options.temporary =
+                        params.get("temporary").is_some_and(|v| v == "1");
+                    if let Some((id, name)) = persona {
+                        self.pages[index].options.persona = Some(id);
+                        self.pages[index].persona = Some(name);
+                    }
+                    index
+                }
                 "wiki" | "knowledge" => NOTE,
                 "spaces" => SPACES,
                 _ => {
@@ -421,6 +473,16 @@ impl Workspace {
                 active = count;
             }
             count += 1;
+            if index == SPACES {
+                self.remember_space(
+                    self.nav.note_slot(self.nav.active()),
+                    spaces::Location::overview((!id.is_empty()).then(|| id.to_owned())),
+                );
+            } else if let Some(r @ (Route::Page(_) | Route::Workflows)) = self.pages[index].route
+                && !id.is_empty()
+            {
+                self.remember_target(r, id.into());
+            }
             if index == NOTE && !id.is_empty() {
                 self.switch_note_tab(w, cx);
                 self.open_note(id.into(), w, cx);

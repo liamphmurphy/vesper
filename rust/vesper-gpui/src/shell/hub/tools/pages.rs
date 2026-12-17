@@ -283,7 +283,7 @@ impl Workspace {
             self.hub.rows(key, list)
         }
     }
-    fn set_page_id(&mut self, p: Destination, id: &str) {
+    pub(super) fn set_page_id(&mut self, p: Destination, id: &str) {
         self.stop_playback();
         self.detach_console();
         if matches!(p, Slides | Designs | Canvases | Sheets) {
@@ -477,12 +477,14 @@ impl Workspace {
             };
             if valid(id) {
                 self.set_page_id(p, id);
+                self.remember_target(Route::Page(p), id.into());
                 if p == Canvases && path == "docs" {
                     self.hub.tools.pages.edit_new_canvas = true;
                 }
             }
         } else if v.is_null() && path == format!("{root}/{}", self.selected(p)) {
-            self.set_page_id(p, "")
+            self.set_page_id(p, "");
+            self.remember_target(Route::Page(p), String::new());
         }
         if p == Evals && path.ends_with("/runs") && valid(field(&v["run"], "id")) {
             self.hub.tools.pages.sub.insert(p, string(&v["run"], "id"));

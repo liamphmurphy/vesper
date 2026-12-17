@@ -2,6 +2,8 @@
 //! talks only to its parent. Only the native client can attach credentials.
 use super::*;
 #[cfg(target_os = "macos")]
+mod native;
+#[cfg(target_os = "macos")]
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
     runtime::ProtocolObject,
@@ -50,6 +52,9 @@ define_class!(
 );
 
 pub(super) struct Runtime {
+    #[cfg(target_os = "macos")]
+    native: native::State,
+    permissions: Value,
     #[cfg(target_os = "macos")]
     web: Retained<WKWebView>,
     #[cfg(target_os = "macos")]
@@ -183,6 +188,9 @@ impl Runtime {
             Self {
                 #[cfg(target_os = "macos")]
                 web,
+                #[cfg(target_os = "macos")]
+                native: Default::default(),
+                permissions: app["capabilities"].clone(),
                 #[cfg(target_os = "linux")]
                 outbound: view.read(cx).command.clone(),
                 view,
@@ -223,6 +231,7 @@ impl Workspace {
     fn current_app(&self, token: &str) -> Option<&Runtime> {
         self.hub.custom.as_ref().filter(|rt| {
             rt.token == token
+                && rt.permissions == self.hub.data("App")["capabilities"]
                 && self.route() == Some(Route::Home)
                 && self.hub.home.app.as_ref() == Some(&rt.slug)
                 && self.hub.data("App")["current_seq"] == rt.seq
@@ -273,6 +282,18 @@ impl Workspace {
                             Message::AppError { message } => {
                                 s.hub.notice = Some(message.chars().take(320).collect());
                                 cx.notify()
+                            }
+                            #[cfg(target_os = "macos")]
+                            value
+                                if !matches!(
+                                    value,
+                                    Message::Sql { .. }
+                                        | Message::SqlBatch { .. }
+                                        | Message::Api { .. }
+                                        | Message::Mcp { .. }
+                                ) =>
+                            {
+                                s.native_app(token.clone(), value, w, cx)
                             }
                             value => {
                                 if let Some((id, data)) = invocation(value) {

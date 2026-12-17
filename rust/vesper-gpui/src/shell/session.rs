@@ -268,6 +268,7 @@ impl Workspace {
 
         if matches!(update, Update::Failed(_)) {
             tab.dock_send = None;
+            tab.pending_command = None;
         }
         let mut follow = tab.scroll.at_end();
         let sync = matches!(
@@ -320,7 +321,11 @@ impl Workspace {
                     tab.options.research = false;
                 }
                 tab.dismissed = false;
-                if !retry && !dock && tab.editor.read(cx).value().as_ref() == text {
+                let submitted = tab.pending_command.take().filter(|(_, body)| body == &text);
+                let original = submitted
+                    .as_ref()
+                    .map_or(text.as_str(), |(draft, _)| draft.as_str());
+                if !retry && !dock && tab.editor.read(cx).value().as_ref() == original {
                     tab.editor.update(cx, |s, cx| s.set_value("", window, cx));
                 }
                 tab.page.messages.push(Message {
@@ -426,8 +431,12 @@ impl Workspace {
             return;
         }
         let inline = self.nav.current() == SPACES;
+        let draft = self.pages[index].editor.read(cx).value().to_string();
+        let Some(text) = self.command_body(index, draft, window, cx) else {
+            cx.notify();
+            return;
+        };
         let tab = &mut self.pages[index];
-        let text = tab.editor.read(cx).value().to_string();
         if tab.pasting > 0 || text.trim().is_empty() {
             return;
         }
@@ -445,6 +454,8 @@ impl Workspace {
             }
             let mut options = tab.options.clone();
             options.space = tab.space_id.clone();
+            let original = tab.editor.read(cx).value().to_string();
+            tab.pending_command = (original != text).then(|| (original, text.clone()));
             session.submit(Intent::Send {
                 text,
                 options: Box::new(options),

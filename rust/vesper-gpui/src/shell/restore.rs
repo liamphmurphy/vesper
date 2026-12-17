@@ -12,6 +12,7 @@ use std::{collections::HashMap, time::Duration};
 #[derive(Default)]
 pub(super) struct Desktop {
     pub(super) slot: u32,
+    pub(super) targets: std::collections::BTreeMap<u64, Vec<(Route, String)>>,
     pub(super) dismissed_receipts: Vec<String>,
     pub(super) host_status: Option<String>,
     pub(super) host_error: bool,
@@ -23,6 +24,8 @@ pub(super) struct Desktop {
     pub(super) legacy: Option<Value>,
     pub(super) links: Vec<String>,
     pub(super) external_links: Vec<String>,
+    pub(super) intake: Option<intake::Picker>,
+    pub(super) pending_shots: Vec<std::path::PathBuf>,
     pub(super) pending_files: Vec<std::path::PathBuf>,
     windows: std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<u32>>>,
     pub(super) store: Option<Store>,
@@ -57,6 +60,10 @@ struct Snapshot {
     #[serde(default)]
     local_appearance: Value,
     inspector: bool,
+    #[serde(default)]
+    locations: std::collections::BTreeMap<u64, spaces::Location>,
+    #[serde(default)]
+    targets: std::collections::BTreeMap<u64, Vec<(Route, String)>>,
     space: Option<String>,
     knowledge: knowledge::Recovery,
     #[serde(default)]
@@ -69,6 +76,8 @@ struct Snapshot {
     reader_offsets: std::collections::BTreeMap<String, i32>,
     #[serde(default)]
     creative: Vec<Value>,
+    #[serde(default)]
+    cells: Vec<Value>,
     #[serde(default)]
     quiz_receipts: Vec<((String, u64), String)>,
 }
@@ -232,6 +241,8 @@ impl Workspace {
             local_appearance: self.desktop.local_appearance.clone(),
             inspector: self.inspector,
             space: self.space_view.id.clone(),
+            locations: self.locations(cx),
+            targets: self.desktop.targets.clone(),
             knowledge: self.note_recovery(cx),
             note_slot: self.note_slot,
             parked_notes: self
@@ -247,6 +258,7 @@ impl Workspace {
             destinations: self.hub.preferences(),
             reader_offsets: self.hub.reading_positions(),
             creative: self.creative_drafts(),
+            cells: self.sheet_drafts(cx),
             quiz_receipts: self
                 .hub
                 .quiz_receipts
@@ -270,6 +282,12 @@ impl Workspace {
             self.desktop.last_frame = Some(frame);
         }
         let (Some(store), Some(scope)) = (&self.desktop.store, &self.desktop.scope) else {
+            if !self.sheet_drafts(cx).is_empty() {
+                self.desktop.warning = Some(
+                    "Save or resolve your Sheets edits before closing. Encrypted recovery is unavailable.",
+                );
+                return false;
+            }
             return true;
         };
         let snapshot = self.snapshot(cx);
@@ -355,6 +373,13 @@ impl Workspace {
         for draft in &mut saved.pages {
             draft.choices.files.retain_mut(|file| {
                 let crate::live::Attachment::Paste { paste, .. } = file else {
+                    if let crate::live::Attachment::File(path) = file
+                        && !path.is_file()
+                    {
+                        self.desktop.warning =
+                            Some("A draft attachment is missing. Attach it again before sending.");
+                        return false;
+                    }
                     return true;
                 };
                 let key = format!("{scope}/clipboard/{paste}");
@@ -426,6 +451,7 @@ impl Workspace {
         self.hub.restore_preferences(saved.destinations);
         self.hub.restore_reading_positions(saved.reader_offsets);
         self.restore_creative(saved.creative);
+        self.restore_sheet_drafts(saved.cells);
         self.hub.quiz_receipts = saved.quiz_receipts.into_iter().collect();
         self.area = saved.area;
         self.sidebar_open = saved.sidebar;
@@ -453,6 +479,8 @@ impl Workspace {
             })
         });
         self.nav = nav;
+        self.desktop.targets = saved.targets;
+        self.set_locations(saved.locations);
         self.sync_split();
         if self.client.is_some() && (self.nav.current() == SPACES || saved.space.is_some()) {
             self.restore_space(saved.space, w, cx);
@@ -826,7 +854,7 @@ impl Workspace {
             }
             self.nav.open(NOTE);
         } else if page == SPACES {
-            self.nav.open(SPACES);
+            self.transfer_space(source, index, w, cx)?;
         } else {
             if d.deleted
                 || d.pasting != 0
@@ -1011,6 +1039,14 @@ impl Workspace {
                                 d.editor.update(cx, |e, cx| e.set_value("", w, cx));
                                 d.options.files.clear();
                                 d.options.context_refs.clear();
+                            }
+                            if page == SPACES
+                                && let Some(id) = s.tab_space(index, cx).id
+                                && let Some(i) = s.space_view.drafts.remove(&id)
+                            {
+                                let d = &mut s.pages[i];
+                                d.editor.update(cx, |e, cx| e.set_value("", w, cx));
+                                d.options = Default::default();
                             }
                             s.close(index, w, cx);
                             s.focus_document(w, cx);
@@ -1201,5 +1237,200 @@ fn home_move_preserves_draft(cx: &mut TestAppContext) {
             });
         });
         gpui_component::Root::new(dst, w, cx)
+    });
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn space_window_transfer_and_duplicate_preserve_draft_scope(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let (client, _drafts) = cx.update(crate::live::space_fixture);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1200.), px(800.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.client = Some(client);
+            s.show_spaces(Some("work".into()), w, cx);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let index = ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            let idx = s.nav.active();
+            s.pages[s.composer_page()]
+                .editor
+                .update(cx, |e, cx| e.set_value("work draft", w, cx));
+            let other = cx.new(|cx| Workspace::new(w, cx));
+            other.update(cx, |t, cx| {
+                t.client = s.client.clone();
+                let r = t.receive_tab(s, idx, w, cx);
+                r.unwrap();
+                assert_eq!(t.space_view.id.as_deref(), Some("work"));
+                let draft = t.space_view.drafts["work"];
+                assert_eq!(
+                    t.pages[draft].editor.read(cx).value().as_ref(),
+                    "work draft"
+                );
+            });
+            s.nav.open(SPACES);
+            s.focus_document(w, cx);
+            s.show_spaces(Some("home".into()), w, cx);
+            idx
+        })
+    });
+    ui.run_until_parked();
+    assert_eq!(index, 0);
+    let target = ui.debug_bounds("tab-0").unwrap().center();
+    ui.simulate_click(target, Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        let s = ws.read(cx);
+        assert_eq!(s.nav.active(), index);
+        assert_eq!(s.space_view.id.as_deref(), Some("work"));
+        assert_eq!(s.pages[s.composer_page()].space_id.as_deref(), Some("work"));
+    });
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn screenshot_survives_host_cleanup(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let (client, _drafts) = cx.update(crate::live::space_fixture);
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("capture.png");
+    ::image::RgbaImage::new(20, 20).save(&path).unwrap();
+    let mut restored_ws = None;
+    cx.open_window(size(px(1200.), px(800.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.desktop.store =
+                Some(crate::desktop::Store::new(tmp.path().to_owned(), [63; 32]).unwrap());
+            s.desktop.scope = Some("audit".into());
+            s.client = Some(client);
+            s.open_chat(w, cx);
+            s.pages[s.nav.current()]
+                .options
+                .files
+                .push(crate::live::Attachment::pasted(std::fs::read(&path).unwrap()).unwrap());
+            let quit = s.safe_to_quit(cx);
+            std::fs::remove_file(&path).unwrap();
+            let other = cx.new(|cx| Workspace::new(w, cx));
+            restored_ws = Some(other.clone());
+            other.update(cx, |t, cx| {
+                t.desktop.store = s.desktop.store.clone();
+                t.client = s.client.clone();
+                let r = t.restore_snapshot("audit".into(), w, cx);
+                let d = &t.pages[t.nav.current()];
+                assert!(quit && r);
+                assert!(matches!(
+                    d.options.files.first(),
+                    Some(crate::live::Attachment::Paste { image: Some(_), .. })
+                ));
+            });
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
+    cx.run_until_parked();
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn composer_dispatches_commands_and_preserves_private_routes(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let (client, drafts) = cx.update(crate::live::space_fixture);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1200.), px(800.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, _| {
+            s.client = Some(client);
+            s.personas.push(
+                serde_json::from_value(serde_json::json!({"id":"example","name":"Example"}))
+                    .unwrap(),
+            );
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    for (link, msg) in [
+        ("/chat?temporary=1&persona=example", "sample"),
+        ("/chat", "/stop"),
+        ("/chat", "/aside test"),
+        ("/chat", "/queue sample"),
+        ("/chat", "/steer sample"),
+        ("/chat", "/effort high"),
+        ("/chat", "//aside test"),
+        ("/chat", "/new"),
+    ] {
+        ui.update(|w, cx| ws.update(cx, |s, cx| s.hub_open(link, w, cx)));
+        ui.run_until_parked();
+        let q = drafts.try_recv().unwrap();
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                s.pages[s.composer_page()]
+                    .editor
+                    .update(cx, |e, cx| e.focus(w, cx))
+            })
+        });
+        ui.simulate_input(msg);
+        ui.run_until_parked();
+        ui.simulate_keystrokes("enter");
+        ui.run_until_parked();
+        match msg {
+            "/stop" | "/aside test" | "/effort high" | "/new" => assert!(q.is_empty(), "{msg}"),
+            _ => {
+                let crate::live::Intent::Send { text, options, .. } = q.try_recv().unwrap() else {
+                    panic!("missing send")
+                };
+                assert_eq!(
+                    text,
+                    if msg.starts_with("//") {
+                        "/aside test"
+                    } else {
+                        "sample"
+                    }
+                );
+                if link.contains("temporary") {
+                    assert!(options.temporary);
+                    assert_eq!(options.persona.as_deref(), Some("example"));
+                }
+            }
+        }
+    }
+    assert!(drafts.try_recv().is_ok());
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn restored_tabs_keep_detail_ids_and_chat_links_open_the_inspector(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(1200.),px(800.)), |w,cx| {
+        let ws=cx.new(|cx|Workspace::new(w,cx));
+        ws.update(cx,|s,cx|{
+            s.desktop.legacy=Some(serde_json::json!({"paths":["/chat/not-loaded","/spaces/work","/apps/slides/deck-a","/apps/designs/plan-b","/workflows/flow","/sheets/book-a"],"active":1}));
+            s.import_tabs(w,cx);
+            s.focus_document(w,cx);
+            assert_eq!(s.nav.len(),6);
+            assert_eq!(s.pages[s.nav.page(0)].existing.as_deref(),Some("not-loaded"));
+            assert_eq!(s.space_view.id.as_deref(),Some("work"));
+            for (tab,kind,id) in [(2,hub::Destination::Slides,"deck-a"),(3,hub::Destination::Designs,"plan-b"),(5,hub::Destination::Sheets,"book-a")]{
+                s.nav.select(tab);s.focus_document(w,cx);
+                assert_eq!(s.selected(kind),id);
+            }
+            s.nav.open(s.nav.current());s.focus_document(w,cx);
+            s.hub_open("/apps/sheets/two",w,cx);
+            assert_eq!(s.selected(hub::Destination::Sheets),"two");
+            s.nav.select(5);s.focus_document(w,cx);
+            assert_eq!(s.selected(hub::Destination::Sheets),"book-a");
+            s.hub_open("/chat/not-loaded?message=earlier&panel=outline",w,cx);
+            assert!(s.inspector);
+            assert_eq!(s.pages[s.nav.current()].jump.as_deref(),Some("earlier"));
+        });
+        gpui_component::Root::new(ws,w,cx)
     });
 }
