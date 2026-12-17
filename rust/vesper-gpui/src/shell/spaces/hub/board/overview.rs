@@ -105,7 +105,7 @@ impl Workspace {
             while let Some(first) = cards.next() {
                 let mut pair = line().items_start().child(first);
                 if !narrow {
-                    pair = pair.child(cards.next().unwrap_or_else(|| div().flex_1()))
+                    pair = pair.children(cards.next())
                 }
                 body = body.child(pair)
             }

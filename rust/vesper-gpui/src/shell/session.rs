@@ -192,20 +192,11 @@ impl Workspace {
         };
         let epoch = self.account.epoch;
         let (commands, updates) = client.conversation(self.pages[page].existing.clone());
-        self.refresh_speaker(page, window, cx);
         let tab = &mut self.pages[page];
         if self.account.demo && tab.existing.is_none() {
             tab.options.harness = Some("claude-code".into());
         }
-        let placeholder = format!(
-            "Message {}… (/ for commands, @ for personas)",
-            tab.speaker(self.account.demo)
-        );
-        tab.editor = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .rows(2)
-                .placeholder(placeholder)
-        });
+        tab.editor = cx.new(|cx| TextareaState::new(window, cx).rows(2));
         cx.observe(&tab.editor, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(
             &tab.editor,
@@ -229,6 +220,7 @@ impl Workspace {
             proposal: None,
             partial: None,
         });
+        self.refresh_speaker(page, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 if this

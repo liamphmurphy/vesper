@@ -179,3 +179,79 @@ fn primary_spaces_returns_to_selected_tab_and_query(cx: &mut TestAppContext) {
         })
     });
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn overview_shares_the_chat_draft_and_sends_in_the_selected_space(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let (client, drafts) = cx.update(crate::live::space_fixture);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1504.), px(857.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.client = Some(client);
+            s.show_spaces(Some("work".into()), w, cx);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let work = drafts.try_recv().unwrap();
+    let bounds = ui.debug_bounds("composer").unwrap();
+    assert!(bounds.size.width > px(1080.));
+    let draft = ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            let draft = s.composer_page();
+            s.pages[draft]
+                .editor
+                .update(cx, |e, cx| e.set_value("Review the release", w, cx));
+            s.load_space_tab(Some("work".into()), Chats, w, cx);
+            draft
+        })
+    });
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            assert_eq!(s.composer_page(), draft);
+            s.show_spaces(Some("home".into()), w, cx);
+            assert_eq!(s.composer_page(), SPACES);
+        })
+    });
+    ui.run_until_parked();
+    let home = drafts.try_recv().unwrap();
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            assert!(
+                s.pages[s.composer_page()]
+                    .editor
+                    .read(cx)
+                    .value()
+                    .is_empty()
+            );
+            s.show_spaces(Some("work".into()), w, cx);
+        })
+    });
+    ui.run_until_parked();
+    assert!(work.is_empty() && home.is_empty() && drafts.is_empty());
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            assert_eq!(s.composer_page(), draft);
+            s.pages[draft].editor.update(cx, |e, cx| e.focus(w, cx));
+        })
+    });
+    ui.simulate_keystrokes("enter");
+    ui.run_until_parked();
+    let crate::live::Intent::Send { text, options, .. } = work.try_recv().unwrap() else {
+        panic!("Expected a message");
+    };
+    assert_eq!(text, "Review the release");
+    assert_eq!(options.space.as_deref(), Some("work"));
+    assert!(home.is_empty() && work.is_empty());
+    ui.read(|cx| {
+        let s = ws.read(cx);
+        assert_eq!(s.nav.current(), draft);
+        assert!(!s.is_inline_draft(draft));
+    });
+}
