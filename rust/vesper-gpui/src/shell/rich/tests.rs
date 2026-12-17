@@ -175,3 +175,43 @@ fn briefing_loads_the_assistant_message_preview(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("briefing-photo-0").is_some());
     assert!(visual.debug_bounds("briefing-tab-0").is_none());
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn plot_header_wraps_and_modes_retain_the_adjusted_plot(cx: &mut TestAppContext) {
+    struct Fixture(Arc<card::Card>);
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(card::View(self.0.clone(), None))
+        }
+    }
+    cx.update(gpui_component::init);
+    let raw = r#"{"title":"Cold launch","functions":["a*x"],"parameters":[{"name":"a","min":1,"max":3,"step":1,"value":2}]}"#;
+    let card = Arc::new(card::parse("plot", None, raw).unwrap());
+    let handle = cx.open_window(size(px(390.), px(840.)), |w, cx| {
+        let view = cx.new(|_| Fixture(card));
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    let click = |ui: &mut VisualTestContext, id: &'static str| {
+        let b = ui.debug_bounds(id).unwrap();
+        ui.simulate_click(b.center(), Default::default());
+        ui.run_until_parked();
+    };
+    ui.run_until_parked();
+    assert!(
+        ui.debug_bounds("result-title").unwrap().bottom()
+            <= ui.debug_bounds("result-mode").unwrap().top()
+    );
+    let height = ui.debug_bounds("inspect-mark").unwrap().size.height;
+    click(&mut ui, "plot-increase-0");
+    click(&mut ui, "inspect-mark");
+    click(&mut ui, "result-resize");
+    let pin = ui.debug_bounds("pinned-mark").unwrap();
+    click(&mut ui, "result-mode");
+    assert!(ui.debug_bounds("inspect-mark").is_none());
+    click(&mut ui, "result-mode");
+    assert!(ui.debug_bounds("inspect-mark").unwrap().size.height > height);
+    assert_eq!(ui.debug_bounds("pinned-mark").unwrap(), pin);
+    assert!(ui.debug_bounds("plot-parameter-0-3").is_some());
+}

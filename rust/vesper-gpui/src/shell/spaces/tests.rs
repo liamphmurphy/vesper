@@ -142,3 +142,40 @@ fn only_space_detail_defaults_to_all_chats(cx: &mut gpui::TestAppContext) {
         gpui_component::Root::new(ws, w, cx)
     });
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn primary_spaces_returns_to_selected_tab_and_query(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1100.), px(800.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.show_spaces(Some("designs".into()), w, cx);
+            s.load_space_tab(Some("designs".into()), Tasks, w, cx);
+            s.space_view
+                .search
+                .update(cx, |q, cx| q.set_value("review", w, cx));
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    for id in ["section-Home", "section-Spaces"] {
+        ui.run_until_parked();
+        let b = ui.debug_bounds(id).unwrap();
+        ui.simulate_click(b.center(), Default::default());
+    }
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            assert_eq!(s.nav.current(), SPACES);
+            assert_eq!(s.space_view.id.as_deref(), Some("designs"));
+            assert!(s.space_view.tab == Tasks);
+            assert_eq!(s.space_view.search.read(cx).value().as_ref(), "review");
+            s.show_spaces(None, w, cx);
+            assert!(s.space_view.id.is_none() && s.space_view.search.read(cx).value().is_empty());
+        })
+    });
+}

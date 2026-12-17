@@ -86,11 +86,7 @@ pub fn sh_ws_home_shows_engineering_hero(
     has_active_runs: bool,
     has_pending_pushes: bool,
 ) -> bool {
-    match lens.as_str() {
-        "personal" => false,
-        "engineering" => true,
-        _ => has_active_runs || has_pending_pushes,
-    }
+    lens != "personal" && (has_active_runs || has_pending_pushes)
 }
 
 #[uniffi::export]
@@ -504,6 +500,11 @@ mod tests {
             true
         ));
         assert!(sh_ws_home_shows_engineering_hero(
+            "engineering".into(),
+            false,
+            true
+        ));
+        assert!(!sh_ws_home_shows_engineering_hero(
             "engineering".into(),
             false,
             false

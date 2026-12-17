@@ -37,6 +37,27 @@ fn adjust(s: &mut State, spec: &RbPlotSpec, index: usize, delta: f64) {
 }
 
 impl Diagram {
+    // Use the exact samples drawn for this parameter setting. Keep gaps
+    // explicit, including points outside the finite domain of a function.
+    fn plot_table(&self, spec: &RbPlotSpec) -> displays::Table {
+        let headers = std::iter::once("x".to_owned())
+            .chain(spec.functions.iter().map(|f| f.label.clone()))
+            .collect();
+        let rows = (0..=PLOT_STEPS)
+            .map(|k| {
+                std::iter::once(Some(plot_x(spec, k)))
+                    .chain(
+                        self.curves
+                            .iter()
+                            .map(|curve| curve.get(k).copied().filter(|y| y.is_finite())),
+                    )
+                    .map(|n| (n.map_or_else(|| "—".into(), |v| v.to_string()), n))
+                    .collect()
+            })
+            .collect();
+        displays::Table::linked(headers, rows)
+    }
+
     pub(in crate::shell::rich) fn explore(
         &self,
         base: Div,
@@ -45,11 +66,18 @@ impl Diagram {
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
-        let mut base = title(base, &self.title).children(self.subtitle.clone().map(muted));
+        let mut base = if self.plot_spec.is_some() {
+            base
+        } else {
+            title(base, &self.title)
+        }
+        .children(self.subtitle.clone().map(muted));
         if self.plot_spec.is_some() {
             let current = s.adjusted.as_deref().unwrap_or(self);
             let spec = current.plot_spec.as_ref().unwrap();
-            base = current.legend(base);
+            if s.expanded == Some(true) {
+                return displays::table(base, &current.plot_table(spec), state, s);
+            }
             if !current.marks.empty() {
                 base = marks::inspect(base, current, state, s);
             } else {
@@ -100,7 +128,12 @@ impl Diagram {
                 }
                 base = base.child(
                     row()
-                        .child(strong(format!("{} = {:.4}", p.name, p.value)))
+                        .child(
+                            strong(format!("{} = {:.4}", p.name, p.value)).debug_selector({
+                                let value = p.value;
+                                move || format!("plot-parameter-{i}-{value}")
+                            }),
+                        )
                         .child(
                             chip(("decrease", i), "−", false, state, move |s| {
                                 adjust(s, &down, i, -1.)
@@ -119,6 +152,7 @@ impl Diagram {
                             chip(("increase", i), "+", false, state, move |s| {
                                 adjust(s, &up, i, 1.)
                             })
+                            .debug_selector(move || format!("plot-increase-{i}"))
                             .disabled(p.value >= p.max),
                         ),
                 );
@@ -301,5 +335,15 @@ mod tests {
         assert_eq!(spec.parameters[0].value, 2.);
         assert_eq!(changed.plot_spec.as_ref().unwrap().parameters[0].value, 3.);
         assert!(!changed.marks.empty());
+        let spec = changed.plot_spec.as_ref().unwrap();
+        let data = changed.plot_table(spec);
+        let csv = data.csv(&(0..=PLOT_STEPS).collect::<Vec<_>>());
+        assert_eq!(csv.lines().count(), PLOT_STEPS + 2);
+        assert!(
+            csv.lines()
+                .nth(1)
+                .unwrap()
+                .ends_with(&format!(r#""{}","—""#, spec.x_min * 3.))
+        );
     }
 }

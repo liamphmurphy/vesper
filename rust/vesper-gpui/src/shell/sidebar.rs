@@ -212,7 +212,7 @@ impl Workspace {
                             this.show_route(Route::Library, w, cx);
                         }
                         if area == Area::Spaces {
-                            this.show_spaces(None, w, cx);
+                            this.resume_spaces(w, cx);
                         }
                         if area == Area::Knowledge {
                             this.navigate(NOTE, w, cx);

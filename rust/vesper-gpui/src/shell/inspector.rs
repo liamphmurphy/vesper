@@ -434,8 +434,18 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn close_inspector(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_inspector(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.inspector = false;
+        if let Some(origin) = self.inspector_origin.take() {
+            w.focus(
+                if origin.is_rendered(w) {
+                    &origin
+                } else {
+                    &self.focus
+                },
+                cx,
+            );
+        }
         self.overlay_sidebar = false;
         self.pages[self.nav.current()].review.confirm = None;
         self.pages[self.nav.current()].review.push_confirm = None;
@@ -445,7 +455,7 @@ impl Workspace {
     fn toggle_panel(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
         let i = self.nav.current();
         if self.inspector && self.pages[i].review.panel.same_rail_tab(p) {
-            self.close_inspector(cx);
+            self.close_inspector(w, cx);
         } else {
             self.open_panel(p, w, cx);
         }
@@ -520,8 +530,10 @@ impl Workspace {
         );
         header = header.child(
             tool("Close inspector", IconName::Close)
+                .debug_selector(|| "inspector-close".into())
+                .track_focus(&self.inspector_close)
                 .text_color(rgb(MUTED))
-                .on_click(cx.listener(|ws, _, _, cx| ws.close_inspector(cx))),
+                .on_click(cx.listener(|ws, _, w, cx| ws.close_inspector(w, cx))),
         );
         let mut body = stack().py_4().px(px(if width < 400. { 12. } else { 16. }));
         if p == Goals && doc.proposals.has_hidden_goals() {

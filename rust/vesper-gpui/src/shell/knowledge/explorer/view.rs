@@ -23,7 +23,7 @@ fn link(title: &'static str, icon: Glyph) -> Stateful<Div> {
         .w_full()
         .px(px(6.))
         .gap(px(6.))
-        .h(px(22.))
+        .min_h(rems(1.375))
         .rounded(px(5.))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(HOVER)))
@@ -201,7 +201,7 @@ impl Workspace {
                         bar()
                             .id(title)
                             .justify_center()
-                            .h(px(19.))
+                            .min_h(rems(1.1875))
                             .flex_1()
                             .rounded(px(4.))
                             .cursor_pointer()
@@ -249,6 +249,55 @@ impl Workspace {
                     .small()
                     .cleanable(true),
             );
+        // Keep Today and Quick capture reachable when the shortcuts
+        // grow taller than the available rail.
+        let shortcuts =
+            div()
+                .id("kn-shortcuts")
+                .overflow_y_scroll()
+                .max_h(relative(0.4))
+                .min_h(rems(1.5))
+                .child(
+                    link("Home", Glyph::House)
+                        .on_click(cx.listener(|ws, _, w, cx| ws.go_note(Destination::Home, w, cx))),
+                )
+                .child(
+                    link("Search", Glyph::Search)
+                        .on_click(cx.listener(|ws, _, w, cx| ws.explorer_search(w, cx))),
+                )
+                .when(!filtering && !tree.agent, |v| {
+                    v.child(link("Decks", Glyph::Presentation).on_click(
+                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("deck", w, cx)),
+                    ))
+                    .child(link("Designs", Glyph::PenTool).on_click(
+                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("design", w, cx)),
+                    ))
+                    .child(link("Canvases", Glyph::LayoutGrid).on_click(
+                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("canvas", w, cx)),
+                    ))
+                    .child(link("Sheets", Glyph::Table).on_click(
+                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("sheet", w, cx)),
+                    ))
+                })
+                .when(!filtering && !tree.agent, |v| {
+                    v.child(
+                        bar()
+                            .justify_between()
+                            .pl_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("BASES"),
+                            )
+                            .child(icon_button("Open Bases", Glyph::Plus).on_click(
+                                cx.listener(|ws, _, w, cx| ws.go_note(Destination::Bases, w, cx)),
+                            )),
+                    )
+                    .child(link("All Notes", Glyph::Table).mb_2().on_click(
+                        cx.listener(|ws, _, w, cx| ws.go_note(Destination::AllNotes, w, cx)),
+                    ))
+                });
         let list = uniform_list(
             "kn-tree",
             tree.rows.len(),
@@ -258,6 +307,7 @@ impl Workspace {
         )
         .flex_1()
         .min_h_0()
+        .when(!tree.rows.is_empty(), |list| list.min_h(rems(2.)))
         .w_full()
         .track_scroll(&tree.scroll);
         let now = jiff::Zoned::now();
@@ -266,7 +316,7 @@ impl Workspace {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .text_size(px(12.))
+            .text_xs()
             .text_color(rgb(MUTED))
             .border_t_1()
             .border_color(rgb(BORDER))
@@ -282,57 +332,7 @@ impl Workspace {
             .child(modes)
             .child(filter)
             .child(div().h(px(1.)).bg(rgb(BORDER)).mb_1())
-            .child(
-                link("Home", Glyph::House)
-                    .on_click(cx.listener(|ws, _, w, cx| ws.go_note(Destination::Home, w, cx))),
-            )
-            .child(
-                link("Search", Glyph::Search)
-                    .on_click(cx.listener(|ws, _, w, cx| ws.explorer_search(w, cx))),
-            )
-            .when(!filtering && !tree.agent, |v| {
-                v.child(
-                    link("Decks", Glyph::Presentation).on_click(
-                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("deck", w, cx)),
-                    ),
-                )
-                .child(
-                    link("Designs", Glyph::PenTool).on_click(
-                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("design", w, cx)),
-                    ),
-                )
-                .child(
-                    link("Canvases", Glyph::LayoutGrid).on_click(
-                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("canvas", w, cx)),
-                    ),
-                )
-                .child(
-                    link("Sheets", Glyph::Table).on_click(
-                        cx.listener(|ws, _, w, cx| ws.open_knowledge_kind("sheet", w, cx)),
-                    ),
-                )
-            })
-            .when(!filtering && !tree.agent, |v| {
-                v.child(
-                    bar()
-                        .justify_between()
-                        .pl_1()
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("BASES"),
-                        )
-                        .child(icon_button("Open Bases", Glyph::Plus).on_click(
-                            cx.listener(|ws, _, w, cx| ws.go_note(Destination::Bases, w, cx)),
-                        )),
-                )
-                .child(
-                    link("All Notes", Glyph::Table).mb_2().on_click(
-                        cx.listener(|ws, _, w, cx| ws.go_note(Destination::AllNotes, w, cx)),
-                    ),
-                )
-            })
+            .child(shortcuts)
             .when_some(tree.error.clone(), |v, e| {
                 v.child(div().text_color(rgb(RED)).py_1().child(e)).child(
                     Button::new("kn-retry")
@@ -366,15 +366,17 @@ impl Workspace {
             .child(list)
             .child(
                 div()
+                    .flex_shrink_0()
                     .border_t_1()
                     .border_color(rgb(BORDER))
                     .pt_1()
                     .child(
                         link("Today", Glyph::Clock)
+                            .flex_wrap()
                             .child(div().flex_1())
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_xs()
                                     .text_color(rgb(DIM))
                                     .child(now.strftime("%a, %b %-d").to_string()),
                             )
@@ -398,13 +400,13 @@ impl Workspace {
         let Some(row) = tree.rows.get(i) else {
             return div().into_any_element();
         };
-        let base = bar().w_full().h(px(22.)).rounded(px(5.)).pr(px(4.));
+        let base = bar().w_full().min_h(rems(1.375)).rounded(px(5.)).pr(px(4.));
         if row.item == Item::Label {
             return base
                 .pl(px(6.))
                 .text_color(rgb(DIM))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(px(10.))
+                .text_xs()
                 .child(row.title.clone())
                 .into_any_element();
         }
@@ -476,7 +478,7 @@ impl Workspace {
                 if *count > 0 {
                     tail = tail.child(
                         div()
-                            .text_size(px(10.))
+                            .text_xs()
                             .text_color(rgb(DIM))
                             .when(inbox || row.title == "Proposed", |v| {
                                 v.px_1().rounded_full().bg(rgb(SOFT)).text_color(rgb(BLUE))

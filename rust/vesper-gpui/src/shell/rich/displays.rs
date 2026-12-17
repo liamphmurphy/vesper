@@ -67,7 +67,7 @@ impl Table {
         ids
     }
 
-    fn csv(&self, order: &[usize]) -> String {
+    pub(super) fn csv(&self, order: &[usize]) -> String {
         let row = |cells: &Vec<String>| {
             cells
                 .iter()
@@ -276,6 +276,7 @@ pub(super) fn table(base: Div, t: &Table, state: &Entity<State>, s: &State) -> D
                 .flex()
                 .items_center()
                 .gap_2()
+                .flex_wrap()
                 .child(muted(format!("{} rows", order.len())).flex_1())
                 .when(start > 0, |r| {
                     r.child(chip("back", "Previous", false, state, |s| {
@@ -493,6 +494,22 @@ pub(super) fn chart_export(
     )
 }
 
+fn spark_value(v: &charts::RbChartSpec, i: usize) -> String {
+    let value = charts::rb_chart_format_value(v.sparkline_values[i], v.y.unit.clone());
+    format!("Point {} · {value}", i + 1)
+}
+
+#[cfg(test)]
+#[test]
+fn sparkline_keeps_units_at_every_point() {
+    let v =
+        charts::parse_rb_chart(r#"{"type":"sparkline","values":[3,4,5],"y":{"unit":"ms"}}"#.into())
+            .unwrap();
+    assert_eq!(spark_value(&v, 2), "Point 3 · 5 ms");
+    assert_eq!(spark_value(&v, 1), "Point 2 · 4 ms");
+    assert_eq!(spark_value(&v, 0), "Point 1 · 3 ms");
+}
+
 pub(super) fn chart(
     base: Div,
     v: &charts::RbChartSpec,
@@ -541,7 +558,7 @@ pub(super) fn chart(
                         })
                         .disabled(i == 0),
                     )
-                    .child(format!("Point {} · {}", i + 1, values[i]))
+                    .child(spark_value(v, i))
                     .child(
                         chip("next-point", "Next", false, state, move |s| {
                             s.cursor = Some((i + 1).min(n - 1))

@@ -2841,6 +2841,7 @@ async fn persist_turn_completion(
                 input_tokens: settled.usage.input_tokens,
                 output_tokens: settled.usage.output_tokens,
                 cached_tokens: settled.usage.cache_read_tokens,
+                context_tokens: settled.usage.context_tokens,
                 cost_usd: settled.usage.cost_usd,
                 log_key: None,
             },
@@ -4502,6 +4503,42 @@ mod tests {
             context_tokens(env.db.pool.clone()).await,
             1_800,
             "the turn's final context size is recorded"
+        );
+
+        // Move the live context on. A historical reply must still describe
+        // the execution environment and usage of its own turn.
+        sqlx::query("UPDATE runs SET context_tokens = 9999 WHERE id = $1")
+            .bind(run_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+        let response = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/chats/{}/messages", chat.id))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let transcript: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        let messages = transcript["messages"].as_array().unwrap();
+        let answer = messages
+            .iter()
+            .find(|m| m["body_md"] == "Two runs are going.")
+            .unwrap();
+        assert_eq!(answer["execution_backend"], "microvm");
+        assert_eq!(answer["context_tokens"], 1800);
+        assert!(
+            messages
+                .iter()
+                .filter(|m| m["role"] == "user")
+                .all(|m| m.get("context_tokens").is_none())
         );
 
         let msgs: Vec<(String, String)> = sqlx::query_as(

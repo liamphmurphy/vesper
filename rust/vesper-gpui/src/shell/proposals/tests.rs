@@ -674,3 +674,45 @@ fn calendar_batch_names_every_target_and_blocks_unknown_deletions() {
     t.rows[1]["target"] = json!({"title":"Review"});
     assert!(t.post("c", Batch, "").is_some());
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn closing_changes_restores_the_push_card_button(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1280.), px(920.)), |w, cx| {
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.hub.appearance.still = true;
+            let d = &mut ws.pages[0];
+            d.existing = Some("review".into());
+            d.page.messages.clear();
+            d.meta.clear();
+            d.items.clear();
+            d.proposals.push_sample();
+            ws.client = Some(crate::live::review_fixture(cx, json!({})).0);
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let b = ui.debug_bounds("push-view-changes").unwrap();
+    ui.simulate_click(b.center(), Default::default());
+    ui.run_until_parked();
+    let origin = ui.update(|w, cx| {
+        assert!(ws.read(cx).inspector_close.is_focused(w));
+        ws.read(cx).inspector_origin.clone().unwrap()
+    });
+    let b = ui.debug_bounds("inspector-close").unwrap();
+    ui.simulate_click(b.center(), Default::default());
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        assert!(!ws.read(cx).inspector);
+        assert!(origin.is_focused(w) && origin.is_rendered(w));
+        w.focus_next(cx);
+        assert!(!origin.is_focused(w));
+    });
+}
