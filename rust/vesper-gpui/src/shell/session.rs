@@ -39,18 +39,12 @@ impl Document {
         vesper_client_shell::nav::tab_list::sh_nav_chat_tab_activity(
             (self.running || session.is_some_and(|s| s.busy)).then(|| "running".into()),
             i64::from(self.unread),
-            session.is_some_and(|s| s.proposal.is_some() || s.error.is_some()),
+            session.is_some_and(|s| s.proposal.is_some() || s.error.is_some())
+                || (!self.archived
+                    && !self.deleted
+                    && (self.permissions.needs_attention() || self.proposals.needs_attention())),
             active,
         )
-    }
-}
-
-pub(super) fn activity_color(activity: &str) -> Option<u32> {
-    match activity {
-        "running" => Some(hig::BLUE),
-        "needsAttention" => Some(hig::ORANGE),
-        "unread" => Some(hig::VIOLET),
-        _ => None,
     }
 }
 

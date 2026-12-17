@@ -536,6 +536,7 @@ impl Workspace {
                 ("Reload", Command::Reload),
                 ("Search messages", Command::SearchMessages),
                 ("Settings", Command::Settings),
+                ("Human Interface Guidelines", Command::Guidelines),
                 ("Mission Control", Command::Mission),
                 ("Print…", Command::Print),
             ] {
@@ -543,6 +544,7 @@ impl Workspace {
                     let mut h = Hit::new(name, "Commands", Target::Action(cmd));
                     h.meta = match cmd {
                         Command::New => "Start a conversation",
+                        Command::Guidelines => "Open the offline design guide in your browser",
                         Command::Sidebar => "Show or hide navigation",
                         Command::Inspector if chat => "Show or hide turn details",
                         _ => "",

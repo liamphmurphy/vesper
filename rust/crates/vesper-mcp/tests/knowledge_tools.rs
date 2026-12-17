@@ -319,6 +319,54 @@ async fn page_controls_chat_versions_reviews_and_graph() {
 }
 
 #[tokio::test]
+async fn web_search_records_ordered_events_and_authorizes_result_urls() {
+    let Some(mut h) = Harness::new().await else {
+        return;
+    };
+    sqlx::query("UPDATE runs SET resolved_spec = $2 WHERE id = $1")
+        .bind(h.run_id)
+        .bind(json!({"harness_options": {"web_search": "true"}}))
+        .execute(&h.pool)
+        .await
+        .unwrap();
+
+    const URL: &str = "https://example.org/story";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    h.deps.web_search_endpoint = Some(format!("http://{}/", listener.local_addr().unwrap()));
+    let app = axum::Router::new().route(
+        "/",
+        axum::routing::get(|| async {
+            axum::Json(json!({"results":[{"title":"Story","url":URL}]}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let result = h
+        .call("web_search", json!({"query":"story"}))
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(result["results"][0]["url"], URL);
+
+    let events: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT type, payload FROM run_events WHERE run_id = $1 AND payload->>'tool' = 'WebSearch' ORDER BY seq",
+    )
+    .bind(h.run_id)
+    .fetch_all(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].0, "tool_call");
+    assert_eq!(events[1].0, "tool_result");
+    assert_eq!(events[0].1["id"], events[1].1["id"]);
+    let mut conn = h.pool.acquire().await.unwrap();
+    assert!(
+        vesper_runner::runs::webfetch::run_web_search_returned_url(&mut conn, h.run_id, URL)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn fetch_url_checks_user_chat_messages_for_the_url() {
     let Some(h) = Harness::new().await else {
         return;

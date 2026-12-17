@@ -363,6 +363,9 @@ impl Workspace {
                                     ),
                             )
                             .child(div().text_color(rgb(hig::BLUE)).child(label))
+                            .when_some(d.proposals.push_receipt(pr), |v, text| {
+                                v.child(div().text_color(rgb(MUTED)).child(text))
+                            })
                             .when_some(pr["files"].as_array(), |v, f| {
                                 v.child(gpui_component::Icon::new(Glyph::FileText).size(px(13.)))
                                     .child(format!(

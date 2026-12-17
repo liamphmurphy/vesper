@@ -82,8 +82,8 @@ pub(super) fn message(
                 .flex_1()
                 .min_w_0()
                 .child(name.text_size(px(14.)))
-                .child(log)
-                .child(text),
+                .child(text)
+                .child(log),
         )
     };
     div().w_full().mb_1().flex().justify_center().child(row)

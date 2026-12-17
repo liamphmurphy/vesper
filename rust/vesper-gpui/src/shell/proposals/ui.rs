@@ -47,8 +47,9 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
             Persona => "Approve persona",
             _ => "Approve",
         },
+        AlwaysPush => "Always allow pushes to this repository",
         Reject => match t.kind {
-            Vm => "Deny",
+            Vm | Push => "Deny",
             Goal => "Dismiss",
             _ => "Reject",
         },
@@ -190,13 +191,7 @@ pub(super) fn summary(t: &Ticket) -> String {
                 draft["max_wall_clock_sec"]
             ))
         }
-        Push => parts.push(format!(
-            "{} · {} · {} · {}",
-            field(v, "repository"),
-            field(v, "branch"),
-            field(v, "title"),
-            field(v, "head_sha")
-        )),
+        Push => parts.push(field(v, "title").into()),
         _ => {
             for key in [
                 "name",
@@ -233,8 +228,28 @@ pub(super) fn summary(t: &Ticket) -> String {
     parts.join(" · ")
 }
 
+fn review_status(t: &Ticket, warn: bool) -> (u32, &'static str) {
+    let v = t.data();
+    if warn || (t.kind == Push && !inspector::push_allowed(v)) {
+        return (style::RED, "Blocked");
+    }
+    match first(v, &["state", "status"]) {
+        "failed" => (style::RED, "Failed"),
+        "denied" => (style::RED, "Denied"),
+        "blocked" => (style::RED, "Blocked"),
+        "installed" => (style::GREEN, "Installed"),
+        "approved" => (style::GREEN, "Approved"),
+        "done" | "completed" => (style::GREEN, "Done"),
+        "queued" => (MUTED, "Queued"),
+        _ if pending(t.kind, v) => (style::ORANGE, "Needs you"),
+        "running" => (style::BLUE, "Running"),
+        _ => (MUTED, "Details"),
+    }
+}
+
 fn actions(t: &Ticket) -> Vec<Decision> {
     match t.kind {
+        Push => vec![Approve, AlwaysPush, Reject],
         Mining | Video => vec![],
         Audio => vec![Stop],
         Goal if t.data()["draft_contract"].is_null() => goal_actions(t.data()),
@@ -293,21 +308,21 @@ impl Workspace {
         let d = &self.pages[i];
         let p = &d.proposals;
         let frame = div().w_full().flex().justify_center().mb_3();
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .w_full()
-            .min_w_0()
-            .max_w(px(self.hub.appearance.column()))
-            .p_3()
-            .rounded(px(13.))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(SURFACE))
-            .text_sm()
-            .text_color(rgb(TEXT));
         let Some((kind, v)) = d.cards(anchor).nth(ix) else {
+            let mut panel = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .max_w(px(self.hub.appearance.column()))
+                .p_3()
+                .rounded(px(13.))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(SURFACE))
+                .text_sm()
+                .text_color(rgb(TEXT));
             if !d.canvases.is_empty() && ix == d.cards(None).count() {
                 let mut strip = div().flex().flex_wrap().gap_2();
                 for canvas in &d.canvases {
@@ -364,32 +379,32 @@ impl Workspace {
         let locked = p.busy || d.archived || p.failures.contains(&kind);
         let expanded = p.expanded.contains(&(kind, id.clone()));
         let warn = kind == Skill && t.post(&p.chat, Approve, "").is_none();
-        let color = if warn || matches!(field(v, "state"), "failed" | "denied") {
-            style::RED
-        } else if matches!(
-            field(v, "state"),
-            "done" | "completed" | "installed" | "approved"
-        ) {
-            style::GREEN
-        } else if matches!(kind, Mining | Audio | Video) {
-            style::VIOLET
-        } else {
-            style::ORANGE
+        let (color, status) = review_status(&t, warn);
+        let glyph = match kind {
+            Skill | Mining | Character | Persona => Glyph::Sparkles,
+            Push | Gate | Workflow => Glyph::GitBranch,
+            _ => Glyph::CircleAlert,
         };
-        let mut head = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap_2()
-            .child(style::badge(
-                kind.title(),
-                color,
-                match kind {
-                    Skill | Mining | Character | Persona => Glyph::Sparkles,
-                    Gate | Workflow => Glyph::GitBranch,
-                    _ => Glyph::CircleAlert,
-                },
-            ));
+        let mut head = style::review_header(div().flex().items_center().flex_wrap(), color)
+            .child(style::review_icon(glyph, color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(100.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(kind.title()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.))
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child(summary(&t)),
+                    ),
+            );
         if kind == Character {
             let mut persona = v["target_persona"].clone();
             if !persona.is_object() {
@@ -404,17 +419,19 @@ impl Workspace {
                 72.,
             ));
         }
-        panel = panel.border_color(rgb(color).opacity(0.40)).child(
-            head.child(
-                // Fill the row and shrink with it so a long summary (a repo
-                // URL, branch and PR title) wraps instead of overflowing.
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(summary(&t)),
-            ),
-        );
+        head = head.child(style::review_status(status, color));
+        let card = style::review_panel(color)
+            .max_w(px(self.hub.appearance.column()))
+            .child(head);
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .w_full()
+            .border_t_1()
+            .border_color(rgb(style::LINE))
+            .p(px(15.));
         if locked {
             panel = panel.child(div().text_xs().text_color(rgb(MUTED)).child(if d.archived {
                 "Archived chat · review only"
@@ -478,17 +495,7 @@ impl Workspace {
             }
         }
         if kind == Push {
-            let gate = &v["gate_report"];
-            panel = panel.child(format!(
-                "{} files · {} commits · {}",
-                array(v, "files").len(),
-                array(v, "commits").len(),
-                if gate.is_null() {
-                    "No gate report"
-                } else {
-                    field(gate, "status")
-                }
-            ));
+            panel = panel.child(push::details(v, &d.meta));
             if !inspector::push_allowed(v) {
                 panel = panel.child(
                     div()
@@ -670,8 +677,11 @@ impl Workspace {
                 })));
         }
         if kind != Mining {
+            let preview = Button::new(format!("{key}-preview"));
+            #[cfg(all(test, feature = "snapshots"))]
+            let preview = preview.debug_selector(move || format!("{kind:?}-details"));
             bar = bar.child(
-                Button::new(format!("{key}-preview"))
+                preview
                     .small()
                     .ghost()
                     .label(match (kind, expanded) {
@@ -749,6 +759,17 @@ impl Workspace {
                     .on_click(cx.listener(move |ws, _, w, cx| ws.hub_open(&href, w, cx))),
             );
         }
+        if kind == Push {
+            panel = panel.child(bar);
+            bar = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .border_t_1()
+                .border_color(rgb(style::LINE))
+                .pt_3();
+        }
         let mut choices = actions(&t)
             .into_iter()
             .map(|a| (t.clone(), a))
@@ -776,7 +797,9 @@ impl Workspace {
             if !possible && !(warn && action == Approve) {
                 continue;
             }
-            let text = if action == Approve && t.needs_secret() && editing.is_none() {
+            let text = if action == AlwaysPush {
+                "Always for this repo…".into()
+            } else if action == Approve && t.needs_secret() && editing.is_none() {
                 "Enter secret".into()
             } else {
                 label(&ticket, action)
@@ -788,6 +811,9 @@ impl Workspace {
                 button
                     .small()
                     .label(text)
+                    .when(kind == Push && action == Reject, |b| {
+                        b.ghost().text_color(rgb(style::RED))
+                    })
                     .when(
                         matches!(action, Approve | WorkflowChoice("approve") | Scope("once")),
                         |b| b.primary(),
@@ -795,7 +821,7 @@ impl Workspace {
                     .disabled(
                         locked
                             || !possible
-                            || (action == Approve
+                            || (matches!(action, Approve | AlwaysPush)
                                 && matches!(kind, Push | Goal | Connector | Gate)
                                 && !expanded),
                     )
@@ -804,7 +830,7 @@ impl Workspace {
                     })),
             );
         }
-        frame.child(panel.child(bar)).into_any_element()
+        frame.child(card.child(panel.child(bar))).into_any_element()
     }
 }
 
@@ -817,4 +843,22 @@ fn calendar_review_distinguishes_same_title_and_preserves_all_day_date() {
     }
     event["payload"]["calendar_name"] = serde_json::json!("Home");
     assert_ne!(calendar_summary(&event), work);
+}
+
+#[core::prelude::v1::test]
+fn review_status_is_explicit_even_without_color() {
+    for (kind, state, expected) in [
+        (Push, "pending", (style::ORANGE, "Needs you")),
+        (Vm, "installed", (style::GREEN, "Installed")),
+        (Vm, "denied", (style::RED, "Denied")),
+        (Video, "running", (style::BLUE, "Running")),
+        (Mining, "queued", (MUTED, "Queued")),
+    ] {
+        let ticket = Ticket {
+            kind,
+            rows: vec![serde_json::json!({"state":state,"id":"request"})],
+        };
+        assert_eq!(review_status(&ticket, false), expected);
+        assert_eq!(review_status(&ticket, true), (style::RED, "Blocked"));
+    }
 }
