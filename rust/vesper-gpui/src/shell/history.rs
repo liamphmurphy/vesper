@@ -62,13 +62,18 @@ impl Workspace {
         let d = &self.pages[index];
         let messages = d.page.messages.len();
         let first = usize::from(d.more);
-        let mut count = first + messages + d.card_count();
+        let mut count = first
+            + messages
+            + d.card_count()
+            + usize::from(d.outgoing.as_ref().is_some_and(|o| !o.accepted()));
         if d.deleted {
             count += 1;
         }
         if let Some(session) = &d.session {
-            count +=
-                usize::from(session.partial.is_some() || (session.busy && d.activity.has_steps()));
+            count += usize::from(
+                session.partial.is_some()
+                    || (session.busy && !d.pending_send() && d.activity.has_steps()),
+            );
         }
         #[cfg(target_os = "macos")]
         if index == 0 && self.embed.is_some() {
@@ -118,12 +123,26 @@ impl Workspace {
             }
             ix -= 1;
         }
+        if let Some(o) = &tab.outgoing {
+            let slot = tab
+                .page
+                .messages
+                .len()
+                .saturating_sub(usize::from(o.accepted()));
+            if ix == slot {
+                return self.outgoing_row(index, o, cx).into_any_element();
+            }
+            if ix > slot && !o.accepted() {
+                ix -= 1;
+            }
+        }
         if let Some(m) = tab.page.messages.get(ix) {
             return self.message_row(index, ix, m, cx).into_any_element();
         }
         ix -= tab.page.messages.len();
         if let Some(live) = &tab.session
-            && (live.partial.is_some() || (live.busy && tab.activity.has_steps()))
+            && (live.partial.is_some()
+                || (live.busy && !tab.pending_send() && tab.activity.has_steps()))
         {
             if ix == 0 {
                 let speaker = tab.speaker(self.account.demo);

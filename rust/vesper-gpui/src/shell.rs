@@ -40,6 +40,7 @@ mod embed;
 #[path = "shell/linux_preview.rs"]
 mod embed;
 mod inline;
+mod outgoing;
 mod palette;
 mod row;
 #[cfg(feature = "snapshots")]
@@ -95,6 +96,7 @@ struct Document {
     current_repo: Option<String>,
     options: crate::live::Choices,
     ctx_picker: composer::ContextPicker,
+    outgoing: Option<outgoing::Outgoing>,
     pending_command: Option<(String, String)>,
     editing: bool,
     items: Vec<vesper_app_core::ChatMessageItem>,
@@ -160,6 +162,7 @@ impl Document {
             current_repo: None,
             options: Default::default(),
             ctx_picker: Default::default(),
+            outgoing: None,
             pending_command: None,
             editing: false,
             items: vec![],
@@ -475,6 +478,7 @@ impl Workspace {
         let session = tab.session.as_ref();
         if tab.existing.is_none()
             && !tab.deleted
+            && tab.outgoing.is_none()
             && tab.page.messages.is_empty()
             && session.is_none_or(|s| !s.busy && s.partial.is_none() && s.proposal.is_none())
         {

@@ -3,7 +3,7 @@ use crate::shell::style as hig;
 mod commands;
 mod context;
 mod models;
-mod paste;
+pub(super) mod paste;
 mod people;
 mod start;
 pub(super) use context::ContextPicker;
@@ -341,7 +341,7 @@ impl Workspace {
                         v.child(self.voice_button(i, cx))
                     })
             })
-            .when(busy, |v| {
+            .when(busy && !doc.pending_send(), |v| {
                 v.child(
                     button("Queue follow-up")
                         .label("Queue")
@@ -366,8 +366,18 @@ impl Workspace {
                     Button::new("stop")
                         .rounded(px(18.))
                         .icon(Icon::new(Glyph::Square))
-                        .accessibility_label("Stop turn")
-                        .disabled(doc.existing.is_none() || doc.mutating)
+                        .accessibility_label(if doc.pending_send() {
+                            "Cancel send"
+                        } else {
+                            "Stop turn"
+                        })
+                        .disabled(if doc.pending_send() {
+                            !doc.outgoing
+                                .as_ref()
+                                .is_some_and(outgoing::Outgoing::can_cancel)
+                        } else {
+                            doc.existing.is_none() || doc.mutating
+                        })
                         .on_click(
                             cx.listener(move |this, _, w, cx| this.intervene(i, "cancel", w, cx)),
                         ),
@@ -389,6 +399,7 @@ impl Workspace {
                         })
                         .disabled(
                             locked
+                                || (doc.outgoing.is_some() && !doc.editing_unsent())
                                 || (home && (self.client.is_none() || self.desktop.offline))
                                 || doc.pasting > 0
                                 || draft.trim().is_empty(),
@@ -458,6 +469,27 @@ impl Workspace {
                 })
                 .when(doc.options.research, |v| v.child("Research"))
                 .when(doc.options.temporary, |v| v.child("Temporary chat"))
+                .when(doc.editing_unsent(), |v| {
+                    v.child(
+                        Button::new("cancel-unsent-edit")
+                            .small()
+                            .label("Editing unsent message · Cancel edit")
+                            .debug_selector(|| "cancel-unsent-edit".into())
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.pages[i].edit_unsent(w, cx)),
+                            ),
+                    )
+                })
+                .when(doc.editing_unsent(), |v| {
+                    v.child(
+                        Button::new("discard-unsent")
+                            .small()
+                            .ghost()
+                            .label("Discard unsent message…")
+                            .disabled(doc.pasting > 0)
+                            .on_click(cx.listener(move |ws, _, w, cx| ws.discard_unsent(i, w, cx))),
+                    )
+                })
                 .when(doc.editing, |v| {
                     v.child(
                         Button::new("cancel-edit")

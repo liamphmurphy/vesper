@@ -411,12 +411,10 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                             let _ = reply.send(result).await;
                         }
                         Work::Source(id, file, reply) => {
-                            let result = timeout(
-                                Duration::from_secs(60),
-                                upload(&app, Attachment::File(file), Some(id)),
-                            )
-                            .await
-                            .unwrap_or(Err("Upload timed out. Refresh to check."));
+                            let result =
+                                timeout(Duration::from_secs(60), source_upload(&app, file, id))
+                                    .await
+                                    .unwrap_or(Err("Upload timed out. Refresh to check."));
                             let _ = reply.send(result).await;
                         }
                         Work::Request(method, path, body, reply) => {
@@ -570,37 +568,101 @@ pub(super) async fn request(
 
 // Files stay on disk until the person sends. Restrict reads to regular files
 // and recheck size after opening to bound memory if a file changes.
-pub(super) async fn upload(
+async fn source_upload(app: &VesperAppRuntime, path: PathBuf, id: String) -> Result<String> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err("Invalid space");
+    }
+    let info = multipart(
+        app,
+        path,
+        20 * 1024 * 1024,
+        &format!("chat-spaces/{id}/sources/upload"),
+    )
+    .await?;
+    attachment_id(&info)
+}
+
+fn attachment_id(info: &Value) -> Result<String> {
+    info["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(String::from)
+        .ok_or("Missing attachment id")
+}
+
+// A 5xx or timeout can happen after commit. Only a definite rejection makes
+// an immediate retry safe. A successful HTTP status is the acknowledgement.
+pub(super) async fn post_message(
     app: &VesperAppRuntime,
-    path: Attachment,
-    space: Option<String>,
+    path: &str,
+    data: &Value,
+    events: &Sender<Update>,
+) -> Result<()> {
+    let result = timeout(
+        Duration::from_secs(20),
+        app.http()
+            .request_bytes(Method::POST, path, Some(data), &[]),
+    )
+    .await
+    .map_err(|_| "Request timed out")?;
+    if matches!(
+        &result,
+        Err(TransportError::HttpStatus {
+            status: 400 | 403 | 404 | 409 | 413 | 422 | 429,
+            ..
+        } | TransportError::Unauthorized { .. })
+    ) {
+        events.send(Update::Rejected).await.ok();
+    }
+    result.map(|_| ()).map_err(classify)
+}
+
+pub(super) async fn chat_upload(
+    app: &VesperAppRuntime,
+    file: Attachment,
+    index: usize,
+    events: &Sender<Update>,
 ) -> Result<String> {
-    let (limit, endpoint) = match space {
-        None => (25 * 1024 * 1024, "chat-attachments".to_owned()),
-        Some(id)
-            if !id.is_empty()
-                && id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) =>
-        {
-            (20 * 1024 * 1024, format!("chat-spaces/{id}/sources/upload"))
-        }
-        _ => return Err("Invalid space"),
-    };
-    let info = match path {
-        Attachment::File(path) => multipart(app, path, limit, &endpoint).await?,
+    let (name, bytes) = match file {
+        Attachment::File(path) => file_bytes(path, Attachment::LIMIT as u64).await?,
         Attachment::Paste {
             paste,
             image: Some(image),
-        } if endpoint == "chat-attachments" => {
-            multipart_bytes(app, paste, image.bytes().to_vec(), &endpoint).await?
-        }
+        } => (paste, image.bytes().to_vec()),
         _ => return Err("Paste this image again before sending"),
     };
-    info["id"]
-        .as_str()
-        .map(String::from)
-        .ok_or("Missing attachment id")
+    let total = bytes.len();
+    // Report bytes handed to the HTTP transport, coalesced to at most 20
+    // progress notifications. Only the server's receipt marks a file done.
+    let tx = events.clone();
+    let chunks = futures_util::stream::unfold((bytes, 0usize), move |(bytes, start)| {
+        let end = (start + 64 * 1024).min(total);
+        if end > start && end * 20 / total != start * 20 / total {
+            let _ = tx.try_send(Update::Uploading {
+                index,
+                bytes: end,
+                total,
+            });
+        }
+        async move {
+            (end > start).then(|| {
+                (
+                    Ok::<_, std::io::Error>(bytes[start..end].to_vec()),
+                    (bytes, end),
+                )
+            })
+        }
+    });
+    let part = reqwest::multipart::Part::stream_with_length(
+        reqwest::Body::wrap_stream(chunks),
+        total as u64,
+    )
+    .file_name(name);
+    attachment_id(&multipart_part(app, part, "chat-attachments").await?)
 }
 
 async fn multipart(
@@ -618,9 +680,16 @@ async fn multipart_bytes(
     bytes: Vec<u8>,
     endpoint: &str,
 ) -> Result<Value> {
+    let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
+    multipart_part(app, part, endpoint).await
+}
+async fn multipart_part(
+    app: &VesperAppRuntime,
+    part: reqwest::multipart::Part,
+    endpoint: &str,
+) -> Result<Value> {
     let http = app.http();
     let header = api_auth_header(http.auth().ok_or("Sign in first")?.clone());
-    let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
     let part = if endpoint.starts_with("artifacts/") {
         part.mime_str("image/svg+xml")
             .map_err(|_| "Invalid media type")?

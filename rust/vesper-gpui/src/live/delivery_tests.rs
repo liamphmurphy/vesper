@@ -1,0 +1,132 @@
+//! Exercise the real multipart encoder and chat POST against a disposable
+//! loopback endpoint. No CLI or provider account is needed.
+use super::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use vesper_client_api::client::ApiAuthMethod;
+
+fn receive(listener: &TcpListener, expected: &str, status: &str, response: &str) -> Vec<u8> {
+    let (mut socket, _) = listener.accept().unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut input = BufReader::new(&socket);
+    let mut request = String::new();
+    input.read_line(&mut request).unwrap();
+    assert!(
+        request.starts_with(&format!("POST {expected} ")),
+        "{request}"
+    );
+    let mut size = 0;
+    loop {
+        let mut line = String::new();
+        assert!(input.read_line(&mut line).unwrap() > 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            size = value.trim().parse().unwrap();
+        }
+    }
+    assert!(size > 0);
+    let mut data = vec![0; size];
+    input.read_exact(&mut data).unwrap();
+    write!(socket,"HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response}",response.len()).unwrap();
+    data
+}
+
+#[tokio::test]
+async fn attachment_retry_posts_once_with_original_options_for_every_harness() {
+    for (harness, model, effort) in [
+        ("claude-code", "opus", Some("high")),
+        ("codex", "gpt-astra", Some("high")),
+        ("antigravity", "neon", Some("high")),
+        ("local", "local-model", None),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = VesperHttpClient::new(
+            format!("http://{}", listener.local_addr().unwrap()),
+            Some(ApiAuthMethod::Bearer {
+                token: "fixture".into(),
+            }),
+        )
+        .unwrap();
+        let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+        let server = std::thread::spawn(move || {
+            let path = "/api/v1/chat-attachments";
+            let first = receive(&listener, path, "201 Created", r#"{"id":"a"}"#);
+            let second = receive(&listener, path, "503 Unavailable", "{}");
+            let retry = receive(&listener, path, "201 Created", r#"{"id":"b"}"#);
+            assert!(String::from_utf8_lossy(&first).contains("first.csv"));
+            for data in [second, retry] {
+                assert!(String::from_utf8_lossy(&data).contains("second.csv"))
+            }
+            // Reject the message to stop before opening a live turn.
+            let message = receive(
+                &listener,
+                "/api/v1/chats/demo/messages",
+                "422 Unprocessable Entity",
+                "{}",
+            );
+            serde_json::from_slice::<Value>(&message).unwrap()
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let paths = ["first.csv", "second.csv"].map(|name| {
+            let p = temp.path().join(name);
+            std::fs::write(&p, vec![b'x'; 180_000]).unwrap();
+            Attachment::File(p)
+        });
+        let (events, rx) = async_channel::unbounded();
+        let (stop, cancel) = async_channel::bounded(1);
+        let send = |uploaded| Intent::Send {
+            text: "check".into(),
+            edit: false,
+            options: Box::new(Choices {
+                files: paths.to_vec(),
+                model: Some(model.into()),
+                harness: Some(harness.into()),
+                effort: effort.map(String::from),
+                research: true,
+                context_refs: vec![json!({"id":"doc"})],
+                ..Default::default()
+            }),
+            delivery: Some(Delivery {
+                uploaded,
+                cancel: cancel.clone(),
+            }),
+        };
+        let mut id = Some("demo".to_string());
+        assert!(run(&app, &mut id, send(vec![]), &events).await.is_err());
+        let mut receipts = Vec::new();
+        let mut progress = false;
+        while let Ok(update) = rx.try_recv() {
+            match update {
+                Update::Uploading { bytes, total, .. } => progress |= bytes > 0 && bytes < total,
+                Update::Uploaded(id) => receipts.push(id),
+                _ => panic!("Message sent before all files uploaded"),
+            }
+        }
+        assert!(progress);
+        assert_eq!(receipts, ["a"]);
+        assert!(run(&app, &mut id, send(receipts), &events).await.is_err());
+        let payload = server.join().unwrap();
+        let mut expected = json!({
+            "body":"check", "harness":harness, "model":model,
+            "attachment_ids":["a","b"], "research":true, "context_refs":[{"id":"doc"}]
+        });
+        if let Some(value) = effort {
+            expected["effort"] = json!(value);
+        }
+        assert_eq!(payload, expected);
+        let mut rejected = false;
+        while let Ok(update) = rx.try_recv() {
+            rejected |= matches!(update, Update::Rejected);
+        }
+        assert!(rejected);
+        stop.try_send(()).unwrap();
+        assert_eq!(
+            run(&app, &mut id, send(vec!["a".into(), "b".into()]), &events).await,
+            Err("Send canceled")
+        );
+    }
+}

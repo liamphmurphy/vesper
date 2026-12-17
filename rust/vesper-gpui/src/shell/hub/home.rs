@@ -422,35 +422,26 @@ impl Workspace {
             return;
         }
         let editor = home.editor.clone();
-        let mut choice = home.options.clone();
+        let choice = home.options.clone();
+        let raw = text.clone();
         let Some(text) = self.command_body(self.nav.current(), text, w, cx) else {
             cx.notify();
             return;
         };
-        self.pages[self.nav.current()].options.files.clear();
+        let home = &mut self.pages[self.nav.current()];
+        home.options.files.clear();
+        home.options.context_refs.clear();
+        home.options.research = false;
         self.new_in_space(None, w, cx);
         let chat = &mut self.pages[self.nav.current()];
-        chat.options.persona = choice.persona;
-        chat.options.repo = choice.repo;
-        chat.options.model = choice.model;
-        chat.options.harness = choice.harness;
-        chat.options.effort = choice.effort;
-        chat.options.files = std::mem::take(&mut choice.files);
+        chat.options = choice;
         chat.persona = self
             .personas
             .iter()
             .find(|p| Some(&p.id) == chat.options.persona.as_ref())
             .map(|p| p.name.clone());
-        chat.editor
-            .update(cx, |s, cx| s.set_value(text.clone(), w, cx));
         editor.update(cx, |s, cx| s.set_value("", w, cx));
-        if let Some(session) = &mut chat.session {
-            session.enqueue(crate::live::Intent::Send {
-                text,
-                options: Box::new(chat.options.clone()),
-                edit: false,
-            });
-        }
+        chat.begin_send(raw, text, w, cx);
         cx.notify();
     }
     fn home_prompt(&self, cx: &mut Cx) -> Stateful<Div> {

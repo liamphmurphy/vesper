@@ -316,7 +316,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let d = &self.pages[i];
-        let Some(session) = d.session.as_ref().filter(|s| s.busy && !d.deleted) else {
+        let Some(session) = d
+            .session
+            .as_ref()
+            .filter(|s| s.busy && !d.deleted && !d.pending_send())
+        else {
             return div();
         };
         let a = &d.activity;
