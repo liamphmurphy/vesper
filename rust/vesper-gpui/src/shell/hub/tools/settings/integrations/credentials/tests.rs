@@ -174,6 +174,7 @@ fn claude_only_accepts_its_own_login_and_session() {
     let login = Session {
         provider: PROVIDERS[1],
         id: "current".into(),
+        workflow: false,
     };
     let mut value = json!({"id":"current","provider":"claude","status":"running","needs_code":true,"url":"https://claude.ai/oauth/authorize"});
     assert!(matches!(
@@ -329,4 +330,34 @@ fn manage_custom_credential_keeps_name_and_scope(cx: &mut TestAppContext) {
         vec![json!({"name":"db:staging","grants_scope":"db:migrate","value":"example"})]
     );
     ui.read(|cx| assert!(!ws.read(cx).sheet_open()));
+}
+
+#[gpui::test]
+fn github_workflow_access_requires_consent_and_can_recover(cx: &mut TestAppContext) {
+    let calls = Rc::new(RefCell::new(0));
+    let log = calls.clone();
+    let (_, mut ui) = settings(cx, move |method, path, body| match (method, path) {
+        (Method::GET, "/api/v1/secrets") => credentials(true, "git:pat"),
+        (Method::POST, "/api/v1/sign-ins") => {
+            assert_eq!(body, json!({"provider":"github", "github_workflow": true}));
+            *log.borrow_mut() += 1;
+            if *log.borrow() == 1 {
+                json!({"id":"dev","provider":"github","status":"failed","error":"Expired"})
+            } else {
+                json!({"id":"next","provider":"github","status":"running","url":"https://github.com/login/device","user_code":"EXAMPLE"})
+            }
+        }
+        (Method::DELETE, "/api/v1/sign-ins/next") => Value::Null,
+        _ => panic!("Unexpected {path}"),
+    });
+    click(&mut ui, "hub-Manage…");
+    click(&mut ui, "hub-Workflow access…");
+    assert_eq!(*calls.borrow(), 0);
+    click(&mut ui, "hub-Continue to GitHub");
+    click(&mut ui, "hub-Try again…");
+    assert_eq!(*calls.borrow(), 1);
+    click(&mut ui, "hub-Continue to GitHub");
+    assert!(ui.debug_bounds("hub-Copy code").is_some());
+    click(&mut ui, "hub-Cancel sign-in");
+    assert_eq!(*calls.borrow(), 2);
 }

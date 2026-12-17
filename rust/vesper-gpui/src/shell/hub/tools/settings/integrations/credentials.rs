@@ -36,14 +36,16 @@ pub(super) const PROVIDERS: [Provider; 4] = [
         login: "antigravity",
         key: None,
     },
-    Provider {
-        name: "GitHub",
-        secret: "git:pat",
-        harness: None,
-        login: "github",
-        key: None,
-    },
+    GITHUB,
 ];
+
+const GITHUB: Provider = Provider {
+    name: "GitHub",
+    secret: "git:pat",
+    harness: None,
+    login: "github",
+    key: None,
+};
 
 fn login_url(provider: &str, link: &str) -> bool {
     // Match the runner's provider restrictions before handing a URL to the OS.
@@ -67,6 +69,7 @@ fn login_url(provider: &str, link: &str) -> bool {
 struct Session {
     provider: Provider,
     id: String,
+    workflow: bool,
 }
 
 impl Session {
@@ -111,14 +114,29 @@ impl Session {
         let sheet = match &step {
             Step::Done => {
                 s.credential_saved("Saved", w, cx);
+                if self.workflow {
+                    s.show_sheet(Sheet::new("GitHub reconnected",
+                        "The workspace credential has been replaced. Return to the failed push and choose Ask to retry. No push was sent."), w, cx);
+                }
                 return;
             }
             Step::Failed { message } => {
                 let sheet = Sheet::new(format!("{} sign-in failed", h.name), message.clone())
-                    .action("Back to credentials", move |s, _, w, cx| {
-                        s.manage_provider(h, w, cx);
-                        Ok(())
-                    });
+                    .action(
+                        if self.workflow {
+                            "Try again…"
+                        } else {
+                            "Back to credentials"
+                        },
+                        move |s, _, w, cx| {
+                            if self.workflow {
+                                s.reconnect_github(w, cx);
+                            } else {
+                                s.manage_provider(h, w, cx);
+                            }
+                            Ok(())
+                        },
+                    );
                 s.show_sheet(sheet, w, cx);
                 return;
             }
@@ -261,6 +279,39 @@ impl Session {
 }
 
 impl Workspace {
+    pub(in crate::shell) fn reconnect_github(&mut self, w: &mut Window, cx: &mut Cx) {
+        let sheet = Sheet::new(
+            "Allow GitHub workflow changes?",
+            "Vesper will ask GitHub for the workflow permission to create and edit GitHub Actions workflows in repositories this account can write to. Signing in replaces the GitHub credential for this workspace until replaced or revoked. This does not approve or retry a push.",
+        ).action("Continue to GitHub", |s, _, w, cx| {
+            s.start_login(GITHUB, true, w, cx);
+            Ok(())
+        });
+        self.show_sheet(sheet, w, cx);
+    }
+
+    fn start_login(&mut self, h: Provider, workflow: bool, w: &mut Window, cx: &mut Cx) {
+        let mut body = json!({"provider": h.login});
+        if workflow {
+            body["github_workflow"] = json!(true);
+        }
+        self.sheet_request(
+            Method::POST,
+            "/api/v1/sign-ins".into(),
+            Some(body),
+            w,
+            cx,
+            move |s, v, w, cx| {
+                Rc::new(Session {
+                    provider: h,
+                    id: string(&v, "id"),
+                    workflow,
+                })
+                .show(v, s, w, cx);
+            },
+        );
+    }
+
     pub(super) fn manage_provider(&mut self, h: Provider, w: &mut Window, cx: &mut Cx) {
         let data = self.hub.data("Credentials");
         let title = format!("{} credentials", h.name);
@@ -305,22 +356,15 @@ impl Workspace {
                 _ => "Sign in with subscription",
             };
             sheet = sheet.action(action, move |s, _, w, cx| {
-                s.sheet_request(
-                    Method::POST,
-                    "/api/v1/sign-ins".into(),
-                    Some(json!({"provider":h.login})),
-                    w,
-                    cx,
-                    move |s, v, w, cx| {
-                        Rc::new(Session {
-                            provider: h,
-                            id: string(&v, "id"),
-                        })
-                        .show(v, s, w, cx);
-                    },
-                );
+                s.start_login(h, false, w, cx);
                 Ok(())
             });
+            if h.login == "github" {
+                sheet = sheet.action("Workflow access…", |s, _, w, cx| {
+                    s.reconnect_github(w, cx);
+                    Ok(())
+                });
+            }
         }
         if h.harness.is_none() {
             let scope = array(data, "secrets")
