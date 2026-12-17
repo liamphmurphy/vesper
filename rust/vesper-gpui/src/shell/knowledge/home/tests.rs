@@ -128,3 +128,40 @@ fn bad_feeds_cannot_spin_or_classify_every_page_as_an_orphan() {
         .unwrap();
     assert_eq!(vault.name.as_deref(), Some("Ada"));
 }
+
+#[test]
+fn artifacts_view_lists_chat_artifacts_but_not_notes() {
+    let list = vec![
+        json!({"id":"01a28224-181c-723c-85f3-0d8e56bb84f4","type":"mockup","title":"Home sidebar","summary":"","display_id":""}),
+        json!({"id":"01a28224-181c-723c-85f3-0d8e56bb84f5","type":"adr","title":"Node Link","summary":"turn spine","display_id":"ADR-012"}),
+        json!({"id":"01a28224-181c-723c-85f3-0d8e56bb84f6","type":"note","title":"Already a page","summary":""}),
+        json!({"id":"../escape","type":"spec","title":"Broken"}),
+        json!({"id":"01a28224-181c-723c-85f3-0d8e56bb84f7","type":"spec","title":"  ","summary":""}),
+    ];
+    let rows = data::artifact_rows(&list, "");
+    assert_eq!(
+        rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+        ["Home sidebar", "Node Link", "Untitled artifact"],
+        "notes are Knowledge pages already, and rows without a real ID can't open"
+    );
+    assert_eq!(rows[0].detail, "Mockup");
+    assert_eq!(rows[1].detail, "ADR \u{00B7} ADR-012");
+
+    let found = data::artifact_rows(&list, "SPINE");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Node Link");
+    assert_eq!(data::artifact_rows(&list, "adr-012").len(), 1);
+}
+
+#[test]
+fn artifacts_have_no_knowledge_pages() {
+    let mut vault = Vault::default();
+    vault
+        .accept(
+            Feed::Pages,
+            json!({"rows":[{"id":"a","title":"Doc","kind":"document"}],"has_more":false}),
+        )
+        .unwrap();
+    assert!(vault.browse(&Pane::Artifacts, "").is_empty());
+    assert_eq!(vault.browse(&Pane::Documents, "").len(), 1);
+}

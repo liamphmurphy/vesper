@@ -210,6 +210,14 @@ impl Workspace {
                                 cx,
                             ))
                             .child(shortcut(
+                                "home-artifacts",
+                                "Artifacts",
+                                Glyph::FileCode,
+                                data::artifact_rows(&h.artifacts_list, "").len(),
+                                Pane::Artifacts,
+                                cx,
+                            ))
+                            .child(shortcut(
                                 "home-inbox",
                                 "Inbox",
                                 Glyph::Inbox,
@@ -548,6 +556,7 @@ impl Workspace {
             ("kind-sw-design", "Designs", Pane::Designs),
             ("kind-sw-canvas", "Canvases", Pane::Canvases),
             ("kind-sw-sheet", "Sheets", Pane::Sheets),
+            ("kind-sw-artifact", "Artifacts", Pane::Artifacts),
         ] {
             let active = *current == pane;
             let btn = action(id, label, cx, move |ws, w, cx| {
@@ -804,7 +813,12 @@ impl Workspace {
         let h = &self.knowledge.home;
         let is_kind_start = matches!(
             h.pane,
-            Pane::Documents | Pane::Decks | Pane::Designs | Pane::Canvases | Pane::Sheets
+            Pane::Documents
+                | Pane::Decks
+                | Pane::Designs
+                | Pane::Canvases
+                | Pane::Sheets
+                | Pane::Artifacts
         );
         let title = match &h.pane {
             Pane::Documents => "Documents".to_owned(),
@@ -812,6 +826,7 @@ impl Workspace {
             Pane::Designs => "Designs".into(),
             Pane::Canvases => "Canvases".into(),
             Pane::Sheets => "Sheets".into(),
+            Pane::Artifacts => "Artifacts".into(),
             Pane::Review => "Suggestions to review".into(),
             Pane::Proposals => "Agent pattern proposals".into(),
             Pane::Inbox => "Inbox".into(),
@@ -845,6 +860,7 @@ impl Workspace {
             Pane::Designs => page = page.child(self.home_design_starter(cx)),
             Pane::Canvases => page = page.child(self.home_canvas_starter(cx)),
             Pane::Sheets => page = page.child(self.home_sheet_starter(cx)),
+            Pane::Artifacts => return page.child(self.home_artifacts(cx)),
             _ => {}
         }
         let now = Zoned::now();
@@ -1029,6 +1045,64 @@ impl Workspace {
                 ws.knowledge.home.visible += 50
             }))
         })
+    }
+
+    /// Specs, ADRs, reports and mockups personas wrote in chats. They open in
+    /// the artifact viewer, which keeps their versions and review state.
+    fn home_artifacts(&self, cx: &mut Cx) -> Div {
+        let h = &self.knowledge.home;
+        let total = data::artifact_rows(&h.artifacts_list, "").len();
+        let rows = data::artifact_rows(&h.artifacts_list, &h.filter.read(cx).value());
+        let mut list = stack().gap_1();
+        if rows.is_empty() {
+            list = list.child(muted(if !h.filter.read(cx).value().trim().is_empty() {
+                "No matching artifacts."
+            } else {
+                "No artifacts yet. Personas save specs, ADRs, reports and mockups here."
+            }));
+        }
+        for (i, row_data) in rows.into_iter().take(h.visible).enumerate() {
+            let id = row_data.id;
+            list = list.child(
+                card()
+                    .id(("home-artifact-row", i))
+                    .debug_selector(move || format!("kn-artifact-row-{i}"))
+                    .p_2()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(HOVER)))
+                    .child(
+                        row()
+                            .child(
+                                Icon::new(Glyph::FileCode)
+                                    .size(px(14.))
+                                    .text_color(rgb(DIM)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(row_data.title),
+                            )
+                            .child(muted(row_data.detail)),
+                    )
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        ws.hub_open(&format!("/artifacts/{id}"), w, cx);
+                    })),
+            );
+        }
+        stack()
+            .gap(px(12.))
+            .child(muted(
+                "Specs, ADRs, reports and mockups your personas wrote. Each keeps its versions and review history.",
+            ))
+            .child(
+                row()
+                    .child(section(format!("{total} ARTIFACTS")))
+                    .child(input(&h.filter, false)),
+            )
+            .child(list)
     }
 
     fn home_note_row(
