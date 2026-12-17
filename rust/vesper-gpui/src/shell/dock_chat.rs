@@ -51,6 +51,17 @@ pub(in crate::shell) struct DockChatState {
 }
 
 impl DockChatState {
+    fn stamp(&self) -> (EntityId, u64) {
+        (self.composer.entity_id(), self.generation)
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.generation += 1;
+        self.creating = false;
+        self.sending = None;
+        self.updating_settings = false;
+    }
+
     fn switch(
         &mut self,
         scope: String,
@@ -77,10 +88,7 @@ impl DockChatState {
         }
         self.scope = scope;
         self.active_chat_id = chat;
-        self.generation += 1;
-        self.creating = false;
-        self.sending = None;
-        self.updating_settings = false;
+        self.invalidate();
         self.error = None;
         self.attach_error = None;
     }
@@ -287,7 +295,7 @@ impl Workspace {
         if self.client.is_none() {
             return;
         }
-        let stamp = self.dock(for_knowledge).generation;
+        let stamp = self.dock(for_knowledge).stamp();
         let qs = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("scope", &scope)
             .finish();
@@ -305,13 +313,14 @@ impl Workspace {
                 } else {
                     &mut ws.doc_chat
                 };
-                if dc.generation != stamp {
+                if dc.stamp() != stamp {
                     return;
                 }
                 if dc.scope == scope {
                     dc.primary_chats = chats;
                     if !dc.creating
                         && dc.active_chat_id.is_none()
+                        && dc.composer.read(cx).value().is_empty()
                         && let Some(first_id) = dc
                             .primary_chats
                             .first()
@@ -347,6 +356,7 @@ impl Workspace {
             .position(|p| p.existing.as_ref() == Some(&chat_id))
             .unwrap_or_else(|| {
                 let mut d = Document::new(Page::chat("Companion chat"), false, w, cx);
+                d.dock_only = true;
                 d.existing = Some(chat_id);
                 self.pages.push(d);
                 self.pages.len() - 1
@@ -447,7 +457,8 @@ impl Workspace {
                 }
                 Update::Failed(_) => dc.sending = None,
                 Update::Settled(..)
-                    if self.pages[i].session.as_ref().is_some_and(|s| s.busy)
+                    if self.pages[i].dock_send.is_none()
+                        && self.pages[i].session.as_ref().is_some_and(|s| s.busy)
                         && self.dock_matches(k) =>
                 {
                     if k {
@@ -526,7 +537,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let stamp = self.knowledge.dock_chat.generation;
+        let stamp = self.knowledge.dock_chat.stamp();
         self.note_request(
             Method::PUT,
             format!("/api/v1/knowledge/pages/{page_id}/chat"),
@@ -534,7 +545,7 @@ impl Workspace {
             w,
             cx,
             move |ws, res, w, cx| {
-                if ws.knowledge.dock_chat.generation != stamp || !ws.dock_matches(true) {
+                if ws.knowledge.dock_chat.stamp() != stamp || !ws.dock_matches(true) {
                     return;
                 }
                 match res {
@@ -599,7 +610,7 @@ impl Workspace {
         if !self.dock_matches(for_knowledge) {
             return;
         }
-        let stamp = self.dock(for_knowledge).generation;
+        let stamp = self.dock(for_knowledge).stamp();
         let (creating, persona_id, title) = if for_knowledge {
             let dc = &self.knowledge.dock_chat;
             let pid = dc
@@ -651,7 +662,7 @@ impl Workspace {
             w,
             cx,
             move |ws, res, w, cx| {
-                if ws.dock(for_knowledge).generation != stamp {
+                if ws.dock(for_knowledge).stamp() != stamp {
                     return;
                 }
                 if !ws.dock_matches(for_knowledge) {
@@ -890,7 +901,7 @@ impl Workspace {
         let persona = self.dock(k).preferred_persona_id.clone();
         let d = &mut self.pages[i];
         let Some(s) = d.session.as_mut() else { return };
-        if d.archived || d.mutating || s.busy || s.proposal.is_some() {
+        if d.archived || d.mutating || d.dock_send.is_some() || s.busy || s.proposal.is_some() {
             return;
         }
         s.enqueue(Intent::Send {
@@ -903,6 +914,7 @@ impl Workspace {
             edit: false,
         });
         if s.busy {
+            d.dock_send = Some(text.clone());
             let dc = self.dock_mut(k);
             dc.error = None;
             dc.sending = draft.map(|raw| (text, raw));

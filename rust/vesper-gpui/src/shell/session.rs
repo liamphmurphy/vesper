@@ -218,6 +218,7 @@ impl Workspace {
             },
         )
         .detach();
+        tab.dock_send = None;
         tab.session = Some(Session {
             commands,
             online: false,
@@ -272,6 +273,9 @@ impl Workspace {
             return;
         };
 
+        if matches!(update, Update::Failed(_)) {
+            tab.dock_send = None;
+        }
         let mut follow = tab.scroll.at_end();
         let sync = matches!(
             update,
@@ -300,15 +304,22 @@ impl Workspace {
                     tab.items.truncate(i);
                     tab.meta.truncate(i);
                 }
+                let dock = tab.dock_send.as_ref() == Some(&text);
+                if dock {
+                    tab.dock_send = None;
+                    session.busy = true;
+                }
                 let retry = edit && !tab.editing;
-                tab.editing = false;
-                if !retry {
+                if !dock {
+                    tab.editing = false;
+                }
+                if !retry && !dock {
                     tab.options.files.clear();
                     tab.options.context_refs.clear();
                     tab.options.research = false;
                 }
                 tab.dismissed = false;
-                if !retry && tab.editor.read(cx).value().as_ref() == text {
+                if !retry && !dock && tab.editor.read(cx).value().as_ref() == text {
                     tab.editor.update(cx, |s, cx| s.set_value("", window, cx));
                 }
                 tab.page.messages.push(Message {
@@ -423,7 +434,12 @@ impl Workspace {
             if session.proposal.is_some() {
                 return;
             }
-            if tab.deleted || tab.archived || tab.mutating || !session.ready() {
+            if tab.deleted
+                || tab.archived
+                || tab.mutating
+                || tab.dock_send.is_some()
+                || !session.ready()
+            {
                 return;
             }
             let mut options = tab.options.clone();
@@ -516,6 +532,21 @@ impl Workspace {
         p: &Proposal,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let decision = |approve| {
+            let page = self.visible_chat();
+            let id = p.id.clone();
+            cx.listener(move |ws, _, _, cx| {
+                if ws.visible_chat() == page
+                    && ws.pages[page]
+                        .session
+                        .as_ref()
+                        .and_then(|s| s.proposal.as_ref())
+                        .is_some_and(|q| q.id == id)
+                {
+                    ws.decide(approve, cx);
+                }
+            })
+        };
         div()
             .mx_5()
             .mb_3()
@@ -542,14 +573,14 @@ impl Workspace {
                 Button::new("decline")
                     .label("Decline")
                     .disabled(!session.ready())
-                    .on_click(cx.listener(|this, _, _, cx| this.decide(false, cx))),
+                    .on_click(decision(false)),
             )
             .child(
                 Button::new("approve")
                     .primary()
                     .label("Approve")
                     .disabled(!session.ready())
-                    .on_click(cx.listener(|this, _, _, cx| this.decide(true, cx))),
+                    .on_click(decision(true)),
             )
     }
 }

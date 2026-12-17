@@ -609,6 +609,24 @@ fn docked_companion_chat_links_knowledge_and_documents_with_context_and_design_m
                 .iter()
                 .any(|(_, path, _)| path.ends_with("/messages") || path.ends_with("/chat"))
         );
+        if linked.is_some() {
+            for role in ["user", "assistant"] {
+                ui.update(|_,cx|view.update(cx,|ws,cx|{
+                    let page=ws.visible_chat();
+                    assert_ne!(page,NOTE);
+                    let d=&mut ws.pages[page];
+                    let transcript=crate::live::Transcript::parse(&json!({"messages":[
+                        {"id":"row","role":role,"body_md":"Read the benchmark [4].\\n\\nSources:\\n4. [Report](https://example.org)"}
+                    ]})).unwrap();
+                    d.meta=transcript.meta;d.items=transcript.items;d.rebuild();cx.notify();
+                }));
+                ui.run_until_parked();
+                assert_eq!(
+                    ui.debug_bounds("sources-pill").is_some(),
+                    role == "assistant"
+                );
+            }
+        }
         ui.update(|w,cx|view.update(cx,|ws,cx|{
             assert_eq!(ws.knowledge.dock_chat.active_chat_id.as_deref(),linked);
             ws.knowledge.id=Some("page-42".into());
@@ -624,6 +642,18 @@ fn docked_companion_chat_links_knowledge_and_documents_with_context_and_design_m
     });
     ui.run_until_parked();
 
+    ui.read(|cx| {
+        assert_eq!(
+            view.read(cx)
+                .knowledge
+                .dock_chat
+                .composer
+                .read(cx)
+                .value()
+                .as_ref(),
+            "Only page A"
+        )
+    });
     // Verify Knowledge chat creation, page pin PUT, and unsaved draft injection in outbound message.
     {
         let log = writes.borrow();

@@ -289,6 +289,7 @@ pub(super) fn strip(
     if refs.is_empty() {
         return None;
     }
+    let still = ws.hub.appearance.still;
     let preview = w.use_keyed_state(
         format!(
             "citation-{id}-{}",
@@ -320,7 +321,7 @@ pub(super) fn strip(
             ),
             count: refs.len(),
             title: "Sources",
-            still: ws.hub.appearance.still,
+            still,
             badges,
             rows: move |state, w, cx| source_rows(id, refs, reply, state, selected, w, cx),
         }),
@@ -491,6 +492,7 @@ fn source_rows(
                 .when(failed, |v| {
                     v.child(
                         Button::new(("source-retry", n))
+                            .debug_selector(|| "retry-source".into())
                             .small()
                             .label("Retry")
                             .on_click(move |_, w, cx| {
@@ -660,4 +662,49 @@ fn sources_open_above_or_below_without_moving_the_reply(cx: &mut TestAppContext)
         ui.run_until_parked();
         assert!(ui.debug_bounds("sources-popup").is_none());
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn retry_failed_source_keeps_popover_and_following_rows(cx: &mut TestAppContext) {
+    use serde_json::json;
+    use std::{cell::Cell, rc::Rc};
+    cx.update(gpui_component::init);
+    let reads = Rc::new(Cell::new(0));
+    let attempts = reads.clone();
+    let handle=cx.open_window(size(px(900.),px(860.)),|w,cx|{
+        let client=crate::live::documents_fixture(cx,move|_,path,_|{
+            if path.starts_with("/api/v1/knowledge/resolve?"){
+                attempts.set(attempts.get()+1);
+                if attempts.get()==1{return json!({"unavailable":true});}
+                return json!({"links":[{"target":{"id":"page","kind":"artifact","title":"Roadmap"}}]});
+            }
+            json!({})
+        }, |_|vec![]);
+        let ws=cx.new(|cx|{
+            let mut ws=Workspace::new(w,cx);
+            ws.reference(false,w,cx);
+            ws.client=Some(client);
+            ws.hub.appearance.still=true;
+            let doc=&mut ws.pages[0];
+            let body=super::samples::fixture("sources");
+            doc.meta[1]["body_md"]=json!(body);
+            doc.items[1].body_md=body;
+            doc.rebuild();
+            ws
+        });
+        gpui_component::Root::new(ws,w,cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let pill = ui.debug_bounds("sources-pill").unwrap();
+    ui.simulate_click(pill.center(), Default::default());
+    ui.run_until_parked();
+    let retry = ui.debug_bounds("retry-source").unwrap();
+    ui.simulate_click(retry.center(), Default::default());
+    ui.run_until_parked();
+    assert_eq!(reads.get(), 2);
+    assert!(ui.debug_bounds("retry-source").is_none());
+    assert!(ui.debug_bounds("sources-popup").is_some());
+    assert_eq!(ui.debug_bounds("sources-pill").unwrap(), pill);
 }

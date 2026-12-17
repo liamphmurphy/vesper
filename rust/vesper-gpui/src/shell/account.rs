@@ -263,7 +263,10 @@ impl Workspace {
                 // Cancel the old account’s pending UI requests. Scratch Home
                 // drafts are already saved under their own encrypted scope.
                 view.hub = hub::Hub::new(w, cx);
-                if !reauth {
+                if reauth {
+                    view.knowledge.dock_chat.invalidate();
+                    view.doc_chat.invalidate();
+                } else {
                     view.knowledge.dock_chat = dock_chat::DockChatState::new(w, cx);
                     view.doc_chat = dock_chat::DockChatState::new(w, cx);
                     for doc in view.pages.iter_mut().filter(|d| d.route.is_some()) {
