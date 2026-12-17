@@ -45,6 +45,7 @@ impl Default for AppRuntimeConfig {
 }
 
 struct SseLoopState {
+    retry: Arc<tokio::sync::Notify>,
     cancel: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -187,8 +188,9 @@ impl VesperAppRuntime {
         let chat = self.chat.clone();
         let sse_tx = self.sse_tx.clone();
 
+        let mut handle = spawn_sse_stream(http, sse_cfg);
+        let retry = handle.retry_signal();
         let task = tokio::spawn(async move {
-            let mut handle = spawn_sse_stream(http, sse_cfg);
             loop {
                 tokio::select! {
                     () = child_cancel.cancelled() => {
@@ -221,7 +223,24 @@ impl VesperAppRuntime {
             chat.set_connection(RuntimeConnectionState::Disconnected);
         });
 
-        *guard = Some(SseLoopState { cancel, task });
+        *guard = Some(SseLoopState {
+            cancel,
+            task,
+            retry,
+        });
+    }
+
+    /// Retry a disconnected event stream without replacing the supervisor
+    /// or interrupting other chats that have already reconnected.
+    pub fn retry_sse(&self) {
+        if let Some(state) = self
+            .sse_loop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            state.retry.notify_waiters();
+        }
     }
 
     /// Stops the background SSE supervisor and awaits clean task exit.
@@ -428,6 +447,32 @@ mod tests {
         assert_eq!(runtime.offline().pending_count(), 0);
 
         server.await.expect("server");
+    }
+
+    #[tokio::test]
+    async fn manual_reconnect_skips_backoff_and_replays_from_the_same_cursor() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http =
+            VesperHttpClient::new(format!("http://{}", listener.local_addr().unwrap()), None)
+                .unwrap();
+        let mut config = AppRuntimeConfig::default();
+        config.sse.base_delay_ms = 30_000;
+        config.sse.max_delay_ms = 30_000;
+        let runtime = VesperAppRuntime::with_in_memory_stores(http, config).unwrap();
+        let mut events = runtime.subscribe_sse();
+        runtime.start_sse();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_http_request(&mut socket).await;
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nid: 42\ndata: {\"type\":\"reset\"}\n\n").await.unwrap();
+            drop(socket);
+            while !matches!(events.recv().await.unwrap(), SseEvent::Disconnected { .. }) {}
+            runtime.retry_sse();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await.to_ascii_lowercase();
+            assert!(request.contains("last-event-id: 42"));
+        }).await.unwrap();
+        runtime.stop_sse().await;
     }
 
     #[tokio::test]
