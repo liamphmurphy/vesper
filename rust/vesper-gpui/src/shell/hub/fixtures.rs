@@ -46,7 +46,23 @@ impl Workspace {
         match route {
             r if r.tool() => self.tool_fixture(r, count, cx),
             Route::Mission => {
-                self.hub.data.insert("Inbox", json!({"items":rows}));
+                match std::env::var("VESPER_GPUI_REVIEW").as_deref() {
+                    Ok("push") => {
+                        self.hub.data.insert("Pushes",json!({"requests":[{
+                        "id":"push-1","state":"pending","title":"Restore reader progress","repository":"vesper/desktop","persona":{"name":"Judy"},
+                        "branch":"fix/reader-progress","base_branch":"main","head_sha":"aff34b90","commits":[{}],"files":[{},{}],"gate_report":{"status":"passed","require_override":false}
+                    }]}));
+                    }
+                    Ok("knowledge") => {
+                        self.hub.data.insert("Reviews",json!({"reviews":[{
+                        "id":"review-1","page_id":"roadmap","page_title":"Release plan","page_path":"Roadmap/Release plan","state":"suggested",
+                        "changes":[{"index":0,"state":"pending","before":"Collect benchmarks.","after":"Collect seven daily medians."},{"index":1,"state":"pending","before":"Share a draft.","after":"Share the draft with Design."}]
+                    }]}));
+                    }
+                    _ => {
+                        self.hub.data.insert("Inbox", json!({"items":rows}));
+                    }
+                }
                 self.rebuild_mission(cx)
             }
             Route::Home => {

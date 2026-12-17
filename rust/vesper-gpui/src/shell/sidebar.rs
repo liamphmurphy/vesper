@@ -61,6 +61,7 @@ impl Workspace {
         !matches!(i, NOTE | SPACES)
             && d.route.is_none()
             && !d.deleted
+            && !d.dock_only
             && !d.archived
             && !d.options.temporary
             && d.extra["temporary"] != true
@@ -129,7 +130,7 @@ impl Workspace {
                     && !self.is_inline_draft(index)
                     // Leaving an empty new chat discards it from the list.
                     && (self.nav.current() == index || !self.unsent_blank(index, cx))
-                    && !page.deleted
+                    && !page.deleted && !page.dock_only
                     && page.archived
                         == (self.archive_view && self.area == Area::Chats && !self.searching)
                     && (page.page.title.to_lowercase().contains(&query)
@@ -465,6 +466,7 @@ impl Workspace {
                                     p.space_id.as_ref() == Some(&id)
                                         && !p.archived
                                         && !p.deleted
+                                        && !p.dock_only
                                         && !self.is_inline_draft(*index)
                                 })
                                 .count();

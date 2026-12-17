@@ -14,6 +14,31 @@ const COLORS: [(&str, &str, u32); 4] = [
     ("pink", "Violet", hig::VIOLET),
 ];
 
+#[derive(Default, PartialEq)]
+struct AnnotationDraft {
+    quote: String,
+    note: String,
+    color: &'static str,
+    range: Option<std::ops::Range<usize>>,
+}
+
+impl AnnotationDraft {
+    fn quote_range(&self, text: &str) -> Option<std::ops::Range<usize>> {
+        let quote = self.quote.as_str();
+        if quote.is_empty() {
+            return None;
+        }
+        if let Some(range) = &self.range
+            && text.get(range.clone()) == Some(quote)
+        {
+            return Some(range.clone());
+        }
+        // A typed passage can be anchored only if its location is unambiguous.
+        let start = text.find(quote)?;
+        (text.rfind(quote) == Some(start)).then_some(start..start + quote.len())
+    }
+}
+
 pub(in crate::shell) struct InlinePdfViewer {
     pub source_path: String,
     pub title: String,
@@ -36,6 +61,12 @@ pub(in crate::shell) struct InlinePdfViewer {
     pub quote_input: Entity<InputState>,
     pub note_input: Entity<InputState>,
     pub generation: u64,
+    drafts: HashMap<(String, usize), AnnotationDraft>,
+    loaded: Option<(String, usize)>,
+    passage: Entity<TextareaState>,
+    range: Option<std::ops::Range<usize>>,
+    position: Option<(usize, u32, bool)>,
+    moved: bool,
 }
 
 impl InlinePdfViewer {
@@ -45,9 +76,12 @@ impl InlinePdfViewer {
             cx.new(|cx| InputState::new(w, cx).placeholder("Highlighted quote or passage…"));
         let note_input = cx.new(|cx| InputState::new(w, cx).placeholder("Margin note (optional)…"));
         for input in [&search_input, &quote_input, &note_input] {
-            cx.subscribe_in(input, w, |ws, _, ev: &InputEvent, _, cx| {
+            cx.subscribe_in(input, w, |ws, entity, ev: &InputEvent, w, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    ws.jump_pdf_first_match(cx);
+                    if entity == &ws.knowledge.pdf.search_input {
+                        ws.jump_pdf_first_match(cx);
+                        ws.request_knowledge_pdf_frame(w, cx);
+                    }
                     cx.notify();
                 }
             })
@@ -75,7 +109,58 @@ impl InlinePdfViewer {
             quote_input,
             note_input,
             generation: 0,
+            drafts: Default::default(),
+            loaded: None,
+            range: None,
+            position: None,
+            moved: false,
+            passage: cx.new(|cx| TextareaState::new(w, cx).rows(4)),
         }
+    }
+
+    fn draft(&self, cx: &App) -> AnnotationDraft {
+        AnnotationDraft {
+            quote: self.quote_input.read(cx).value().to_string(),
+            note: self.note_input.read(cx).value().to_string(),
+            color: self.color,
+            range: self.range.clone(),
+        }
+    }
+
+    fn sync_annotation(&mut self, w: &mut Window, cx: &mut Context<Workspace>) {
+        let key = (self.source_path.clone(), self.page);
+        if self.loaded.as_ref() == Some(&key) {
+            return;
+        }
+        if let Some(old) = self.loaded.take() {
+            let draft = self.draft(cx);
+            if !draft.quote.is_empty() || !draft.note.is_empty() {
+                self.drafts.insert(old, draft);
+            }
+        }
+        let draft = self.drafts.remove(&key);
+        self.annotate_open = draft.is_some();
+        let draft = draft.unwrap_or(AnnotationDraft {
+            color: "yellow",
+            ..Default::default()
+        });
+        self.color = draft.color;
+        self.range = draft.range;
+        self.quote_input
+            .update(cx, |s, cx| s.set_value(draft.quote, w, cx));
+        self.note_input
+            .update(cx, |s, cx| s.set_value(draft.note, w, cx));
+        self.loaded = Some(key);
+        self.load_passage(w, cx);
+    }
+
+    fn load_passage(&self, w: &mut Window, cx: &mut Context<Workspace>) {
+        let passage = self
+            .page_texts
+            .get(self.page - 1)
+            .cloned()
+            .unwrap_or_default();
+        self.passage.update(cx, |s, cx| s.set_value(passage, w, cx));
     }
 
     pub(in crate::shell) fn scale_px(&self) -> u32 {
@@ -114,7 +199,12 @@ impl Workspace {
             if let Some(p) = initial_page.filter(|p| *p >= 1)
                 && viewer.page != p
             {
-                viewer.page = p.min(viewer.page_count.max(1));
+                viewer.moved = true;
+                viewer.page = if viewer.loading {
+                    p
+                } else {
+                    p.min(viewer.page_count.max(1))
+                };
                 self.request_knowledge_pdf_frame(w, cx);
             }
             return;
@@ -135,6 +225,15 @@ impl Workspace {
         viewer.annotations.clear();
         viewer.page = initial_page.unwrap_or(1).max(1);
         viewer.page_count = 1;
+        viewer.position = None;
+        viewer.zoom_pct = 100;
+        viewer.fit = true;
+        viewer.moved = false;
+        viewer.search_open = false;
+        viewer
+            .search_input
+            .update(cx, |s, cx| s.set_value("", w, cx));
+        viewer.sync_annotation(w, cx);
 
         let Some((id, from_library)) = document_resource(&source_path) else {
             viewer.loading = false;
@@ -154,6 +253,40 @@ impl Workspace {
         };
         let epoch = self.account.epoch;
         let slot = self.note_slot;
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("source_kind", "pdf")
+            .append_pair("source_id", &source_path)
+            .finish();
+        self.note_request(
+            Method::GET,
+            format!("/api/v1/reader/progress?{query}"),
+            None,
+            w,
+            cx,
+            move |ws, res, w, cx| {
+                let Ok(progress) = res else { return };
+                let v = &mut ws.knowledge.pdf;
+                if v.generation != stamp || v.moved {
+                    return;
+                }
+                let pos = &progress["position"];
+                if initial_page.is_none()
+                    && let Some(n) = pos["page_index"].as_u64()
+                {
+                    v.page = (n as usize).saturating_add(1);
+                    if v.bytes.is_some() {
+                        v.page = v.page.min(v.page_count);
+                    }
+                }
+                if let Some(zoom) = pos["zoom"].as_f64() {
+                    v.zoom_pct = (zoom * 100.).round().clamp(50., 250.) as u32;
+                    v.fit = pos["fit"].as_bool().unwrap_or(false);
+                }
+                v.position = None;
+                ws.request_knowledge_pdf_frame(w, cx);
+                cx.notify();
+            },
+        );
         self.load_knowledge_pdf_annotations(source_path, w, cx);
         cx.spawn_in(w, async move |this, cx| {
             let fetched = rx.recv().await.map_err(|_| "PDF download interrupted");
@@ -189,6 +322,7 @@ impl Workspace {
                         v.page_count = count.max(1);
                         v.page = v.page.clamp(1, v.page_count);
                         v.page_texts = texts;
+                        v.load_passage(w, cx);
                         v.bytes = Some(bytes);
                         v.frames.insert(
                             (1, 1280),
@@ -199,6 +333,7 @@ impl Workspace {
                     Ok((bytes, texts, Err(e))) => {
                         v.page_count = super::editor::pdf::estimate_page_count(&bytes);
                         v.page_texts = texts;
+                        v.load_passage(w, cx);
                         v.bytes = Some(bytes);
                         v.error = Some(e.into());
                     }
@@ -232,9 +367,34 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let v = &mut self.knowledge.pdf;
+        v.sync_annotation(w, cx);
         let Some(bytes) = v.bytes.clone() else {
             return;
         };
+        let position = (v.page, v.zoom_pct, v.fit);
+        if v.position
+            .replace(position)
+            .is_some_and(|last| last != position)
+        {
+            v.moved = true;
+            let stamp = v.generation;
+            let data = json!({"source_kind":"pdf","source_id":v.source_path,"percent":100.*v.page as f64/v.page_count.max(1) as f64,
+                "position":{"page_index":v.page-1,"total_pages":v.page_count,"zoom":v.zoom_pct as f64/100.,"fit":v.fit}});
+            self.note_request(
+                Method::PUT,
+                "/api/v1/reader/progress".into(),
+                Some(data),
+                w,
+                cx,
+                move |ws, res, _, cx| {
+                    if res.is_err() && ws.knowledge.pdf.generation == stamp {
+                        ws.knowledge.pdf.error = Some("Reading position couldn’t be saved.".into());
+                        cx.notify();
+                    }
+                },
+            );
+        }
+        let v = &mut self.knowledge.pdf;
         let key = (v.page, v.scale_px());
         if v.frames.contains_key(&key) || v.rendering.contains_key(&key) {
             return;
@@ -308,22 +468,25 @@ impl Workspace {
     }
 
     fn save_knowledge_pdf_annotation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let quote = self
-            .knowledge
-            .pdf
-            .quote_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
-        let note = self
-            .knowledge
-            .pdf
-            .note_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
+        let v = &self.knowledge.pdf;
+        let draft = v.draft(cx);
+        let quote = draft.quote.as_str();
+        let note = draft.note.trim();
+        let mut locator = json!({"page_index":v.page-1});
+        if !quote.is_empty() {
+            let text = v
+                .page_texts
+                .get(v.page - 1)
+                .map(String::as_str)
+                .unwrap_or("");
+            let Some(range) = draft.quote_range(text) else {
+                self.knowledge.pdf.error=Some("Select the exact passage from the page text, or clear the quote to save a page note.".into());
+                cx.notify();
+                return;
+            };
+            locator["start_byte"] = json!(range.start);
+            locator["end_byte"] = json!(range.end);
+        }
         if quote.is_empty() && note.is_empty() {
             return;
         }
@@ -337,10 +500,9 @@ impl Workspace {
             "source_id": source,
             "source_url": source,
             "source_title": title,
-            "kind": "highlight",
+            "locator":locator,
             "color": color,
-            "page": page,
-            "quote": if quote.is_empty() { format!("Page {page}") } else { quote },
+            "quote": if quote.is_empty() { format!("Page {page}") } else { quote.to_owned() },
             "note": note,
         });
         self.note_request(
@@ -355,6 +517,16 @@ impl Workspace {
                 }
                 match res {
                     Ok(_) => {
+                        let v = &mut ws.knowledge.pdf;
+                        if v.page != page || v.draft(cx) != draft {
+                            let key = (source.clone(), page);
+                            if v.drafts.get(&key) == Some(&draft) {
+                                v.drafts.remove(&key);
+                            }
+                            ws.load_knowledge_pdf_annotations(source, w, cx);
+                            return;
+                        }
+                        v.range = None;
                         ws.knowledge
                             .pdf
                             .quote_input
@@ -557,23 +729,14 @@ impl Workspace {
                 Button::new("pdf-annotate-toggle")
                     .ghost()
                     .small()
-                    .label("Highlight")
+                    .label("Highlight or note")
                     .on_click(cx.listener(|ws, _, w, cx| {
                         ws.knowledge.pdf.annotate_open ^= true;
                         if ws.knowledge.pdf.annotate_open {
-                            let sample = ws
-                                .knowledge
+                            ws.knowledge
                                 .pdf
-                                .page_texts
-                                .get(ws.knowledge.pdf.page.saturating_sub(1))
-                                .map(|t| t.chars().take(120).collect::<String>())
-                                .unwrap_or_default();
-                            ws.knowledge.pdf.quote_input.update(cx, |s, cx| {
-                                if s.value().is_empty() && !sample.is_empty() {
-                                    s.set_value(sample, w, cx);
-                                }
-                                s.focus(w, cx);
-                            });
+                                .note_input
+                                .update(cx, |s, cx| s.focus(w, cx));
                         }
                         cx.notify();
                     })),
@@ -620,7 +783,7 @@ impl Workspace {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(MUTED))
                     .px_2()
@@ -663,7 +826,7 @@ impl Workspace {
                             .when(matched, |r| {
                                 r.child(
                                     div()
-                                        .text_size(px(10.))
+                                        .text_size(px(12.))
                                         .text_color(rgb(hig::ORANGE))
                                         .child("match"),
                                 )
@@ -672,7 +835,7 @@ impl Workspace {
                     .when(!snippet.is_empty(), |d| {
                         d.child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .text_color(rgb(MUTED))
                                 .truncate()
                                 .child(snippet),
@@ -690,7 +853,7 @@ impl Workspace {
             left_rail = left_rail.child(
                 div()
                     .mt_2()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(MUTED))
                     .px_2()
@@ -698,7 +861,15 @@ impl Workspace {
                     .child(format!("HIGHLIGHTS ({})", v.annotations.len())),
             );
             for (i, ann) in v.annotations.iter().enumerate() {
-                let ann_page = ann["page"].as_u64().unwrap_or(1).max(1) as usize;
+                let ann_page = ann["locator"]["page_index"]
+                    .as_u64()
+                    .map(|p| p.saturating_add(1))
+                    .or_else(|| ann["page"].as_u64())
+                    .unwrap_or(1)
+                    .max(1) as usize;
+                let range = ann["locator"]["start_byte"]
+                    .as_u64()
+                    .zip(ann["locator"]["end_byte"].as_u64());
                 let quote = ann["quote"].as_str().unwrap_or("").to_owned();
                 let note = ann["note"].as_str().unwrap_or("").to_owned();
                 let color_name = ann["color"].as_str().unwrap_or("yellow");
@@ -724,7 +895,7 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .text_size(px(10.))
+                                .text_size(px(12.))
                                 .text_color(rgb(badge_color))
                                 .child(div().size(px(6.)).rounded_full().bg(rgb(badge_color)))
                                 .child(format!("Page {ann_page}")),
@@ -735,7 +906,7 @@ impl Workspace {
                         .when(!note.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .text_color(rgb(MUTED))
                                     .truncate()
                                     .child(note),
@@ -745,6 +916,21 @@ impl Workspace {
                             ws.knowledge.pdf.page =
                                 ann_page.min(ws.knowledge.pdf.page_count.max(1));
                             ws.request_knowledge_pdf_frame(w, cx);
+                            let v = &mut ws.knowledge.pdf;
+                            if let Some((start, end)) = range
+                                && start < end
+                                && v.passage
+                                    .read(cx)
+                                    .value()
+                                    .get(start as usize..end as usize)
+                                    .is_some()
+                            {
+                                v.annotate_open = true;
+                                v.passage.update(cx, |s, cx| {
+                                    s.focus(w, cx);
+                                    s.set_selected_range(start as usize..end as usize, cx);
+                                });
+                            }
                             cx.notify();
                         })),
                 );
@@ -863,7 +1049,34 @@ impl Workspace {
             })
             .when(v.annotate_open, |d| {
                 let active_color = v.color;
-                d.child(
+                d.when(!v.passage.read(cx).value().is_empty(), |d| {
+                    d.child(
+                        div()
+                            .px_3()
+                            .child(Textarea::new(&v.passage).readonly(true).h(px(90.))),
+                    )
+                    .child(
+                        Button::new("pdf-select-quote")
+                            .small()
+                            .label("Use selected text")
+                            .on_click(cx.listener(|ws, _, w, cx| {
+                                let v = &mut ws.knowledge.pdf;
+                                let passage = v.passage.read(cx);
+                                let range = passage.selected_range();
+                                if let Some(text) = passage
+                                    .value()
+                                    .get(range.clone())
+                                    .filter(|t| !t.trim().is_empty())
+                                    .map(str::to_owned)
+                                {
+                                    v.range = Some(range);
+                                    v.quote_input.update(cx, |s, cx| s.set_value(text, w, cx));
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                })
+                .child(
                     div()
                         .flex()
                         .items_center()
@@ -907,7 +1120,11 @@ impl Workspace {
                             Button::new("pdf-ann-save")
                                 .small()
                                 .primary()
-                                .label("Save highlight")
+                                .label(if v.quote_input.read(cx).value().is_empty() {
+                                    "Save page note"
+                                } else {
+                                    "Save highlight"
+                                })
                                 .on_click(cx.listener(|ws, _, w, cx| {
                                     ws.save_knowledge_pdf_annotation(w, cx)
                                 })),
@@ -925,4 +1142,20 @@ impl Workspace {
                     .child(stage),
             )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn quote_anchors_use_the_selected_occurrence_and_utf8_byte_offsets() {
+    let text = "café café";
+    let mut draft = AnnotationDraft {
+        quote: "café".into(),
+        ..Default::default()
+    };
+    assert_eq!(draft.quote_range(text), None);
+    draft.range = Some(6..11);
+    assert_eq!(draft.quote_range(text), Some(6..11));
+    assert_eq!(draft.quote_range("café"), Some(0..5));
+    draft.quote = "aa".into();
+    assert_eq!(draft.quote_range("aaa"), None);
 }

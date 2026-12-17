@@ -226,6 +226,10 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(in crate::shell) fn knowledge_chat_visible(&self) -> bool {
+        self.knowledge.panel && self.knowledge.panels.tab == Tab::Chat
+    }
+
     fn load_inspector_tab(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.knowledge.panels.tab == Tab::Chat {
             self.sync_knowledge_dock_chat(w, cx);

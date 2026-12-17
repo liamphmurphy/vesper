@@ -176,7 +176,7 @@ impl Workspace {
             .iter()
             .enumerate()
             .filter_map(|(i, d)| {
-                if d.deleted || d.options.temporary || d.extra["temporary"] == true {
+                if d.dock_only || d.deleted || d.options.temporary || d.extra["temporary"] == true {
                     return None;
                 }
                 // A sign-in never transfers local scratch documents or their contents.

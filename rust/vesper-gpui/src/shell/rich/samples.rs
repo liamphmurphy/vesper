@@ -1,5 +1,8 @@
 // Shared by the screenshot harness and parser regression tests.
 pub(in crate::shell) fn fixture(name: &str) -> String {
+    if name == "sources" {
+        return "See [[Roadmap]] for the release plan [7]. The benchmark report [4] covers both platforms.\n\nSources:\n4. [Benchmark report](https://example.org/benchmark)\n7. [[Roadmap]]".into();
+    }
     if name == "bash" {
         return r#"```bash
 # Check the workspace before building

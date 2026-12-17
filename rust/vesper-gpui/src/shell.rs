@@ -79,6 +79,9 @@ struct Document {
     read_seq: u64,
     session: Option<Session>,
     existing: Option<String>,
+    // Companion sessions share the real transcript without becoming sidebar chats.
+    dock_only: bool,
+    dock_send: Option<String>,
     space_id: Option<String>,
     persona: Option<String>,
     fallback_persona: Option<String>,
@@ -139,6 +142,8 @@ impl Document {
             read_seq: 0,
             session: None,
             existing: None,
+            dock_only: false,
+            dock_send: None,
             space_id: None,
             persona: None,
             fallback_persona: None,
@@ -415,6 +420,7 @@ impl Workspace {
             cx.notify();
             return;
         }
+        self.pages[index].dock_only = false;
         if self.personal_destination(index) {
             self.personal_chat = Some(index);
         }

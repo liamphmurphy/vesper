@@ -134,6 +134,7 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                 (Method::GET, "/api/v1/sheets") => json!({
                     "workbooks": [{"id": "wb-1", "title": "Q4 Forecast", "version": 1}]
                 }),
+                (Method::POST,"/api/v1/sheets/wb-1/mutate")=>json!({"workbook":{"id":"wb-1","title":"Q4 Forecast","version":2,"sheets":[{"id":"sh-1","name":"Forecast","cells":{"A1":{"raw":"Changed"},"B1":{"raw":"=40+2"}}}]}}),
                 (Method::GET, "/api/v1/sheets/wb-1") => json!({
                     "workbook": {
                         "id": "wb-1",
@@ -210,6 +211,10 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
     });
     assert!(ui.debug_bounds("native-sheets-editor").is_some());
 
+    let formula = ui.update(|w, cx| view.update(cx, |ws, cx| ws.exercise_sheet_drafts(w, cx)));
+    ui.run_until_parked();
+    ui.read(|cx| assert_eq!(formula.read(cx).value().as_ref(), "B1 in progress"));
+
     // 5. Knowledge standalone PDF page -> native inline PDF viewer inside Knowledge.
     ui.update(|w, cx| view.update(cx, |ws, cx| ws.hub_open("/knowledge/page-pdf", w, cx)));
     ui.run_until_parked();
@@ -242,6 +247,46 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
     ui.read(|cx| {
         let s = view.read(cx);
         assert_eq!(s.knowledge.pdf.page, 2);
+    });
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            ws.knowledge.pdf.annotate_open = true;
+            ws.knowledge
+                .pdf
+                .note_input
+                .update(cx, |s, cx| s.set_value("Note for first PDF", w, cx));
+            ws.hub_open(
+                "/pdf?src=/api/v1/knowledge/assets/asset2&title=Other.pdf&page=1",
+                w,
+                cx,
+            );
+            assert!(!ws.knowledge.pdf.annotate_open);
+            assert!(ws.knowledge.pdf.note_input.read(cx).value().is_empty());
+            ws.hub_open(
+                "/pdf?src=/api/v1/knowledge/assets/asset1&title=Manual.pdf&page=1",
+                w,
+                cx,
+            );
+            assert!(ws.knowledge.pdf.note_input.read(cx).value().is_empty());
+            ws.hub_open(
+                "/pdf?src=/api/v1/knowledge/assets/asset1&title=Manual.pdf&page=2",
+                w,
+                cx,
+            );
+        })
+    });
+    ui.run_until_parked();
+    ui.read(|cx| {
+        assert_eq!(
+            view.read(cx)
+                .knowledge
+                .pdf
+                .note_input
+                .read(cx)
+                .value()
+                .as_ref(),
+            "Note for first PDF"
+        )
     });
     assert!(ui.debug_bounds("native-pdf-viewer").is_some());
 }
@@ -464,8 +509,9 @@ fn docked_companion_chat_links_knowledge_and_documents_with_context_and_design_m
                         .push((method.clone(), path.to_owned(), body.clone()));
                 }
                 match (method, path) {
+                    (Method::POST, "/api/v1/chats") if body["title"] == "Failed creation" => json!({"chat": {}}),
                     (Method::POST, "/api/v1/chats") => json!({
-                        "chat": {"id": "chat-linked-1", "title": "Companion"}
+                        "chat": {"id": if body["title"]=="Checkout" {"chat-linked-2"}else{"chat-linked-1"}, "title": "Companion"}
                     }),
                     (Method::GET, "/api/v1/designs") => json!({
                         "designs": [{"id": "des-1", "title": "Checkout", "agent_direct_edit": false}]
@@ -544,13 +590,88 @@ fn docked_companion_chat_links_knowledge_and_documents_with_context_and_design_m
     ui.run_until_parked();
     assert!(ui.debug_bounds("knowledge-docked-chat").is_some());
 
+    for linked in [Some("chat-existing-99"), None] {
+        ui.update(|w, cx| {
+            view.update(cx, |ws, cx| {
+                let editor = ws.knowledge.dock_chat.composer.clone();
+                editor.update(cx, |s, cx| s.set_value("Only page A", w, cx));
+                ws.submit_knowledge_dock_chat(None, w, cx);
+                ws.knowledge.id = Some("page-99".into());
+                ws.knowledge.page =
+                    json!({"id":"page-99","title":"Different document","chat_id":linked});
+                ws.sync_knowledge_dock_chat(w, cx);
+                assert!(editor.read(cx).value().is_empty());
+            })
+        });
+        ui.run_until_parked();
+        assert!(
+            !writes
+                .borrow()
+                .iter()
+                .any(|(_, path, _)| path.ends_with("/messages") || path.ends_with("/chat"))
+        );
+        if linked.is_some() {
+            for role in ["user", "assistant"] {
+                ui.update(|_,cx|view.update(cx,|ws,cx|{
+                    let page=ws.visible_chat();
+                    assert_ne!(page,NOTE);
+                    let d=&mut ws.pages[page];
+                    let transcript=crate::live::Transcript::parse(&json!({"messages":[
+                        {"id":"row","role":role,"body_md":"Read the benchmark [4].\n\nSources:\n4. [Report](https://example.org)"}
+                    ]})).unwrap();
+                    d.meta=transcript.meta;d.items=transcript.items;d.rebuild();cx.notify();
+                }));
+                ui.run_until_parked();
+                assert_eq!(
+                    ui.debug_bounds("sources-pill").is_some(),
+                    role == "assistant"
+                );
+            }
+        }
+        ui.update(|w,cx|view.update(cx,|ws,cx|{
+            assert_eq!(ws.knowledge.dock_chat.active_chat_id.as_deref(),linked);
+            ws.knowledge.id=Some("page-42".into());
+            ws.knowledge.page=json!({"id":"page-42","title":"Release Plan","path":"Product/Release Plan","version_id":"v1"});
+            ws.sync_knowledge_dock_chat(w,cx);
+            assert_eq!(ws.knowledge.dock_chat.composer.read(cx).value().as_ref(),"Only page A");
+        }));
+    }
     ui.update(|w, cx| {
         view.update(cx, |ws, cx| {
+            ws.knowledge.page["title"] = json!("Failed creation");
+            ws.submit_knowledge_dock_chat(None, w, cx);
+        })
+    });
+    ui.run_until_parked();
+    assert!(
+        !writes
+            .borrow()
+            .iter()
+            .any(|(_, path, _)| path.ends_with("/messages") || path.ends_with("/chat"))
+    );
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            let dock = &ws.knowledge.dock_chat;
+            assert!(dock.error.is_some() && !dock.creating);
+            assert_eq!(dock.composer.read(cx).value().as_ref(), "Only page A");
+            ws.knowledge.page["title"] = json!("Release Plan");
             ws.submit_knowledge_dock_chat(Some("Tighten the summary".into()), w, cx);
         })
     });
     ui.run_until_parked();
 
+    ui.read(|cx| {
+        assert_eq!(
+            view.read(cx)
+                .knowledge
+                .dock_chat
+                .composer
+                .read(cx)
+                .value()
+                .as_ref(),
+            "Only page A"
+        )
+    });
     // Verify Knowledge chat creation, page pin PUT, and unsaved draft injection in outbound message.
     {
         let log = writes.borrow();
@@ -605,7 +726,7 @@ fn docked_companion_chat_links_knowledge_and_documents_with_context_and_design_m
     let design_msg = log
         .iter()
         .rev()
-        .find(|(m, p, _)| *m == Method::POST && p == "/api/v1/chats/chat-linked-1/messages")
+        .find(|(m, p, _)| *m == Method::POST && p == "/api/v1/chats/chat-linked-2/messages")
         .expect("sent design dock chat message");
     assert_eq!(design_msg.2["context_refs"][0]["kind"], "canvas");
     assert_eq!(design_msg.2["context_refs"][0]["id"], "des-1");

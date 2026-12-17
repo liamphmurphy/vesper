@@ -83,6 +83,7 @@ pub(super) struct Review {
     canvas: Option<canvases::Selection>,
     filter: Option<Entity<InputState>>,
     confirm: Option<(String, bool)>,
+    push_confirm: Option<(Value, &'static str)>,
     prompt: Option<(Target, Entity<InputState>)>,
     sending: bool,
     notice: Option<&'static str>,
@@ -247,6 +248,7 @@ impl Workspace {
             r.filter = Some(editor);
         }
         r.confirm = None;
+        r.push_confirm = None;
         let generation = Rc::new(());
         r.generation = generation.clone();
         let root = format!("/api/v1/chats/{chat}");
@@ -436,6 +438,7 @@ impl Workspace {
         self.inspector = false;
         self.overlay_sidebar = false;
         self.pages[self.nav.current()].review.confirm = None;
+        self.pages[self.nav.current()].review.push_confirm = None;
         cx.notify();
     }
 

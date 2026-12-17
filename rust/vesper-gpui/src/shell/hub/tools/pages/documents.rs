@@ -1043,7 +1043,7 @@ impl Workspace {
         }
         d
     }
-    pub(super) fn document_page(&self, p: Destination, width: f32, cx: &Cx) -> Div {
+    pub(super) fn document_page(&self, p: Destination, width: f32, cx: &mut Cx) -> Div {
         let id = self.selected(p);
         if id.is_empty() {
             let mut top = row().flex_wrap().child(self.page_heading(p, cx));
@@ -1083,12 +1083,14 @@ impl Workspace {
             }));
         };
         let seq = doc.seq;
-        let mut d = stack().gap_3();
-        let mut actions = row()
-            .flex_wrap()
-            .child(heading(title(v)).truncate())
-            .child(chip(format!("v{seq}"), BLUE))
-            .child(chat(string(v, "chat_id"), cx));
+        let mut d = stack().gap_3().child(
+            row()
+                .w_full()
+                .child(heading(title(v)).flex_1().min_w_0())
+                .child(chip(format!("v{seq}"), BLUE).flex_shrink_0()),
+        );
+        let mut actions = row().flex_wrap().child(chat(string(v, "chat_id"), cx));
+        let compact = width < 900.;
         if let Some(remote) = self.hub.tools.pages.incoming.get(&(p, id.to_string())) {
             let local = doc.json.clone();
             let incoming = remote.clone();
@@ -1128,72 +1130,20 @@ impl Workspace {
                 .primary(),
             );
         }
-        if !doc.presenting && matches!(p, Slides | Designs) {
-            actions = actions.child(link(
-                "scene-options",
-                "Document tools…",
-                cx,
-                Self::scene_tools,
-            ));
-            if p == Designs {
-                let settings = &v["settings"];
-                actions = actions.child(muted(if settings["persona_paused"] == true {
-                    "Persona paused"
-                } else if settings["direct_edit"] == true {
-                    "Persona can edit directly"
-                } else {
-                    "Persona changes need review"
-                }))
-            }
-        }
-        if !doc.presenting && p == Slides {
-            actions = actions
-                .child(link(
-                    "arrange",
-                    "Insert & arrange…",
+        if !doc.presenting && p == Canvases {
+            actions = actions.child(link("source", "Edit…", cx, move |s, w, cx| {
+                let Some(doc) = s.hub.tools.pages.document.as_ref() else {
+                    return;
+                };
+                s.form(
+                    "Edit document",
+                    "Save version",
+                    vec![Field("Contents", doc.source.clone(), 18)],
+                    w,
                     cx,
-                    Self::arrange_slide,
-                ))
-                .child(link(
-                    "slide-format",
-                    "Notes & layout…",
-                    cx,
-                    Self::slide_format,
-                ))
-        }
-        if !doc.presenting && p == Designs {
-            actions = actions
-                .child(link("wire", "Interactions…", cx, Self::prototype_links))
-                .child(link(
-                    "layer-organizer",
-                    "Organize…",
-                    cx,
-                    Self::organize_design,
-                ))
-        }
-        if !doc.presenting {
-            actions = actions.child(link(
-                "source",
-                if p == Canvases {
-                    "Edit…"
-                } else {
-                    "Source…"
-                },
-                cx,
-                move |s, w, cx| {
-                    let Some(doc) = s.hub.tools.pages.document.as_ref() else {
-                        return;
-                    };
-                    s.form(
-                        "Edit document",
-                        "Save version",
-                        vec![Field("Contents", doc.source.clone(), 18)],
-                        w,
-                        cx,
-                        move |s, f, w, cx| s.save_version(p, seq, f["Contents"].clone(), w, cx),
-                    )
-                },
-            ));
+                    move |s, f, w, cx| s.save_version(p, seq, f["Contents"].clone(), w, cx),
+                )
+            }));
             let name = title(v);
             actions = actions.child(link("export", "Export…", cx, move |s, w, cx| {
                 let Some(doc) = s.hub.tools.pages.document.as_ref() else {
@@ -1208,11 +1158,7 @@ impl Workspace {
                         Some("Images aren’t ready. Refresh before exporting the document.".into());
                     return;
                 }
-                if p == Canvases {
-                    s.export_artwork(format!("{name}.md"), doc.source.as_bytes().to_vec(), w, cx)
-                } else {
-                    s.export_studio(name.clone(), w, cx)
-                }
+                s.export_artwork(format!("{name}.md"), doc.source.as_bytes().to_vec(), w, cx)
             }));
         }
         if p == Canvases {
@@ -1472,7 +1418,13 @@ impl Workspace {
             }
 
             // Full 3-Pane Interactive Studio (Left Rail | Center Pan/Zoom Canvas | Right Inspector).
-            let canvas_w = (width - 216. - 320.).max(320.);
+            let show_inspector =
+                !compact || self.doc_inspector_open || doc.canvas.compact_inspector;
+            let show_rail = !compact || (!show_inspector && doc.canvas.compact_rail);
+            let canvas_w = (width.min(1080.)
+                - if show_rail { 216. } else { 0. }
+                - if show_inspector { 336. } else { 0. })
+            .max(260.);
             let canvas_h = 580.0_f32;
             return div()
                 .debug_selector(|| "studio-3pane".into())
@@ -1481,7 +1433,7 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                .child(self.studio_toolbar(doc, v, cx))
+                .child(self.studio_toolbar(doc, v, compact, cx))
                 .child(
                     div()
                         .flex()
@@ -1489,9 +1441,11 @@ impl Workspace {
                         .min_h_0()
                         .min_w_0()
                         .overflow_hidden()
-                        .child(self.studio_left_pane(doc, cx))
+                        .when(show_rail, |v| v.child(self.studio_left_pane(doc, cx)))
                         .child(self.manipulate_canvas(doc, canvas_w, canvas_h, cx))
-                        .child(self.studio_right_inspector(doc, cx)),
+                        .when(show_inspector, |v| {
+                            v.child(self.studio_right_inspector(doc, cx))
+                        }),
                 );
         }
         d

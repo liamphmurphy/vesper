@@ -116,6 +116,10 @@ pub(super) struct Hub {
 }
 #[derive(Clone)]
 struct Confirm {
+    reviewed: Option<(
+        vesper_client_shell::workspace::mission_control::ShWsMissionQueueRow,
+        Value,
+    )>,
     title: String,
     method: Method,
     path: String,
@@ -454,6 +458,7 @@ impl Workspace {
             return;
         }
         self.hub.confirmation = Some(Confirm {
+            reviewed: None,
             title,
             method,
             path,
@@ -556,7 +561,12 @@ impl Workspace {
                             ws.refresh_hub(w, cx)
                         }
                     }
-                    Err(e) => ws.hub.notice = Some(e.into()),
+                    Err(e) => {
+                        if action.starts_with("sheets/") && action.contains("/apply?reviewed_version=") {
+                            ws.refresh_hub(w,cx);
+                        }
+                        ws.hub.notice = Some(e.into());
+                    },
                 }
             },
         );
@@ -783,6 +793,9 @@ impl Workspace {
                             .child(button("confirm-hub", "Confirm").primary().on_click(
                                 cx.listener(|s, _, w, cx| {
                                     if let Some(c) = s.hub.confirmation.take() {
+                                        if c.reviewed.as_ref().is_some_and(|(item,snapshot)|!s.hub.review_current(item,snapshot)){
+                                            s.hub.notice=Some("This request changed. Review the updated details before deciding.".into());cx.notify();return;
+                                        }
                                         if c.path == "moments/selection"
                                             || c.path == "library/bulk-delete"
                                                 && s.hub.library.kind == "link"

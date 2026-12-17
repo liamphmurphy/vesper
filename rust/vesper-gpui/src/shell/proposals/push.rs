@@ -3,7 +3,7 @@
 use super::*;
 use Decision::*;
 
-pub(super) fn can_remember(v: &Value) -> bool {
+pub(in crate::shell) fn can_remember(v: &Value) -> bool {
     inspector::push_allowed(v)
         && !field(v, "repository").trim().is_empty()
         && v["gate_report"]["config_modified"] != true
@@ -53,6 +53,19 @@ pub(super) fn confirmation(v: &Value, meta: &[Value], action: Decision) -> Strin
     lines.join("\n")
 }
 
+pub(in crate::shell) fn review(v: &Value, choice: &str) -> Option<String> {
+    if v["state"] != "pending" || !valid(field(v, "id")) {
+        return None;
+    }
+    let decision = match choice {
+        "push" if inspector::push_allowed(v) => Approve,
+        "always" if can_remember(v) => AlwaysPush,
+        "deny" => Reject,
+        _ => return None,
+    };
+    Some(confirmation(v, &[], decision))
+}
+
 fn branches(v: &Value) -> String {
     let branch = field(v, "branch");
     match field(v, "base_branch") {
@@ -61,7 +74,7 @@ fn branches(v: &Value) -> String {
     }
 }
 
-pub(super) fn details(v: &Value, meta: &[Value]) -> Div {
+pub(in crate::shell) fn details(v: &Value, meta: &[Value]) -> Div {
     let gate = &v["gate_report"];
     let report = match field(gate, "status") {
         "" => "No gate report".into(),

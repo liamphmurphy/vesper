@@ -71,6 +71,7 @@ impl Workspace {
             .parked_notes
             .remove(&slot)
             .unwrap_or_else(|| Knowledge::new(w, cx));
+        self.knowledge.dock_chat.invalidate();
         next.tree.data.preferences = self.knowledge.tree.data.preferences.clone();
         self.parked_notes
             .insert(self.note_slot, std::mem::replace(&mut self.knowledge, next));

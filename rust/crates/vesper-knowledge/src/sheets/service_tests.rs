@@ -266,8 +266,10 @@ async fn csv_and_proposals() {
     assert_eq!(got.proposals[0].id, prop.id);
     assert_eq!(got.proposals[0].diff.len(), 2);
 
+    let stale = svc.apply_proposal(ws, me, wb_id, prop.id, Some(1)).await;
+    assert!(matches!(stale, Err(AppError::Conflict { .. })));
     let applied = svc
-        .apply_proposal(ws, me, wb_id, prop.id)
+        .apply_proposal(ws, me, wb_id, prop.id, Some(2))
         .await
         .expect("apply");
     assert_eq!(applied.proposal.status, "applied");
@@ -283,7 +285,7 @@ async fn csv_and_proposals() {
     assert_num(&exp.cells["B4"], 2650.0);
     assert!(applied.workbook.proposals.is_empty());
 
-    let again = svc.apply_proposal(ws, me, wb_id, prop.id).await;
+    let again = svc.apply_proposal(ws, me, wb_id, prop.id, None).await;
     assert!(matches!(again, Err(AppError::Conflict { .. })), "{again:?}");
 
     let prop2 = svc

@@ -977,9 +977,16 @@ RETURNING {PROPOSAL_COLUMNS}"
         user: Uuid,
         workbook_id: Uuid,
         proposal_id: Uuid,
+        reviewed_version: Option<i32>,
     ) -> Result<ApplyProposalResult, AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let mut wb = load_workbook(&mut tx, ws, user, workbook_id, true).await?;
+        // Check under the workbook lock. A separate preflight GET can race a write.
+        if reviewed_version.is_some_and(|version| version != wb.version) {
+            return Err(AppError::conflict(
+                "Workbook changed. Review the updated proposal again.",
+            ));
+        }
         let row = lock_proposal(&mut tx, ws, user, workbook_id, proposal_id).await?;
         let mut prop = Proposal::from_row(row)?;
         if prop.status != "pending" {

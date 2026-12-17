@@ -336,7 +336,7 @@ impl Workspace {
                             .small()
                             .label(title)
                             .on_click(cx.listener(move |ws, _, w, cx| {
-                                if ws.nav.current() == i {
+                                if ws.visible_chat() == i {
                                     ws.open_chat_canvas(&id, w, cx)
                                 }
                             })),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::proposals::push;
 use crate::shell::style as hig;
 use gpui_component::input::InputEvent;
 use vesper_client_shell::workspace::mission_control::*;
@@ -31,6 +32,12 @@ pub(super) struct Mission {
     updates: bool,
     rules: bool,
 }
+impl Hub {
+    pub(super) fn review_current(&self, item: &Item, snapshot: &Value) -> bool {
+        self.payload(item) == snapshot && !snapshot.is_null()
+    }
+}
+
 impl Mission {
     pub(super) fn new(w: &mut Window, cx: &mut Cx) -> Self {
         let query = input("Filter", w, cx);
@@ -278,8 +285,12 @@ impl Workspace {
                     self.hub_open(href, w, cx)
                 }
             }
-            "a" | "d" => {
-                if let Some((path, body)) = self.hub.decision(item, action == "a") {
+            "a" | "d" | "always" => {
+                if let Some((path, mut body)) = self.hub.decision(item, action != "d") {
+                    if action == "always" && item.payload_kind != "pushRequest" {
+                        return;
+                    }
+                    let snapshot = value.clone();
                     let verb = if action == "d" {
                         "Decline"
                     } else if item.payload_kind == "pushRequest" {
@@ -287,13 +298,32 @@ impl Workspace {
                     } else {
                         "Approve"
                     };
-                    self.ask(
-                        format!("{verb} “{}”?  {}", item.title, item.subtitle),
-                        Method::POST,
-                        path,
-                        body,
-                        cx,
-                    );
+                    let title = if item.payload_kind == "pushRequest" {
+                        let choice = match action {
+                            "a" => "push",
+                            "always" => "always",
+                            _ => "deny",
+                        };
+                        let Some(summary) = push::review(value, choice) else {
+                            return;
+                        };
+                        body = Some(json!({"decision":choice}));
+                        summary
+                    } else if item.payload_kind == "knowledgeReview"
+                        && data::pending(value).count() > 0
+                    {
+                        format!(
+                            "{verb} all {} pending changes to “{}”?",
+                            data::pending(value).count(),
+                            item.title
+                        )
+                    } else {
+                        format!("{verb} “{}”?  {}", item.title, item.subtitle)
+                    };
+                    self.ask(title, Method::POST, path, body, cx);
+                    if let Some(c) = &mut self.hub.confirmation {
+                        c.reviewed = Some((item.clone(), snapshot));
+                    }
                 }
             }
             "e" if item.payload_kind == "inbox" => self.hub_write(
@@ -360,7 +390,8 @@ impl Workspace {
                     .min(m.items().len().saturating_sub(1));
                 m.scroll.scroll_to_item(m.selected, ScrollStrategy::Center);
             }
-            "enter" | "a" | "d" | "u" | "e" => {
+            "enter" | "a" | "d" | "u" | "e" | "r" => {
+                let key = if key == "r" { "always" } else { key };
                 if let Some(item) = m.items().get(m.selected).cloned() {
                     self.mission_do(&item, key, w, cx)
                 }
@@ -486,6 +517,11 @@ impl Workspace {
         let mut actions = row().flex_wrap().gap_1();
         for (key, caption, visible) in [
             ("a", "Approve", self.hub.decision(item, true).is_some()),
+            (
+                "always",
+                "Always for repository… (R)",
+                item.payload_kind == "pushRequest" && push::can_remember(self.hub.payload(item)),
+            ),
             ("d", "Deny", self.hub.decision(item, false).is_some()),
             ("u", "Undo", item.can_undo),
             ("pin", "Undo & pin", item.can_undo),
@@ -503,6 +539,14 @@ impl Workspace {
         ] {
             if visible {
                 let it = item.clone();
+                let count = data::pending(self.hub.payload(item)).count();
+                let caption = match (item.payload_kind.as_str(), key) {
+                    ("pushRequest", "a") => "Push once…".into(),
+                    ("knowledgeReview", "a" | "d") if count > 0 => {
+                        format!("{caption} all {count}…")
+                    }
+                    _ => caption.to_owned(),
+                };
                 actions = actions.child(
                     button((key, i), caption)
                         .disabled(self.hub.busy)
@@ -537,13 +581,86 @@ impl Workspace {
                     .child(muted(item.scope.clone())),
             )
             .child(label(item.title.clone()).text_size(px(15.)));
-        if !target.is_empty() {
-            detail = detail.child(muted(target));
+        if item.payload_kind == "pushRequest" {
+            detail = detail.child(push::details(payload, &[]));
+        } else {
+            if !target.is_empty() {
+                detail = detail.child(muted(target));
+            }
+            if !item.subtitle.is_empty() {
+                detail = detail.child(muted(item.subtitle.clone()));
+            }
         }
-        if !item.subtitle.is_empty() {
-            detail = detail.child(muted(item.subtitle.clone()));
+        if item.payload_kind == "knowledgeReview" && !array(payload, "changes").is_empty() {
+            let mut changes = stack().flex_none().gap_2();
+            for (ordinal, c) in array(payload, "changes").iter().enumerate() {
+                let index = c["index"].as_i64().unwrap_or(ordinal as i64);
+                let mut diff = card()
+                    .child(label(format!(
+                        "Change {} · {}",
+                        index + 1,
+                        field(c, "state")
+                    )))
+                    .child(muted("Before"))
+                    .child(field(c, "before").to_owned())
+                    .child(muted("After"))
+                    .child(field(c, "after").to_owned());
+                if c["state"] == "pending"
+                    && valid(&item.payload_id)
+                    && valid(field(payload, "page_id"))
+                {
+                    let mut controls = row();
+                    for (yes, verb) in [(true, "Accept"), (false, "Decline")] {
+                        let it = item.clone();
+                        let snapshot = payload.clone();
+                        controls = controls.child(
+                            button((verb, ordinal), verb)
+                                .disabled(self.hub.busy)
+                                .on_click(cx.listener(move |ws, _, _, cx| {
+                                    if !ws.hub.review_current(&it, &snapshot)
+                                        || ws.hub.confirmation.is_some()
+                                    {
+                                        return;
+                                    }
+                                    let Some((path, _)) = ws.hub.decision(&it, yes) else {
+                                        return;
+                                    };
+                                    ws.ask(
+                                        format!("{verb} change {} to “{}”?", index + 1, it.title),
+                                        Method::POST,
+                                        path,
+                                        Some(json!({"decisions":[{"index":index,"accept":yes}]})),
+                                        cx,
+                                    );
+                                    if let Some(c) = &mut ws.hub.confirmation {
+                                        c.reviewed = Some((it.clone(), snapshot.clone()));
+                                    }
+                                })),
+                        );
+                    }
+                    diff = diff.child(controls);
+                }
+                changes = changes.child(diff);
+            }
+            detail = detail.child(changes);
         }
-        detail.child(actions)
+        stack()
+            .flex_1()
+            .child(
+                div()
+                    .id(("mission-detail", i))
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(detail),
+            )
+            .child(
+                actions
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgb(BORDER)),
+            )
     }
     pub(super) fn mission_screen(&self, width: f32, cx: &mut Cx) -> Div {
         let m = &self.hub.mission;
@@ -752,15 +869,15 @@ impl Workspace {
             }
             if let Some(item) = m.items().get(m.selected) {
                 split = split.child(
-                    div()
-                        .id(("mission-detail", m.selected))
+                    stack()
                         .when(width >= 830., |v| {
                             v.w(relative(0.46)).border_l_1().border_color(rgb(BORDER))
                         })
-                        .when(width < 830. && !m.expanded, |v| v.max_h(relative(0.55)))
+                        .when(width < 830. && !m.expanded, |v| {
+                            v.h(relative(0.67)).flex_shrink_0()
+                        })
                         .when(width < 830. && m.expanded, |v| v.flex_1().min_h_0())
                         .bg(rgb(SURFACE))
-                        .overflow_y_scroll()
                         .child(self.mission_detail(item, m.selected, width, cx)),
                 );
             }

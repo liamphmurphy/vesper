@@ -63,7 +63,7 @@ impl Reply {
             .downcast::<Workspace>()
             .ok()?;
         let workspace = owner.read(cx);
-        let page = workspace.nav.current();
+        let page = workspace.visible_chat();
         let d = workspace.pages.get(page)?;
         if d.page.messages.get(row)?.body != text {
             return None;
@@ -73,7 +73,7 @@ impl Reply {
 
     pub(super) fn current<'a>(&self, workspace: &'a Workspace) -> Option<&'a Document> {
         let d = workspace.pages.get(self.page)?;
-        if workspace.nav.current() != self.page
+        if workspace.visible_chat() != self.page
             || d.editor.entity_id() != self.editor
             || d.deleted
             || d.items.get(self.row).map(|m| &m.id) != self.message.as_ref()
@@ -150,6 +150,10 @@ impl Reply {
             let Some(d) = self.current(this) else {
                 return;
             };
+            if this.nav.current() != self.page {
+                this.dock_reply(text, send, w, cx);
+                return;
+            }
             if !can_draft(d, cx) {
                 this.pages[self.page].notice = Some(
                     "Finish the current turn or clear the draft before adding a reply.".into(),

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::proposals::push;
 
 pub(super) fn live_files<'a>(
     messages: &'a [Value],
@@ -321,18 +322,8 @@ impl Review {
         let id = field(q, "id").to_owned();
         let mut v = card()
             .child(title(field(q, "title").to_owned()))
-            .child(muted(format!(
-                "{}  ·  {}{}",
-                field(q, "repository"),
-                field(q, "state"),
-                if q["draft"] == true { " · draft" } else { "" }
-            )))
-            .child(format!(
-                "{} → {}",
-                field(q, "branch"),
-                field(q, "base_branch")
-            ))
-            .child(muted(field(q, "head_sha").to_owned()));
+            .child(muted(field(q, "state").to_owned()))
+            .child(push::details(q, &[]));
         for k in ["body", "pr_url", "error"] {
             if !field(q, k).is_empty() {
                 v = v.child(field(q, k).to_owned());
@@ -366,19 +357,21 @@ impl Review {
                 "Push unavailable. Check the gate report and refresh.",
             ));
         }
-        let mut actions = row();
-        if let Some((_, approve)) = self.confirm.as_ref().filter(|(key, _)| key == &id) {
-            let approve = *approve;
-            v = v.child(title(if approve {
-                "Push this commit and open a pull request?"
-            } else {
-                "Decline this push request?"
-            }));
+        let mut actions = row().flex_wrap();
+        if let Some((_, choice)) = self
+            .push_confirm
+            .as_ref()
+            .filter(|(reviewed, _)| reviewed == q)
+            && let Some(summary) = push::review(q, choice)
+        {
+            let choice = *choice;
+            let reviewed = q.clone();
+            v = v.child(summary);
             actions = actions
                 .child(
                     button(format!("cancel-{id}"), "Cancel").on_click(cx.listener(
                         |ws, _, _, cx| {
-                            ws.pages[ws.nav.current()].review.confirm = None;
+                            ws.pages[ws.nav.current()].review.push_confirm = None;
                             cx.notify();
                         },
                     )),
@@ -386,32 +379,33 @@ impl Review {
                 .child(
                     button(
                         format!("confirm-{id}"),
-                        if approve {
-                            "Confirm push once"
-                        } else {
-                            "Confirm decline"
+                        match choice {
+                            "always" => "Confirm repository access",
+                            "push" => "Confirm push once",
+                            _ => "Confirm decline",
                         },
                     )
-                    .on_click(cx.listener(move |ws, _, w, cx| ws.decide_push(&id, approve, w, cx))),
+                    .on_click(
+                        cx.listener(move |ws, _, w, cx| ws.decide_push(&reviewed, choice, w, cx)),
+                    ),
                 );
         } else {
-            for approve in [false, true] {
-                let id = id.clone();
-                actions = actions.child(
-                    button(
-                        format!("review-{id}-{approve}"),
-                        if approve {
-                            "Push once…"
-                        } else {
-                            "Decline…"
-                        },
-                    )
-                    .disabled(approve && !push_allowed(q))
-                    .on_click(cx.listener(move |ws, _, _, cx| {
-                        ws.pages[ws.nav.current()].review.confirm = Some((id.clone(), approve));
+            for (choice, caption) in [
+                ("deny", "Decline…"),
+                ("push", "Push once…"),
+                ("always", "Always for repository…"),
+            ] {
+                if push::review(q, choice).is_none() {
+                    continue;
+                }
+                let reviewed = q.clone();
+                actions = actions.child(button(format!("review-{id}-{choice}"), caption).on_click(
+                    cx.listener(move |ws, _, _, cx| {
+                        ws.pages[ws.nav.current()].review.push_confirm =
+                            Some((reviewed.clone(), choice));
                         cx.notify();
-                    })),
-                );
+                    }),
+                ));
             }
         }
         v.child(actions)
@@ -419,24 +413,27 @@ impl Review {
 }
 
 impl Workspace {
-    fn decide_push(&mut self, id: &str, approve: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn decide_push(
+        &mut self,
+        reviewed: &Value,
+        choice: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let r = &mut self.pages[self.nav.current()].review;
         if r.panel != Push
             || r.pending != 0
-            || !valid(id)
-            || r.confirm.take() != Some((id.into(), approve))
+            || r.sending
+            || r.push_confirm.take() != Some((reviewed.clone(), choice))
+            || !list(r.get("push-requests"), "requests").contains(reviewed)
+            || push::review(reviewed, choice).is_none()
         {
             return;
         }
-        if !list(r.get("push-requests"), "requests")
-            .iter()
-            .any(|q| q["id"] == id && q["state"] == "pending" && (!approve || push_allowed(q)))
-        {
-            return;
-        }
+        let id = field(reviewed, "id");
         self.inspector_post(
             format!("/api/v1/push-requests/{id}"),
-            json!({"decision":if approve{"push"}else{"deny"}}),
+            json!({"decision":choice}),
             None,
             w,
             cx,

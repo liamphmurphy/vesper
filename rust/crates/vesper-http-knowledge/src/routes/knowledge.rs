@@ -4192,7 +4192,13 @@ async fn list_sheet_proposals(
     ))
 }
 
+#[derive(serde::Deserialize)]
+struct SheetReview {
+    reviewed_version: Option<i32>,
+}
+
 async fn apply_sheet_proposal(
+    Query(review): Query<SheetReview>,
     State(state): State<AppState>,
     ext: Extensions,
     Path((id, pid)): Path<(String, String)>,
@@ -4202,7 +4208,13 @@ async fn apply_sheet_proposal(
     let proposal_id = parse_uuid(&pid, "pid")?;
     let svc = sheets_service(&state);
     let out = svc
-        .apply_proposal(user.workspace_id, user.id, wid, proposal_id)
+        .apply_proposal(
+            user.workspace_id,
+            user.id,
+            wid,
+            proposal_id,
+            review.reviewed_version,
+        )
         .await
         .map_err(|e| map_err("apply sheet proposal", e))?;
     Ok(json_response(StatusCode::OK, &out))

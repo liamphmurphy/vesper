@@ -61,34 +61,112 @@ fn parse_hex_rgb(hex: &str) -> Option<u32> {
 }
 
 impl Workspace {
-    pub(super) fn studio_toolbar(&self, doc: &DocumentView, v: &Value, cx: &Cx) -> Div {
+    pub(super) fn studio_toolbar(
+        &self,
+        doc: &DocumentView,
+        v: &Value,
+        compact: bool,
+        cx: &Cx,
+    ) -> Div {
         let p = doc.kind;
         let seq = doc.seq;
         let name = title(v);
         let zoom_pct = (doc.canvas.zoom.unwrap_or(1.0) * 100.).round() as i32;
         let active_tool = doc.canvas.tool;
 
-        let mut top = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
+        use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+        let owner = cx.weak_entity();
+        let key = doc.id.clone();
+        let overflow = Button::new("document-tools")
+            .small()
+            .label("Tools ▾")
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                type Tool = fn(&mut Workspace, &mut Window, &mut Cx);
+                let tools: [(&str, Tool); 3] = if p == Slides {
+                    [
+                        ("Document tools…", Self::scene_tools),
+                        ("Insert & arrange…", Self::arrange_slide),
+                        ("Notes & layout…", Self::slide_format),
+                    ]
+                } else {
+                    [
+                        ("Document tools…", Self::scene_tools),
+                        ("Interactions…", Self::prototype_links),
+                        ("Organize…", Self::organize_design),
+                    ]
+                };
+                for (name, action) in tools {
+                    let owner = owner.clone();
+                    let key = key.clone();
+                    menu = menu.item(PopupMenuItem::new(name).on_click(move |_, w, cx| {
+                        let _ = owner.update(cx, |ws, cx| {
+                            if ws.selected(p) == key {
+                                action(ws, w, cx);
+                            }
+                        });
+                    }));
+                }
+                menu
+            });
+
+        let heading = row()
+            .w_full()
+            .px_3()
+            .py_2()
+            .bg(rgb(SURFACE))
+            .child(label(name.clone()).text_size(px(16.)).min_w_0().flex_1())
+            .child(chip(format!("v{seq}"), BLUE))
+            .when(!doc.canvas.undo.is_empty(), |r| {
+                r.child(chip("Unsaved", hig::ORANGE))
+            });
+        let mut top = row()
             .gap_1()
+            .flex_wrap()
             .px_3()
             .py_2()
             .bg(rgb(SURFACE))
             .border_b_1()
             .border_color(rgb(hig::LINE))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .mr_1()
-                    .child(name.clone()),
-            )
-            .child(chip(format!("v{seq}"), BLUE))
-            .when(!doc.canvas.undo.is_empty(), |r| {
-                r.child(chip("Unsaved", hig::ORANGE))
-            });
-
+            .child(overflow);
+        if compact {
+            top = top
+                .child(
+                    link(
+                        "studio-rail",
+                        if p == Slides { "Slides" } else { "Layers" },
+                        cx,
+                        |s, _, cx| {
+                            if let Some(doc) = s.hub.tools.pages.document.as_mut() {
+                                doc.canvas.compact_rail = !doc.canvas.compact_rail;
+                                doc.canvas.compact_inspector = false;
+                                s.doc_inspector_open = false;
+                            }
+                            cx.notify();
+                        },
+                    )
+                    .when(doc.canvas.compact_rail && !self.doc_inspector_open, |v| {
+                        v.primary()
+                    }),
+                )
+                .child(
+                    link("studio-inspector", "Inspector", cx, |s, _, cx| {
+                        if let Some(doc) = s.hub.tools.pages.document.as_mut() {
+                            doc.canvas.compact_inspector =
+                                !(doc.canvas.compact_inspector || s.doc_inspector_open);
+                            doc.canvas.compact_rail = false;
+                            s.doc_inspector_open = false;
+                            if doc.canvas.inspector_tab == InspectorTab::Chat {
+                                doc.canvas.inspector_tab = InspectorTab::Properties;
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .when(
+                        doc.canvas.compact_inspector || self.doc_inspector_open,
+                        |v| v.primary(),
+                    ),
+                );
+        }
         // Undo / Redo / Save controls.
         top = top
             .child(
@@ -126,7 +204,7 @@ impl Workspace {
             });
 
         // Creation tool palette.
-        let mut tools_row = row().gap_1().ml_2();
+        let mut tools_row = row().gap_1().flex_wrap().ml_2();
         if p == Slides {
             for (id, label_txt, tool) in [
                 ("tool-select", "Select", CanvasTool::Select),
@@ -204,6 +282,7 @@ impl Workspace {
 
         // Zoom + Snap controls + Present + Export + Companion Chat.
         let zoom_bar = row()
+            .flex_wrap()
             .gap_1()
             .ml_auto()
             .child(link("zoom-out", "−", cx, |s, _, cx| {
@@ -296,7 +375,7 @@ impl Workspace {
                 );
             }));
 
-        top = top.child(zoom_bar);
+        let top = stack().child(heading).child(top.child(zoom_bar));
 
         // Optional collapsible 21-shape picker strip when Shapes ▾ is open on Slides.
         if p == Slides && doc.canvas.show_shapes_menu {
@@ -826,7 +905,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn studio_right_inspector(&self, doc: &DocumentView, cx: &Cx) -> Stateful<Div> {
+    pub(super) fn studio_right_inspector(&self, doc: &DocumentView, cx: &mut Cx) -> Stateful<Div> {
         let p = doc.kind;
         let active_tab = if self.doc_inspector_open {
             InspectorTab::Chat
@@ -869,6 +948,7 @@ impl Workspace {
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if let Some(d) = s.hub.tools.pages.document.as_mut() {
                             d.canvas.inspector_tab = t;
+                            d.canvas.compact_inspector = true;
                         }
                         if t == InspectorTab::Chat {
                             s.doc_inspector_open = true;

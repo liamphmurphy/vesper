@@ -129,6 +129,7 @@ pub(super) struct Sources<F: FnOnce(Entity<PopoverState>, &mut Window, &mut App)
     pub title: &'static str,
     pub count: usize,
     pub badges: Vec<Glyph>,
+    pub citation: Option<Entity<Option<i64>>>,
     pub still: bool,
     pub rows: F,
 }
@@ -189,7 +190,7 @@ where
                     .inset_0()
                     .size_full(),
             );
-        popup(self.id, above, trigger, self.still, move |state, w, cx| {
+        let popover = popup(self.id, above, trigger, self.still, move |state, w, cx| {
             let rows = (self.rows)(state.clone(), w, cx);
             let viewport = w.viewport_size();
             div()
@@ -208,6 +209,17 @@ where
                         .max_h((viewport.height * 0.5 - px(85.)).clamp(px(80.), px(330.)))
                         .overflow_y_scroll(),
                 )
-        })
+        });
+        if let Some(selection) = self.citation
+            && selection.read(cx).is_some()
+        {
+            return popover.open(true).on_open_change(move |open, w, cx| {
+                if !*open {
+                    selection.update(cx, |n, _| *n = None);
+                    w.refresh();
+                }
+            });
+        }
+        popover
     }
 }

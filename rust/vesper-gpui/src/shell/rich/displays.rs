@@ -408,6 +408,91 @@ pub(in crate::shell) fn sparkline(index: usize, name: String, values: &[f64]) ->
     trend(index, name, points, true)
 }
 
+// Build exports only on demand. Native sparkline and Sankey widgets have no SVG
+// backing, so draw the trend or weighted links from their original data.
+pub(super) fn chart_export(
+    v: &charts::RbChartSpec,
+    diagram: Option<&visual::Diagram>,
+    graphic: bool,
+) -> String {
+    use std::fmt::Write;
+    let data = v.table_rows();
+    if !graphic {
+        let order = (0..data.rows.len()).collect::<Vec<_>>();
+        return Table {
+            title: None,
+            subtitle: None,
+            headers: data.headers,
+            rows: data.rows,
+            numbers: vec![],
+        }
+        .csv(&order);
+    }
+    let escape = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let mut figure = String::new();
+    let mut y = 48usize;
+    if let Some(g) = diagram {
+        let svg = g.labeled_svg(None);
+        let h = svg
+            .split("viewBox='0 0 640 ")
+            .nth(1)
+            .and_then(|s| s.split_once('\''))
+            .and_then(|(h, _)| h.parse::<usize>().ok())
+            .unwrap_or(240);
+        let _ = write!(
+            figure,
+            "<g transform='translate(10 {y}) scale(.5)'>{svg}</g>"
+        );
+        y += h;
+    } else if let Some(flow) = &v.sankey {
+        let peak = flow.links.iter().map(|l| l.value).fold(1., f64::max);
+        for (link, row) in flow.links.iter().zip(&data.rows) {
+            let thickness = 1. + 14. * link.value / peak;
+            let _ = write!(
+                figure,
+                "<text x='10' y='{y}'>{}</text><path d='M210 {} h220' stroke='#8165da' stroke-width='{thickness}'/><text x='448' y='{y}'>{}</text>",
+                escape(&row[0]),
+                y - 4,
+                escape(&row[1])
+            );
+            y += 24;
+        }
+    } else {
+        let values = &v.sparkline_values;
+        let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        figure.push_str("<polyline fill='none' stroke='#8165da' stroke-width='3' points='");
+        for (i, value) in values.iter().enumerate() {
+            let _ = write!(
+                figure,
+                "{},{} ",
+                10 + i * 620 / (values.len() - 1).max(1),
+                y as f64 + 142. - 140. * (value - min) / (max - min).max(f64::EPSILON)
+            );
+        }
+        figure.push_str("'/>");
+        y += 162;
+    }
+    let mut width = 660;
+    for row in std::iter::once(&data.headers).chain(&data.rows) {
+        y += 20;
+        let line = row.join("   ·   ");
+        width = width.max(24 + line.chars().count() * 13);
+        let _ = write!(figure, "<text x='10' y='{y}'>{}</text>", escape(&line));
+    }
+    let title = escape(v.title.as_deref().unwrap_or("Chart"));
+    let height = y + 20;
+    format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}' viewBox='0 0 {width} {height}' font-family='sans-serif' font-size='13' fill='#{:06x}'><rect width='100%' height='100%' fill='#{:06x}'/><text x='10' y='23' font-size='17'>{title}</text>{figure}</svg>",
+        crate::shell::palette::raw(TEXT),
+        crate::shell::palette::raw(SURFACE)
+    )
+}
+
 pub(super) fn chart(
     base: Div,
     v: &charts::RbChartSpec,
@@ -434,12 +519,36 @@ pub(super) fn chart(
         );
     }
     if spark {
+        let values = &v.sparkline_values;
+        let n = values.len();
+        let i = s.cursor.unwrap_or(n - 1).min(n - 1);
         return base
-            .child(sparkline(
+            .child(trend(
                 0,
                 v.title.clone().unwrap_or_else(|| "Trend".into()),
-                &v.sparkline_values,
+                values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| ((i + 1).to_string(), *v))
+                    .collect(),
+                !s.large,
             ))
+            .child(
+                special::row()
+                    .child(
+                        chip("previous-point", "Previous", false, state, move |s| {
+                            s.cursor = Some(i.saturating_sub(1))
+                        })
+                        .disabled(i == 0),
+                    )
+                    .child(format!("Point {} · {}", i + 1, values[i]))
+                    .child(
+                        chip("next-point", "Next", false, state, move |s| {
+                            s.cursor = Some((i + 1).min(n - 1))
+                        })
+                        .disabled(i + 1 == n),
+                    ),
+            )
             .children(v.sparkline_delta.clone());
     }
     if let Some(data) = &v.sankey {
@@ -485,7 +594,12 @@ pub(super) fn chart(
             .node_width(13.)
             .interactive(true)
             .appear(false);
-        let mut base = base.child(div().w_full().h(px(230.)).child(chart));
+        let mut base = base.child(
+            div()
+                .w_full()
+                .h(px(if s.large { 400. } else { 230. }))
+                .child(chart),
+        );
         let mut keys = special::row();
         for (i, node) in data.nodes.iter().enumerate() {
             let active = selected == Some(i);
