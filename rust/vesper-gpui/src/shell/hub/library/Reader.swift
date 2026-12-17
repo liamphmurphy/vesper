@@ -69,6 +69,101 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
+    // Only the requested region goes to MapKit. Pins and routes are drawn by GPUI.
+    private static func mapSnapshot(dark: Bool) throws {
+        // Also bound the helper if the parent disappears during I/O.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10) { exit(1) }
+        let input = FileHandle.standardInput
+        var bytes = Data()
+        while let part = try input.read(upToCount: 16 * 1024), !part.isEmpty {
+            guard bytes.count + part.count <= 512 * 1024 else { exit(1) }
+            bytes.append(part)
+        }
+        struct Request: Decodable {
+            let seam: Double
+            let points: [[Double]]
+        }
+        let request = try JSONDecoder().decode(Request.self, from: bytes)
+        guard (-180...180).contains(request.seam), (1...6_100).contains(request.points.count) else { exit(1) }
+
+        let world = MKMapSize.world.width
+        var extent = MKMapRect.null
+        let coordinates = request.points.compactMap { pair -> CLLocationCoordinate2D? in
+            guard pair.count == 2 else { return nil }
+            let coordinate = CLLocationCoordinate2D(latitude: pair[0], longitude: pair[1])
+            guard CLLocationCoordinate2DIsValid(coordinate) else { return nil }
+            var point = MKMapPoint(coordinate)
+            if coordinate.longitude < request.seam { point.x += world }
+            extent = extent.union(MKMapRect(x: point.x, y: point.y, width: 1, height: 1))
+            return coordinate
+        }
+        guard coordinates.count == request.points.count else { exit(1) }
+
+        let options = MKMapSnapshotter.Options()
+        options.size = CGSize(width: 1200, height: 500)
+        options.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        options.preferredConfiguration = MKStandardMapConfiguration(elevationStyle: .flat)
+        // Pad for markers and labels. Fit both axes at the image's aspect ratio
+        // and keep a useful street-level extent when all points coincide.
+        let aspect = options.size.width / options.size.height
+        let width = max(12_000, extent.width / 0.75, extent.height * aspect / 0.65)
+        let height = width / aspect
+        let centerX = extent.midX.truncatingRemainder(dividingBy: world)
+        options.mapRect = MKMapRect(x: centerX - width / 2, y: extent.midY - height / 2,
+                                    width: width, height: height)
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        let snapshotter = MKMapSnapshotter(options: options)
+        defer { snapshotter.cancel() }
+        let north = MKMapPoint(x: centerX, y: extent.midY - height / 8).coordinate
+        let south = MKMapPoint(x: centerX, y: extent.midY + height / 8).coordinate
+        var result: Data?
+        var finished = false
+        snapshotter.start(with: .main) { snapshot, _ in
+            let response = snapshot.flatMap {
+                Self.snapshotResponse($0, coordinates: coordinates, north: north, south: south)
+            }
+            MainActor.assumeIsolated {
+                result = response
+                finished = true
+            }
+        }
+        let deadline = Date().addingTimeInterval(8)
+        while !finished && deadline.timeIntervalSinceNow > 0 {
+            RunLoop.main.run(until: min(deadline, Date().addingTimeInterval(0.05)))
+        }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        try FileHandle.standardOutput.write(contentsOf: result)
+    }
+
+    private nonisolated static func snapshotResponse(
+        _ snapshot: MKMapSnapshotter.Snapshot,
+        coordinates: [CLLocationCoordinate2D],
+        north: CLLocationCoordinate2D,
+        south: CLLocationCoordinate2D
+    ) -> Data? {
+        // Detect the image-space Y direction using MapKit's own projection.
+        // GPUI positions its overlays relative to the top-left pixel.
+        let northY = snapshot.point(for: north).y
+        let southY = snapshot.point(for: south).y
+        guard northY.isFinite, southY.isFinite, northY != southY else { return nil }
+        let size = snapshot.image.size
+        let points = coordinates.map { coordinate in
+            let point = snapshot.point(for: coordinate)
+            let y = point.y / size.height
+            return [point.x / size.width, northY < southY ? y : 1 - y]
+        }
+        guard points.allSatisfy({ point in point.allSatisfy { (0...1).contains($0) } }),
+              let image = snapshot.image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
+              var response = try? JSONEncoder().encode(points)
+        else { return nil }
+        response.append(10)
+        response.append(png)
+        return response
+    }
+
     private let pdf = PDFView()
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 680),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -112,6 +207,11 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
     }
 
     static func main() throws {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--map-snapshot" {
+            do { try mapSnapshot(dark: CommandLine.arguments[2] == "dark") }
+            catch { exit(1) }
+            return
+        }
         if CommandLine.arguments.dropFirst(2).first == "--recording" {
             try playRecording()
             return
