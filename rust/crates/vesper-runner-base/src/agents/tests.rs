@@ -156,11 +156,13 @@ fn agents_assistant_teaches_product_gallery_and_comparison_fields() {
         "msrp",
         "url",
         "image",
+        "svg",
     ] {
         assert!(item[key].is_string(), "{key}");
     }
     assert_eq!(item["specs"].as_array().unwrap().len(), 2);
     assert!(example.contains("omit MSRP unless verified"));
+    assert!(example.contains("falls back to your SVG only when no real image is available"));
 }
 
 // The chat turns a cell opening with ✅/⚠️/❌ into a status pill and a
