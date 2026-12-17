@@ -7832,9 +7832,8 @@ async fn web_search(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
             "output": format!("Vesper web_search ({provider}): {} results", links.len()),
         });
         sqlx::query(
-            "INSERT INTO run_events (run_id, seq, type, payload) \
-             VALUES ($1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE run_id = $1), 'tool_call', $2), \
-                    ($1, (SELECT COALESCE(MAX(seq), 0) + 2 FROM run_events WHERE run_id = $1), 'tool_result', $3)",
+            "INSERT INTO run_events (run_id, type, payload) \
+             VALUES ($1, 'tool_call', $2), ($1, 'tool_result', $3)",
         )
         .bind(run_id)
         .bind(&call_payload)

@@ -286,7 +286,7 @@ impl RenderOnce for View {
             Workout(v) => plans::workout(base, v, &state, &s),
             Recipe(v) => plans::recipe(base, v, &state, &s),
             Week(v) => plans::week(base, v),
-            Briefing(v) => plans::briefing(base, v, reply, cx),
+            Briefing(v) => briefing::view(base, v, &state, reply, window, cx),
             Annotate(v) => plans::annotate(base, v, &state, &s, reply, cx),
             Positions(v) => plans::positions(base, v),
             Decision(v) => plans::decision(base, v),

@@ -51,3 +51,127 @@ fn partial_fences_are_only_stabilized_while_streaming() {
             .contains("hidden")
     );
 }
+
+#[test]
+fn briefing_named_accents_and_hex_are_literal() {
+    for (token, color) in [
+        ("indigo", 0x6366f1),
+        ("blue", 0x2684ff),
+        ("purple", 0xa855f7),
+        ("amber", 0xf59e0b),
+        ("teal", 0x14b8a6),
+        ("#B3A5FF", 0xb3a5ff),
+    ] {
+        assert_eq!(briefing::accent(Some(token)), color);
+    }
+}
+
+#[test]
+fn briefing_prefers_explicit_artwork_and_only_accepts_local_content_routes() {
+    use serde_json::json;
+    let url = "https://example.org/grounding-api-redirect/abc";
+    let image = "https://example.org/cover.png";
+    let page = "/api/v1/link-previews/page/image";
+    let cover = "/api/v1/link-previews/cover/image";
+    let mut previews =
+        json!({"previews":[{"url":url,"image_url":page},{"url":image,"image_url":cover}]});
+    let mut story = interactive::briefing::parse_rb_briefing(
+        json!({"headline":"News","url":url,"image":image}).to_string(),
+    )
+    .unwrap()
+    .items
+    .remove(0);
+    assert_eq!(
+        briefing::picture(&story, &previews, &[]).as_deref(),
+        Some(cover)
+    );
+    story.image = None;
+    assert_eq!(
+        briefing::picture(&story, &previews, &[]).as_deref(),
+        Some(page)
+    );
+    for bad in ["/api/v1/link-previews/../image", "/api/v1/secrets", image] {
+        previews["previews"][0]["image_url"] = json!(bad);
+        assert_eq!(briefing::picture(&story, &previews, &[]), None);
+    }
+    story.image = Some("attachment:known".into());
+    assert_eq!(briefing::picture(&story, &previews, &[]), None);
+    let meta = [json!({"attachments":[{"id":"known"}]})];
+    assert_eq!(
+        briefing::picture(&story, &previews, &meta).as_deref(),
+        Some("/api/v1/chat-attachments/known/content")
+    );
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn briefing_switches_featured_story_and_grid_shows_both(cx: &mut TestAppContext) {
+    struct Fixture(Arc<card::Card>);
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(card::View(self.0.clone(), None))
+        }
+    }
+    cx.update(gpui_component::init);
+    for (tag, layout) in [("briefing", "hero"), ("hero", "grid")] {
+        let raw = serde_json::json!({
+            "layout": layout,
+            "items": [
+                {"headline": "First", "icon": "cpu"},
+                {"headline": "Second", "icon": "sparkles"}
+            ]
+        })
+        .to_string();
+        let card = Arc::new(card::parse(tag, None, &raw).unwrap());
+        let handle = cx.open_window(size(px(640.), px(720.)), |w, cx| {
+            let view = cx.new(|_| Fixture(card));
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let first = visual.debug_bounds("briefing-card-0").unwrap();
+        if layout == "grid" {
+            assert!(visual.debug_bounds("briefing-tab-1").is_none());
+            assert!(visual.debug_bounds("briefing-card-1").unwrap().left() >= first.right());
+        } else {
+            assert!(visual.debug_bounds("briefing-card-1").is_none());
+            let second = visual.debug_bounds("briefing-tab-1").unwrap();
+            visual.simulate_click(second.center(), Default::default());
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("briefing-card-0").is_none());
+            assert!(visual.debug_bounds("briefing-card-1").is_some());
+        }
+    }
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn briefing_loads_the_assistant_message_preview(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let handle = cx.open_window(size(px(950.), px(930.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            let doc = &mut ws.pages[0];
+            let body =
+                "```briefing\n{\"headline\":\"Story\",\"url\":\"https://example.org/story\"}\n```";
+            doc.page.messages[1].body = body.into();
+            doc.items[1].body_md = body.into();
+            doc.meta[1]["body_md"] = body.into();
+            let (client, _) = crate::live::review_fixture_with(cx, |path| {
+                assert_eq!(path, "/api/v1/chat-messages/reply/link-previews");
+                serde_json::json!({"previews": [{
+                    "url": "https://example.org/story",
+                    "image_url": "/api/v1/link-previews/cover/image"
+                }]})
+            });
+            ws.client = Some(client);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("briefing-photo-0").is_some());
+    assert!(visual.debug_bounds("briefing-tab-0").is_none());
+}
