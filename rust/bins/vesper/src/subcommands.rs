@@ -2110,14 +2110,18 @@ async fn run_app_with_db(
                 .map(|v| v.trim() != "0")
                 .unwrap_or(true)
             {
-                match provision_local_host_node(&pool, 2, &cfg.version).await {
+                let host_slot_limit = resolve_host_slot_limit(
+                    loopback_slot_limit,
+                    std::env::var("VESPER_HOST_MAX_CONCURRENT").ok().as_deref(),
+                );
+                match provision_local_host_node(&pool, host_slot_limit, &cfg.version).await {
                     Ok(mut host_token) => {
                         let host_dir = data_dir.join("host-node");
                         let spawned = spawn_local_host_node(
                             &base_url,
                             &host_token,
                             host_dir.clone(),
-                            2,
+                            host_slot_limit,
                             |inner, extra_env| {
                                 host_control_executor(
                                     inner,
@@ -2654,6 +2658,17 @@ fn microvm_checkpoint_hydrate_script(cp: &str) -> String {
     )
 }
 
+/// Resolves the concurrent turn slot limit for the loopback host node:
+/// honors `VESPER_HOST_MAX_CONCURRENT` when set to a positive integer,
+/// otherwise inherits the app's configured runner slot limit (`runnerSlots` /
+/// `RUNNER_MAX_CONCURRENT`).
+fn resolve_host_slot_limit(loopback_slot_limit: u32, env_override: Option<&str>) -> u32 {
+    env_override
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or_else(|| loopback_slot_limit.max(1))
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
@@ -2879,5 +2894,15 @@ mod tests {
             std::fs::read_to_string(ws_missing.join("state.txt")).unwrap(),
             "base\n"
         );
+    }
+
+    #[test]
+    fn resolve_host_slot_limit_defaults_to_runner_slots_and_honors_override() {
+        assert_eq!(resolve_host_slot_limit(8, None), 8);
+        assert_eq!(resolve_host_slot_limit(0, None), 1);
+        assert_eq!(resolve_host_slot_limit(8, Some("")), 8);
+        assert_eq!(resolve_host_slot_limit(8, Some("0")), 8);
+        assert_eq!(resolve_host_slot_limit(8, Some("not-a-number")), 8);
+        assert_eq!(resolve_host_slot_limit(8, Some(" 4 ")), 4);
     }
 }
