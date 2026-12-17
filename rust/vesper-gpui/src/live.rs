@@ -145,6 +145,33 @@ pub struct Raster {
 }
 pub type Artwork = std::collections::HashMap<String, Raster>;
 #[cfg(all(test, feature = "snapshots"))]
+pub(crate) fn space_fixture(cx: &mut gpui::App) -> (Client, Receiver<Receiver<Intent>>) {
+    let (tx, rx) = async_channel::unbounded();
+    let (opened, drafts) = async_channel::unbounded();
+    cx.spawn(async move |_| {
+        while let Ok(work) = rx.recv().await {
+            match work {
+                Work::Request(Method::GET, path, _, reply) => {
+                    let data = match path.as_str() {
+                        "/api/v1/chat-spaces/work" => json!({"id":"work","name":"Work"}),
+                        "/api/v1/chat-spaces/home" => json!({"id":"home","name":"Home"}),
+                        _ => json!({"chats":[],"items":[],"branches":[],"tasks":[],"proposals":[],"result-pins":[]}),
+                    };
+                    reply.try_send(Ok(data)).unwrap();
+                }
+                Work::Open(chat) => {
+                    assert!(chat.existing.is_none());
+                    chat.events.try_send(Update::Connection(true)).unwrap();
+                    opened.try_send(chat.commands).unwrap();
+                }
+                _ => panic!("Unexpected space request"),
+            }
+        }
+    }).detach();
+    (Client(tx), drafts)
+}
+
+#[cfg(all(test, feature = "snapshots"))]
 pub(crate) fn review_fixture(
     cx: &mut gpui::App,
     data: Value,

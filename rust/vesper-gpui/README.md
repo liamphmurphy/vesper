@@ -71,10 +71,9 @@ space edits and deletions use the account that approved the connection. Use
 the disposable server below to evaluate destructive actions or test credentials.
 
 - Open **Spaces** and select a space. **Overview** groups decisions that
-  need your attention, work in progress and pinned results. Choose **Chats**
-  for chat history and the space composer. Switching spaces
-  preserves each draft. **New chat** opens a separate conversation using
-  the space defaults.
+  need your attention, work in progress and pinned results. Send from the
+  composer on **Overview** or **Chats** to start a conversation in that space.
+  Both tabs share a draft, and switching spaces preserves each space’s draft.
 - In Chat, Return sends and Shift-Return inserts a newline. File drops stage
   up to five files for upload on send. The sidebar filters local titles.
   **Search messages** sends the query to the server. Select a result to

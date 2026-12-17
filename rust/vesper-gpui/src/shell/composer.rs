@@ -413,12 +413,14 @@ impl Workspace {
         let session = doc.session.as_ref();
         let locked = session.is_some_and(|s| s.busy);
         let editor = doc.editor.clone();
+        let inline = self.is_inline_draft(i);
         let panel =
             div()
                 .debug_selector(|| "composer".into())
                 .w_full()
-                .max_w(px(self.hub.appearance.column()))
-                .mb(px(16.))
+                .when(!inline, |v| {
+                    v.max_w(px(self.hub.appearance.column())).mb(px(16.))
+                })
                 .px_3()
                 .py(px(8.))
                 .rounded(px(16.))
@@ -533,7 +535,7 @@ impl Workspace {
             .flex_col()
             .items_center()
             .w_full()
-            .px_6()
+            .when(!inline, |v| v.px_6())
             .when(!status.is_empty(), |v| v.child(controls))
             .child(panel)
     }

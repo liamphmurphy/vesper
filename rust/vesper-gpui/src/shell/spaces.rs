@@ -125,6 +125,16 @@ impl Spaces {
     fn rows(&self, key: &str) -> &[Value] {
         list(self.get(key), key)
     }
+    fn composer_space(&self) -> Option<&str> {
+        let id = self.id.as_deref()?;
+        let visible = self.tab == Overview
+            || (self.tab == Chats && matches!(self.filter, "All" | "All chats"));
+        (visible
+            && self.form.is_none()
+            && !self.saving
+            && self.get("space")["id"].as_str() == Some(id))
+        .then_some(id)
+    }
     fn path(&self) -> String {
         format!("/chat-spaces/{}", self.id.as_deref().unwrap_or_default())
     }
@@ -208,14 +218,11 @@ impl Workspace {
     // it into history. Browsing a space never creates a chat on the server.
     pub(super) fn ensure_space_draft(&mut self, w: &mut Window, cx: &mut Cx) {
         let v = &self.space_view;
-        let Some(id) = v.id.clone() else { return };
-        if self.client.is_none()
-            || v.tab != Chats
-            || v.drafts.contains_key(&id)
-            || v.get("space")["id"].as_str() != Some(&id)
-        {
+        let Some(id) = v.composer_space() else { return };
+        if self.client.is_none() || v.drafts.contains_key(id) {
             return;
         }
+        let id = id.to_owned();
         let page = self.pages.len();
         let mut draft = Document::new(Page::chat("New chat"), false, w, cx);
         draft.space_id = Some(id.clone());
@@ -235,13 +242,8 @@ impl Workspace {
         let index = self.nav.current();
         let v = &self.space_view;
         if index == SPACES
-            && v.tab == Chats
-            && v.form.is_none()
-            && matches!(v.filter, "All" | "All chats")
-            && !v.saving
             && self.client.is_some()
-            && let Some(id) = &v.id
-            && v.get("space")["id"].as_str() == Some(id)
+            && let Some(id) = v.composer_space()
             && let Some(&draft) = v.drafts.get(id)
         {
             return draft;
@@ -570,7 +572,7 @@ impl Workspace {
     }
     pub(super) fn spaces_screen(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let v = &self.space_view;
-        let mut screen = stack().w_full().max_w(px(1080.)).px_6().pt_5().pb_6();
+        let mut screen = stack().w_full().px_6().pt_5().pb_6();
         let space = v.get("space");
         let mut top = line();
         if v.id.is_some() || v.form.is_some() {
@@ -618,21 +620,13 @@ impl Workspace {
                     })
                     .disabled(v.saving),
                 );
-                if let Some(id) = v.id.clone() {
-                    let key = id.clone();
+                if let Some(key) = v.id.clone() {
                     top = top.child(button(
                         "space-related",
                         "Related…",
                         cx,
                         move |s, w, cx| s.related_items("space", key.clone(), w, cx),
                     ));
-                    top = top.child(
-                        button("space-new-chat", "New chat", cx, move |this, w, cx| {
-                            this.new_in_space(Some(id.clone()), w, cx)
-                        })
-                        .primary()
-                        .disabled(space.is_null() || v.saving),
-                    );
                 } else {
                     top = top.child(
                         button("create-space", "New space", cx, |this, w, cx| {
@@ -709,10 +703,14 @@ impl Workspace {
             } else if v.id.is_none() {
                 screen = screen.child(self.space_directory(cx));
             } else if !space.is_null() {
+                let page = self.composer_page();
+                if self.nav.current() == SPACES && page != SPACES {
+                    screen = screen.child(self.composer(page, narrow, cx));
+                }
                 screen = screen.child(if v.tab == Overview {
                     self.space_overview(narrow, cx)
                 } else if v.tab == Chats {
-                    self.space_chats(narrow, cx)
+                    self.space_chats(cx)
                 } else {
                     self.space_resources(cx)
                 });
