@@ -136,6 +136,8 @@ pub struct UpdateSuiteInput {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RunInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_updated_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub label: String,
     #[serde(default)]
@@ -590,6 +592,14 @@ impl Service {
         input: RunInput,
     ) -> Result<RunDetail, AppError> {
         let su = self.get_suite(ws, user, suite_id).await?;
+        if input
+            .expected_updated_at
+            .is_some_and(|t| t != su.updated_at)
+        {
+            return Err(AppError::conflict(
+                "The suite changed. Review the cases again.",
+            ));
+        }
         let harness = normalize_harness(&input.harness);
         let model = input.model.trim().to_string();
         let effort = input.effort.trim().to_string();

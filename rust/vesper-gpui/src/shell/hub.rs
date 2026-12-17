@@ -126,6 +126,7 @@ pub(super) struct Hub {
 }
 #[derive(Clone)]
 struct Confirm {
+    collection: Option<Value>,
     reviewed: Option<(
         vesper_client_shell::workspace::mission_control::ShWsMissionQueueRow,
         Value,
@@ -520,6 +521,8 @@ impl Workspace {
             return;
         }
         self.hub.confirmation = Some(Confirm {
+            collection: (path.starts_with("http/requests/") && path.ends_with("/run"))
+                .then(|| self.hub.data("Collection").clone()),
             reviewed: None,
             title,
             method,
@@ -935,6 +938,20 @@ impl Workspace {
                 c.method == Method::DELETE && c.path.strip_prefix("workflows/").is_some_and(valid);
             let confirm = if delete_workflow {
                 button("confirm-hub", "Delete workflow").danger()
+            } else if c.path == "library/bulk-delete" {
+                button("confirm-hub", "Remove selected").danger()
+            } else if c.path == "moments/selection" {
+                button("confirm-hub", "Delete moments").danger()
+            } else if c.method == Method::DELETE {
+                button(
+                    "confirm-hub",
+                    if c.path.starts_with("retention/cards/") {
+                        "Delete card"
+                    } else {
+                        "Delete"
+                    },
+                )
+                .danger()
             } else if c.path.starts_with("calendar/proposals/") && c.path.ends_with("/reschedule") {
                 button("confirm-hub", "Move meeting").primary()
             } else if c.path.starts_with("calendar/events/")
@@ -956,10 +973,13 @@ impl Workspace {
                                     cx.notify()
                                 },
                             )))
-                            .child(confirm.on_click(
+                            .child(confirm.debug_selector(||"hub-confirm".into()).on_click(
                                 cx.listener(|s, _, w, cx| {
                                     if let Some(c) = s.hub.confirmation.take() {
-                                        if !s.http_send_current(&c.path, &c.title, c.body.as_ref()) {
+                                        if !s.removal_current(&c.path,c.body.as_ref()){
+                                            s.hub.notice=Some("The selection changed. Review the selected items again.".into());cx.notify();return;
+                                        }
+                                        if c.collection.as_ref().is_some_and(|v|v!=s.hub.data("Collection")) || !s.http_send_current(&c.path, &c.title, c.body.as_ref()) {
                                             s.hub.notice = Some("The HTTP target changed. Review the request again.".into());
                                             cx.notify();
                                             return;
@@ -970,6 +990,18 @@ impl Workspace {
                                         }
                                         if c.reviewed.as_ref().is_some_and(|(item,snapshot)|!s.hub.review_current(item,snapshot)){
                                             s.hub.notice=Some("This request changed. Review the updated details before deciding.".into());cx.notify();return;
+                                        }
+                                        if let Some((item,snapshot))=c.reviewed && item.payload_kind=="pushRequest" {
+                                            if s.hub.busy{return}
+                                            s.hub.busy=true;
+                                            s.request(Method::GET,"/api/v1/mission/push-requests".into(),None,w,cx,move|ws,result,w,cx|{
+                                                ws.hub.busy=false;
+                                                if !ws.hub.review_current(&item,&snapshot) || !result.is_ok_and(|v|array(&v,"requests").contains(&snapshot)){
+                                                    ws.hub.notice=Some("Couldn’t verify this push. Refresh and review the latest request.".into());cx.notify();return
+                                                }
+                                                ws.hub_write(c.method,c.path,c.body,w,cx);
+                                            });
+                                            return;
                                         }
                                         if c.path == "moments/selection"
                                             || c.path == "library/bulk-delete"

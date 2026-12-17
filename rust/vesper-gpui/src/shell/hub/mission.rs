@@ -1022,3 +1022,35 @@ mod tests {
         assert_eq!(cx.read(|cx| view.read(cx).nav.current()), 0);
     }
 }
+
+#[gpui::test]
+fn changed_push_stops_before_decision(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sent2 = sent.clone();
+    let handle=cx.open_window(size(px(1100.),px(850.)),|w,cx|{
+ let client=crate::live::documents_fixture_result(cx,move|method,path,_|{
+ sent2.borrow_mut().push(format!("{method:?} {path}"));
+ Ok(json!({"requests":[{"id":"p","state":"pending","head_sha":"222"}]}))
+ },|_|vec![]);
+ let ws=cx.new(|cx|Workspace::new(w,cx));
+ ws.update(cx,|s,cx|{
+ s.show_route(Route::Mission,w,cx);s.client=Some(client);
+ s.hub.data.insert("Pushes",json!({"requests":[{"id":"p","state":"pending","head_sha":"111","repository":"example/project","branch":"sample","title":"Prompt"}]}));
+ s.rebuild_mission(cx);
+ let item=s.hub.mission.items().iter().find(|it|it.payload_kind=="pushRequest").unwrap().clone();
+ s.mission_do(&item,"a",w,cx);
+ assert!(s.hub.confirmation.is_some());
+ });
+ gpui_component::Root::new(ws,w,cx)
+ });
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let b = ui.debug_bounds("hub-confirm").unwrap();
+    ui.simulate_click(b.center(), Default::default());
+    ui.run_until_parked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        ["GET /api/v1/mission/push-requests"]
+    );
+}

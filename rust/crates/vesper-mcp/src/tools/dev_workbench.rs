@@ -2476,6 +2476,7 @@ async fn run_eval_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError>
             scope.user_id,
             suite_id,
             EvalRunInput {
+                expected_updated_at: None,
                 label: input.label,
                 harness: input.harness,
                 model: input.model,

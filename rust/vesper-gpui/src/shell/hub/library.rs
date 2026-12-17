@@ -448,6 +448,22 @@ impl Workspace {
                 ),
             )
     }
+    pub(super) fn removal_current(&self, path: &str, body: Option<&Value>) -> bool {
+        if !matches!(path, "moments/selection" | "library/bulk-delete") {
+            return true;
+        }
+        let l = &self.hub.library;
+        let ids = l
+            .detail
+            .as_ref()
+            .map(|v| vec![string(v, "id")])
+            .unwrap_or_else(|| l.selected.ordered(&l.ids()));
+        !l.projects
+            && !l.loading
+            && !ids.is_empty()
+            && (l.kind == "moment") == (path == "moments/selection")
+            && body.is_some_and(|b| b["ids"] == json!(ids))
+    }
     fn delete_selected(&mut self, cx: &mut Cx) {
         let l = &self.hub.library;
         let selected = if let Some(detail) = &l.detail {
@@ -463,9 +479,15 @@ impl Workspace {
         } else {
             l.selected.ordered(&l.ids())
         };
+        let names = selected
+            .iter()
+            .take(3)
+            .map(|v| title(v))
+            .collect::<Vec<_>>()
+            .join(", ");
         if l.kind == "moment" {
             self.ask(
-                format!("Delete {} selected moments from memory?", ids.len()),
+                format!("Delete {} selected moments from memory? {names}", ids.len()),
                 Method::DELETE,
                 "moments/selection".into(),
                 Some(json!({"ids":ids})),
@@ -482,7 +504,7 @@ impl Workspace {
             .collect::<Vec<_>>();
         if let Some(c) = logic::remove_confirmation(&choices) {
             self.ask(
-                format!("{} {}", c.title, c.body.unwrap_or_default()),
+                format!("{} {} {names}", c.title, c.body.unwrap_or_default()),
                 Method::POST,
                 "library/bulk-delete".into(),
                 Some(json!({"ids":ids})),
@@ -730,6 +752,8 @@ impl Workspace {
         if l.visible.is_empty() {
             let empty = if l.loading {
                 "Loading…"
+            } else if l.more {
+                "No matches in loaded items"
             } else if !l.items.is_empty() {
                 "No matches"
             } else if l.projects {
@@ -774,9 +798,16 @@ impl Workspace {
         }
         if l.more {
             main = main.child(
-                button("library-more", "Show more")
-                    .disabled(l.loading)
-                    .on_click(cx.listener(|s, _, w, cx| s.library_load(true, w, cx))),
+                button(
+                    "library-more",
+                    if l.visible.is_empty() {
+                        "Search next page"
+                    } else {
+                        "Show more"
+                    },
+                )
+                .disabled(l.loading)
+                .on_click(cx.listener(|s, _, w, cx| s.library_load(true, w, cx))),
             )
         }
         main
@@ -907,4 +938,68 @@ fn library_recents_detail_retry_navigation_and_filtering(cx: &mut TestAppContext
     });
     ui.run_until_parked();
     ui.read(|cx| assert!(view.read(cx).hub.library.media.frame.is_none()));
+}
+
+#[gpui::test]
+fn filtering_selection_prevents_stale_removal(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sent2 = sent.clone();
+    let handle = cx.open_window(size(px(1100.), px(850.)), |w, cx| {
+        let client = crate::live::documents_fixture_result(
+            cx,
+            move |method, path, body| {
+                if method == Method::POST {
+                    sent2.borrow_mut().push((path.to_string(), body.clone()));
+                }
+                Ok(json!({"items":[]}))
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.show_route(Route::Library, w, cx);
+            s.client = Some(client);
+            let l = &mut s.hub.library;
+            l.selecting = true;
+            l.items = vec![
+                json!({"id":"A","filename":"alpha","kind":"file"}),
+                json!({"id":"B","filename":"beta","kind":"file"}),
+            ];
+            l.refilter(cx);
+            l.selected.select_all(&l.ids());
+            s.delete_selected(cx);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let view = view.unwrap();
+    ui.update(|w, cx| {
+        view.update(cx, |s, cx| {
+            s.hub
+                .library
+                .filter
+                .update(cx, |input, cx| input.focus(w, cx));
+            cx.notify()
+        })
+    });
+    ui.run_until_parked();
+    ui.simulate_keystrokes("a l p h a");
+    ui.run_until_parked();
+    ui.update(|_, cx| {
+        let s = view.read(cx);
+        println!(
+            "AUDIT library selection={:?}, pending={:?}",
+            s.hub.library.selected.selected,
+            s.hub.confirmation.as_ref().map(|c| &c.body)
+        );
+    });
+    if let Some(b) = ui.debug_bounds("hub-confirm") {
+        ui.simulate_click(b.center(), Default::default());
+        ui.run_until_parked();
+    }
+    assert!(sent.borrow().is_empty());
 }

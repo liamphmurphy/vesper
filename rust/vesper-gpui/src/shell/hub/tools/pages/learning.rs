@@ -475,7 +475,10 @@ impl Workspace {
                                     ("remove", i),
                                     "Delete…",
                                     cx,
-                                    "Delete this card and its review history?".into(),
+                                    format!(
+                                        "Delete “{}” and its review history?",
+                                        field(c, "front").chars().take(100).collect::<String>()
+                                    ),
                                     Method::DELETE,
                                     path,
                                     None,

@@ -990,6 +990,7 @@ impl Workspace {
                     ),
                 );
                 if !voices.is_empty() {
+                    let voices = voices.to_vec();
                     sh = sh
                         .choices(
                             "Voiceprints",
@@ -1000,10 +1001,17 @@ impl Workspace {
                             vec![],
                             false,
                         )
-                        .action("Delete…", |s, f, w, cx| {
+                        .action("Delete…", move |s, f, w, cx| {
                             let id = required(&f[0])?.to_owned();
+                            let voice = voices
+                                .iter()
+                                .find(|v| v["id"] == id)
+                                .ok_or("Choose a saved voice.")?;
                             let sh = Sheet::new(
-                                "Delete this voiceprint?",
+                                format!(
+                                    "Delete the voiceprint for “{}”?",
+                                    field(voice, "speaker_name")
+                                ),
                                 "Future recordings will no longer match this voice.",
                             )
                             .action(
