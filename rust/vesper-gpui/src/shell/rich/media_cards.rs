@@ -11,6 +11,12 @@ struct Media<'a> {
     width: f32,
 }
 
+enum PictureState {
+    Ready(Arc<Image>),
+    Loading,
+    Missing,
+}
+
 impl<'a> Media<'a> {
     fn new(reply: Option<&'a Reply>, width: f32, w: &mut Window, cx: &mut App) -> Self {
         let previews = reply
@@ -45,16 +51,54 @@ impl<'a> Media<'a> {
         w: &mut Window,
         cx: &mut App,
     ) -> Option<Arc<Image>> {
-        let owner = self.reply?.owner.upgrade()?;
+        match self.picture_state(image, link, w, cx) {
+            PictureState::Ready(im) => Some(im),
+            PictureState::Loading | PictureState::Missing => None,
+        }
+    }
+    fn picture_state(
+        &self,
+        image: Option<&str>,
+        link: Option<&str>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> PictureState {
+        let has_target = [image, link].into_iter().flatten().any(safe_link);
+        if !has_target {
+            return PictureState::Missing;
+        }
+        let Some(reply) = self.reply else {
+            return PictureState::Missing;
+        };
+        let Some(owner) = reply.owner.upgrade() else {
+            return PictureState::Missing;
+        };
         let ws = owner.read(cx);
-        let client = ws.client.clone()?;
+        if reply.current(ws).is_none()
+            || !reply.message.as_deref().is_some_and(briefing::identifier)
+        {
+            return PictureState::Missing;
+        }
+        let Some(client) = ws.client.clone() else {
+            return PictureState::Missing;
+        };
         let epoch = ws.account.epoch;
-        let path = [image, link]
+        if self.previews.is_null() {
+            return PictureState::Loading;
+        }
+        let Some(path) = [image, link]
             .into_iter()
             .flatten()
             .filter(|u| safe_link(u))
-            .find_map(|url| briefing::preview_path(self.meta(url)))?;
-        briefing::preview_image(&client, epoch, &path, w, cx)
+            .find_map(|url| briefing::preview_path(self.meta(url)))
+        else {
+            return PictureState::Missing;
+        };
+        match briefing::preview_image_load(&client, epoch, &path, w, cx) {
+            briefing::PreviewImageLoad::Ready(im) => PictureState::Ready(im),
+            briefing::PreviewImageLoad::Loading => PictureState::Loading,
+            briefing::PreviewImageLoad::Failed => PictureState::Missing,
+        }
     }
     fn saved(&self, url: &str, cx: &App) -> Option<String> {
         let owner = self.reply?.owner.upgrade()?;
@@ -186,6 +230,15 @@ fn host(url: &str) -> String {
         .unwrap_or_default()
 }
 fn photo(image: Option<Arc<Image>>, index: usize, fit: ObjectFit) -> Div {
+    photo_with_svg(image, None, index, fit)
+}
+
+fn photo_with_svg(
+    image: Option<Arc<Image>>,
+    svg_fallback: Option<Arc<RenderImage>>,
+    index: usize,
+    fit: ObjectFit,
+) -> Div {
     let (a, b) = [
         (0x414d70, 0x202634),
         (0x64554d, 0x332923),
@@ -199,13 +252,42 @@ fn photo(image: Option<Arc<Image>>, index: usize, fit: ObjectFit) -> Div {
             linear_color_stop(gpui::rgb(a), 0.),
             linear_color_stop(gpui::rgb(b), 1.),
         ))
-        .child(match image {
-            Some(im) => div()
+        .child(match (image, svg_fallback) {
+            (Some(im), _) => div()
                 .absolute()
                 .inset_0()
                 .debug_selector(move || format!("media-photo-{index}"))
                 .child(img(im).size_full().object_fit(fit)),
-            None => div()
+            (None, Some(svg)) => div()
+                .absolute()
+                .inset_0()
+                .debug_selector(move || format!("media-svg-{index}"))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .p(px(14.))
+                        .pt(px(28.))
+                        .pb(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(img(svg).size_full().object_fit(ObjectFit::Contain)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(10.))
+                        .bottom(px(8.))
+                        .px(px(6.))
+                        .py(px(1.5))
+                        .rounded_md()
+                        .bg(gpui::rgba(0x12131888))
+                        .text_size(px(10.))
+                        .text_color(gpui::rgba(0xffffffb8))
+                        .child("Illustration"),
+                ),
+            (None, None) => div()
                 .absolute()
                 .inset_0()
                 .flex()
@@ -343,9 +425,20 @@ pub(super) fn products(
     let mut saved = 0;
     for (i, item) in v.items.iter().enumerate() {
         let link = item.url.as_deref();
-        let image = media.picture(item.image.as_deref(), link, w, cx);
+        let (image, svg_fallback) = match media.picture_state(item.image.as_deref(), link, w, cx) {
+            PictureState::Ready(im) => (Some(im), None),
+            PictureState::Loading => (None, None),
+            PictureState::Missing => (
+                None,
+                item.svg
+                    .as_deref()
+                    .and_then(|src| illustration::product_svg(src, w, cx)),
+            ),
+        };
+        let has_photo = image.is_some();
+        let has_art = has_photo || svg_fallback.is_some();
         let tint = image.as_ref().and_then(|im| product_backdrop(im, w, cx));
-        let mut art = photo(image, i, ObjectFit::Contain)
+        let mut art = photo_with_svg(image, svg_fallback, i, ObjectFit::Contain)
             .when_some(tint, |d, (a, b)| {
                 d.bg(linear_gradient(
                     145.,
@@ -357,7 +450,7 @@ pub(super) fn products(
             .flex_none()
             .rounded_t(px(12.))
             .h(px((card_w - 2.) / if compare { 1.8 } else { 1.36 }));
-        if let Some(url) = item.image.as_deref().filter(|u| safe_link(u)) {
+        if has_photo && let Some(url) = item.image.as_deref().filter(|u| safe_link(u)) {
             let url = url.to_owned();
             art = art.child(
                 div()
@@ -379,7 +472,7 @@ pub(super) fn products(
                     .right(px(42.))
                     .text_size(px(11.))
                     .text_color(gpui::rgb([0xb6d1ff, 0xffd1aa, 0xa2e7d1][i % 3]))
-                    .when(item.image.is_some(), |d| {
+                    .when(has_art, |d| {
                         d.bg(gpui::rgba(0x12131877)).rounded_md().px_1()
                     }),
             );

@@ -113,6 +113,41 @@ impl Artwork {
         preview_image(&self.client, self.epoch, path, window, cx)
     }
 }
+#[derive(Clone)]
+pub(super) enum PreviewImageLoad {
+    Loading,
+    Ready(Arc<Image>),
+    Failed,
+}
+
+pub(super) fn preview_image_load(
+    client: &crate::live::Client,
+    epoch: u64,
+    path: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> PreviewImageLoad {
+    let key = format!("preview-image-{epoch}-{path}");
+    let data = window.use_keyed_state(key, cx, |w, cx| {
+        let rx = client.preview(path.to_owned());
+        cx.spawn_in(w, async move |this, cx| {
+            let next = match rx.recv().await {
+                Ok(Ok(crate::live::media::Preview::Png(bytes))) => {
+                    PreviewImageLoad::Ready(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
+                }
+                _ => PreviewImageLoad::Failed,
+            };
+            let _ = this.update_in(cx, |slot, _, cx| {
+                *slot = next;
+                cx.notify();
+            });
+        })
+        .detach();
+        PreviewImageLoad::Loading
+    });
+    data.read(cx).clone()
+}
+
 pub(super) fn preview_image(
     client: &crate::live::Client,
     epoch: u64,
@@ -120,21 +155,10 @@ pub(super) fn preview_image(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<Image>> {
-    let key = format!("preview-image-{epoch}-{path}");
-    let data = window.use_keyed_state(key, cx, |w, cx| {
-        let rx = client.preview(path.to_owned());
-        cx.spawn_in(w, async move |this, cx| {
-            if let Ok(Ok(crate::live::media::Preview::Png(bytes))) = rx.recv().await {
-                let _ = this.update_in(cx, |slot, _, cx| {
-                    *slot = Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-        None
-    });
-    data.read(cx).clone()
+    match preview_image_load(client, epoch, path, window, cx) {
+        PreviewImageLoad::Ready(image) => Some(image),
+        PreviewImageLoad::Loading | PreviewImageLoad::Failed => None,
+    }
 }
 
 #[cfg(target_os = "macos")]

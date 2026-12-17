@@ -136,6 +136,19 @@ impl Drawing {
     }
 }
 
+pub(super) fn product_svg(source: &str, w: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let request = Request {
+        kind: EmBlockKind::SvgImage,
+        source: source.into(),
+        step: 1,
+        palette: theme(),
+    };
+    match w.use_asset::<Drawing>(&request, cx) {
+        Some(Ok((raster, _, _, _))) => Some(raster),
+        _ => None,
+    }
+}
+
 fn theme() -> EmVizPalette {
     let hex = |key| format!("#{:06x}", palette::raw(key));
     EmVizPalette {
