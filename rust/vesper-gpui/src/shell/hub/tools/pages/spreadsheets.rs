@@ -704,8 +704,21 @@ impl Workspace {
 
         // Top workbook header + actions
         let mut actions = row()
+            .w_full()
+            .min_h(px(42.))
+            .flex_shrink_0()
             .flex_wrap()
-            .child(heading(title(wb)))
+            .px_3()
+            .py(px(6.))
+            .gap_2()
+            .bg(rgb(SURFACE))
+            .border_b_1()
+            .border_color(rgb(hig::LINE))
+            .child(link("back-index", "‹ Sheets", cx, |s, w, cx| {
+                s.open_page(Sheets, "", w, cx)
+            }))
+            .child(div().w(px(1.)).h(px(16.)).bg(rgb(hig::LINE)))
+            .child(label(title(wb)).text_size(px(14.)).min_w_0().truncate())
             .child(chip(format!("v{ver}"), BLUE))
             .child(
                 link("sheet-undo", "Undo", cx, |ws, w, cx| {
@@ -820,11 +833,17 @@ impl Workspace {
                     ws.toggle_doc_inspector(w, cx);
                 },
             ))
-            .child(clear("delete-workbook", format!("sheets/{wb_id}"), wb, cx));
+            .child(clear("delete-workbook", format!("sheets/{wb_id}"), wb, cx))
+            .child(self.tool_actions(Route::Page(Sheets), cx));
 
-        let mut root = stack()
+        let mut root = div()
             .debug_selector(|| "native-sheets-editor".into())
-            .gap_3()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
             .child(actions);
 
         if let Some(key) = &st.conflict {
@@ -911,10 +930,11 @@ impl Workspace {
                 cx.stop_propagation();
                 ws.select_spreadsheet_cell(c, r, w, cx);
             }))
-            .p_2()
-            .rounded(px(8.))
-            .bg(rgb(SURFACE))
-            .border_1()
+            .px_3()
+            .py(px(6.))
+            .flex_shrink_0()
+            .bg(rgb(BG))
+            .border_b_1()
             .border_color(rgb(hig::LINE))
             .child(
                 div()
@@ -1231,17 +1251,22 @@ impl Workspace {
         let grid_box = div()
             .id("sheets-grid-scroll")
             .track_scroll(&st.grid)
+            .flex_1()
             .w_full()
-            .h(px(460.))
+            .min_h_0()
             .overflow_scroll()
-            .rounded(px(8.))
             .bg(rgb(BG))
-            .border_1()
-            .border_color(rgb(hig::LINE))
             .child(div().flex().flex_col().child(header_cells).child(grid_rows));
 
         // Worksheet tabs strip at bottom
-        let mut sheet_tabs = row().flex_wrap();
+        let mut sheet_tabs = row()
+            .flex_shrink_0()
+            .flex_wrap()
+            .px_3()
+            .py(px(6.))
+            .bg(rgb(SURFACE))
+            .border_t_1()
+            .border_color(rgb(hig::LINE));
         for (idx, sh) in sheets.iter().enumerate() {
             let s_name = string(sh, "name");
             sheet_tabs = sheet_tabs.child(

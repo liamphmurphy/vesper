@@ -109,25 +109,116 @@ impl Workspace {
                 menu
             });
 
+        let mut header_left = row()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(link(
+                "back-index",
+                format!("‹ {}", p.name()),
+                cx,
+                move |s, w, cx| s.open_page(p, "", w, cx),
+            ))
+            .child(div().w(px(1.)).h(px(16.)).bg(rgb(hig::LINE)))
+            .child(label(name.clone()).text_size(px(14.)).min_w_0().truncate())
+            .child(chip(format!("v{seq}"), BLUE).flex_shrink_0());
+        if !doc.canvas.undo.is_empty() {
+            header_left = header_left
+                .child(chip("Unsaved", hig::ORANGE).flex_shrink_0())
+                .child(
+                    link("studio-save", "Save", cx, move |s, w, cx| {
+                        if let Some(d) = &s.hub.tools.pages.document
+                            && let Err(e) = s.save_version(p, d.seq, d.json.to_string(), w, cx)
+                        {
+                            s.hub.notice = Some(e);
+                        }
+                    })
+                    .primary()
+                    .disabled(self.hub.busy),
+                );
+        }
+
+        let header_right = row()
+            .flex_shrink_0()
+            .gap_1()
+            .child(
+                link("studio-present", "Present", cx, move |s, w, cx| {
+                    if let Some(d) = &mut s.hub.tools.pages.document {
+                        w.focus(&s.focus, cx);
+                        d.presenting = true;
+                        d.presenter_notes = false;
+                        d.presenter_hud = true;
+                        d.presenter_started = Some(std::time::Instant::now());
+                        d.jump.clear();
+                        d.shortcuts = false;
+                        d.canvas.inline_edit = None;
+                        if p == Slides {
+                            d.show(p, d.index);
+                        }
+                        d.canvas.playback = None;
+                        if p == Designs {
+                            s.prototype_go("restart", cx);
+                        }
+                    }
+                    cx.notify();
+                })
+                .icon(Icon::new(Glyph::Play).size(px(12.)))
+                .debug_selector(|| "studio-present".into()),
+            )
+            .child(link("studio-export", "Export…", cx, move |s, w, cx| {
+                let Some(d) = s.hub.tools.pages.document.as_ref() else {
+                    return;
+                };
+                if d.images.len()
+                    != d.json["assets"]
+                        .as_object()
+                        .map_or(0, |assets| assets.len())
+                {
+                    s.hub.notice =
+                        Some("Images aren’t ready. Refresh before exporting the document.".into());
+                    return;
+                }
+                s.export_studio(name.clone(), w, cx);
+            }))
+            .child(link("studio-source", "Source…", cx, move |s, w, cx| {
+                let Some(d) = s.hub.tools.pages.document.as_ref() else {
+                    return;
+                };
+                s.form(
+                    "Edit document",
+                    "Save version",
+                    vec![Field("Contents", d.source.clone(), 18)],
+                    w,
+                    cx,
+                    move |s, f, w, cx| s.save_version(p, seq, f["Contents"].clone(), w, cx),
+                );
+            }))
+            .child(overflow)
+            .child(self.tool_actions(Route::Page(p), cx));
+
         let heading = row()
             .w_full()
+            .h(px(42.))
+            .flex_shrink_0()
             .px_3()
-            .py_2()
-            .bg(rgb(SURFACE))
-            .child(label(name.clone()).text_size(px(16.)).min_w_0().flex_1())
-            .child(chip(format!("v{seq}"), BLUE))
-            .when(!doc.canvas.undo.is_empty(), |r| {
-                r.child(chip("Unsaved", hig::ORANGE))
-            });
-        let mut top = row()
-            .gap_1()
-            .flex_wrap()
-            .px_3()
-            .py_2()
+            .gap_2()
             .bg(rgb(SURFACE))
             .border_b_1()
             .border_color(rgb(hig::LINE))
-            .child(overflow);
+            .child(header_left)
+            .child(header_right);
+
+        let mut top = row()
+            .w_full()
+            .min_h(px(38.))
+            .flex_shrink_0()
+            .gap_1()
+            .when(compact, |r| r.flex_wrap())
+            .px_3()
+            .py(px(4.))
+            .bg(rgb(BG))
+            .border_b_1()
+            .border_color(rgb(hig::LINE));
         if compact {
             top = top
                 .child(
@@ -165,9 +256,10 @@ impl Workspace {
                         doc.canvas.compact_inspector || self.doc_inspector_open,
                         |v| v.primary(),
                     ),
-                );
+                )
+                .child(div().w(px(1.)).h(px(16.)).mx_1().bg(rgb(hig::LINE)));
         }
-        // Undo / Redo / Save controls.
+        // Undo / Redo controls.
         top = top
             .child(
                 link("studio-undo", "Undo", cx, |s, w, cx| {
@@ -189,22 +281,10 @@ impl Workspace {
                 })
                 .disabled(self.hub.busy || doc.canvas.redo.is_empty()),
             )
-            .when(!doc.canvas.undo.is_empty(), |r| {
-                r.child(
-                    link("studio-save", "Save", cx, move |s, w, cx| {
-                        if let Some(d) = &s.hub.tools.pages.document
-                            && let Err(e) = s.save_version(p, d.seq, d.json.to_string(), w, cx)
-                        {
-                            s.hub.notice = Some(e);
-                        }
-                    })
-                    .primary()
-                    .disabled(self.hub.busy),
-                )
-            });
+            .child(div().w(px(1.)).h(px(16.)).mx_1().bg(rgb(hig::LINE)));
 
         // Creation tool palette.
-        let mut tools_row = row().gap_1().flex_wrap().ml_2();
+        let mut tools_row = row().gap_1().when(compact, |r| r.flex_wrap());
         if p == Slides {
             for (id, label_txt, tool) in [
                 ("tool-select", "Select", CanvasTool::Select),
@@ -280,9 +360,9 @@ impl Workspace {
         }
         top = top.child(tools_row);
 
-        // Zoom + Snap controls + Present + Export + Companion Chat.
+        // Zoom + Snap controls.
         let zoom_bar = row()
-            .flex_wrap()
+            .flex_shrink_0()
             .gap_1()
             .ml_auto()
             .child(link("zoom-out", "−", cx, |s, _, cx| {
@@ -322,60 +402,12 @@ impl Workspace {
                     },
                 )
                 .when(doc.canvas.snap, |b| b.primary()),
-            )
-            .child(
-                link("studio-present", "Present", cx, move |s, w, cx| {
-                    if let Some(d) = &mut s.hub.tools.pages.document {
-                        w.focus(&s.focus, cx);
-                        d.presenting = true;
-                        d.presenter_notes = false;
-                        d.presenter_hud = true;
-                        d.presenter_started = Some(std::time::Instant::now());
-                        d.jump.clear();
-                        d.shortcuts = false;
-                        d.canvas.inline_edit = None;
-                        if p == Slides {
-                            d.show(p, d.index);
-                        }
-                        d.canvas.playback = None;
-                        if p == Designs {
-                            s.prototype_go("restart", cx);
-                        }
-                    }
-                    cx.notify();
-                })
-                .debug_selector(|| "studio-present".into()),
-            )
-            .child(link("studio-export", "Export…", cx, move |s, w, cx| {
-                let Some(d) = s.hub.tools.pages.document.as_ref() else {
-                    return;
-                };
-                if d.images.len()
-                    != d.json["assets"]
-                        .as_object()
-                        .map_or(0, |assets| assets.len())
-                {
-                    s.hub.notice =
-                        Some("Images aren’t ready. Refresh before exporting the document.".into());
-                    return;
-                }
-                s.export_studio(name.clone(), w, cx);
-            }))
-            .child(link("studio-source", "Source…", cx, move |s, w, cx| {
-                let Some(d) = s.hub.tools.pages.document.as_ref() else {
-                    return;
-                };
-                s.form(
-                    "Edit document",
-                    "Save version",
-                    vec![Field("Contents", d.source.clone(), 18)],
-                    w,
-                    cx,
-                    move |s, f, w, cx| s.save_version(p, seq, f["Contents"].clone(), w, cx),
-                );
-            }));
+            );
 
-        let top = stack().child(heading).child(top.child(zoom_bar));
+        let top = stack()
+            .flex_shrink_0()
+            .child(heading)
+            .child(top.child(zoom_bar));
 
         // Optional collapsible 21-shape picker strip when Shapes ▾ is open on Slides.
         if p == Slides && doc.canvas.show_shapes_menu {
@@ -422,8 +454,9 @@ impl Workspace {
             .debug_selector(|| "studio-left-pane".into())
             .flex()
             .flex_col()
-            .w(px(216.))
+            .w(px(STUDIO_RAIL_W))
             .flex_shrink_0()
+            .h_full()
             .min_h_0()
             .bg(rgb(SURFACE))
             .border_r_1()
@@ -436,11 +469,12 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .h(px(36.))
+                    .flex_shrink_0()
                     .px_3()
-                    .py_2()
                     .border_b_1()
                     .border_color(rgb(hig::LINE))
-                    .child(label(format!("Slides ({})", pages.len())))
+                    .child(label(format!("Slides ({})", pages.len())).text_size(px(12.)))
                     .child(
                         link("new-slide-menu", "+ Slide", cx, |s, _, cx| {
                             if let Some(d) = s.hub.tools.pages.document.as_mut() {
@@ -776,10 +810,18 @@ impl Workspace {
                             let id = id.clone();
                             move || format!("layer-eye-{id}")
                         })
-                        .px_1()
-                        .text_size(px(11.))
-                        .text_color(rgb(if hidden { hig::ORANGE } else { MUTED }))
-                        .child(if hidden { "○" } else { "●" })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(20.))
+                        .h(px(20.))
+                        .rounded(px(4.))
+                        .hover(|v| v.bg(rgb(hig::HOVER)))
+                        .child(
+                            Icon::new(if hidden { Glyph::EyeOff } else { Glyph::Eye })
+                                .size(px(12.))
+                                .text_color(rgb(if hidden { hig::ORANGE } else { MUTED })),
+                        )
                         .on_click(cx.listener(move |s, _, w, cx| {
                             cx.stop_propagation();
                             s.toggle_node_flag(&id_eye, "hidden", w, cx);
@@ -792,10 +834,18 @@ impl Workspace {
                             let id = id.clone();
                             move || format!("layer-lock-{id}")
                         })
-                        .px_1()
-                        .text_size(px(11.))
-                        .text_color(rgb(if locked { hig::ORANGE } else { MUTED }))
-                        .child(if locked { "🔒" } else { "🔓" })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(20.))
+                        .h(px(20.))
+                        .rounded(px(4.))
+                        .hover(|v| v.bg(rgb(hig::HOVER)))
+                        .child(
+                            Icon::new(if locked { Glyph::Lock } else { Glyph::LockOpen })
+                                .size(px(12.))
+                                .text_color(rgb(if locked { hig::ORANGE } else { MUTED })),
+                        )
                         .on_click(cx.listener(move |s, _, w, cx| {
                             cx.stop_propagation();
                             s.toggle_node_flag(&id_lock, "locked", w, cx);
@@ -932,19 +982,40 @@ impl Workspace {
 
         let mut tab_bar = div()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap_1()
+            .h(px(36.))
+            .flex_shrink_0()
+            .gap(px(2.))
             .px_2()
-            .py_2()
             .border_b_1()
             .border_color(rgb(hig::LINE))
             .bg(rgb(SURFACE));
 
         for (i, &(label_txt, t)) in tabs.iter().enumerate() {
+            let is_active = active_tab == t;
             tab_bar = tab_bar.child(
-                tab(("insp-tab", i), label_txt, active_tab == t)
+                div()
+                    .id(("insp-tab", i))
                     .debug_selector(move || format!("studio-inspector-{label_txt}"))
+                    .flex_1()
+                    .h(px(24.))
+                    .px(px(4.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .when(is_active, |v| {
+                        v.bg(rgb(hig::SELECTED))
+                            .text_color(rgb(hig::BLUE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!is_active, |v| {
+                        v.text_color(rgb(MUTED))
+                            .hover(|h| h.bg(rgb(hig::HOVER)).text_color(rgb(TEXT)))
+                    })
+                    .child(label_txt)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if let Some(d) = s.hub.tools.pages.document.as_mut() {
                             d.canvas.inspector_tab = t;
@@ -979,8 +1050,9 @@ impl Workspace {
             .debug_selector(|| "studio-right-inspector".into())
             .flex()
             .flex_col()
-            .w(px(336.))
+            .w(px(STUDIO_INSPECTOR_W))
             .flex_shrink_0()
+            .h_full()
             .min_h_0()
             .bg(rgb(SURFACE))
             .border_l_1()
@@ -1052,17 +1124,18 @@ impl Workspace {
                         stack().gap_1().child(muted("SPEAKER NOTES")).child(
                             card()
                                 .p_2()
+                                .gap_2()
                                 .child(muted(if notes.trim().is_empty() {
                                     "No speaker notes yet."
                                 } else {
                                     &notes
                                 }))
-                                .child(link(
+                                .child(row().child(link(
                                     "prop-edit-notes",
                                     "Edit Notes…",
                                     cx,
                                     Self::slide_format,
-                                )),
+                                ))),
                         ),
                     );
             } else {

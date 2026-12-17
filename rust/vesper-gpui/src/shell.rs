@@ -226,6 +226,7 @@ pub struct Workspace {
     doc_chat: dock_chat::DockChatState,
     standalone_pdf_open: bool,
     pane_width: f32,
+    pane_height: f32,
     note_progress: f32,
     compact: bool,
     focus: FocusHandle,
@@ -334,6 +335,7 @@ impl Workspace {
             doc_chat: dock_chat::DockChatState::new(window, cx),
             standalone_pdf_open: false,
             pane_width: 0.,
+            pane_height: 720.,
             note_progress: 0.,
             searching: false,
         }
@@ -504,7 +506,9 @@ impl Render for Workspace {
             .split
             .filter(|v| !v.zoom && (v.vertical || window.viewport_size().width >= px(900.)));
         let side_by_side = split.is_some_and(|v| !v.vertical);
+        let split_vertical = split.is_some_and(|v| v.vertical);
         let width = f32::from(window.viewport_size().width);
+        let height = f32::from(window.viewport_size().height);
         let side_width = if width <= 1250. {
             196.
         } else {
@@ -547,6 +551,7 @@ impl Render for Workspace {
                 right_width * right + doc_right_width * doc_right
             }))
             / if side_by_side { 2. } else { 1. };
+        self.pane_height = ((height - 52.) / if split_vertical { 2. } else { 1. }).max(240.);
         let narrow = self.pane_width < 580. || side_by_side;
         let main = div()
             .flex()

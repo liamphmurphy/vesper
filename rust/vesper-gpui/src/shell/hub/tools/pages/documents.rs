@@ -14,6 +14,9 @@ mod studio;
 #[cfg(all(test, feature = "snapshots"))]
 mod studio_tests;
 
+pub(super) const STUDIO_RAIL_W: f32 = 204.;
+pub(super) const STUDIO_INSPECTOR_W: f32 = 312.;
+
 pub(in crate::shell) struct DocumentView {
     pub(in crate::shell) kind: Destination,
     pub(in crate::shell) id: String,
@@ -1278,7 +1281,7 @@ impl Workspace {
                         ));
                 }
 
-                let stage_h = ((width - 64.) * 0.5625).clamp(260., 680.);
+                let stage_h = (self.pane_height - 96.).clamp(260., 760.);
                 let mut stage_row = div().flex().flex_1().min_h_0();
                 let mut main_stage = div()
                     .flex()
@@ -1426,18 +1429,31 @@ impl Workspace {
             let show_inspector =
                 !compact || self.doc_inspector_open || doc.canvas.compact_inspector;
             let show_rail = !compact || (!show_inspector && doc.canvas.compact_rail);
-            let canvas_w = (width.min(1080.)
-                - if show_rail { 216. } else { 0. }
-                - if show_inspector { 336. } else { 0. })
-            .max(260.);
-            let canvas_h = 580.0_f32;
+            let canvas_w = (width
+                - if show_rail { STUDIO_RAIL_W } else { 0. }
+                - if show_inspector {
+                    STUDIO_INSPECTOR_W
+                } else {
+                    0.
+                })
+            .max(220.);
+            let toolbar_h = if compact {
+                144.
+            } else if p == Slides && doc.canvas.show_shapes_menu {
+                122.
+            } else {
+                80.
+            };
+            let canvas_h = (self.pane_height - toolbar_h).max(240.);
             return div()
                 .debug_selector(|| "studio-3pane".into())
                 .flex()
                 .flex_col()
                 .flex_1()
+                .size_full()
                 .min_h_0()
                 .min_w_0()
+                .overflow_hidden()
                 .child(self.studio_toolbar(doc, v, compact, cx))
                 .child(
                     div()
@@ -1566,6 +1582,14 @@ impl Workspace {
             thumbs: Vec::new(),
         };
         doc.show(p, 0);
+        if std::env::var_os("VESPER_GPUI_DETAIL").is_some()
+            && let Some(first_id) = array(&doc.json[page_key(p)][0], manipulation::elements(p))
+                .first()
+                .and_then(|el| el["id"].as_str())
+                .map(str::to_owned)
+        {
+            doc.canvas.select_single(first_id, &doc.json, p, 0);
+        }
         self.hub.tools.pages.document = Some(doc)
     }
 }

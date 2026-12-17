@@ -983,18 +983,24 @@ impl DocumentView {
     pub(super) fn canvas_bounds(&self) -> Option<(f32, f32, f32, f32)> {
         if self.kind == Slides {
             let s = &self.json["size"];
-            Some((0., 0., num(s, "w").max(1600.), num(s, "h").max(900.)))
+            let w = num(s, "w");
+            let h = num(s, "h");
+            Some((
+                0.,
+                0.,
+                if w > 0. { w } else { 1920. },
+                if h > 0. { h } else { 1080. },
+            ))
         } else if self.kind == Designs {
             let page = array(&self.json, "pages").get(self.index)?;
             let b = ds::ds_layout_page(self.json.to_string(), page.to_string())
                 .ok()?
                 .box_rect;
-            Some((
-                b.x as f32,
-                b.y as f32,
-                b.w.max(640.) as f32,
-                b.h.max(420.) as f32,
-            ))
+            if b.w > 0. && b.h > 0. {
+                Some((b.x as f32, b.y as f32, b.w as f32, b.h as f32))
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -1576,15 +1582,17 @@ impl Workspace {
         if w0 <= 0. || h0 <= 0. {
             return muted("Preview unavailable");
         }
-        let stage_w = (width - 16.).max(220.);
-        let stage_h = h.max(260.);
-        let fit_scale = ((stage_w - 48.).max(160.) / w0).min((stage_h - 48.).max(140.) / h0);
+        let stage_w = width.max(200.);
+        let stage_h = h.max(200.);
+        let pad = 32.0_f32;
+        let fit_scale =
+            ((stage_w - pad * 2.).max(80.) / w0).min((stage_h - pad * 2.).max(80.) / h0);
         let zoom = doc.canvas.zoom.unwrap_or(1.0).clamp(0.15, 4.0);
         let scale = (fit_scale * zoom).max(0.05);
-        let art_w = w0 * scale;
-        let art_h = h0 * scale;
-        let base_left = ((stage_w - art_w) * 0.5).max(24.) + doc.canvas.pan.0;
-        let base_top = ((stage_h - art_h) * 0.5).max(24.) + doc.canvas.pan.1;
+        let art_w = (w0 * scale).round().max(1.);
+        let art_h = (h0 * scale).round().max(1.);
+        let base_left = ((stage_w - art_w) * 0.5).round() + doc.canvas.pan.0;
+        let base_top = ((stage_h - art_h) * 0.5).round() + doc.canvas.pan.1;
 
         let origin = Rc::new(Cell::new(Point::default()));
         let mark = origin.clone();
@@ -1598,16 +1606,25 @@ impl Workspace {
             .top(px(base_top))
             .w(px(art_w))
             .h(px(art_h))
-            .rounded(px(4.))
+            .rounded(px(6.))
             .border_1()
-            .border_color(rgb(BORDER))
-            .shadow_md()
+            .border_color(rgb(hig::LINE))
+            .shadow_lg()
             .child(
                 canvas(move |b, _, _| mark.set(b.origin), |_, _, _, _| {})
                     .absolute()
                     .size_full(),
             )
-            .when_some(active_image, |v, img| v.child(hig::preview(img, art_h)));
+            .when_some(active_image, |v, image_src| {
+                v.child(
+                    div().size_full().rounded(px(5.)).overflow_hidden().child(
+                        img(image_src)
+                            .w(px(art_w))
+                            .h(px(art_h))
+                            .object_fit(ObjectFit::Contain),
+                    ),
+                )
+            });
 
         // Render selection outlines & 8-handle resize grips for active selection.
         let selected_ids = doc.canvas.effective_selected_ids(&doc.json, p, doc.index);
@@ -1930,8 +1947,9 @@ impl Workspace {
             .debug_selector(|| "layer-stage".into())
             .relative()
             .flex_1()
-            .w_full()
-            .min_h(px(stage_h))
+            .size_full()
+            .min_h_0()
+            .min_w_0()
             .overflow_hidden()
             .bg(rgb(hig::SUNKEN))
             .cursor(tool_cursor)

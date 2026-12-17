@@ -404,3 +404,95 @@ fn designs_studio_layer_tree_nested_select_prototype_inspect_and_review(
     assert!(ui.debug_bounds("document-docked-chat").is_some());
     assert!(ui.debug_bounds("design-direct-toggle").is_some());
 }
+
+#[gpui::test]
+fn studio_fills_viewport_centers_unclipped_artboard_and_keeps_inspector_tabs_on_one_row(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{AppContext, VisualTestContext};
+
+    cx.update(gpui_component::init);
+    for kind in [HubDest::Slides, HubDest::Designs] {
+        let mut view = None;
+        let handle = cx.open_window(size(px(1440.), px(900.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.hub.appearance.still = true;
+                ws.show_route(Route::Page(kind), w, cx);
+                ws.document_fixture(kind);
+                ws
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let _view = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+
+        // Full-bleed viewport width (>1080 max_w card) and full viewport height (>700px).
+        let studio = ui.debug_bounds("studio-3pane").expect("studio-3pane");
+        assert!(
+            f32::from(studio.size.width) > 1150.,
+            "{kind:?} studio must be full-bleed, got width {}",
+            f32::from(studio.size.width)
+        );
+        assert!(
+            f32::from(studio.size.height) > 800.,
+            "{kind:?} studio must fill viewport height, got height {}",
+            f32::from(studio.size.height)
+        );
+
+        // Artboard fits strictly inside layer-stage with balanced margins (no clipping).
+        let stage = ui.debug_bounds("layer-stage").expect("layer-stage");
+        let art = ui.debug_bounds("studio-artboard").expect("studio-artboard");
+        assert!(
+            art.origin.x >= stage.origin.x + px(16.)
+                && art.origin.x + art.size.width <= stage.origin.x + stage.size.width - px(16.),
+            "{kind:?} artboard horizontally clipped: art={art:?}, stage={stage:?}"
+        );
+        assert!(
+            art.origin.y >= stage.origin.y + px(16.)
+                && art.origin.y + art.size.height <= stage.origin.y + stage.size.height - px(16.),
+            "{kind:?} artboard vertically clipped: art={art:?}, stage={stage:?}"
+        );
+
+        // Designs artboard aspect ratio must match the actual layout box (wide text banner, not 640x420 letterbox).
+        if kind == HubDest::Designs {
+            let ratio = f32::from(art.size.width) / f32::from(art.size.height).max(1.);
+            assert!(
+                ratio > 3.5,
+                "Designs artboard aspect ratio was distorted/letterboxed: {ratio:.2} (art={art:?})"
+            );
+        }
+
+        // All inspector tabs stay on a single horizontal row (no wrapped Chat tab).
+        let tab_selectors: &[&'static str] = if kind == HubDest::Slides {
+            &[
+                "studio-inspector-Properties",
+                "studio-inspector-Theme",
+                "studio-inspector-Review",
+                "studio-inspector-Chat",
+            ]
+        } else {
+            &[
+                "studio-inspector-Properties",
+                "studio-inspector-Prototype",
+                "studio-inspector-Inspect",
+                "studio-inspector-Review",
+                "studio-inspector-Chat",
+            ]
+        };
+        let first_y = ui
+            .debug_bounds(tab_selectors[0])
+            .expect("first inspector tab")
+            .origin
+            .y;
+        for sel in &tab_selectors[1..] {
+            let b = ui.debug_bounds(sel).expect("inspector tab");
+            assert!(
+                (f32::from(b.origin.y) - f32::from(first_y)).abs() <= 2.,
+                "{kind:?} inspector tab {sel} wrapped onto another row: {b:?} vs y={first_y:?}"
+            );
+        }
+    }
+}
