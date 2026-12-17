@@ -1,11 +1,13 @@
 use super::*;
 use crate::shell::style as hig;
+use vesper_client_store::turn_activity::events::{self, TaStatusInfo};
 
 #[derive(Default)]
 pub(in crate::shell) struct Run {
     pub cursor: u64,
     pub(super) cards: HashMap<u64, progress::TurnCards>,
     pub active: Option<u64>,
+    pub reply: Option<(u64, TaStatusInfo)>,
     pub started: HashMap<u64, i64>,
     pub notes: HashMap<u64, Vec<Note>>,
     pending: HashMap<u64, String>,
@@ -25,12 +27,12 @@ pub(in crate::shell) struct Step {
     pub ended: Option<i64>,
     id: String,
     memory: Option<(i64, String)>,
-    tool: String,
+    pub(super) tool: String,
     caption: String,
     target: String,
     command: Option<String>,
     summary: String,
-    pub scene: (&'static str, &'static str, State),
+    pub scene: TaStatusInfo,
     pub done: Option<bool>,
 }
 
@@ -130,10 +132,15 @@ impl Step {
     }
     pub fn heading(&self) -> &str {
         if self.caption.is_empty() {
-            self.scene.1
+            &self.scene.phrase
         } else {
             &self.caption
         }
+    }
+    // A short call can begin and end between two event polls. Show its scene
+    // briefly, without ever reporting completed work as still running.
+    pub fn just_finished(&self, now: i64) -> bool {
+        self.done == Some(true) && self.ended.is_some_and(|end| (0..=1).contains(&(now - end)))
     }
     pub fn label(&self) -> String {
         if !self.caption.is_empty() && self.command.is_some() {
@@ -283,7 +290,13 @@ impl Run {
                         self.pending.insert(turn, text.to_owned());
                     }
                 }
+                Some("lifecycle") if p["state"] == "reply_block" => {
+                    self.reply = Some((turn, reply_scene(p["kind"].as_str().unwrap_or(""))));
+                }
                 Some("tool_call") => {
+                    if self.reply.as_ref().is_some_and(|r| r.0 == turn) {
+                        self.reply = None;
+                    }
                     let mut step = Step::new(p);
                     step.started = at;
                     if matches!(
@@ -356,77 +369,131 @@ fn is_shell(tool: &str) -> bool {
     )
 }
 
-fn classify(tool: &str, input: &Value) -> (&'static str, &'static str, State) {
-    use State::*;
-    let lower = tool.to_ascii_lowercase();
-    let has = |s: &str| lower.contains(s);
-    match lower.as_str() {
-        name if is_shell(name) => {
-            let cmd = short(input, &["command", "cmd"]);
-            let words = cmd.split_whitespace().collect::<Vec<_>>();
-            if words
-                .iter()
-                .any(|s| matches!(*s, "test" | "pytest" | "nextest" | "test-rust"))
-            {
-                ("tests", "Running tests", Coding)
-            } else if words.contains(&"build") {
-                ("build", "Building", Coding)
-            } else if words.contains(&"commit") {
-                ("commit", "Committing changes", Coding)
-            } else if words.contains(&"push") {
-                ("push", "Pushing changes", Coding)
-            } else if words.contains(&"rg") {
-                ("searching-code", "Searching code", Reading)
-            } else if matches!(words.first().copied(), Some("cat" | "head" | "sed" | "ls")) {
-                ("reading-code", "Reading code", Reading)
-            } else {
-                ("terminal", "Running a command", Coding)
-            }
+pub(super) fn reply_scene(kind: &str) -> TaStatusInfo {
+    events::status_of_tool(events::REPLY_BLOCK_TOOL, &serde_json::json!({"kind":kind}))
+}
+fn classify(tool: &str, input: &Value) -> TaStatusInfo {
+    let name = events::bare_tool(tool);
+    let alias = match name.to_ascii_lowercase().as_str() {
+        "list_files" | "list_directory" | "view_file" => "read",
+        "search_files" | "search_code" => "grep",
+        "write_file" | "edit_file" | "multiedit" => "write",
+        "sh" | "zsh" | "terminal" => "shell",
+        "view_image" | "read_image" => return TaStatusInfo::new("image-view", "viewing an image"),
+        "task" | "spawn_agent" | "wait_agent" => {
+            return TaStatusInfo::new("subagent", "coordinating agents");
         }
-        "read" | "read_file" | "list_files" | "list_directory" | "view_file" => {
-            ("reading-code", "Reading code", Reading)
-        }
-        "grep" | "glob" | "search_files" | "search_code" => {
-            ("searching-code", "Searching code", Reading)
-        }
-        "edit" | "write" | "multiedit" | "apply_patch" | "write_file" | "edit_file" => {
-            ("writing-code", "Writing code", Coding)
-        }
-        "run_script" => ("script", "Running a script", Coding),
-        "task" | "spawn_agent" | "wait_agent" => ("subagent", "Coordinating agents", Thinking),
         "set_plan" | "update_plan" | "todowrite" => {
-            ("next-step", "Planning the next step", Thinking)
+            return TaStatusInfo::new("next-step", "planning the next step");
         }
-        "read_page" | "list_pages" | "search_knowledge" | "read_artifact" => {
-            ("wiki", "Looking through the wiki", Reading)
-        }
-        "view_image" | "read_image" => ("image-view", "Viewing an image", Reading),
-        "webfetch" | "fetch_url" => ("web-page", "Reading a web page", Reading),
-        _ if has("web") => ("web", "Searching the web", Reading),
-        _ if has("test") => ("tests", "Running tests", Coding),
-        _ if has("canvas") => ("canvas", "Working on a canvas", Creating),
-        _ if has("image") => ("image", "Creating an image", Creating),
-        _ if has("design") => ("design", "Working on a design", Creating),
-        _ if has("video") => ("video", "Working on a video", Creating),
-        _ if has("pdf") => ("pdf", "Working on a PDF", Creating),
-        _ if has("memory") => ("memory", "Checking memory", Thinking),
-        _ if has("persona") => ("persona", "Working on a persona", Creating),
-        _ if has("ticket") => ("ticket-lookup", "Checking tickets", Reading),
-        _ if has("pull_request") => ("pull-request", "Working on a pull request", Coding),
-        _ if has("github") => ("github", "Checking GitHub", Coding),
-        _ if has("playground") => ("playground", "Working in a playground", Coding),
-        _ if has("codegraph") => ("searching-code", "Exploring code", Reading),
-        _ if has("calendar") => ("calendar", "Checking the calendar", Reading),
-        _ if has("mail") => ("mail", "Checking mail", Reading),
-        _ if has("sheet") => ("sheets", "Working with a spreadsheet", Reading),
-        _ => ("machine", "Using a tool", Working),
+        "webfetch" | "fetch_url" => return TaStatusInfo::new("web-page", "reading a web page"),
+        "reply_block" => return reply_scene(input["kind"].as_str().unwrap_or("")),
+        _ => name.as_str(),
+    };
+    let status = events::status_of_tool(alias, input);
+    if status.phrase != "working on it" {
+        return status;
     }
+    let lower = name.to_ascii_lowercase();
+    for (key, kind, phrase) in [
+        ("finance", "finance", "reviewing finances"),
+        ("transaction", "finance", "checking transactions"),
+        ("project", "projects", "reviewing project documents"),
+        ("web", "web", "searching the web"),
+        ("test", "tests", "running tests"),
+        ("canvas", "canvas", "working on a canvas"),
+        ("mockup", "design", "creating a mockup"),
+        ("design", "design", "working on a design"),
+        ("image", "image", "creating an image"),
+        ("video", "video", "working on a video"),
+        ("pdf", "pdf", "working on a PDF"),
+        ("memory", "memory", "checking memory"),
+        ("persona", "persona", "working on a persona"),
+        ("ticket", "ticket-lookup", "checking tickets"),
+        ("pull_request", "pull-request", "working on a pull request"),
+        ("playground", "playground", "working in a playground"),
+        ("codegraph", "searching-code", "exploring code"),
+        ("calendar", "calendar", "checking the calendar"),
+        ("mail", "mail", "checking mail"),
+        ("sheet", "sheets", "working with a spreadsheet"),
+    ] {
+        if lower.contains(key) {
+            return TaStatusInfo::new(kind, phrase);
+        }
+    }
+    status
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Run, Step};
     use serde_json::json;
+
+    #[test]
+    fn chat_tools_reach_the_same_scene_as_the_shared_client() {
+        let tools: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../protocol/activity-scenes/chat-tools.json"
+        ))
+        .unwrap();
+        let catalog: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../protocol/activity-scenes/fixtures.json"
+        ))
+        .unwrap();
+        let kinds = catalog["kinds"].as_array().unwrap();
+        for tool in tools["tools"].as_array().unwrap() {
+            let tool = tool.as_str().unwrap();
+            let expected = super::events::status_of_tool(tool, &json!({}));
+            for name in [
+                tool.to_owned(),
+                format!("mcp__vesper__{tool}"),
+                format!("vesper.{tool}"),
+            ] {
+                let step = Step::new(&json!({"tool":name,"input":{}}));
+                assert_eq!(step.scene.kind, expected.kind, "{name}");
+                assert!(kinds.contains(&json!(step.scene.kind)), "{name}");
+            }
+        }
+    }
+    #[test]
+    fn rich_activity_uses_the_shared_catalog_without_fake_steps() {
+        for (tool, kind) in [
+            ("mcp__vesper__create_mockup", "design"),
+            ("mcp_vesper_save_memory", "memory-save"),
+            ("vesper.read_page", "wiki"),
+            ("exec_command", "tests"),
+        ] {
+            assert_eq!(
+                Step::new(&json!({"tool":tool,"input":{"cmd":"cargo test"}}))
+                    .scene
+                    .kind,
+                kind,
+                "{tool}"
+            );
+        }
+        let mut r = Run::default();
+        for (seq, kind, scene) in [
+            (1, "mockup", "design"),
+            (2, "html-app", "app"),
+            (3, "mermaid", "diagram"),
+            (4, "plot", "chart"),
+        ] {
+            r.ingest(&json!({"events":[{"type":"lifecycle","seq":seq,"turn_seq":2,"payload":{"state":"reply_block","kind":kind}}]}));
+            assert_eq!(r.reply.as_ref().unwrap().1.kind, scene);
+            assert!(r.turns.is_empty());
+        }
+    }
+    #[test]
+    fn short_calls_show_for_one_poll_without_replaying_old_or_failed_work() {
+        let mut step = Step::new(&serde_json::json!({"tool":"create_mockup"}));
+        step.ended = Some(10);
+        assert!(!step.just_finished(10));
+        step.done = Some(true);
+        assert!(step.just_finished(11));
+        assert!(!step.just_finished(12));
+        assert!(!step.just_finished(9));
+        step.done = Some(false);
+        assert!(!step.just_finished(10));
+    }
 
     #[test]
     fn shell_copy_keeps_multiline_commands_intact() {
@@ -479,7 +546,7 @@ mod tests {
         assert_eq!(r.turns[&1][0].done, None);
         assert_eq!(r.turns[&2].len(), 2);
         assert_eq!(super::summary(&r.turns[&2]), "Bash · Edit");
-        assert_eq!(r.turns[&2][0].scene.0, "tests");
+        assert_eq!(r.turns[&2][0].scene.kind, "tests");
         assert_eq!(r.turns[&2][0].done, Some(false));
         assert_eq!(r.turns[&2][1].done, None);
     }

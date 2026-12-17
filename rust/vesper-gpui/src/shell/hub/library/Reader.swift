@@ -80,6 +80,14 @@ final class LibraryReader: NSObject, NSWindowDelegate, MKMapViewDelegate {
 
 
     static func main() throws {
+        if CommandLine.arguments.dropFirst(2).first == "--desktop-audio" {
+            try playRemoteAudio()
+            return
+        }
+        if CommandLine.arguments.dropFirst(2).first == "--quick-look" {
+            try PreviewSelection.show()
+            return
+        }
         if CommandLine.arguments.dropFirst(2).first == "--speak" {
             let voice = MessageVoice()
             try voice.start()
@@ -475,5 +483,185 @@ private final class MessageVoice: NSObject, AVAudioPlayerDelegate, @preconcurren
     }
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
         if utterance === current { offset = range.location }
+    }
+}
+
+// Keep the files private to this preview and remove them as soon as the window closes.
+@MainActor
+private final class PreviewSelection: NSObject, NSWindowDelegate, NSDraggingSource {
+    private struct Item: Decodable { let name: String; let data: Data }
+    private var urls: [URL] = []
+    private var preview: Process?
+
+    static func show() throws {
+        let items = try JSONDecoder().decode([Item].self, from: FileHandle.standardInput.readDataToEndOfFile())
+        guard !items.isEmpty else { return }
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: directory) }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let owner = PreviewSelection()
+        for (index, item) in items.enumerated() {
+            let name = (item.name as NSString).lastPathComponent.replacingOccurrences(of: ":", with: "-")
+            let url = directory.appendingPathComponent("\(index+1)-\(name)")
+            try item.data.write(to: url, options: .withoutOverwriting)
+            owner.urls.append(url)
+        }
+        let win = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 440,height: 142), styleMask: [.titled,.closable], backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        win.title = "Library · \(items.count) selected"
+        win.delegate = owner
+        let button = NSButton(title: "Quick Look", target: owner, action: #selector(openPreview))
+        button.frame = NSRect(x: 16,y: 14,width: 140,height: 32)
+        let drag = NSButton(title: "Drag selected files to Finder", target: owner, action: #selector(dragFiles))
+        drag.frame = NSRect(x: 16,y: 60,width: 408,height: 66)
+        drag.sendAction(on: .leftMouseDragged)
+        win.contentView?.addSubview(button)
+        win.contentView?.addSubview(drag)
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        app.activate(ignoringOtherApps: true)
+        owner.openPreview()
+        withExtendedLifetime(owner) { app.run() }
+    }
+    @objc private func openPreview() {
+        guard preview?.isRunning != true else { return }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
+        task.arguments = ["-p"] + urls.map(\.path)
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        do { try task.run(); preview = task } catch { NSApp.presentError(error) }
+    }
+    @objc private func dragFiles(_ sender: NSButton) {
+        guard let event = NSApp.currentEvent else { return }
+        let items = urls.map { url in
+            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+            item.setDraggingFrame(NSRect(x: 0,y: 0,width: 36,height: 36), contents: NSWorkspace.shared.icon(forFile: url.path))
+            return item
+        }
+        sender.beginDraggingSession(with: items, event: event, source: self)
+    }
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+    func windowWillClose(_ notification: Notification) {
+        if let preview, preview.isRunning { preview.terminate(); preview.waitUntilExit() }
+        NSApp.stop(nil)
+    }
+}
+
+// Audio uses a dedicated, bounded stdin stream. A closed desktop closes the pipe.
+@MainActor
+private func playRemoteAudio() throws {
+    let input = FileHandle.standardInput
+    func exact(_ count: Int) throws -> Data? {
+        var bytes = Data()
+        while bytes.count < count {
+            guard let next = try input.read(upToCount: count - bytes.count), !next.isEmpty else { return nil }
+            bytes.append(next)
+        }
+        return bytes
+    }
+    let player = DesktopAudioPlayer()
+    defer { player.stop() }
+    while let header = try exact(9) {
+        let rate = header.prefix(4).reduce(0) { ($0 << 8) | Int($1) }
+        let length = header.suffix(4).reduce(0) { ($0 << 8) | Int($1) }
+        guard (8000...192000).contains(rate), (1...2).contains(header[4]), (1...262144).contains(length),
+              let bytes = try exact(length) else { return }
+        player.enqueuePcmS16Le(data: bytes, sampleRate: Double(rate), channels: UInt32(header[4]))
+    }
+}
+
+@MainActor
+private final class DesktopAudioPlayer {
+    var muted: Bool = false {
+        didSet {
+            playerNode.volume = muted ? 0.0 : 1.0
+        }
+    }
+
+    private let engine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private var configuredFormat: AVAudioFormat?
+    private var attached = false
+
+    func enqueuePcmS16Le(data: Data, sampleRate: Double, channels: AVAudioChannelCount) {
+        guard !muted, sampleRate >= 8_000, channels >= 1, channels <= 2 else { return }
+        let bytesPerFrame = Int(channels) * MemoryLayout<Int16>.size
+        guard bytesPerFrame > 0, data.count >= bytesPerFrame else { return }
+        let frameCount = AVAudioFrameCount(data.count / bytesPerFrame)
+        guard frameCount > 0 else { return }
+
+        guard let format = ensureEngineStarted(sampleRate: sampleRate, channels: channels),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount),
+              let floatData = buffer.floatChannelData else { return }
+
+        buffer.frameLength = frameCount
+        let chCount = Int(channels)
+        let frames = Int(frameCount)
+        data.withUnsafeBytes { raw in
+            guard let samples = raw.bindMemory(to: Int16.self).baseAddress else { return }
+            let scale: Float = 1.0 / 32768.0
+            for f in 0..<frames {
+                for c in 0..<chCount {
+                    let s = Int16(littleEndian: samples[f * chCount + c])
+                    floatData[c][f] = Float(s) * scale
+                }
+            }
+        }
+        playerNode.scheduleBuffer(buffer, completionHandler: nil)
+        if !playerNode.isPlaying {
+            playerNode.play()
+        }
+    }
+
+    func stop() {
+        if playerNode.isPlaying {
+            playerNode.stop()
+        }
+        if engine.isRunning {
+            engine.stop()
+        }
+    }
+
+    private func ensureEngineStarted(sampleRate: Double, channels: AVAudioChannelCount) -> AVAudioFormat? {
+        if let existing = configuredFormat,
+           existing.sampleRate == sampleRate,
+           existing.channelCount == channels {
+            if !engine.isRunning {
+                try? engine.start()
+            }
+            return existing
+        }
+
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: channels,
+            interleaved: false
+        ) else { return nil }
+
+        if engine.isRunning {
+            playerNode.stop()
+            engine.stop()
+        }
+        if !attached {
+            engine.attach(playerNode)
+            attached = true
+        } else {
+            engine.disconnectNodeOutput(playerNode)
+        }
+        engine.connect(playerNode, to: engine.mainMixerNode, format: format)
+        playerNode.volume = muted ? 0.0 : 1.0
+        do {
+            try engine.start()
+            configuredFormat = format
+            return format
+        } catch {
+            configuredFormat = nil
+            return nil
+        }
     }
 }

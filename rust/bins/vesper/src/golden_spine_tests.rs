@@ -1010,6 +1010,18 @@ async fn golden_spine_binds_only_this_turns_generated_images() {
     let run = spine.run_id(chat).await;
     let turn = spine.settled_turn(run, 1).await;
     assert_eq!(turn.exit_code, Some(0), "{turn:?}");
+    let failed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM run_events WHERE run_id=$1 AND type='lifecycle'
+         AND payload->>'state'='chat_images_failed')",
+    )
+    .bind(run)
+    .fetch_one(&spine.pool)
+    .await
+    .unwrap();
+    assert!(
+        !failed,
+        "the prepared outbox must be readable on this platform"
+    );
     let images: Vec<(String,String,Uuid)> = sqlx::query_as("SELECT a.filename,a.content_type,m.run_turn_id FROM chat_attachments a JOIN chat_messages m ON m.id=a.message_id WHERE m.session_id=$1 AND a.source='generated'")
         .bind(chat).fetch_all(&spine.pool).await.unwrap();
     assert_eq!(

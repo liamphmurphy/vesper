@@ -6,6 +6,17 @@ use super::{Event, EventBody};
 /// take a while to write and call no tool.
 pub const RICH_REPLY_BLOCKS: &[&str] = &[
     "app",
+    "html-app",
+    "mockup",
+    "canvas",
+    "research-plan",
+    "pdf",
+    "math",
+    "base",
+    "sheet-range",
+    "sheet-chart",
+    "waterfall",
+    "data-table",
     "svg-image",
     "svg-steps",
     "chart",
@@ -73,7 +84,7 @@ pub struct ReplyScanner {
     /// is searched, and appending keeps a long line (a minified app or SVG)
     /// linear rather than recopied on every delta.
     line: String,
-    in_fence: bool,
+    fence: Option<(u8, usize)>,
 }
 
 impl ReplyScanner {
@@ -84,7 +95,7 @@ impl ReplyScanner {
     /// Whether the reply is inside a code fence, where the prose activity
     /// threshold doesn't apply (a block's body isn't "writing a reply").
     pub fn in_fence(&self) -> bool {
-        self.in_fence
+        self.fence.is_some()
     }
 
     pub fn feed(&mut self, mut text: &str) -> Vec<Event> {
@@ -93,17 +104,23 @@ impl ReplyScanner {
             self.line.push_str(&text[..i]);
             text = &text[i + 1..];
             let line = self.line.trim();
-            if self.in_fence {
-                self.in_fence = line != "```";
-            } else if let Some(kind) = line.strip_prefix("```") {
-                self.in_fence = true;
-                if is_rich_reply_block(kind) {
-                    out.push(
-                        EventBody::ReplyBlock {
-                            kind: kind.to_string(),
-                        }
-                        .into(),
-                    );
+            if let Some(mark @ (b'\x60' | b'~')) = line.as_bytes().first().copied() {
+                let count = line.bytes().take_while(|&b| b == mark).count();
+                let suffix = line[count..].trim();
+                if let Some((open, len)) = self.fence {
+                    if mark == open && count >= len && suffix.is_empty() {
+                        self.fence = None
+                    }
+                } else if count >= 3 {
+                    self.fence = Some((mark, count));
+                    let kind = suffix
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if is_rich_reply_block(&kind) {
+                        out.push(EventBody::ReplyBlock { kind }.into())
+                    }
                 }
             }
             self.line.clear();
@@ -152,6 +169,19 @@ mod tests {
         assert!(evs.is_empty());
     }
 
+    #[test]
+    fn mockup_activity_handles_fragmented_tildes_and_nested_examples() {
+        let mut scanner = ReplyScanner::new();
+        assert!(
+            scanner
+                .feed("~~~~text\n~~~mockup\n~~~\n~~~~\n~~~mock")
+                .is_empty()
+        );
+        let events = scanner.feed("up\n{}\n~~~\n");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].str_field("kind"), "mockup");
+        assert!(!scanner.in_fence());
+    }
     #[test]
     fn ignores_delta_boundaries() {
         let text = "Here:\n```chart\n{}\n```\nand\n```mermaid\ngraph\n```\n";

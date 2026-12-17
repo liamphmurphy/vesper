@@ -261,6 +261,14 @@ pub(super) fn strip(
         return None;
     }
     let reply = Reply::for_body(id, text, w, cx)?;
+    let expanded = w.use_keyed_state(
+        format!(
+            "sources-{id}-{}",
+            reply.message.as_deref().unwrap_or_default()
+        ),
+        cx,
+        |_, _| false,
+    );
     let owner = reply.owner.upgrade()?;
     let ws = owner.read(cx);
     let d = reply.current(ws)?;
@@ -272,8 +280,19 @@ pub(super) fn strip(
     if refs.is_empty() {
         return None;
     }
-    let mut row = div().flex().flex_wrap().gap_2().w_full();
-    for (n, r) in refs.into_iter().enumerate() {
+    let mut row = style::chat_panel().my_1().child(style::card_header(
+        Glyph::BookOpen,
+        style::BLUE,
+        "Sources",
+        format!("{}", refs.len()),
+    ));
+    let total = refs.len();
+    let open = *expanded.read(cx);
+    for (n, r) in refs
+        .into_iter()
+        .take(if open { total } else { 3 })
+        .enumerate()
+    {
         let target = reply.clone();
         let key = format!("reference-{id}-{n}");
         let mut label = r.title;
@@ -319,34 +338,97 @@ pub(super) fn strip(
             Destination::Web(url) => reply.save_link(format!("save-reference-{id}-{n}"), url, cx),
             _ => None,
         };
+        let glyph = match &to {
+            Destination::Web(url) => {
+                detail = url::Url::parse(url)
+                    .ok()
+                    .and_then(|v| v.host_str().map(str::to_owned))
+                    .unwrap_or_default();
+                Glyph::Globe
+            }
+            _ => Glyph::BookOpen,
+        };
+        if label.is_empty() {
+            label = hint.clone()
+        }
+        let source = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(rgb(style::LINE))
+            .min_w_0()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(format!("{:02}", n + 1)),
+            )
+            .child(style::icon(glyph, badge, 15.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        Button::new(key)
+                            .small()
+                            .ghost()
+                            .w_full()
+                            .justify_start()
+                            .tooltip(hint)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(label),
+                            )
+                            .on_click(move |_, w, cx| {
+                                cx.stop_propagation();
+                                let _ = target.owner.update(cx, |ws, cx| {
+                                    if target.current(ws).is_none() {
+                                        return;
+                                    }
+                                    match &to {
+                                        Destination::Web(url) => cx.open_url(url),
+                                        Destination::Local(href) => ws.hub_open(href, w, cx),
+                                        Destination::Page(path) => {
+                                            let tab = ws.wants_tab(w, cx);
+                                            ws.navigate_to(NOTE, tab, w, cx);
+                                            ws.resolve_wiki(path.clone(), false, w, cx);
+                                        }
+                                    }
+                                });
+                            }),
+                    )
+                    .when(!detail.is_empty(), |v| {
+                        v.child(muted(detail).px_2().truncate())
+                    }),
+            );
+        row = row.child(source.children(save));
+    }
+    if total > 3 {
         row = row.child(
-            Button::new(key)
+            Button::new(("more-sources", id))
                 .small()
-                .tooltip(hint)
-                .child(style::icon(Glyph::BookOpen, badge, 13.))
-                .child(div().max_w(px(280.)).truncate().child(label))
-                .when(!detail.is_empty(), |button| {
-                    button.child(muted(detail).max_w(px(250.)).truncate())
+                .ghost()
+                .label(if open {
+                    "Show fewer".into()
+                } else {
+                    format!("Show all {total} sources")
                 })
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
-                    let _ = target.owner.update(cx, |ws, cx| {
-                        if target.current(ws).is_none() {
-                            return;
-                        }
-                        match &to {
-                            Destination::Web(url) => cx.open_url(url),
-                            Destination::Local(href) => ws.hub_open(href, w, cx),
-                            Destination::Page(path) => {
-                                let tab = ws.wants_tab(w, cx);
-                                ws.navigate_to(NOTE, tab, w, cx);
-                                ws.resolve_wiki(path.clone(), false, w, cx);
-                            }
-                        }
+                    expanded.update(cx, |v, cx| {
+                        *v = !*v;
+                        cx.notify()
                     });
+                    w.refresh()
                 }),
         );
-        row = row.children(save);
     }
     Some(row)
 }

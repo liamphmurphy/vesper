@@ -15,7 +15,7 @@
 //! - anywhere else: the write is refused with [`NodeError::InvalidInput`]
 //!   naming only the relative path (never the content).
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -66,7 +66,7 @@ fn open_root(root: &Path) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn openat(dir: &OwnedFd, name: &CString, flags: libc::c_int, mode: u32) -> io::Result<OwnedFd> {
+fn openat(dir: &OwnedFd, name: &CStr, flags: libc::c_int, mode: u32) -> io::Result<OwnedFd> {
     // SAFETY: `dir` is a live directory descriptor and `name` a valid C string.
     let fd = cvt(unsafe {
         libc::openat(
@@ -80,18 +80,18 @@ fn openat(dir: &OwnedFd, name: &CString, flags: libc::c_int, mode: u32) -> io::R
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn mkdirat(dir: &OwnedFd, name: &CString, mode: u32) -> io::Result<()> {
+fn mkdirat(dir: &OwnedFd, name: &CStr, mode: u32) -> io::Result<()> {
     // SAFETY: `dir` is a live directory descriptor and `name` a valid C string.
     cvt(unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), mode_t(mode)) }).map(|_| ())
 }
 
-fn unlinkat(dir: &OwnedFd, name: &CString) -> io::Result<()> {
+fn unlinkat(dir: &OwnedFd, name: &CStr) -> io::Result<()> {
     // SAFETY: `dir` is a live directory descriptor and `name` a valid C string.
     cvt(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) }).map(|_| ())
 }
 
 /// Whether `name` in `dir` is itself a symbolic link (not followed).
-fn is_symlink_at(dir: &OwnedFd, name: &CString) -> bool {
+fn is_symlink_at(dir: &OwnedFd, name: &CStr) -> bool {
     let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `st` is a valid out-pointer for one `struct stat`.
     let rc = unsafe {
@@ -298,31 +298,27 @@ pub(crate) fn drain_images(root: &Path) -> Option<Vec<(String, Vec<u8>)>> {
     use std::os::unix::fs::MetadataExt;
     use vesper_proto::runner_node::{IMAGE_BYTES, IMAGE_SLOTS};
     let (dir, _) = open_existing_parent(root, Path::new(".vesper-run/outbox/.keep"))?;
-    #[cfg(target_os = "linux")]
-    let path = format!("/proc/self/fd/{}", dir.as_raw_fd());
-    #[cfg(not(target_os = "linux"))]
-    let path = format!("/dev/fd/{}", dir.as_raw_fd());
-    let entries = std::fs::read_dir(path).ok()?;
+    // Enumerate the pinned directory itself. Darwin's /dev/fd entries cannot
+    // be listed with read_dir, and reopening the workspace path would race
+    // with the running agent replacing its outbox.
+    let entries = rustix::fs::Dir::read_from(&dir).ok()?;
     let mut files = vec![];
-    for entry in entries.flatten().take(1024) {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
+    for entry in entries.take(1024) {
+        let entry = entry.ok()?;
+        let n = entry.file_name();
+        let Ok(name) = n.to_str() else { continue };
         if name.starts_with('.') {
             continue;
         }
-        let Ok(n) = CString::new(name.as_bytes()) else {
-            continue;
-        };
         let opened = openat(
             &dir,
-            &n,
+            n,
             libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
             0,
         );
         // Unlinked even when it can't be opened (a symlink), so nothing is
         // left for a later turn.
-        let _ = unlinkat(&dir, &n);
+        let _ = unlinkat(&dir, n);
         let Ok(fd) = opened else {
             continue;
         };
@@ -341,7 +337,7 @@ pub(crate) fn drain_images(root: &Path) -> Option<Vec<(String, Vec<u8>)>> {
             .is_ok()
             && bytes.len() <= IMAGE_BYTES
         {
-            files.push((name, bytes));
+            files.push((name.to_owned(), bytes));
         }
     }
     Some(files)
@@ -446,6 +442,7 @@ mod tests {
             .collect();
         assert_eq!(left, vec![std::ffi::OsString::from(".keep")]);
         assert_eq!(std::fs::read_to_string(&secret).expect("secret"), "token");
+        assert_eq!(drain_images(&root), Some(vec![]));
         // An absent prepared outbox is different from an empty one.
         assert!(drain_images(tmp.path()).is_none());
     }

@@ -875,3 +875,11 @@ fn check_receipts_only_report_results_within_the_selected_turn() {
     assert!(second[0].done && !second[0].failed);
     assert_eq!(second[0].output.as_deref(), Some("passed"));
 }
+
+#[test]
+fn every_streaming_fence_has_an_activity() {
+    for kind in vesper_client_rich_blocks::streaming::rb_streaming_rich_fence_languages() {
+        let status = super::events::status_of_tool("reply_block", &json!({"kind":kind}));
+        assert_ne!(status.kind, "thinking", "missing activity for {kind}");
+    }
+}

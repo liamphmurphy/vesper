@@ -318,7 +318,18 @@ impl Workspace {
                 tab.last_activity = Some(jiff::Timestamp::now());
                 follow = true;
             }
-            Update::Partial(text) => session.partial = Some(text),
+            Update::Partial(text) => {
+                let scanner = &mut tab.activity.fences;
+                if !session
+                    .partial
+                    .as_ref()
+                    .is_some_and(|old| text.starts_with(old.as_str()))
+                {
+                    scanner.reset()
+                }
+                scanner.advance(&text);
+                session.partial = Some(text)
+            }
             Update::GateProgress(run, progress) => {
                 if !session.busy || !tab.activity.gate_progress(&run, *progress) {
                     return;
@@ -346,6 +357,7 @@ impl Workspace {
                 tab.running = false;
                 session.proposal = proposal;
                 session.partial = None;
+                tab.activity.fences.reset();
                 // Preserve earlier pages only when the fresh window overlaps them.
                 let keep = if messages.more {
                     messages
@@ -368,6 +380,7 @@ impl Workspace {
             Update::Failed(error) => {
                 session.error = Some(error);
                 session.partial = None;
+                tab.activity.fences.reset();
                 session.syncing = false;
                 session.busy = false;
             }

@@ -244,6 +244,7 @@ fn tool(id: &'static str, icon: impl Into<gpui_component::Icon>) -> Button {
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::register_workspace(cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search spaces"));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let pages = if host::managed() {

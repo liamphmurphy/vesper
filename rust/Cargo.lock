@@ -8955,6 +8955,7 @@ dependencies = [
  "http",
  "libc",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "serde_yaml",

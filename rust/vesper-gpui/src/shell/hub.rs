@@ -477,6 +477,18 @@ impl Workspace {
         let library = path.starts_with("library") || path.starts_with("memories");
         let moment = path == "memories";
         let reader = path.starts_with("reader/annotations");
+        let completed =
+            path.ends_with("/link-status") && body.as_ref().is_some_and(|v| v["status"] == "done");
+        let completed_kind = self.hub.library.detail.as_ref().map(|it| {
+            if field(it, "video_id").is_empty() {
+                "web"
+            } else {
+                "video"
+            }
+        });
+        if completed {
+            self.hub.library.scroll_save = None;
+        }
         let undo = match path.as_str() {
             "inbox/unread-all" => Some("inbox_cleared_ids"),
             "mail/triage-log/restore" => Some("mail_triage_cleared_ids"),
@@ -514,6 +526,9 @@ impl Workspace {
                         }
                         if let Some(k) = undo {
                             ws.hub.mission.cleared[k] = Value::Null;
+                        }
+                        if completed&&let (Some(id),Some(kind))=(&active_item,completed_kind){
+                           ws.request(Method::PUT,"/api/v1/reader/progress".into(),Some(json!({"source_id":id,"source_kind":kind,"percent":100,"position":{"percent":100}})),w,cx,|s,r,_,cx|{if r.is_err(){s.hub.notice=Some("Marked done, but reading progress could not be saved.".into());cx.notify()}});
                         }
                         if (reader || library)
                             && (generation != ws.hub.library.generation
@@ -768,7 +783,19 @@ impl Workspace {
                             .child(button("confirm-hub", "Confirm").primary().on_click(
                                 cx.listener(|s, _, w, cx| {
                                     if let Some(c) = s.hub.confirmation.take() {
-                                        s.hub_write(c.method, c.path, c.body, w, cx)
+                                        if c.path == "moments/selection"
+                                            || c.path == "library/bulk-delete"
+                                                && s.hub.library.kind == "link"
+                                        {
+                                            s.schedule_removal(
+                                                c.path == "moments/selection",
+                                                c.body,
+                                                w,
+                                                cx,
+                                            )
+                                        } else {
+                                            s.hub_write(c.method, c.path, c.body, w, cx)
+                                        }
                                     }
                                 }),
                             )),

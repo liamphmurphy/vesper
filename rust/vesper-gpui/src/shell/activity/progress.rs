@@ -88,8 +88,16 @@ impl TurnCards {
                 TaRunnerNoticeTone::Danger => style::RED,
             };
             cards = cards.child(
-                frame()
-                    .child(div().text_color(rgb(color)).child(n.title.clone()))
+                style::chat_panel()
+                    .my_1()
+                    .child(style::card_header(
+                        gpui_kit_assets::IconName::CircleAlert,
+                        color,
+                        n.title.clone(),
+                        "",
+                    ))
+                    .pl_3()
+                    .pb_2()
                     .children(n.detail.clone()),
             );
         }
@@ -98,7 +106,13 @@ impl TurnCards {
             let key = format!("{run}-{seq}-{}", diff.id);
             cards = cards.child(
                 frame()
-                    .child(div().child(format!("{:?} memory · {}", diff.action, diff.title)))
+                    .child(style::card_header(
+                        gpui_kit_assets::IconName::Sparkles,
+                        style::VIOLET,
+                        "Memory",
+                        format!("{:?}", diff.action),
+                    ))
+                    .child(diff.title.clone())
                     .child(
                         Button::new(key.clone())
                             .small()
@@ -112,27 +126,34 @@ impl TurnCards {
         if !self.recall.is_empty() {
             let run = run.to_string();
             let key = run.clone();
-            let mut detail = frame().child(
-                Button::new(format!("recall-{run}-{seq}"))
-                    .small()
-                    .ghost()
-                    .label(format!(
-                        "{} Recalled {} sources",
-                        if self.expanded { "▾" } else { "▸" },
-                        self.recall.len()
-                    ))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(c) = s
-                            .pages
-                            .get_mut(i)
-                            .and_then(|d| d.activity.runs.get_mut(&key))
-                            .and_then(|r| r.cards.get_mut(&seq))
-                        {
-                            c.expanded = !c.expanded;
-                            cx.notify()
-                        }
-                    })),
-            );
+            let mut detail = frame()
+                .child(style::card_header(
+                    gpui_kit_assets::IconName::BookOpen,
+                    style::BLUE,
+                    "Recalled sources",
+                    self.recall.len().to_string(),
+                ))
+                .child(
+                    Button::new(format!("recall-{run}-{seq}"))
+                        .small()
+                        .ghost()
+                        .label(if self.expanded {
+                            "▾ Hide context"
+                        } else {
+                            "▸ Review context"
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(c) = s
+                                .pages
+                                .get_mut(i)
+                                .and_then(|d| d.activity.runs.get_mut(&key))
+                                .and_then(|r| r.cards.get_mut(&seq))
+                            {
+                                c.expanded = !c.expanded;
+                                cx.notify()
+                            }
+                        })),
+                );
             if self.expanded {
                 for (j, item) in self.recall.iter().enumerate() {
                     let id = &item.id;
