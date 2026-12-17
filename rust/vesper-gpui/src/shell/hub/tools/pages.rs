@@ -57,6 +57,7 @@ pub(in crate::shell) struct State {
     zoom_mockup: bool,
     http_views: HashMap<String, studios::ResponseView>,
     baseline: Option<(String, String)>,
+    eval_case: Option<String>,
     period: usize,
     report_persona: String,
     report_effort: String,
@@ -308,8 +309,13 @@ impl Workspace {
         let state = &mut self.hub.tools.pages;
         let same = state.selected.get(&p).is_some_and(|s| s == id);
         state.selected.insert(p, id.into());
-        state.sub.remove(&p);
-        if p != Learn || !same {
+        if p != Evals || !same {
+            state.sub.remove(&p);
+        }
+        if p == Evals && !same {
+            state.eval_case = None;
+        }
+        if !matches!(p, Learn | Evals | Scheduled) || !same && p != Scheduled {
             state.section.remove(&p);
         }
         state.feedback = None;
@@ -520,6 +526,16 @@ impl Workspace {
     }
     pub(super) fn page_side(&self, p: Destination, cx: &Cx) -> Div {
         let mut nav = stack().gap_1();
+        if let Some(name) = match p {
+            Evals => Some("Evaluation suites"),
+            Recorder => Some("Recordings"),
+            Desktops => Some("Fleet"),
+            Http => Some("Workspace"),
+            Scheduled => Some("Tasks"),
+            _ => None,
+        } {
+            nav = nav.child(sidebar_group(name));
+        }
         if matches!(p, Reports | Calendar) {
             return self.destination_links(p, cx);
         }
@@ -531,7 +547,7 @@ impl Workspace {
                     Recorder => "New recording",
                     Scheduled => "All tasks",
                     Http => "Workspaces",
-                    Evals => "Suites",
+                    Evals => "All suites",
                     Desktops => "Fleet",
                     Slides => "All decks",
                     Designs => "All designs",
@@ -555,10 +571,43 @@ impl Workspace {
             let id = string(v, "id");
             nav = nav.child(
                 side_item(("entry", i), title(v), id == self.selected(p))
+                    .when(matches!(p, Evals | Desktops | Recorder | Http), |b| {
+                        b.icon(hig::icon(p.icon(), MUTED, 15.))
+                    })
                     .when(matches!(p, Canvases | Artifacts), |b| b.pl(px(12.)))
                     .tooltip(title(v))
                     .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, &id, w, cx))),
             )
+        }
+        if p == Evals {
+            if !self.selected(p).is_empty() {
+                nav = nav.child(sidebar_group("Recent runs"));
+                for (i, r) in self
+                    .hub
+                    .rows("Evaluations", "runs")
+                    .iter()
+                    .filter(|r| r["suite_id"] == self.selected(p))
+                    .take(6)
+                    .enumerate()
+                {
+                    let rid = string(r, "id");
+                    nav = nav.child(
+                        side_item(("recent-run", i), string(r, "label"), self.sub(p) == rid)
+                            .icon(hig::icon(Glyph::Clock, MUTED, 15.))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.hub.tools.pages.sub.insert(Evals, rid.clone());
+                                s.hub.tools.pages.section.insert(Evals, 1);
+                                s.choose_tool(Route::Page(Evals), w, cx)
+                            })),
+                    );
+                }
+            }
+            nav = nav.child(link(
+                "sidebar-new-suite",
+                "+ New suite…",
+                cx,
+                |s, w, cx| s.eval_form(Value::Null, w, cx),
+            ));
         }
         nav
     }
@@ -763,7 +812,7 @@ impl Workspace {
                 .child(self.spreadsheets_page(width, cx));
         }
         let mut d = stack().gap_3().w_full().max_w(px(1080.));
-        if !selected_id.is_empty() {
+        if !selected_id.is_empty() && !matches!(p, Evals | Scheduled | Desktops) {
             d = d.child(
                 row()
                     .child(link(
