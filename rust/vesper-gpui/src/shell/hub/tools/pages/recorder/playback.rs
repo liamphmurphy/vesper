@@ -97,8 +97,8 @@ fn segment(rows: &[Value], ms: i64) -> Option<usize> {
     rows.iter()
         .rposition(|r| n(r, "start_ms") <= ms && (r["end_ms"].is_null() || ms < n(r, "end_ms")))
 }
-fn clock(ms: i64) -> String {
-    format!("{}:{:02}", ms / 60000, ms / 1000 % 60)
+pub(super) fn clock(ms: i64) -> String {
+    format!("{:02}:{:02}", ms / 60000, ms / 1000 % 60)
 }
 
 impl Workspace {
@@ -110,8 +110,18 @@ impl Workspace {
             let _ = session.commands.send(ms.to_string());
             return;
         }
-        let Some(client) = &self.client else { return };
-        let rx = client.recording_audio(id.clone(), None);
+        let local = id.is_empty();
+        let rx = if local {
+            let Some(take) = &self.hub.tools.pages.pending_audio else {
+                return;
+            };
+            let (tx, rx) = async_channel::bounded(1);
+            let _ = tx.try_send(Ok(take.bytes.clone()));
+            rx
+        } else {
+            let Some(client) = &self.client else { return };
+            client.recording_audio(id.clone(), None)
+        };
         let epoch = self.account.epoch;
         let (commands, queue) = mpsc::channel();
         let _ = commands.send(ms.to_string());
@@ -121,7 +131,7 @@ impl Workspace {
             commands,
             pos: Position::default(),
             active: None,
-            follow: false,
+            follow: local,
             scroll: ScrollHandle::new(),
         });
         cx.spawn_in(w, async move |this, cx| {
@@ -150,8 +160,16 @@ impl Workspace {
                             if !current(s) {
                                 return false;
                             }
-                            let active =
-                                segment(array(s.hub.data("Recording"), "segments"), pos.ms);
+                            let active = if local {
+                                s.hub
+                                    .tools
+                                    .pages
+                                    .pending_audio
+                                    .as_ref()
+                                    .and_then(|a| segment(&a.segments, pos.ms))
+                            } else {
+                                segment(array(s.hub.data("Recording"), "segments"), pos.ms)
+                            };
                             let session = s.hub.tools.pages.playback.as_mut().unwrap();
                             if session.follow
                                 && active != session.active
@@ -179,6 +197,85 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    pub(super) fn preview_bar(&self, take: &Recording, cx: &Cx) -> Div {
+        let session = self.hub.tools.pages.playback.as_ref();
+        let pos = session.map_or(0, |p| p.pos.ms);
+        let playing = session.is_some_and(|p| p.pos.playing);
+        let toggle = link(
+            "preview",
+            if playing { "Ⅱ" } else { "▷" },
+            cx,
+            move |s, w, cx| {
+                if let Some(p) = &s.hub.tools.pages.playback {
+                    let _ = p.commands.send(
+                        if playing {
+                            "pause"
+                        } else if p.pos.ms >= p.pos.duration {
+                            "0"
+                        } else {
+                            "resume"
+                        }
+                        .into(),
+                    );
+                } else {
+                    s.play_recording(String::new(), 0, w, cx)
+                }
+            },
+        )
+        .tooltip(if playing { "Pause" } else { "Play" })
+        .primary()
+        .rounded_full()
+        .size(px(36.));
+        let count = take
+            .levels
+            .len()
+            .clamp(1, if self.roomy(cx) { 96 } else { 42 });
+        let count = if take.levels.is_empty() { 40 } else { count };
+        let bars = row().gap_0().h(px(40.)).children((0..count).map(|i| {
+            let start = take.duration * i as i64 / count as i64;
+            let end = take.duration * (i + 1) as i64 / count as i64;
+            let level = take.levels
+                [i * take.levels.len() / count..(i + 1) * take.levels.len() / count]
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(0);
+            div()
+                .id(("seek-take", i))
+                .flex()
+                .flex_1()
+                .h_full()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_click(
+                    cx.listener(move |s, _, w, cx| s.play_recording(String::new(), start, w, cx)),
+                )
+                .child(
+                    div()
+                        .w(relative(0.57))
+                        .max_w(px(4.))
+                        .rounded_full()
+                        .h(px(if start <= pos && pos < end {
+                            38.
+                        } else {
+                            3. + level as f32 * 0.53
+                        }))
+                        .bg(rgb(if start <= pos { BLUE } else { hig::SOFT })),
+                )
+        }));
+        panel().p_4().child(
+            row().gap_4().child(toggle).child(
+                stack().flex_1().child(bars).child(
+                    row()
+                        .justify_between()
+                        .child(meta(clock(pos)).text_color(rgb(BLUE)))
+                        .child(meta(clock(take.duration))),
+                ),
+            ),
+        )
     }
 
     pub(super) fn playback_bar(&self, id: &str, available: bool, cx: &Cx) -> Div {

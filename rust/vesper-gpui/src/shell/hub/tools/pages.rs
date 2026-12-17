@@ -85,6 +85,7 @@ pub(in crate::shell) struct State {
     caption: String,
     recent_voices: Option<(String, Vec<Value>)>,
     confirm_discard: bool,
+    review_speakers: bool,
     pending_audio: Option<recorder::Recording>,
     playback: Option<recorder::playback::Session>,
 }
@@ -561,6 +562,7 @@ impl Workspace {
                 "all",
                 match p {
                     Learn => "Modules",
+                    Recorder if self.hub.tools.pages.pending_audio.is_some() => "Review take",
                     Recorder => "New recording",
                     Scheduled => "All tasks",
                     Http => "Workspaces",
@@ -578,6 +580,20 @@ impl Workspace {
             .icon(hig::icon(p.icon(), BLUE, 15.))
             .on_click(cx.listener(move |s, _, w, cx| s.open_page(p, "", w, cx))),
         );
+        if p == Recorder {
+            nav = nav
+                .child(
+                    side_item("search-transcripts", "Search transcripts…", false)
+                        .icon(hig::icon(Glyph::Search, MUTED, 15.))
+                        .on_click(cx.listener(|s, _, w, cx| s.find_words(w, cx))),
+                )
+                .child(
+                    side_item("saved-voices", "Saved voices…", false)
+                        .icon(hig::icon(p.icon(), MUTED, 15.))
+                        .on_click(cx.listener(|s, _, w, cx| s.saved_voices(w, cx))),
+                )
+                .child(sidebar_group("Recent"));
+        }
         for (i, v) in self
             .entries(p)
             .iter()
@@ -883,7 +899,7 @@ impl Workspace {
                     .child(div().flex_1())
                     .child(self.tool_actions(Route::Page(p), cx)),
             )
-        } else if p == Recorder {
+        } else if p == Recorder && self.hub.tools.pages.pending_audio.is_none() {
             d = d.child(self.page_heading(p, cx).flex_none().w_full());
         }
         let content = match p {
