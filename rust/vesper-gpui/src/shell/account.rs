@@ -120,6 +120,13 @@ impl Workspace {
     }
 
     fn authorize(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.desktop.embedded {
+            self.account.error =
+                Some("Quit the local workspace before connecting to another server.");
+            cx.notify();
+            return;
+        }
         let base = match live::origin(self.account.url.read(cx).value().as_ref()) {
             Ok(url) => url,
             Err(e) => {
@@ -167,24 +174,87 @@ impl Workspace {
     pub(super) fn account_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let a = &self.account;
         let waiting = a.pending.is_some() || a.loading;
-        div().w_full().flex().flex_col().gap_2().p_4().bg(rgb(SURFACE))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Connect to Vesper"))
-            .child("Use an existing server. Approve this device in your browser. On Mac, this app remembers the session in its own Keychain entry.")
-            .child(div().flex().items_center().gap_2()
-                .child(Input::new(&a.url).aria_label("Server URL").disabled(waiting))
-                .when(!waiting,|v|v.child(Button::new("login").primary().label("Sign in")
-                    .on_click(cx.listener(|this,_,w,cx|this.authorize(w,cx)))))
-                .when_some(a.verify.clone(),|v,url|v.child(Button::new("verify").primary().label("Open browser")
-                    .on_click(move|_,_,cx|cx.open_url(&url))))
-                .when(!a.loading,|v|v.child(Button::new("dismiss-login").label("Cancel").on_click(cx.listener(|this,_,_,cx|{
-                    if let Some(rx)=this.account.pending.take(){rx.close();}
-                    this.account.showing=false;
-                    this.account.verify=None;
-                    this.account.error=None;
-                    cx.notify();
-                })))))
-            .when(waiting, |v|v.child(if a.loading {"Loading conversations…"} else {"Waiting for approval…"}))
-            .when_some(a.error,|v,error|v.child(div().text_color(rgb(hig::RED)).child(error)))
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .bg(rgb(SURFACE))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Connect to Vesper"),
+            )
+            .child("Enter the server address and approve this device in your browser.")
+            .map(|panel| {
+                #[cfg(target_os = "linux")]
+                if !waiting
+                    && (self.desktop.login.is_none() || self.desktop.embedded)
+                    && cx.has_global::<linux::Services>()
+                    && std::env::current_exe()
+                        .is_ok_and(|path| path.with_file_name("vesper").is_file())
+                {
+                    return panel.child(
+                        Button::new("local-workspace")
+                            .label("Start local workspace")
+                            .on_click(cx.listener(|s, _, _, cx| s.start_local(cx))),
+                    );
+                }
+                panel
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Input::new(&a.url)
+                            .aria_label("Server URL")
+                            .disabled(waiting),
+                    )
+                    .when(!waiting, |v| {
+                        v.child(
+                            Button::new("login")
+                                .primary()
+                                .label("Sign in")
+                                .on_click(cx.listener(|this, _, w, cx| this.authorize(w, cx))),
+                        )
+                    })
+                    .when_some(a.verify.clone(), |v, url| {
+                        v.child(
+                            Button::new("verify")
+                                .primary()
+                                .label("Open browser")
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    })
+                    .when(!a.loading, |v| {
+                        v.child(
+                            Button::new("dismiss-login")
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(rx) = this.account.pending.take() {
+                                        rx.close();
+                                    }
+                                    this.account.showing = false;
+                                    this.account.verify = None;
+                                    this.account.error = None;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .when(waiting, |v| {
+                v.child(if a.loading {
+                    "Loading conversations…"
+                } else {
+                    "Waiting for approval…"
+                })
+            })
+            .when_some(a.error, |v, error| {
+                v.child(div().text_color(rgb(hig::RED)).child(error))
+            })
     }
 
     pub(super) fn begin(
@@ -225,9 +295,19 @@ impl Workspace {
                     user: data.user,
                 };
                 let scope = login.identity();
+                #[cfg(target_os = "linux")]
+                let scope = if view.desktop.embedded {
+                    format!("local-workspace\n{}", login.user)
+                } else {
+                    scope
+                };
                 if !demo
                     && let Some(previous) = &view.desktop.login
-                    && previous.identity() != scope
+                    && if cfg!(target_os = "linux") && view.desktop.embedded {
+                        previous.user != login.user
+                    } else {
+                        previous.identity() != scope
+                    }
                 {
                     view.account.error = Some("Sign in to the same account or sign out first.");
                     view.account.showing = true;
@@ -246,6 +326,9 @@ impl Workspace {
                     if !cfg!(feature = "snapshots")
                         && view.desktop.store.is_some()
                         && !host::managed()
+                        && !(cfg!(target_os = "linux")
+                            && (view.desktop.embedded
+                                || std::env::var_os("VESPER_USER_DATA_DIR").is_some()))
                         && !reconnecting
                         && view
                             .desktop
@@ -284,7 +367,7 @@ impl Workspace {
                 view.update_personas(&data.personas, w, cx);
                 view.repos = data.repos;
                 view.models = data.models;
-                if host::managed() && !view.account.demo {
+                if (host::managed() || view.desktop.embedded) && !view.account.demo {
                     view.request(
                         Method::GET,
                         "/api/v1/me".into(),

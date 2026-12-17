@@ -8,7 +8,6 @@ use serde_json::json;
 use std::collections::HashMap;
 use vesper_transport::Method;
 mod apps;
-#[cfg(target_os = "macos")]
 mod custom;
 #[cfg(feature = "snapshots")]
 mod fixtures;
@@ -103,7 +102,6 @@ pub(super) struct Hub {
     pub(super) quiz_receipts: HashMap<(String, u64), String>,
     pub(in crate::shell) tools: Tools,
     home: home::Home,
-    #[cfg(target_os = "macos")]
     custom: Option<custom::Runtime>,
     mission: mission::Mission,
     library: library::Library,
@@ -137,7 +135,6 @@ impl Hub {
             quiz_receipts: HashMap::new(),
             tools: Tools::new(w, cx),
             home: home::Home::new(),
-            #[cfg(target_os = "macos")]
             custom: None,
             mission: mission::Mission::new(w, cx),
             library: library::Library::new(w, cx),
@@ -483,7 +480,6 @@ impl Workspace {
                     Err(_) => {
                         ws.hub.failed.push(key);
                         ws.hub.data.remove(key);
-                        #[cfg(target_os = "macos")]
                         if key == "App" {
                             ws.close_custom_app();
                         }

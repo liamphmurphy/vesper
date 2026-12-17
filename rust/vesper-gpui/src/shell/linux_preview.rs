@@ -10,8 +10,9 @@ use std::{
     sync::Arc,
 };
 
-struct Browser {
-    command: async_channel::Sender<Value>,
+#[derive(Clone)]
+pub(super) struct Browser {
+    pub(super) command: async_channel::Sender<Value>,
     frame: Option<Arc<Image>>,
     tick: Rc<Cell<bool>>,
     failed: bool,
@@ -19,6 +20,7 @@ struct Browser {
 }
 fn serve(
     html: String,
+    bridge: Option<async_channel::Sender<String>>,
     commands: async_channel::Receiver<Value>,
     frames: async_channel::Sender<Vec<u8>>,
 ) -> std::io::Result<()> {
@@ -48,11 +50,28 @@ fn serve(
     let deadline = Arc::new(std::sync::Mutex::new(Some(std::time::Instant::now())));
     let pending = deadline.clone();
     let io = std::thread::spawn(move || -> std::io::Result<()> {
-        writeln!(input, "{}", json!(html))?;
+        writeln!(input, "{}", json!([html, bridge.is_some()]))?;
         loop {
             let mut len = [0; 4];
             output.read_exact(&mut len)?;
-            let size = u32::from_be_bytes(len) as usize;
+            // High bit indicates a bounded message from the trusted app host.
+            // Ordinary previews have no message channel.
+            let word = u32::from_be_bytes(len);
+            let size = (word & 0x7fff_ffff) as usize;
+            if word >> 31 != 0 {
+                let Some(tx) = &bridge else {
+                    break;
+                };
+                if size > 1024 * 1024 {
+                    break;
+                }
+                let mut msg = vec![0; size];
+                output.read_exact(&mut msg)?;
+                if let Ok(s) = String::from_utf8(msg) {
+                    let _ = tx.try_send(s);
+                }
+                continue;
+            }
             if size == 0 || size > 4 * 1024 * 1024 {
                 break;
             }
@@ -86,6 +105,55 @@ fn serve(
     let _ = child.wait();
     Ok(())
 }
+impl Browser {
+    pub(super) fn new(
+        html: String,
+        bridge: Option<async_channel::Sender<String>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (command, commands) = async_channel::bounded(32);
+        let (frames, rx) = async_channel::bounded(1);
+
+        std::thread::spawn(move || {
+            let _ = serve(html, bridge, commands, frames);
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            while let Ok(data) = rx.recv().await {
+                if this
+                    .update_in(cx, |s: &mut Browser, w, _| {
+                        s.frame = Some(Arc::new(Image::from_bytes(ImageFormat::Png, data)));
+                        w.refresh()
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = this.update_in(cx, |s, w, _| {
+                s.failed = true;
+                w.refresh()
+            });
+        })
+        .detach();
+        Browser {
+            command,
+            frame: None,
+            tick: Rc::default(),
+            failed: false,
+            focus: cx.focus_handle(),
+        }
+    }
+}
+pub(super) fn app_surface(browser: &Entity<Browser>, cx: &mut App) -> Div {
+    surface(
+        &browser.read(cx).clone(),
+        div().flex_1().min_w_0().overflow_hidden(),
+        false,
+        true,
+        cx,
+    )
+}
 pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -> Div {
     let attempt = w.use_keyed_state("browser-settings", cx, |_, _| (0usize, false, false));
     let (index, large, show_source) = *attempt.read(cx);
@@ -95,39 +163,7 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
     let browser = w.use_keyed_state(
         format!("offline-browser-{index}-{}", hash.finish()),
         cx,
-        |w, cx| {
-            let (command, commands) = async_channel::bounded(32);
-            let (frames, rx) = async_channel::bounded(1);
-            let html = super::inline::isolated(source);
-            std::thread::spawn(move || {
-                let _ = serve(html, commands, frames);
-            });
-            cx.spawn_in(w, async move |this, cx| {
-                while let Ok(data) = rx.recv().await {
-                    if this
-                        .update_in(cx, |s: &mut Browser, w, _| {
-                            s.frame = Some(Arc::new(Image::from_bytes(ImageFormat::Png, data)));
-                            w.refresh()
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                let _ = this.update_in(cx, |s, w, _| {
-                    s.failed = true;
-                    w.refresh()
-                });
-            })
-            .detach();
-            Browser {
-                command,
-                frame: None,
-                tick: Rc::default(),
-                failed: false,
-                focus: cx.focus_handle(),
-            }
-        },
+        |w, cx| Browser::new(super::inline::isolated(source), None, w, cx),
     );
     let b = browser.read(cx);
     let mut header = div()
@@ -169,6 +205,9 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
     if show_source {
         return panel.child(rich::source_code("preview-html", source, "html"));
     }
+    surface(&b.clone(), panel, hidden, large, cx)
+}
+fn surface(b: &Browser, panel: Div, hidden: bool, large: bool, cx: &mut App) -> Div {
     if b.failed {
         return panel.child(
             "Preview unavailable. Check Qt WebEngine and Linux user namespace support, then retry.",

@@ -18,7 +18,7 @@ gpui = { version = "=0.3.0", default-features = false }
 gpui-base = "=1.0.0"
 gpui-component = { version = "=1.0.0", features = ["syntect"] }
 gpui-kit-assets = "=1.0.0"
-gpui_platform = { version = "=0.3.0", default-features = false, features = ["x11", "wayland", "font-kit", "runtime_shaders"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "font-kit", "runtime_shaders"] }
 vesper-client-store = { path = "../crates/client/vesper-client-store" }
 vesper-client-scenes = { path = "../crates/client/vesper-client-scenes" }
 vesper-client-shell = { path = "../crates/client/vesper-client-shell" }
@@ -60,3 +60,7 @@ objc2-foundation = { version = "0.3", features = ["objc2-core-services"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKContentRuleListStore", "WKContentRuleList", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKNavigation", "WKSnapshotConfiguration", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKPreferences", "objc2-app-kit", "objc2-core-foundation", "block2"] }
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard","NSDockTile","NSApplication","NSView","NSResponder","NSWindow","NSImage"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+vesper-desktop = { path = "../crates/vesper-desktop" }
+tokio = { version = "1", features = ["process", "io-util", "net", "rt-multi-thread"] }

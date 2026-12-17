@@ -20,6 +20,10 @@ pub(super) struct Prefs {
     filter: Entity<InputState>,
     search: Entity<InputState>,
 }
+#[cfg(target_os = "linux")]
+const DESKTOP_GROUP: &str = "Linux App";
+#[cfg(target_os = "macos")]
+const DESKTOP_GROUP: &str = "Mac App";
 /// Paths and groups follow the native settings navigation. Only fetch the selected section.
 pub(super) const PANES: &[(&str, &str, &str)] = &[
     ("you", "You", "Personal"),
@@ -38,7 +42,7 @@ pub(super) const PANES: &[(&str, &str, &str)] = &[
     ("runners", "Runners", ""),
     ("spaces", "Spaces", ""),
     ("sign-in", "Sign-in", ""),
-    ("general", "General", "Mac App"),
+    ("general", "General", DESKTOP_GROUP),
     ("notifications", "Notifications", ""),
     ("shortcuts", "Shortcuts", ""),
     ("files", "Files & Links", ""),
@@ -559,6 +563,8 @@ impl Workspace {
                     .child(link("mission", "Open Mission Control", cx, |s, w, cx| s.show_route(Route::Mission, w, cx)))
             }
             "shortcuts" => {
+                #[cfg(target_os="linux")]
+                {d=d.child(setting("Quick Capture","Ctrl+Alt+N")).child(setting("Screenshot to Chat","Ctrl+Alt+S")).child(setting("Window snapshot to Chat","Ctrl+Alt+W"));}
                 for (k, mac, other) in [
                     ("Settings", "⌘,", "Ctrl+,"),
                     ("Mission Control", "⌘0", "Ctrl+0"),

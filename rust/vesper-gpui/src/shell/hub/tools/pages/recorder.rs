@@ -1,5 +1,4 @@
 use super::*;
-#[cfg(target_os = "macos")]
 pub(super) mod playback;
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Recording {
@@ -52,6 +51,78 @@ fn scratchpad_requires_consent() {
 }
 
 impl Recording {
+    #[cfg(target_os = "linux")]
+    fn capture_linux(stop: std::sync::mpsc::Receiver<()>) -> Result<Option<Self>, &'static str> {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        // Capture through PipeWire's PulseAudio service. A private file lets the
+        // encoder finalize a seekable container before the existing review step.
+        let out = tempfile::Builder::new()
+            .suffix(".m4a")
+            .tempfile()
+            .map_err(|_| "Cannot create a private recording.")?;
+        let error = "Recording failed. Check PipeWire microphone permissions and FFmpeg.";
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-v", "error", "-y", "-f", "pulse", "-i", "default", "-ac", "1", "-ar", "24000",
+                "-c:a", "aac", "-b:a", "64k", "-t", "3600",
+            ])
+            .arg(out.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| error)?;
+        let start = Instant::now();
+        let mut stopping = None;
+        let status = loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                break status;
+            }
+            if let Some(deadline) = stopping {
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            } else if start.elapsed() >= Duration::from_secs(3600)
+                || !matches!(
+                    stop.recv_timeout(Duration::from_millis(100)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                )
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(b"q");
+                }
+                stopping = Some(Instant::now() + Duration::from_secs(4));
+            }
+        };
+        if !status.success() {
+            return Err(error);
+        }
+        let bytes = std::fs::read(out.path()).map_err(|_| error)?;
+        if bytes.len() < 1024 {
+            return Err("No microphone audio captured.");
+        }
+        Ok(Some(Self {
+            protected: false,
+            notes: String::new(),
+            attach: None,
+            bytes,
+            clusters: vec![],
+            segments: vec![],
+            combined: false,
+            speakers: vec![],
+            duration: start.elapsed().as_millis() as i64,
+            text: String::new(),
+            id: String::new(),
+        }))
+    }
+    #[cfg(target_os = "macos")]
     fn capture(tx: async_channel::Sender<String>) -> Result<Option<Self>, &'static str> {
         let path = std::env::current_exe()
             .map_err(|_| "Missing app bundle")?
@@ -118,34 +189,57 @@ impl Workspace {
             return;
         }
         self.hub.tools.pages.capture = true;
-        let (tx, rx) = async_channel::bounded(4);
-        let account = self.account.epoch;
-        cx.spawn_in(w, async move |this, cx| {
-            while let Ok(text) = rx.recv().await {
-                if this
-                    .update_in(cx, |s, _, cx| {
-                        if s.account.epoch == account && s.hub.tools.pages.capture {
-                            s.hub.tools.pages.caption = text;
-                            cx.notify()
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+        #[cfg(target_os = "linux")]
+        let stop = {
+            let (tx, stop) = std::sync::mpsc::channel();
+            self.hub.tools.pages.stop_capture = Some(tx);
+            stop
+        };
+        #[cfg(target_os = "macos")]
+        let tx = {
+            let (tx, rx) = async_channel::bounded(4);
+            let account = self.account.epoch;
+            cx.spawn_in(w, async move |this, cx| {
+                while let Ok(text) = rx.recv().await {
+                    if this
+                        .update_in(cx, |s, _, cx| {
+                            if s.account.epoch == account && s.hub.tools.pages.capture {
+                                s.hub.tools.pages.caption = text;
+                                cx.notify()
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
+            tx
+        };
         let epoch = self.account.epoch;
         cx.spawn_in(w, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { Recording::capture(tx) })
+                .spawn(async move {
+                    #[cfg(target_os = "macos")]
+                    {
+                        Recording::capture(tx)
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        Recording::capture_linux(stop)
+                    }
+                })
                 .await;
             let _ =
                 this.update_in(cx, |s, w, cx| {
                     if s.account.epoch != epoch {
                         return;
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        s.hub.tools.pages.stop_capture = None;
                     }
                     s.hub.tools.pages.capture = false;
                     s.hub.tools.pages.caption.clear();
@@ -295,41 +389,7 @@ impl Workspace {
         )
     }
     pub(in crate::shell) fn stop_playback(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            self.hub.tools.pages.playback = None;
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    fn play_recording(&self, id: String, ms: i64, w: &mut Window, cx: &mut Cx) {
-        let Some(client) = &self.client else { return };
-        let rx = client.recording_audio(id.clone(), None);
-        let epoch = self.account.epoch;
-        cx.spawn_in(w, async move |this, cx| {
-            let bytes = rx.recv().await.unwrap_or(Err("Audio unavailable"));
-            if !this
-                .update_in(cx, |s, _, _| {
-                    s.account.epoch == epoch
-                        && s.selected(Recorder) == id
-                        && s.route() == Some(Route::Page(Recorder))
-                })
-                .unwrap_or(false)
-            {
-                return;
-            }
-            let _ = ms;
-            let result = cx
-                .background_executor()
-                .spawn(async move { library::open_reader(bytes?, "Meeting.m4a".into()) })
-                .await;
-            if let Err(e) = result {
-                let _ = this.update_in(cx, |s, _, cx| {
-                    s.hub.notice = Some(e.into());
-                    cx.notify()
-                });
-            }
-        })
-        .detach()
+        self.hub.tools.pages.playback = None;
     }
     pub(in crate::shell::hub::tools) fn meeting_form(
         &mut self,
@@ -389,7 +449,7 @@ impl Workspace {
             }
             let record=card().gap_3().w_full().max_w(px(560.))
             .child(label("New recording"))
-            .child(link("speaker-setup","Check or install speaker models…",cx,|s,w,cx|{
+            .when(cfg!(target_os="macos"),|d|d.child(link("speaker-setup","Check or install speaker models…",cx,|s,w,cx|{
                 cx.spawn_in(w,async move|this,cx|{
                     let ok=cx.background_executor().spawn(async{
                         std::env::current_exe().ok().and_then(|p|std::process::Command::new(p.with_file_name("VesperRecorder")).arg("--models").env_clear().status().ok()).is_some_and(|s|s.success())
@@ -399,7 +459,16 @@ impl Workspace {
             }).disabled(pages.capture||!cfg!(target_os="macos")))
             .child(muted("Microphone   ·   Optional system audio on macOS 26"))
             .child(muted("Transcription runs on this Mac when speech recognition is available. Review the recording before saving it to your server."))
-            .child(link("capture",if pages.capture{"Recording or transcribing…"}else{"Start recording…"},cx,Self::start_capture).primary().w_full().disabled(self.client.is_none()||pages.capture||!cfg!(target_os="macos")))
+            )
+            .when(cfg!(target_os="linux"),|d|d.child(muted("Microphone via PipeWire · up to one hour. Review before saving to the server.")))
+            .map(|d|{
+                #[cfg(target_os="linux")]
+                if pages.capture{
+                    return d.child(link("stop-recording","Stop recording",cx,|s,_,_|{
+                        if let Some(stop)=s.hub.tools.pages.stop_capture.take(){let _=stop.send(());}
+                    }).primary());
+                }
+                d.child(link("capture",if pages.capture{"Recording or transcribing…"}else{"Start recording…"},cx,Self::start_capture).primary().w_full().disabled(self.client.is_none()||pages.capture))})
             .child(link("notes","Create meeting notes without audio…",cx,|s,w,cx|s.meeting_form("","",w,cx)));
             d = d
                 .child(stack().items_center().py_5().child(record))
@@ -478,8 +547,6 @@ impl Workspace {
         let path = format!("recordings/{id}");
         let items = v.clone();
         let edit = path.clone();
-        #[cfg(not(target_os = "macos"))]
-        let playback = id.to_string();
         let fields = [
             string(v, "title"),
             string(v, "notes_md"),
@@ -490,19 +557,7 @@ impl Workspace {
                 .child(heading(title(v)))
                 .child(status(field(v, "status"))),
         );
-        #[cfg(target_os = "macos")]
-        {
-            d = d.child(self.playback_bar(id, n(v, "audio_size") > 0, cx));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            d = d.child(
-                link("play", "Play", cx, move |s, w, cx| {
-                    s.play_recording(playback.clone(), 0, w, cx)
-                })
-                .disabled(n(v, "audio_size") == 0),
-            );
-        }
+        d = d.child(self.playback_bar(id, n(v, "audio_size") > 0, cx));
         d = d.child(
             row()
                 .flex_wrap()
@@ -555,9 +610,6 @@ impl Workspace {
         for (i, t) in array(v, "segments").iter().enumerate() {
             let ms = n(t, "start_ms").max(0);
             let key = id.to_owned();
-            #[cfg(not(target_os = "macos"))]
-            let active = false;
-            #[cfg(target_os = "macos")]
             let active = pages.playback.as_ref().is_some_and(|s| s.active == Some(i));
             transcript = transcript.child(
                 row()
@@ -578,7 +630,6 @@ impl Workspace {
                     .child(lines_view(string(t, "text")).flex_1()),
             );
         }
-        #[cfg(target_os = "macos")]
         let transcript = if let Some(session) = &pages.playback {
             transcript
                 .id("playing-transcript")

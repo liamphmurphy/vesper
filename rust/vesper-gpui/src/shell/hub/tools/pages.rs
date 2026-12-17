@@ -76,11 +76,12 @@ pub(in crate::shell) struct State {
     pub(super) present: bool,
     console: Option<console::Console>,
     capture: bool,
+    #[cfg(target_os = "linux")]
+    stop_capture: Option<std::sync::mpsc::Sender<()>>,
     caption: String,
     recent_voices: Option<(String, Vec<Value>)>,
     confirm_discard: bool,
     pending_audio: Option<recorder::Recording>,
-    #[cfg(target_os = "macos")]
     playback: Option<recorder::playback::Session>,
 }
 fn title(v: &Value) -> String {
@@ -878,10 +879,7 @@ impl Workspace {
 
             if p == Recorder {
                 self.set_page_id(Recorder, "one");
-                #[cfg(target_os = "macos")]
-                {
-                    self.hub.tools.pages.playback = Some(recorder::playback::sample().0);
-                }
+                self.hub.tools.pages.playback = Some(recorder::playback::sample().0);
                 self.hub.data.insert("Recording",json!({"id":"one","title":"Weekly team sync","audio_size":8192,"status":"ready","segments":[{"speaker":"Maya","text":"How does the release look?","start_ms":0,"end_ms":9000},{"speaker":"Judy","text":"Ready for design review.","start_ms":10000,"end_ms":16000}]}));
                 return;
             }

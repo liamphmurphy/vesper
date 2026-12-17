@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Vesper
+Comment=Open your Vesper workspace
+Exec=vesper-gpui %u
+Icon=dev.vesper.Desktop
+Terminal=false
+Categories=Utility;
+MimeType=x-scheme-handler/vesper;
+Actions=Local;Capture;
+
+[Desktop Action Local]
+Name=Start local workspace
+Exec=vesper-gpui --local
+
+[Desktop Action Capture]
+Name=Quick Capture
+Exec=vesper-gpui vesper://capture

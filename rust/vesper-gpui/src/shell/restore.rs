@@ -98,14 +98,8 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (store, login) = match startup {
-            Ok(data) => data,
-            Err(e) => {
-                self.desktop.warning = Some(e);
-                cx.notify();
-                return;
-            }
-        };
+        #[cfg(target_os = "linux")]
+        self.linux_close_check(w, cx);
         if !host::managed() {
             self.apply_palette(w, cx);
             cx.observe_window_appearance(w, |ws, w, cx| {
@@ -116,6 +110,14 @@ impl Workspace {
             })
             .detach();
         }
+        let (store, login) = match startup {
+            Ok(data) => data,
+            Err(e) => {
+                self.desktop.warning = Some(e);
+                cx.notify();
+                return;
+            }
+        };
         self.desktop.store = Some(store);
         self.desktop.frame = Some(Frame::from(w.window_bounds()));
         self.desktop.pending = true;
@@ -476,6 +478,10 @@ impl Workspace {
             return;
         }
         if !cfg!(feature = "snapshots")
+            && !(cfg!(target_os = "linux")
+                && (self.desktop.embedded
+                    || self.desktop.store.is_none()
+                    || std::env::var_os("VESPER_USER_DATA_DIR").is_some()))
             && let Err(e) = desktop::forget()
         {
             self.desktop.warning = Some(e);
@@ -509,7 +515,7 @@ impl Workspace {
         } else if state.sign_out {
             row = row
                 .child(
-                    "Forget this device’s sign-in and quit? Drafts remain encrypted on this Mac.",
+                    "Forget this device’s sign-in and quit? Saved drafts remain encrypted on this device.",
                 )
                 .child(
                     Button::new("forget")
@@ -910,9 +916,12 @@ impl Workspace {
         let login = self.desktop.login.clone();
         let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
         let shared = windows.clone();
+        let embedded = self.desktop.embedded;
         let result = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                #[cfg(target_os = "linux")]
+                app_id: Some(linux::ID.to_owned()),
                 window_min_size: Some(size(px(700.), px(480.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(host::name().into()),
@@ -925,6 +934,7 @@ impl Workspace {
                 let view = cx.new(|cx| {
                     let mut ws = Workspace::new(w, cx);
                     ws.desktop.windows = shared;
+                    ws.desktop.embedded = embedded;
                     ws.desktop.slot = slot;
                     cx.on_release(|s, _| {
                         s.desktop.windows.borrow_mut().remove(&s.desktop.slot);
@@ -936,6 +946,14 @@ impl Workspace {
                             w,
                             cx,
                         );
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        if ws.desktop.store.is_none() {
+                            ws.linux_close_check(w, cx);
+                            ws.desktop.warning = Some("Unlock Secret Service to save drafts.");
+                        }
+                        ws.listen_linux(w, cx);
                     }
                     if host::managed() {
                         ws.attach_host(w, cx);

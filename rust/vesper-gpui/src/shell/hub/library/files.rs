@@ -253,6 +253,45 @@ pub(in crate::shell) fn reader_mode(
     result.map_err(|_| "Could not open the reader.")
 }
 #[cfg(not(target_os = "macos"))]
-pub(in crate::shell::hub) fn open_reader(_: Vec<u8>, _: String) -> Result<(), &'static str> {
-    Err("Save a copy to preview on this platform.")
+pub(in crate::shell::hub) fn open_reader(bytes: Vec<u8>, name: String) -> Result<(), &'static str> {
+    use std::io::Write;
+    let ext = std::path::Path::new(&name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(
+        ext.as_str(),
+        "pdf"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "mp3"
+            | "m4a"
+            | "wav"
+            | "mp4"
+            | "webm"
+            | "mov"
+            | "txt"
+            | "md"
+    ) {
+        return Err("Save a copy to open this file type.");
+    }
+    let path = std::env::var_os("XDG_RUNTIME_DIR").ok_or("Missing runtime directory")?;
+    let mut copy = tempfile::Builder::new()
+        .prefix("vesper-preview-")
+        .suffix(&format!(".{ext}"))
+        .tempfile_in(path)
+        .map_err(|_| "Cannot create preview")?;
+    copy.write_all(&bytes).map_err(|_| "Cannot write preview")?;
+    if !crate::shell::linux::open_preview(copy.path()) {
+        return Err("Cannot open this preview. Check the OpenURI desktop portal.");
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        drop(copy);
+    });
+    Ok(())
 }

@@ -17,6 +17,9 @@ const MAX_BYTES: usize = 32 * 1024 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 const READ_ERROR: &str = "Couldn’t unlock saved drafts. The original file was preserved.";
 const WRITE_ERROR: &str = "Couldn’t save your session. Keep this window open and retry.";
+#[cfg(target_os = "linux")]
+pub const KEY_ERROR: &str = "Secret Service unavailable. Sign-in and drafts will stay in memory.";
+#[cfg(target_os = "macos")]
 pub const KEY_ERROR: &str = "Keychain unavailable. Sign-in and drafts will stay in memory.";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -136,19 +139,7 @@ mod vault {
     }
 }
 #[cfg(target_os = "linux")]
-mod vault {
-    use super::*;
-    // Do not fall back to a plaintext credential file on other systems.
-    pub fn unlock() -> Result<([u8; 32], Option<Login>)> {
-        Err(KEY_ERROR)
-    }
-    pub fn remember(_: &Login) -> Result<()> {
-        Err(KEY_ERROR)
-    }
-    pub fn forget() -> Result<()> {
-        Ok(())
-    }
-}
+mod vault;
 
 pub use vault::{forget, remember};
 
@@ -168,7 +159,11 @@ fn directory() -> Option<PathBuf> {
         "Library/Application Support/dev.vesper.gpui.local"
     });
     #[cfg(target_os = "linux")]
-    let dir = home.join(".local/state/vesper-gpui");
+    let dir = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".local/state"))
+        .join("vesper-gpui");
     Some(dir)
 }
 

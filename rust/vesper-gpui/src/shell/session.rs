@@ -283,6 +283,14 @@ impl Workspace {
             Update::Running | Update::Accepted(..) | Update::Settled(..) | Update::Failed(..)
         );
         let settled = matches!(update, Update::Settled(..));
+        #[cfg(target_os = "linux")]
+        if settled
+            && session.busy
+            && !window.is_window_active()
+            && let Some(chat) = &tab.existing
+        {
+            linux::notify(chat, "A conversation has finished.", cx);
+        }
         // Initial transcript loads also settle, without changing usage.
         let usage_changed = matches!(update, Update::Running | Update::Accepted(..))
             || (session.busy && matches!(update, Update::Settled(..) | Update::Failed(..)));

@@ -90,6 +90,13 @@ impl Workspace {
                         let rows = result
                             .and_then(|v| kind.pending(&p.chat, v).ok_or("Unexpected response"));
                         p.failures[kind as usize] = rows.as_ref().err().copied();
+                        #[cfg(target_os = "linux")]
+                        if !w.is_window_active()
+                            && p.rows[kind as usize].is_empty()
+                            && rows.as_ref().is_ok_and(|r| !r.is_empty())
+                        {
+                            linux::notify(&p.chat, "A conversation needs your approval.", cx);
+                        }
                         p.rows[kind as usize] = rows.unwrap_or_default();
                     }
                     if p.remaining != 0 {

@@ -12,6 +12,8 @@ mod harness;
 mod history;
 pub mod host;
 mod hub;
+#[cfg(target_os = "linux")]
+pub mod linux;
 use hub::Route;
 mod inspector;
 mod knowledge;
@@ -261,7 +263,11 @@ impl Workspace {
         Self::register_workspace(cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search spaces"));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        let pages = if host::managed() {
+        let pages = if host::managed()
+            || cfg!(all(
+                target_os = "linux",
+                not(any(test, feature = "snapshots"))
+            )) {
             vec![Page::chat("New chat"), Page::chat("Knowledge")]
         } else {
             model::samples()
@@ -382,7 +388,6 @@ impl Workspace {
     }
 
     fn focus_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
         self.close_custom_app();
         self.overlay_sidebar = false;
         self.model_picker = None;
@@ -738,15 +743,38 @@ impl Render for Workspace {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(13.))
-            .child(self.navbar(
-                if overlay {
-                    128.
-                } else {
-                    128. + (side_width - 128.) * side
-                },
-                window.viewport_size(),
-                cx,
-            ))
+            .map(|content| {
+                let nav = self.navbar(
+                    if overlay {
+                        128.
+                    } else {
+                        128. + (side_width - 128.) * side
+                    },
+                    window.viewport_size(),
+                    cx,
+                );
+                #[cfg(target_os = "linux")]
+                if matches!(window.window_decorations(), Decorations::Client { .. }) {
+                    let weak = cx.weak_entity();
+                    return content.child(
+                        gpui_component::TitleBar::new()
+                            .h(px(52.))
+                            .bg(rgb(style::CHROME))
+                            .on_close_window(move |_, w, cx| {
+                                if weak
+                                    .update(cx, |s, cx| {
+                                        s.recording_safe_to_close(cx) && s.flush_desktop(cx)
+                                    })
+                                    .unwrap_or(false)
+                                {
+                                    w.remove_window();
+                                }
+                            })
+                            .child(div().flex_1().min_w_0().child(nav)),
+                    );
+                }
+                content.child(nav)
+            })
             .child(self.desktop_status(cx))
             .when(self.account.showing, |v| v.child(self.account_panel(cx)))
             .child(

@@ -8,7 +8,7 @@ for packaging and isolated tests. In the desktop, ⌘-click a chat or internal
 destination to open it in a new tab. Use ⌘Return on a Knowledge link or
 the selected search result. Inline media keeps its source in the document.
 
-On Linux use Ctrl+K for global search, Ctrl+Shift+K for the current view and
+On [Wayland Linux](../../docs/dev/linux-desktop.md) use Ctrl+K for global search, Ctrl+Shift+K for the current view and
 Ctrl+Alt+Shift+H/J/K/L to focus a pane. See Settings → Shortcuts for more.
 
 ## Standalone development build
@@ -60,8 +60,8 @@ pending actions and transcripts are excluded. Recovered edits stay unsent.
 
 Use **Sign out…** in Chats to forget the local credential and quit. This retains
 encrypted drafts for the next sign-in to that account. It does not revoke the
-session on the server. If Keychain is unavailable, the app warns that the
-session is memory-only. Linux has no credential storage implementation yet.
+session on the server. The app uses Keychain on macOS and Secret Service on Linux. If the vault is
+unavailable, a warning explains that the remote session stays in memory.
 A cold launch needs a connection to verify the account before restoring it.
 An open workspace retains edits while reconnecting. Snapshot builds and demos
 bypass the regular startup profile.
@@ -355,8 +355,7 @@ and native overlays. The separate macOS WebKit check saves
 `target/planner.tiff` directly from WebKit.
 
 For the shared Rust client, run `cargo test --locked --manifest-path ../Cargo.toml -p vesper-app-core`.
-The demo and capture checks require a graphical session. Linux builds and
-native window behavior remain unverified.
+The demo and capture checks require a graphical session. The [Linux smoke test](../../linux/tests/wayland_smoke_test.sh) starts its own headless Wayland compositor.
 
 ## Side-by-side Mac development
 

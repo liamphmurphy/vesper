@@ -42,6 +42,8 @@ enum Command {
     Guidelines,
     Capture,
     Screenshot,
+    #[cfg(target_os = "linux")]
+    WindowCapture,
     Workflows,
     Reviews,
     War,
@@ -89,6 +91,12 @@ pub fn install_menu(cx: &mut App) {
         }
     };
     for (key, action) in [
+        #[cfg(target_os = "linux")]
+        ("ctrl-alt-n", Capture),
+        #[cfg(target_os = "linux")]
+        ("ctrl-alt-s", Screenshot),
+        #[cfg(target_os = "linux")]
+        ("ctrl-alt-w", WindowCapture),
         ("secondary-,", Settings),
         ("secondary-0", Mission),
         ("secondary-=", InterfaceScale(1)),
@@ -521,6 +529,11 @@ impl Workspace {
             Compact => self.compact = !self.compact,
             Capture if host::managed()=>return host::send("quick-capture",cx),
             Capture=>{self.navigate_to(NOTE,true,w,cx);return self.quick_capture(w,cx)},
+            #[cfg(target_os="linux")]
+            Screenshot=>return linux::screenshot(cx,false),
+            #[cfg(target_os = "linux")]
+            WindowCapture=>return linux::screenshot(cx,true),
+            #[cfg(target_os="macos")]
             Screenshot=>return host::send("screenshot",cx),
             Search => return self.show_palette(palette::Mode::All, w, cx),
             Scoped => return self.show_palette(palette::Mode::Scoped, w, cx),
@@ -771,7 +784,7 @@ impl Workspace {
         side_width: f32,
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         use Command::*;
         let tight =
             viewport.width < px(920.) && gpui_component::Theme::global(cx).font_size > px(18.);
