@@ -35,9 +35,8 @@ enum Save {
 #[derive(PartialEq)]
 pub(super) struct RetryTarget {
     chat: String,
-    user: String,
     text: String,
-    last: String,
+    tail: Vec<(String, String)>,
 }
 impl Document {
     fn editable_reply(&self) -> bool {
@@ -57,12 +56,15 @@ impl Document {
         if !self.editable_reply() {
             return None;
         }
-        let m = self.items.iter().rev().find(|m| m.role == "user")?;
+        let start = self.items.iter().rposition(|m| m.role == "user")?;
+        let m = &self.items[start];
         Some(RetryTarget {
             chat: self.existing.clone()?,
-            user: m.id.clone(),
             text: m.body_md.clone(),
-            last: self.items.last()?.id.clone(),
+            tail: self.items[start..]
+                .iter()
+                .map(|m| (m.id.clone(), m.body_md.clone()))
+                .collect(),
         })
     }
 }
@@ -83,18 +85,31 @@ impl Workspace {
         if excerpt.len() < target.text.len() {
             excerpt.push('…')
         }
-        let failed = target.user == target.last;
-        let title = if failed {
-            "Retry your last message?".to_owned()
-        } else {
-            format!("Replace {name}’s last reply?")
+        let count = target.tail.len() - 1;
+
+        let speakers = doc
+            .page
+            .messages
+            .iter()
+            .rev()
+            .take(count)
+            .rev()
+            .map(|m| m.author.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let title = match count {
+            0 => "Retry your last message?".to_owned(),
+            1 => format!("Replace {name}’s last reply?"),
+            _ => format!("Replace all {count} replies?"),
         };
-        let detail = if failed {
-            format!("{name} will answer your last message again.")
-        } else {
-            format!(
+        let detail = match count {
+            0 => format!("{name} will answer your last message again."),
+            1 => format!(
                 "{name} will answer your last message again. The new reply will replace the current one."
-            )
+            ),
+            _ => format!(
+                "Retry removes all {count} messages after yours from {speakers}. Files and tool actions won’t be undone."
+            ),
         };
         let sheet = hub::Sheet::new(
             title,
@@ -102,10 +117,10 @@ impl Workspace {
         )
         .on_cancel("Cancel", |_, _, _| {})
         .action(
-            if failed {
-                "Retry message"
-            } else {
-                "Replace reply"
+            match count {
+                0 => "Retry message",
+                1 => "Replace reply",
+                _ => "Replace replies",
             },
             move |ws, _, w, cx| {
                 if ws.nav.current() != i || ws.pages[i].retry_target().as_ref() != Some(&target) {
@@ -116,6 +131,7 @@ impl Workspace {
                 }
                 let doc = &mut ws.pages[i];
                 let mut options = doc.options.clone();
+                options.expected_tail = Some(target.tail.clone());
                 options.files.clear();
                 options.context_refs.clear();
                 options.research = false;

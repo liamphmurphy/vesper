@@ -17,6 +17,7 @@ use crate::store::models::ChatMessage;
 /// last turn.
 #[derive(Clone, Debug, Default)]
 pub struct ChatEditOptions {
+    pub expected_tail: Option<Vec<(Uuid, String)>>,
     pub harness: String,
     pub model: String,
     pub effort: String,
@@ -108,6 +109,25 @@ impl Service {
             .await
             .map_err(db)?
             .ok_or_else(|| AppError::conflict("there's no message to edit yet"))?;
+        if let Some(expected) = opt.expected_tail {
+            let actual = qc::list_chat_messages(
+                &mut *tx,
+                id,
+                last.seq - 1,
+                expected
+                    .len()
+                    .saturating_add(1)
+                    .try_into()
+                    .unwrap_or(i32::MAX),
+            )
+            .await
+            .map_err(db)?;
+            if !actual.into_iter().map(|m| (m.id, m.body_md)).eq(expected) {
+                return Err(AppError::conflict(
+                    "The conversation changed. Review the latest replies before retrying.",
+                ));
+            }
+        }
         qc::delete_chat_messages_after(&mut *tx, chat.id, last.seq)
             .await
             .map_err(db)?;

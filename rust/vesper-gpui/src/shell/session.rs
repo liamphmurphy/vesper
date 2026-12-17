@@ -138,7 +138,7 @@ impl Session {
     // A brand new conversation subscribes asynchronously. Queue the explicit
     // Home send now. The transport checks connectivity and never retries it.
     pub(super) fn enqueue(&mut self, command: Intent) {
-        let syncing = matches!(command, Intent::Refresh);
+        let syncing = matches!(command, Intent::Refresh | Intent::Check(_));
         let queued = self.commands.try_send(command).is_ok();
         self.busy = queued && !syncing;
         self.syncing = queued && syncing;
@@ -488,12 +488,17 @@ impl Workspace {
                     tab.scroll.state.remeasure_items(row..row + 1);
                 }
             }
-            Update::Settled(messages, proposal) => {
+            Update::Receipt(id, delivered) => {
                 if tab
                     .outgoing
                     .as_mut()
-                    .is_some_and(|o| o.reconcile(&messages))
+                    .is_some_and(|o| o.receipt(&id, delivered))
                 {
+                    tab.outgoing = None;
+                }
+            }
+            Update::Settled(messages, proposal) => {
+                if tab.outgoing.as_mut().is_some_and(|o| o.accepted()) {
                     tab.outgoing = None;
                 }
                 // Sending or editing can advance the chat revision. Never

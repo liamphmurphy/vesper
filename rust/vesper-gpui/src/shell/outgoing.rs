@@ -1,7 +1,7 @@
 //! One unconfirmed send per document, independent of both server history and
 //! the next composer draft. Only explicit user actions enqueue a POST.
 use super::*;
-use crate::live::{Choices, Delivery, Intent, Transcript, Update};
+use crate::live::{Choices, Delivery, Intent, Update};
 use serde::{Deserialize, Serialize};
 mod view;
 
@@ -15,7 +15,8 @@ pub(super) struct Draft {
 pub(super) struct Saved {
     pub draft: Draft,
     body: String,
-    after: u64,
+    #[serde(default)]
+    id: Option<String>,
     check: bool,
     // Park the follow-up draft while editing an unsent message.
     pub next: Option<Draft>,
@@ -96,6 +97,11 @@ impl Outgoing {
             options: Box::new(self.saved.draft.choices.clone()),
             edit: false,
             delivery: Some(Delivery {
+                id: self
+                    .saved
+                    .id
+                    .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+                    .clone(),
                 uploaded: self.uploaded.clone(),
                 cancel,
             }),
@@ -144,34 +150,15 @@ impl Outgoing {
         };
     }
 
-    // A lost response is not proof of a failed send. Compare against only
-    // messages newer than the pre-send cursor, including deliberate repeats.
-    pub(super) fn reconcile(&mut self, transcript: &Transcript) -> bool {
-        if self.accepted() {
-            return true;
-        }
-        if self.state != State::Unconfirmed {
+    // Matching content is never a receipt, even for text-only messages.
+    pub(super) fn receipt(&mut self, id: &str, delivered: bool) -> bool {
+        if self.state != State::Unconfirmed || self.saved.id.as_deref() != Some(id) {
             return false;
         }
-        let mut complete = !transcript.more;
-        for (item, meta) in transcript.items.iter().zip(&transcript.meta) {
-            let Some(seq) = meta["seq"].as_u64() else {
-                return false;
-            };
-            if seq <= self.saved.after.saturating_add(1) {
-                complete = true;
-            }
-            if seq > self.saved.after
-                && item.role == "user"
-                && item.body_md.trim() == self.saved.body.trim()
-            {
-                return true;
-            }
+        if !delivered {
+            self.state = State::Failed("No delivery receipt found");
         }
-        if complete {
-            self.state = State::Failed("Message absent from refreshed chat");
-        }
-        false
+        delivered
     }
 }
 
@@ -223,11 +210,7 @@ impl Document {
             body,
             check: false,
             next: None,
-            after: self
-                .meta
-                .last()
-                .and_then(|m| m["seq"].as_u64())
-                .unwrap_or_default(),
+            id: Some(uuid::Uuid::new_v4().to_string()),
         });
         pending.dispatch(session);
         self.outgoing = Some(pending);
@@ -298,7 +281,11 @@ impl Document {
             return;
         }
         match o.state {
-            State::Unconfirmed => session.submit(Intent::Refresh),
+            State::Unconfirmed => {
+                if let Some(key) = o.saved.id.clone() {
+                    session.submit(Intent::Check(key))
+                }
+            }
             State::Failed(_) => o.dispatch(session),
             _ => return,
         }
