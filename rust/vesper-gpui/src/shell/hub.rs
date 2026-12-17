@@ -229,7 +229,7 @@ fn string(v: &Value, k: &str) -> String {
 fn n(v: &Value, k: &str) -> i64 {
     v[k].as_i64().unwrap_or_default()
 }
-fn valid(id: &str) -> bool {
+pub(super) fn valid(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 180
         && id
@@ -702,7 +702,20 @@ impl Workspace {
                     self.open_knowledge_kind("sheet", w, cx);
                 }
             }
-            ("chat" | "chats", None) => self.open_chat(w, cx),
+            ("chat" | "chats", None)
+                if path
+                    .trim_end_matches('/')
+                    .trim_start_matches('/')
+                    .find('/')
+                    .is_none() =>
+            {
+                self.linked_chat(
+                    query_map.get("persona").map(String::as_str),
+                    query_map.get("temporary").is_some_and(|v| v == "1"),
+                    w,
+                    cx,
+                );
+            }
             ("setup", _) => {
                 self.account.showing = true;
                 self.account.url.update(cx, |s, cx| s.focus(w, cx));
@@ -754,7 +767,9 @@ impl Workspace {
                     .iter()
                     .position(|p| !p.deleted && p.existing.as_deref() == Some(id))
                 {
+                    let loaded = self.pages[i].session.is_some();
                     self.navigate(i, w, cx);
+                    self.chat_link_target(i, query_map, loaded, w, cx);
                     return;
                 }
                 let id = id.to_owned();
@@ -776,7 +791,9 @@ impl Workspace {
                             .filter(|c| c.id == id)
                         {
                             let i = ws.register_chat(chat, w, cx);
-                            ws.navigate_to(i, new_tab, w, cx)
+                            let loaded = ws.pages[i].session.is_some();
+                            ws.navigate_to(i, new_tab, w, cx);
+                            ws.chat_link_target(i, query_map, loaded, w, cx);
                         } else {
                             ws.hub.notice = Some("Could not open this chat.".into());
                         }

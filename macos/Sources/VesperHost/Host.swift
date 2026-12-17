@@ -113,7 +113,16 @@ enum DesktopHost {
             }
         }
         for await command in commands {
-            if command.first == "{" {
+            if command.hasPrefix("app-notice "),
+               let payload = try? JSONSerialization.jsonObject(with: Data(command.dropFirst(11).utf8)) as? [String: Any],
+               let slug = payload["slug"] as? String, let title = payload["title"] as? String,
+               let token = payload["token"] as? String, let id = payload["id"] as? String {
+                let accepted = services?.notifications.customAppNotice(
+                    slug: slug, title: title, subtitle: payload["subtitle"] as? String,
+                    body: payload["body"] as? String ?? "", silent: payload["silent"] as? Bool ?? false
+                ) ?? false
+                emit(["action": "app-notice", "token": token, "id": id, "accepted": accepted])
+            } else if command.first == "{" {
                 DesktopPreferences.handle(command, store: preferences, services: services)
             } else if command == "sandbox-prep" {
                 // Only forward a snapshot of the embedded stack. GPUI owns the card.

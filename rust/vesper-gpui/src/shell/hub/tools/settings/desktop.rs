@@ -397,8 +397,9 @@ impl Workspace {
             colors = colors.child(
                 Button::new(("palette", i))
                     .ghost()
-                    .w(px(178.))
-                    .h(px(96.))
+                    .w(rems(11.5))
+                    .max_w_full()
+                    .h(rems(6.75))
                     .rounded(px(10.))
                     .border_1()
                     .border_color(rgb(if active { BLUE } else { BORDER }))
@@ -416,13 +417,13 @@ impl Workspace {
                             .child(strip)
                             .child(
                                 row()
-                                    .child(label(name).text_size(px(13.)).flex_1().truncate())
+                                    .child(label(name).text_size(rems(0.8125)).flex_1().truncate())
                                     .when(active, |r| r.child(hig::icon(Glyph::Check, BLUE, 15.))),
                             )
                             .child(
                                 muted(hint)
                                     .whitespace_normal()
-                                    .line_height(px(15.))
+                                    .line_height(rems(1.05))
                                     .line_clamp(2),
                             ),
                     )

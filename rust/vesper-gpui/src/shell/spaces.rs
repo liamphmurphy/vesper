@@ -17,7 +17,7 @@ mod tests;
 const API: &str = "/api/v1";
 type Cx<'a> = Context<'a, Workspace>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Tab {
     Overview,
     Chats,
@@ -33,7 +33,28 @@ use Tab::{
     Branches, Chats, Coordinator, Memory, Overview, Settings, SharedContext, Sources, Tasks,
 };
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Location {
+    pub(super) id: Option<String>,
+    tab: Tab,
+    search: String,
+    filter: String,
+    oldest: bool,
+}
+impl Location {
+    pub(super) fn overview(id: Option<String>) -> Self {
+        Self {
+            tab: if id.is_some() { Overview } else { Chats },
+            id,
+            search: String::new(),
+            filter: "All".into(),
+            oldest: false,
+        }
+    }
+}
 pub(super) struct Spaces {
+    owner: Option<u64>,
+    parked: BTreeMap<u64, Location>,
     pub(super) pinning: Option<std::rc::Rc<()>>,
     pub(super) drafts: BTreeMap<String, usize>,
     pub(super) id: Option<String>,
@@ -114,6 +135,8 @@ impl Spaces {
             error: None,
             confirm: None,
             search: input("Search", "", w, cx),
+            owner: None,
+            parked: Default::default(),
             filter: "All",
             oldest: false,
             form: None,
@@ -205,12 +228,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.area = sidebar::Area::Spaces;
+        self.park_space(cx);
+        self.space_view.owner = None;
         self.load_space_tab(
             id.clone(),
             if id.is_some() { Overview } else { Chats },
             w,
             cx,
         );
+        if !self.wants_tab(w, cx) {
+            self.space_view
+                .parked
+                .remove(&self.nav.note_slot(self.nav.active()));
+        }
         self.navigate(super::SPACES, w, cx);
     }
 
@@ -724,5 +754,120 @@ impl Workspace {
             .overflow_y_scroll()
             .text_color(rgb(TEXT))
             .child(screen)
+    }
+}
+
+impl Workspace {
+    fn current_space_location(&self, cx: &App) -> Location {
+        let v = &self.space_view;
+        Location {
+            id: v.id.clone(),
+            tab: v.tab,
+            filter: v.filter.into(),
+            oldest: v.oldest,
+            search: v.search.read(cx).value().to_string(),
+        }
+    }
+    fn park_space(&mut self, cx: &App) {
+        if let Some(slot) = self.space_view.owner {
+            let loc = self.current_space_location(cx);
+            self.space_view.parked.insert(slot, loc);
+        }
+        self.space_view
+            .parked
+            .retain(|k, _| self.nav.keeps_note(*k));
+    }
+    pub(super) fn locations(&self, cx: &App) -> BTreeMap<u64, Location> {
+        let mut locations = self.space_view.parked.clone();
+        if let Some(slot) = self.space_view.owner {
+            locations.insert(slot, self.current_space_location(cx));
+        }
+        locations
+    }
+    pub(super) fn set_locations(&mut self, locations: BTreeMap<u64, Location>) {
+        self.space_view.owner = None;
+        self.space_view.parked = locations;
+    }
+    pub(super) fn remember_space(&mut self, slot: u64, loc: Location) {
+        self.space_view.parked.insert(slot, loc);
+    }
+    pub(super) fn focus_space(&mut self, w: &mut Window, cx: &mut Cx) {
+        let slot = self.nav.note_slot(self.nav.active());
+        if self.space_view.owner == Some(slot) {
+            return;
+        }
+        self.park_space(cx);
+        if let Some(loc) = self.space_view.parked.remove(&slot) {
+            self.load_space_tab(loc.id, loc.tab, w, cx);
+            let v = &mut self.space_view;
+            v.oldest = loc.oldest;
+            v.search.update(cx, |e, cx| e.set_value(loc.search, w, cx));
+            if let Some(key) = [
+                "All",
+                "All chats",
+                "Unread",
+                "Running",
+                "In flight",
+                "With tasks",
+                "Failed",
+                "items",
+                "canvases",
+            ]
+            .into_iter()
+            .find(|k| *k == loc.filter)
+            {
+                v.filter = key;
+                if matches!(key, "items" | "canvases") {
+                    self.read_spaces(key, false, w, cx)
+                }
+            }
+        }
+        self.space_view.owner = Some(slot);
+    }
+    pub(super) fn tab_space(&self, index: usize, cx: &App) -> Location {
+        let slot = self.nav.note_slot(index);
+        self.locations(cx)
+            .remove(&slot)
+            .unwrap_or_else(|| self.current_space_location(cx))
+    }
+    pub(super) fn transfer_space(
+        &mut self,
+        source: &Self,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Result<(), &'static str> {
+        if source.space_view.saving || source.space_view.form.is_some() {
+            return Err("Finish the Space edit before moving this tab.");
+        }
+        let loc = source.tab_space(index, cx);
+        if let Some(id) = &loc.id
+            && let Some(&i) = source.space_view.drafts.get(id)
+        {
+            let d = &source.pages[i];
+            if d.pasting != 0
+                || d.session.as_ref().is_some_and(|s| s.busy)
+                || self.space_view.drafts.contains_key(id)
+            {
+                return Err(
+                    "Finish the draft or close the destination draft before moving this Space.",
+                );
+            }
+            let mut copy = Document::new(Page::chat("New chat"), false, w, cx);
+            copy.space_id = Some(id.clone());
+            copy.options = d.options.clone();
+            copy.persona = d.persona.clone();
+            let i = self.pages.len();
+            self.pages.push(copy);
+            self.space_view.drafts.insert(id.clone(), i);
+            self.attach_chat(i, w, cx);
+            let text = d.editor.read(cx).value().to_string();
+            self.pages[i]
+                .editor
+                .update(cx, |e, cx| e.set_value(text, w, cx));
+        }
+        self.nav.open(SPACES);
+        self.remember_space(self.nav.note_slot(self.nav.active()), loc);
+        Ok(())
     }
 }

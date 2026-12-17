@@ -12,6 +12,7 @@ mod harness;
 mod history;
 pub mod host;
 mod hub;
+mod intake;
 #[cfg(target_os = "linux")]
 pub mod linux;
 use hub::Route;
@@ -94,6 +95,7 @@ struct Document {
     current_repo: Option<String>,
     options: crate::live::Choices,
     ctx_picker: composer::ContextPicker,
+    pending_command: Option<(String, String)>,
     editing: bool,
     items: Vec<vesper_app_core::ChatMessageItem>,
     meta: Vec<Value>,
@@ -158,6 +160,7 @@ impl Document {
             current_repo: None,
             options: Default::default(),
             ctx_picker: Default::default(),
+            pending_command: None,
             editing: false,
             items: vec![],
             meta: vec![],
@@ -205,6 +208,7 @@ pub struct Workspace {
     media: media::Media,
     space_view: spaces::Spaces,
     spaces: Vec<vesper_app_core::SpaceSummary>,
+    interface_scale: f32,
     personas: Vec<vesper_app_core::PersonaSummary>,
     hidden_personas: std::collections::HashSet<String>,
     default_persona: Option<String>,
@@ -311,6 +315,7 @@ impl Workspace {
             media: Default::default(),
             space_view: spaces::Spaces::new(window, cx),
             spaces: vec![],
+            interface_scale: 1.,
             personas: vec![],
             hidden_personas: Default::default(),
             default_persona: None,
@@ -400,9 +405,11 @@ impl Workspace {
         self.strip.scroll_to_item(self.nav.active());
         let index = self.nav.current();
         if index == SPACES {
+            self.focus_space(window, cx);
             self.refresh_overview(window, cx);
         }
         if let Some(route) = self.pages[index].route {
+            self.focus_target(route);
             self.enter_route(route, window, cx);
             return;
         }
@@ -545,6 +552,7 @@ impl Render for Workspace {
             toolbar::SIDEBAR
         };
         let scale = f32::from(window.rem_size()) / 16.;
+        self.interface_scale = scale;
         let side_width = side_width + (scale - 1.).max(0.) * 80.;
         let chat = route.is_none() && !matches!(index, NOTE | SPACES);
         let rail_width = if chat { inspector::RAIL_WIDTH } else { 0. };
@@ -869,7 +877,9 @@ impl Render for Workspace {
             .when_some(self.palette.as_ref(), |d, p| {
                 d.child(self.palette_view(p, window, cx))
             });
-        if let Some(sheet) = self.sheet_view(cx) {
+        if let Some(picker) = self.intake_view(cx) {
+            div().relative().size_full().child(shell).child(picker)
+        } else if let Some(sheet) = self.sheet_view(cx) {
             div().relative().size_full().child(shell).child(sheet)
         } else {
             shell

@@ -413,6 +413,33 @@ impl Workspace {
         popup(surface)
     }
 }
+
+impl Workspace {
+    pub(super) fn apply_model_command(&mut self, i: usize, name: &str, arg: &str) -> bool {
+        let rows = catalog(&self.models);
+        let (harness, id) = self.model_choice(i);
+        if name == "model" {
+            let Some(at) = resolve(&rows, harness, Some(arg)) else {
+                return false;
+            };
+            let model = &rows[at];
+            let opts = &mut self.pages[i].options;
+            opts.harness = Some(model.harness.into());
+            opts.model = Some(model.id.into());
+            opts.effort = None;
+        } else {
+            let value = if arg == "auto" { "default" } else { arg };
+            if value != "default"
+                && !resolve(&rows, harness, id).is_some_and(|at| rows[at].efforts.contains(&value))
+            {
+                return false;
+            }
+            self.pages[i].options.effort = Some(value.into());
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

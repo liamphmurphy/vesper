@@ -1,4 +1,6 @@
 //! One authenticated transport per workspace, isolated queues per chat.
+#[cfg(target_os = "macos")]
+pub mod app_proxy;
 mod attachment;
 pub use attachment::Attachment;
 pub mod console;
