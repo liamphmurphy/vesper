@@ -54,6 +54,12 @@ fn scratchpad_requires_consent() {
     );
 }
 
+#[core::prelude::v1::test]
+fn older_takes_recover_without_meter_data_or_note_consent() {
+    let audio:Recording=serde_json::from_value(json!({"segments":[],"combined":false,"clusters":[],"text":"local","duration":10000,"id":""})).unwrap();
+    assert!(audio.levels.is_empty() && audio.recorded_at.is_empty());
+    assert!(audio.notes.is_empty() && audio.attach.is_none());
+}
 impl Recording {
     #[cfg(target_os = "linux")]
     fn capture_linux(stop: std::sync::mpsc::Receiver<()>) -> Result<Option<Self>, &'static str> {
@@ -1337,8 +1343,8 @@ fn interrupted_take_stays_in_account_without_scratchpad_or_consent(cx: &mut Test
             s.desktop.scope = Some("person".into());
             s.hub.tools.pages.pending_audio = Some(Recording {
                 protected: false,
-                levels: Vec::new(),
-                recorded_at: String::new(),
+                levels: vec![0, 10, 42],
+                recorded_at: "Dec 17 at 10:30 AM".into(),
                 notes: "private notes".into(),
                 attach: Some(true),
                 bytes: vec![17; CHUNK + 1],
@@ -1359,6 +1365,8 @@ fn interrupted_take_stays_in_account_without_scratchpad_or_consent(cx: &mut Test
             let audio = s.hub.tools.pages.pending_audio.as_ref().unwrap();
             assert!(audio.protected && audio.notes.is_empty() && audio.attach.is_none());
             assert_eq!(audio.duration, 3660000);
+            assert_eq!(audio.levels, [0, 10, 42]);
+            assert_eq!(audio.recorded_at, "Dec 17 at 10:30 AM");
             assert_eq!(audio.bytes, vec![17; CHUNK + 1]);
             assert_eq!(audio.id, "pending");
             s.erase_take();

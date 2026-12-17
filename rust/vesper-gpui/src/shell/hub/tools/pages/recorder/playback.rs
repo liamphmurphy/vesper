@@ -393,8 +393,13 @@ fn recording_controls_reuse_and_close_the_session(cx: &mut TestAppContext) {
             assert_eq!(rx.try_recv().unwrap(), "1000");
             s.set_page_id(Recorder, "two");
             assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+            s.set_page_id(Recorder, "");
             let (session, rx) = sample();
             s.hub.tools.pages.playback = Some(session);
+            // A stale saved recording cannot seek the local take.
+            s.play_recording("one".into(), 1000, w, cx);
+            s.play_recording(String::new(), 6200, w, cx);
+            assert_eq!(rx.try_recv().unwrap(), "6200");
             s.stop_playback();
             assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
         });
