@@ -302,6 +302,11 @@ impl AgyParser {
                         None => (raw_text(&info.output), false),
                     };
                     note_images(&mut self.res.images, &output);
+                    let links = if tool == "WebSearch" && !is_err {
+                        super::extract_search_urls(&output)
+                    } else {
+                        Vec::new()
+                    };
                     out.push(
                         EventBody::ToolResult(ToolResultEvent {
                             id,
@@ -309,7 +314,7 @@ impl AgyParser {
                             is_error: is_err,
                             output: clip(&output, 4000),
                             exit_code: None,
-                            links: Vec::new(),
+                            links,
                             subagent: false,
                         })
                         .into(),

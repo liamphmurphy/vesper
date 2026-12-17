@@ -472,3 +472,34 @@ fn parallel_delegation_limit() {
             .contains("Only 1 child may run at a time.")
     );
 }
+
+#[test]
+fn web_guide_routes_unconfigured_cloud_harnesses_to_native_search() {
+    // Antigravity without a configured Vesper search provider uses native search
+    // and allows fetch_url on built-in search result URLs.
+    let agy_default = spec("antigravity", &[("web_search", "true")], &[]);
+    let md = chat_agents_md(&agy_default, &[], "", "", None);
+    assert!(md.contains("Search the web with your built-in web search and fetch tools"));
+    assert!(md.contains("an exact URL returned by your built-in web search"));
+
+    // Codex without a configured Vesper search provider uses native search
+    // and restricts fetch_url to prompt URLs (Codex doesn't emit result URLs).
+    let codex_default = spec("codex", &[("web_search", "true")], &[]);
+    let md = chat_agents_md(&codex_default, &[], "", "", None);
+    assert!(md.contains("Search the web with your built-in web search and fetch tools"));
+    assert!(md.contains("on a URL or template the person gave"));
+
+    // With a configured Vesper search backend, cloud harnesses prefer Vesper web_search.
+    let agy_configured = spec(
+        "antigravity",
+        &[("web_search", "true"), ("vesper_web_search", "true")],
+        &[],
+    );
+    let md = chat_agents_md(&agy_configured, &[], "", "", None);
+    assert!(md.contains("You can search the web with Vesper's `web_search` MCP tool"));
+
+    // Local models have no native search, so they always use Vesper web_search.
+    let local = spec("local", &[("web_search", "true")], &[]);
+    let md = chat_agents_md(&local, &[], "", "", None);
+    assert!(md.contains("You can search the web with Vesper's `web_search` MCP tool"));
+}

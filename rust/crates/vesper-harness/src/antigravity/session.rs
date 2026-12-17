@@ -863,6 +863,11 @@ impl SessionState {
                     self.res
                         .usage
                         .add_tool_output(&tool, i64::try_from(output.len()).unwrap_or(i64::MAX));
+                    let links = if tool == "WebSearch" && !is_err {
+                        super::extract_search_urls(&output)
+                    } else {
+                        Vec::new()
+                    };
                     self.cb.event(
                         EventBody::ToolResult(ToolResultEvent {
                             id,
@@ -870,7 +875,7 @@ impl SessionState {
                             is_error: is_err,
                             output: clip(&output, 4000),
                             exit_code: None,
-                            links: Vec::new(),
+                            links,
                             subagent: false,
                         })
                         .into(),

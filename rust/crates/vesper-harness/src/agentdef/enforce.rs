@@ -173,6 +173,7 @@ pub fn caps_of(harness: &str) -> Caps {
             mcp_tool_timeout_sec: CLI_MCP_TOOL_TIMEOUT_SEC,
             skills_dir: ".agents/skills".into(),
             steer: true,
+            search_result_urls: true,
             vision: true,
             subagents: true,
             full_tier: true,

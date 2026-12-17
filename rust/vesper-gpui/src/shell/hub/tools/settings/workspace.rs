@@ -62,7 +62,22 @@ impl Workspace {
         }
         panel
             .child(self.media_defaults(cx))
+            .child(self.web_search_card(cx))
             .child(self.setup_checklist(cx))
+    }
+
+    fn web_search_card(&self, cx: &Cx) -> Div {
+        card()
+            .child(
+                row()
+                    .child(setting(
+                        "Web search",
+                        "Cloud harnesses use their built-in search by default. Add BRAVE_SEARCH_API_KEY, TAVILY_API_KEY, or VESPER_WEB_SEARCH_URL in Secrets to enable Vesper’s shared web_search across every harness (including local models).",
+                    ))
+                    .child(link("go-web-search-secrets", "Manage secrets", cx, |s, w, cx| {
+                        s.hub_open("/settings/secrets", w, cx)
+                    })),
+            )
     }
 
     pub(super) fn compaction_card(&self, v: &Value, cx: &Cx) -> Div {

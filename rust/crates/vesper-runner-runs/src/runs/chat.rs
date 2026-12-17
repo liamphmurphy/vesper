@@ -27,8 +27,8 @@ use vesper_core::auth::UserEmails;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{
     CUSTOM_APP_MCP_PREFIX, McpServer, Mode, OPTION_ASIDE, OPTION_CODE_MODE, OPTION_EVAL,
-    OPTION_IMAGE_GENERATION, OPTION_WEB_SEARCH, Resolved, ResolvedScope, SECRETS_MCP_NAME, Source,
-    caps_of, code_mode_on, mode_for,
+    OPTION_IMAGE_GENERATION, OPTION_VESPER_WEB_SEARCH, OPTION_WEB_SEARCH, Resolved, ResolvedScope,
+    SECRETS_MCP_NAME, Source, caps_of, code_mode_on, mode_for,
 };
 
 use super::chat_checklists;
@@ -108,6 +108,9 @@ pub struct ChatCaps {
     /// Gives the chat `run_script`: on unless the persona answering turned
     /// it off.
     pub code_mode: bool,
+    /// Whether a real Vesper web_search backend (Brave, Tavily, or SearXNG)
+    /// is configured via env vars or workspace secrets.
+    pub vesper_web_search: bool,
 }
 
 impl ChatCaps {
@@ -213,6 +216,9 @@ pub fn chat_spec(r: &Resolved, caps: &ChatCaps) -> Resolved {
         opts.insert("readonly".to_owned(), "true".to_owned());
     }
     opts.insert(OPTION_WEB_SEARCH.to_owned(), "true".to_owned());
+    if caps.vesper_web_search {
+        opts.insert(OPTION_VESPER_WEB_SEARCH.to_owned(), "true".to_owned());
+    }
     // Inline-image harnesses (Codex) generate images with their own tool and
     // copy them into the workspace outbox; others use generate_image.
     let inline_images = caps_of(&r.harness).chat_inline_image_gen;
@@ -298,6 +304,7 @@ pub(crate) async fn chat_caps(
     .map_err(db)?;
     let repo_url = chat.repo_url.clone().unwrap_or_default();
     let custom_apps = custom_app_mcps_for_chat(conn, chat, code && !repo_url.is_empty()).await?;
+    let vesper_web_search = has_vesper_web_search_backend(conn, chat.workspace_id).await?;
     Ok(ChatCaps {
         code,
         repo_url,
@@ -308,7 +315,39 @@ pub(crate) async fn chat_caps(
         custom_apps,
         aside: false,
         code_mode: p.code_mode,
+        vesper_web_search,
     })
+}
+
+/// Env var / workspace secret names that configure a real Vesper web_search
+/// backend (SearXNG, Brave Search, or Tavily).
+const WEB_SEARCH_BACKEND_KEYS: &[&str] = &[
+    "VESPER_WEB_SEARCH_URL",
+    "BRAVE_SEARCH_API_KEY",
+    "VESPER_BRAVE_API_KEY",
+    "TAVILY_API_KEY",
+    "VESPER_TAVILY_API_KEY",
+];
+
+async fn has_vesper_web_search_backend(
+    conn: &mut PgConnection,
+    workspace_id: Uuid,
+) -> Result<bool, AppError> {
+    if WEB_SEARCH_BACKEND_KEYS
+        .iter()
+        .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+    {
+        return Ok(true);
+    }
+    let keys: Vec<&str> = WEB_SEARCH_BACKEND_KEYS.to_vec();
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM secrets WHERE workspace_id = $1 AND name = ANY($2))::bool",
+    )
+    .bind(workspace_id)
+    .bind(&keys)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db)
 }
 
 /// The custom apps whose MCP servers a chat is given: an app scoped to chats
@@ -380,7 +419,11 @@ fn same_workspace(a: &Resolved, b: &Resolved) -> bool {
 
 /// The harness options a chat's capabilities set that a segment can change
 /// between turns: each invocation reads them afresh.
-const REFRESHED_OPTIONS: [&str; 2] = [OPTION_WEB_SEARCH, OPTION_CODE_MODE];
+const REFRESHED_OPTIONS: [&str; 3] = [
+    OPTION_WEB_SEARCH,
+    OPTION_VESPER_WEB_SEARCH,
+    OPTION_CODE_MODE,
+];
 
 /// The segment's spec with `want`'s capabilities and instructions, keeping
 /// what the segment chose itself (model, effort, and any other harness
