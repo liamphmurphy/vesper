@@ -10,6 +10,7 @@ mod tabs;
 pub(super) use assets::download::{suggested_name, write_copy};
 mod documents;
 mod editor;
+pub(super) use editor::pdf::render_scaled as render_pdf_page;
 mod explorer;
 mod graph;
 mod highlight;

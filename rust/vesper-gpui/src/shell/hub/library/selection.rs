@@ -89,7 +89,7 @@ impl Workspace {
         }
         let epoch = self.account.epoch;
         let generation = self.hub.library.generation;
-        self.hub.library.detail = None;
+        self.hub.library.close_detail();
         self.hub.library.removal = Some(cx.spawn_in(w, async move |weak, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(8))

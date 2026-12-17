@@ -109,11 +109,22 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        self.open_asset(it, false, w, cx)
+    }
+    pub(super) fn open_from_gallery(&mut self, it: Value, w: &mut Window, cx: &mut Cx) {
+        self.open_asset(it, true, w, cx)
+    }
+    fn open_asset(&mut self, it: Value, autoplay: bool, w: &mut Window, cx: &mut Cx) {
         let id = string(&it, "id");
         if !valid(&id) {
             return;
         }
         let l = &mut self.hub.library;
+        l.close_detail();
+        if self.pane_width < 740. {
+            l.inspector = None;
+        }
+        self.hub.confirmation = None;
         l.study_target = None;
         l.archive_folder.clear();
         l.positions.entry(id.clone()).or_default();
@@ -126,7 +137,8 @@ impl Workspace {
             .collect::<Vec<_>>()
             .join("\n\n");
         let kind = field(&it, "kind");
-        let load = kind == "file" && !logic::is_pdf(it["content_type"].as_str());
+        let inline = !l.projects && media::kind(&it).is_some();
+        let load = kind == "file" && !inline;
         if load {
             l.preview = "Loading preview…".into()
         }
@@ -143,6 +155,9 @@ impl Workspace {
         self.hub.data.remove("Reader");
         self.hub.data.remove("Reader position");
         self.hub.data.remove("Highlights");
+        if inline {
+            self.load_media(1, autoplay, w, cx);
+        }
         if load {
             self.request(
                 Method::GET,
@@ -415,16 +430,7 @@ impl Workspace {
         let l = &self.hub.library;
         let id = string(it, "id");
         let kind = field(it, "kind");
-        let mut actions = row()
-            .flex_wrap()
-            .child(
-                button("library-back", "‹ Library").on_click(cx.listener(|s, _, w, cx| {
-                    s.hub.library.detail = None;
-                    s.hub.confirmation = None;
-                    w.focus(&s.focus, cx);
-                    cx.notify()
-                })),
-            );
+        let mut actions = stack().gap_1().items_start();
         if !l.projects
             && l.kind != "moment"
             && valid(&id)
@@ -446,9 +452,13 @@ impl Workspace {
         }
         let chat = string(it, "chat_id");
         if valid(&chat) {
-            actions = actions.child(button("library-chat", "Open chat").on_click(
-                cx.listener(move |s, _, w, cx| s.hub_open(&format!("/chat/{chat}"), w, cx)),
-            ))
+            actions = actions.child(
+                button("library-chat", "Open source chat")
+                    .icon(Icon::new(Glyph::MessageSquare))
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.hub_open(&format!("/chat/{chat}"), w, cx)),
+                    ),
+            )
         }
         if l.projects {
             if it["type"] == "note" {
@@ -459,16 +469,6 @@ impl Workspace {
                 )
             }
         } else {
-            let key = id.clone();
-            actions = actions.child(button("remove-item", "Remove…").on_click(cx.listener(
-                move |s, _, _, cx| {
-                    let l = &mut s.hub.library;
-                    l.selected.clear();
-                    l.selected
-                        .click(&key, std::slice::from_ref(&key), KlSelectionModifier::None);
-                    s.delete_selected(cx)
-                },
-            )));
             if kind == "link" {
                 let url = string(it, "url");
                 let key = id.clone();
@@ -497,15 +497,23 @@ impl Workspace {
                     );
             } else if l.kind != "moment" {
                 let v = it.clone();
-                actions = actions.child(button("save-copy", "Save a copy…").on_click(
-                    cx.listener(move |s, _, w, cx| s.library_download(&v, false, w, cx)),
-                ));
+                actions = actions.child(
+                    button("save-copy", "Save a copy…")
+                        .w_full()
+                        .bg(rgb(hig::RAISED))
+                        .icon(Icon::new(Glyph::Download))
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.library_download(&v, false, w, cx)),
+                        ),
+                );
                 if cfg!(target_os = "macos")
-                    && (logic::is_pdf(it["content_type"].as_str())
-                        || matches!(kind, "video" | "audio"))
+                    && matches!(
+                        media::kind(it),
+                        Some(media::Kind::Pdf | media::Kind::Playback)
+                    )
                 {
                     let v = it.clone();
-                    actions = actions.child(button("preview", "Open in viewer").primary().on_click(
+                    actions = actions.child(button("preview", "Open in viewer").on_click(
                         cx.listener(move |s, _, w, cx| s.library_download(&v, true, w, cx)),
                     ))
                 }
@@ -529,7 +537,7 @@ impl Workspace {
             if !it["reference"].is_null() {
                 choices.push(("Remove reference".into(), None))
             }
-            actions = actions.child(button("reference", "Reference…").dropdown_menu(
+            actions = actions.child(button("reference", "Use as reference…").dropdown_menu(
                 move |mut menu, _, _| {
                     for (name, body) in choices.clone() {
                         let owner = owner.clone();
@@ -559,12 +567,34 @@ impl Workspace {
                 },
             ));
         }
-        let mut body = stack().gap_4().p_5();
+        if !l.projects {
+            let key = id.clone();
+            actions = actions.child(
+                button("remove-item", "Remove…")
+                    .text_color(rgb(hig::RED))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let l = &mut s.hub.library;
+                        l.selected.clear();
+                        l.selected.click(
+                            &key,
+                            std::slice::from_ref(&key),
+                            KlSelectionModifier::None,
+                        );
+                        s.delete_selected(cx)
+                    })),
+            );
+        }
+        let mut inspector = self.library_info(it);
         if !l.projects && l.kind != "moment" {
             let key = id.clone();
-            body = body.child(
+            inspector = inspector.child(
                 row()
-                    .child(Input::new(&l.name).aria_label("Library title"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&l.name).small().aria_label("Library title")),
+                    )
                     .child(
                         button("rename", "Rename").on_click(cx.listener(move |s, _, w, cx| {
                             let name = s.hub.library.name.read(cx).value().trim().to_owned();
@@ -580,22 +610,15 @@ impl Workspace {
                         })),
                     ),
             );
-        } else {
-            body = body.child(label(title(it)).text_size(px(22.)))
         }
-        if !field(it, "filename").is_empty() {
-            body = body.child(muted(format!(
-                "{}   ·   {}   {}",
-                field(it, "filename"),
-                logic::format_bytes(n(it, "size_bytes")),
-                field(it, "persona_name")
-            )))
+        let mut body = stack().gap_4().p_5();
+        let inline = !l.projects && media::kind(it).is_some();
+        if inline && !l.preview.is_empty() {
+            inspector = inspector.child(muted(l.preview.clone()));
         }
-        if let Some(photo) = l.thumbnail(&id) {
-            match photo {
-                Ok(photo) => body = body.child(crate::shell::style::preview(photo.clone(), 385.)),
-                Err(e) => body = body.child(muted(*e)),
-            }
+        let inspector = inspector.child(actions);
+        if inline {
+            return self.library_viewer(it, self.library_stage(it, cx), inspector, cx);
         }
         if !l.preview.is_empty() {
             let text = l.preview.clone();
@@ -698,7 +721,7 @@ impl Workspace {
         if kind == "link" {
             body = body.child(self.link_reader(it, cx))
         }
-        stack().flex_1().child(actions.p_3()).child(
+        let content = stack().flex_1().child(
             div()
                 .id("library-preview")
                 .when_some(
@@ -732,7 +755,8 @@ impl Workspace {
                 .flex_1()
                 .overflow_y_scroll()
                 .child(body),
-        )
+        );
+        self.library_viewer(it, content, inspector, cx)
     }
 }
 impl Workspace {

@@ -389,6 +389,7 @@ impl Workspace {
         self.palette = None;
         self.inspector_origin = None;
         self.stop_playback();
+        self.pause_library();
         self.detach_console();
         self.sync_split();
         self.strip.scroll_to_item(self.nav.active());
@@ -508,6 +509,17 @@ impl Render for Workspace {
                             .on_click(cx.listener(|_, _, _, cx| host::send("logs", cx))),
                     )
                 });
+        }
+        if let Some(stage) = self.library_fullscreen(cx) {
+            return self
+                .commands(div().track_focus(&self.focus), cx)
+                .on_key_down(cx.listener(Self::library_key))
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(BG))
+                .text_color(rgb(TEXT))
+                .child(stage);
         }
         let still = self.hub.appearance.still || cx.reduce_motion();
         self.animate_app_inspector(still, window);
