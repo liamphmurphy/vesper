@@ -292,7 +292,7 @@ fn short(v: &Value, keys: &[&str]) -> String {
 }
 
 impl Step {
-    fn new(p: &Value) -> Self {
+    pub(super) fn new(p: &Value) -> Self {
         let tool = short(p, &["tool", "name"]);
         let tool = tool
             .strip_prefix("mcp__vesper__")
