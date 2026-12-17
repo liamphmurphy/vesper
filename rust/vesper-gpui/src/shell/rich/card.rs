@@ -301,6 +301,7 @@ impl RenderOnce for View {
                 | "workout"
                 | "quiz"
                 | "ask"
+                | "choices"
                 | "graph"
                 | "timeline"
                 | "diff"
