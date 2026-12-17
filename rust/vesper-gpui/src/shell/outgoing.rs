@@ -1,0 +1,289 @@
+//! One unconfirmed send per document, independent of both server history and
+//! the next composer draft. Only explicit user actions enqueue a POST.
+use super::*;
+use crate::live::{Choices, Delivery, Intent, Transcript, Update};
+use serde::{Deserialize, Serialize};
+mod view;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Draft {
+    pub text: String,
+    pub choices: Choices,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Saved {
+    pub draft: Draft,
+    body: String,
+    after: u64,
+    check: bool,
+    // Park the follow-up draft while editing an unsent message.
+    pub next: Option<Draft>,
+}
+
+#[derive(PartialEq, Eq)]
+enum State {
+    Sending,
+    Uploading { bytes: usize, total: usize },
+    Posting,
+    Accepted,
+    Failed(&'static str),
+    Unconfirmed,
+}
+
+pub(super) struct Outgoing {
+    saved: Saved,
+    uploaded: Vec<String>,
+    sizes: Vec<usize>,
+    state: State,
+    cancel: Option<async_channel::Sender<()>>,
+}
+
+impl Outgoing {
+    pub(super) fn restored(saved: Saved) -> Self {
+        let state = if saved.check {
+            State::Unconfirmed
+        } else {
+            State::Failed("Recovered unsent message")
+        };
+        Self {
+            saved,
+            uploaded: vec![],
+            sizes: vec![],
+            state,
+            cancel: None,
+        }
+    }
+
+    pub(super) fn snapshot(&self, has_chat: bool) -> Option<Saved> {
+        if self.state == State::Accepted {
+            return None;
+        }
+        let mut saved = self.saved.clone();
+        // The request could reach the server between this write and a crash.
+        saved.check = has_chat
+            && matches!(
+                self.state,
+                State::Sending | State::Uploading { .. } | State::Posting | State::Unconfirmed
+            );
+        Some(saved)
+    }
+
+    pub(super) fn temporary(&self) -> bool {
+        self.saved.draft.choices.temporary
+            || self
+                .saved
+                .next
+                .as_ref()
+                .is_some_and(|d| d.choices.temporary)
+    }
+    pub(super) fn accepted(&self) -> bool {
+        self.state == State::Accepted
+    }
+    pub(super) fn waiting(&self) -> bool {
+        matches!(
+            self.state,
+            State::Sending | State::Uploading { .. } | State::Posting
+        )
+    }
+
+    fn dispatch(&mut self, session: &mut Session) {
+        let (stop, cancel) = async_channel::bounded(1);
+        self.state = State::Sending;
+        self.cancel = Some(stop);
+        session.enqueue(Intent::Send {
+            text: self.saved.body.clone(),
+            options: Box::new(self.saved.draft.choices.clone()),
+            edit: false,
+            delivery: Some(Delivery {
+                uploaded: self.uploaded.clone(),
+                cancel,
+            }),
+        });
+        if !session.busy {
+            self.state = State::Failed("Session closed");
+            self.cancel = None;
+        }
+    }
+
+    pub(super) fn progress(&mut self, update: Update) {
+        match update {
+            Update::Uploading {
+                index,
+                bytes,
+                total,
+            } if index == self.uploaded.len() => {
+                self.sizes.resize(index + 1, total);
+                self.sizes[index] = total;
+                self.state = State::Uploading { bytes, total };
+            }
+            Update::Uploaded(id) => {
+                self.uploaded.push(id);
+                self.state = State::Sending;
+            }
+            Update::Posting => {
+                self.cancel = None;
+                self.state = State::Posting;
+            }
+            Update::Rejected => self.state = State::Sending,
+            _ => {}
+        }
+    }
+
+    pub(super) fn acknowledge(&mut self) {
+        self.cancel = None;
+        self.state = State::Accepted;
+    }
+
+    pub(super) fn fail(&mut self, error: &'static str) {
+        self.cancel = None;
+        self.state = if self.state == State::Posting {
+            State::Unconfirmed
+        } else {
+            State::Failed(error)
+        };
+    }
+
+    // A lost response is not proof of a failed send. Compare against only
+    // messages newer than the pre-send cursor, including deliberate repeats.
+    pub(super) fn reconcile(&mut self, transcript: &Transcript) -> bool {
+        if self.accepted() {
+            return true;
+        }
+        if self.state != State::Unconfirmed {
+            return false;
+        }
+        let mut complete = !transcript.more;
+        for (item, meta) in transcript.items.iter().zip(&transcript.meta) {
+            let Some(seq) = meta["seq"].as_u64() else {
+                return false;
+            };
+            if seq <= self.saved.after.saturating_add(1) {
+                complete = true;
+            }
+            if seq > self.saved.after
+                && item.role == "user"
+                && item.body_md.trim() == self.saved.body.trim()
+            {
+                return true;
+            }
+        }
+        if complete {
+            self.state = State::Failed("Message absent from refreshed chat");
+        }
+        false
+    }
+}
+
+impl Document {
+    pub(super) fn begin_send(
+        &mut self,
+        raw: String,
+        body: String,
+        w: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let mut choices = self.options.clone();
+        choices.space = self.space_id.clone();
+        let mut pending = Outgoing::restored(Saved {
+            draft: Draft { text: raw, choices },
+            body,
+            check: false,
+            next: None,
+            after: self
+                .meta
+                .last()
+                .and_then(|m| m["seq"].as_u64())
+                .unwrap_or_default(),
+        });
+        pending.dispatch(session);
+        let next = self.outgoing.take().and_then(|o| o.saved.next);
+        self.outgoing = Some(pending);
+        self.dismissed = false;
+        self.last_activity = Some(jiff::Timestamp::now());
+        self.scroll.scroll_to_bottom();
+        if let Some(next) = next {
+            self.replace_draft(next, w, cx);
+        } else {
+            self.options.files.clear();
+            self.options.context_refs.clear();
+            self.options.research = false;
+            self.editor.update(cx, |s, cx| {
+                s.set_value("", w, cx);
+                s.focus(w, cx)
+            });
+        }
+    }
+
+    fn replace_draft(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Workspace>) {
+        self.options = draft.choices;
+        self.editor.update(cx, |s, cx| {
+            s.set_value(draft.text, w, cx);
+            s.focus(w, cx)
+        });
+    }
+
+    pub(super) fn editing_unsent(&self) -> bool {
+        self.outgoing
+            .as_ref()
+            .is_some_and(|o| o.saved.next.is_some())
+    }
+    pub(super) fn pending_send(&self) -> bool {
+        self.outgoing.as_ref().is_some_and(Outgoing::waiting)
+    }
+
+    pub(super) fn cancel_upload(&mut self) {
+        if let Some(o) = self.outgoing.as_mut()
+            && let Some(stop) = o.cancel.take()
+        {
+            let _ = stop.try_send(());
+        }
+    }
+
+    pub(super) fn edit_unsent(&mut self, w: &mut Window, cx: &mut Context<Workspace>) {
+        if self.pasting > 0 {
+            return;
+        }
+        let Some(o) = self.outgoing.as_mut() else {
+            return;
+        };
+        if !matches!(o.state, State::Failed(_)) {
+            return;
+        }
+        let draft = if let Some(next) = o.saved.next.take() {
+            next
+        } else {
+            o.saved.next = Some(Draft {
+                text: self.editor.read(cx).value().to_string(),
+                choices: self.options.clone(),
+            });
+            o.saved.draft.clone()
+        };
+        self.replace_draft(draft, w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn retry_unsent(&mut self, cx: &mut Context<Workspace>) {
+        let (Some(o), Some(session)) = (&mut self.outgoing, &mut self.session) else {
+            return;
+        };
+        if !session.ready()
+            || session.proposal.is_some()
+            || self.archived
+            || self.deleted
+            || self.mutating
+            || o.saved.next.is_some()
+        {
+            return;
+        }
+        match o.state {
+            State::Unconfirmed => session.submit(Intent::Refresh),
+            State::Failed(_) => o.dispatch(session),
+            _ => return,
+        }
+        cx.notify();
+    }
+}

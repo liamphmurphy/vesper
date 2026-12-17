@@ -128,6 +128,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let doc = &mut self.pages[i];
+        if doc.pending_send() {
+            if action == "cancel" {
+                doc.cancel_upload();
+            } else {
+                doc.notice = Some("Wait for delivery before sending a follow-up.".into());
+            }
+            cx.notify();
+            return;
+        }
         let Some(chat) = &doc.existing else {
             return;
         };
@@ -318,6 +327,7 @@ impl Workspace {
                     let mut options = doc.options.clone();
                     options.files.clear();
                     s.submit(Intent::Send {
+                        delivery: None,
                         text: m.body_md.clone(),
                         options: Box::new(options),
                         edit: true,
@@ -372,7 +382,10 @@ impl Workspace {
         let archived = doc.archived;
         let spaces = self.spaces.clone();
         let weak = cx.weak_entity();
-        let can_retry = ready && !archived && doc.items.iter().any(|m| m.role == "user");
+        let can_retry = ready
+            && doc.outgoing.is_none()
+            && !archived
+            && doc.items.iter().any(|m| m.role == "user");
         tool("Conversation actions", Glyph::Ellipsis).dropdown_menu_with_anchor(
             Anchor::TopRight,
             move |mut menu, _, _| {

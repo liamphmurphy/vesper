@@ -91,6 +91,8 @@ struct Draft {
     title: String,
     text: String,
     choices: crate::live::Choices,
+    #[serde(default)]
+    outgoing: Option<outgoing::Saved>,
     saved: bool,
     inline: bool,
     local: bool,
@@ -187,7 +189,14 @@ impl Workspace {
             .iter()
             .enumerate()
             .filter_map(|(i, d)| {
-                if d.dock_only || d.deleted || d.options.temporary || d.extra["temporary"] == true {
+                if d.dock_only
+                    || d.deleted
+                    || d.options.temporary
+                    || d.extra["temporary"] == true
+                    || d.outgoing
+                        .as_ref()
+                        .is_some_and(outgoing::Outgoing::temporary)
+                {
                     return None;
                 }
                 // A sign-in never transfers local scratch documents or their contents.
@@ -218,6 +227,10 @@ impl Workspace {
                         text.to_string()
                     },
                     choices,
+                    outgoing: d
+                        .outgoing
+                        .as_ref()
+                        .and_then(|o| o.snapshot(d.existing.is_some())),
                     saved: d.saved,
                     inline,
                     local: d.existing.is_none() && d.session.is_none(),
@@ -306,7 +319,16 @@ impl Workspace {
         // Encrypt each pasted image once. Never serialize pixels into the
         // size-limited workspace or write clipboard contents to a temp file.
         let mut pastes = std::collections::HashSet::new();
-        for file in snapshot.pages.iter().flat_map(|d| &d.choices.files) {
+        for file in snapshot.pages.iter().flat_map(|d| {
+            d.choices
+                .files
+                .iter()
+                .chain(d.outgoing.iter().flat_map(|o| {
+                    std::iter::once(&o.draft)
+                        .chain(o.next.iter())
+                        .flat_map(|draft| &draft.choices.files)
+                }))
+        }) {
             if let crate::live::Attachment::Paste {
                 paste,
                 image: Some(image),
@@ -371,31 +393,42 @@ impl Workspace {
             return false;
         }
         for draft in &mut saved.pages {
-            draft.choices.files.retain_mut(|file| {
-                let crate::live::Attachment::Paste { paste, .. } = file else {
-                    if let crate::live::Attachment::File(path) = file
-                        && !path.is_file()
+            let pending = draft.outgoing.is_some();
+            for files in std::iter::once(&mut draft.choices.files).chain(
+                draft.outgoing.iter_mut().flat_map(|o| {
+                    std::iter::once(&mut o.draft)
+                        .chain(o.next.iter_mut())
+                        .map(|draft| &mut draft.choices.files)
+                }),
+            ) {
+                // An outgoing retry must never silently omit a missing attachment.
+                files.retain_mut(|file| {
+                    let crate::live::Attachment::Paste { paste, .. } = file else {
+                        if let crate::live::Attachment::File(path) = file
+                            && !path.is_file()
+                        {
+                            self.desktop.warning = Some(
+                                "A draft attachment is missing. Attach it again before sending.",
+                            );
+                            return pending;
+                        }
+                        return true;
+                    };
+                    let key = format!("{scope}/clipboard/{paste}");
+                    if let Ok(Some(bytes)) = store.read(&key)
+                        && let Ok(restored) = crate::live::Attachment::pasted(bytes)
                     {
-                        self.desktop.warning =
-                            Some("A draft attachment is missing. Attach it again before sending.");
-                        return false;
+                        self.desktop.pastes.insert(key);
+                        *file = restored;
+                        true
+                    } else {
+                        self.desktop.warning = Some(
+                            "A pasted image could not be restored. Paste it again before sending.",
+                        );
+                        pending
                     }
-                    return true;
-                };
-                let key = format!("{scope}/clipboard/{paste}");
-                if let Ok(Some(bytes)) = store.read(&key)
-                    && let Ok(restored) = crate::live::Attachment::pasted(bytes)
-                {
-                    self.desktop.pastes.insert(key);
-                    *file = restored;
-                    true
-                } else {
-                    self.desktop.warning = Some(
-                        "A pasted image could not be restored. Paste it again before sending.",
-                    );
-                    false
-                }
-            });
+                });
+            }
         }
         self.desktop.scope = Some(scope);
         self.apply_snapshot(saved, w, cx)
@@ -427,6 +460,7 @@ impl Workspace {
             d.saved = draft.saved;
             d.archived = draft.archived;
             d.options = draft.choices;
+            d.outgoing = draft.outgoing.map(outgoing::Outgoing::restored);
             if draft.inline
                 && let Some(space) = &d.space_id
             {
@@ -438,6 +472,7 @@ impl Workspace {
             }
             if !draft.local
                 && (d.existing.is_none()
+                    || d.outgoing.is_some()
                     || !draft.text.is_empty()
                     || !d.options.files.is_empty()
                     || !d.options.context_refs.is_empty())
@@ -643,6 +678,15 @@ impl Workspace {
             if self.pages[i].session.is_some() {
                 let draft = self.pages[i].editor.read(cx).value();
                 self.pages[i].mutating = false;
+                let d = &mut self.pages[i];
+                if d.pending_send() {
+                    // The old session can no longer report a receipt.
+                    d.outgoing = d
+                        .outgoing
+                        .as_ref()
+                        .and_then(|o| o.snapshot(d.existing.is_some()))
+                        .map(outgoing::Outgoing::restored);
+                }
                 self.attach_chat(i, w, cx);
                 self.pages[i]
                     .editor
@@ -718,6 +762,42 @@ mod tests {
                 })
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn recovered_unsent_edit_preserves_both_drafts_without_resending(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        cx.open_window(size(px(900.), px(680.)), |w, cx| {
+            let view = cx.new(|cx| Workspace::new(w, cx));
+            view.update(cx, |ws, cx| {
+                let d = &mut ws.pages[0];
+                d.session = Some(Session::fixture());
+                d.existing = Some("chat-id".into());
+                d.options.files.push("original.csv".into());
+                d.begin_send("first".into(), "first".into(), w, cx);
+                let o = d.outgoing.as_mut().unwrap();
+                o.progress(crate::live::Update::Uploaded("old-receipt".into()));
+                o.fail("Request rejected");
+                d.editor.update(cx, |e, cx| e.set_value("follow-up", w, cx));
+                d.options.files.push("next.csv".into());
+                d.edit_unsent(w, cx);
+                d.editor.update(cx, |e, cx| e.set_value("revised", w, cx));
+                let json = serde_json::to_string(&ws.snapshot(cx)).unwrap();
+                assert!(!json.contains("old-receipt"));
+                ws.pages[0].options.temporary = true;
+                let temp = serde_json::to_string(&ws.snapshot(cx)).unwrap();
+                assert!(!temp.contains("original.csv") && !temp.contains("next.csv"));
+                ws.apply_snapshot(serde_json::from_str(&json).unwrap(), w, cx);
+                let d = &mut ws.pages[0];
+                assert!(d.editing_unsent() && !d.pending_send());
+                assert_eq!(d.editor.read(cx).value().as_ref(), "revised");
+                assert_eq!(d.options.files[0].name(), "original.csv");
+                d.edit_unsent(w, cx);
+                assert_eq!(d.editor.read(cx).value().as_ref(), "follow-up");
+                assert_eq!(d.options.files[0].name(), "next.csv");
+            });
+            Root::new(view, w, cx)
+        });
     }
 
     #[gpui::test]
@@ -856,6 +936,9 @@ impl Workspace {
         } else if page == SPACES {
             self.transfer_space(source, index, w, cx)?;
         } else {
+            if d.outgoing.as_ref().is_some_and(|o| !o.accepted()) {
+                return Err("Resolve the unsent message before moving this chat.");
+            }
             if d.deleted
                 || d.pasting != 0
                 || d.editing
@@ -871,7 +954,8 @@ impl Workspace {
                 .position(|p| d.existing.is_some() && p.existing == d.existing)
             {
                 let old = &self.pages[i];
-                if !old.editor.read(cx).value().is_empty()
+                if old.outgoing.is_some()
+                    || !old.editor.read(cx).value().is_empty()
                     || !old.options.files.is_empty()
                     || !old.options.context_refs.is_empty()
                 {

@@ -915,6 +915,7 @@ impl Workspace {
             return;
         }
         s.enqueue(Intent::Send {
+            delivery: None,
             text: text.clone(),
             options: Box::new(Choices {
                 persona,

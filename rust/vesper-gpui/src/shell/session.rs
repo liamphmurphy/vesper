@@ -288,6 +288,14 @@ impl Workspace {
         let usage_changed = matches!(update, Update::Running | Update::Accepted(..))
             || (session.busy && matches!(update, Update::Settled(..) | Update::Failed(..)));
         match update {
+            event @ (Update::Uploading { .. }
+            | Update::Uploaded(_)
+            | Update::Posting
+            | Update::Rejected) => {
+                if let Some(o) = tab.outgoing.as_mut().filter(|o| o.waiting()) {
+                    o.progress(event)
+                }
+            }
             Update::Connection(connected) => session.online = connected,
             Update::Opened(_) => unreachable!(),
             Update::Invalidated => {
@@ -315,7 +323,16 @@ impl Workspace {
                 if !dock {
                     tab.editing = false;
                 }
-                if !retry && !dock {
+                let local = !edit
+                    && !dock
+                    && tab
+                        .outgoing
+                        .as_ref()
+                        .is_some_and(outgoing::Outgoing::waiting);
+                if local {
+                    tab.outgoing.as_mut().unwrap().acknowledge();
+                }
+                if !local && !retry && !dock {
                     tab.options.files.clear();
                     tab.options.context_refs.clear();
                     tab.options.research = false;
@@ -325,7 +342,7 @@ impl Workspace {
                 let original = submitted
                     .as_ref()
                     .map_or(text.as_str(), |(draft, _)| draft.as_str());
-                if !retry && !dock && tab.editor.read(cx).value().as_ref() == original {
+                if !local && !retry && !dock && tab.editor.read(cx).value().as_ref() == original {
                     tab.editor.update(cx, |s, cx| s.set_value("", window, cx));
                 }
                 tab.page.messages.push(Message {
@@ -334,7 +351,7 @@ impl Workspace {
                 });
                 // Move the chat to the top now, not when the reply settles.
                 tab.last_activity = Some(jiff::Timestamp::now());
-                follow = true;
+                follow |= !local;
             }
             Update::Partial(text) => {
                 let scanner = &mut tab.activity.fences;
@@ -358,6 +375,13 @@ impl Workspace {
                 }
             }
             Update::Settled(messages, proposal) => {
+                if tab
+                    .outgoing
+                    .as_mut()
+                    .is_some_and(|o| o.reconcile(&messages))
+                {
+                    tab.outgoing = None;
+                }
                 // Sending or editing can advance the chat revision. Never
                 // PATCH using the pre-turn value while refresh_context is
                 // still fetching the matching server version.
@@ -396,7 +420,19 @@ impl Workspace {
                 tab.rebuild();
             }
             Update::Failed(error) => {
-                session.error = Some(error);
+                if let Some(o) = tab.outgoing.as_mut().filter(|o| o.waiting()) {
+                    o.fail(error);
+                    session.error = None;
+                } else {
+                    if tab
+                        .outgoing
+                        .as_ref()
+                        .is_some_and(outgoing::Outgoing::accepted)
+                    {
+                        tab.outgoing = None;
+                    }
+                    session.error = Some(error);
+                }
                 session.partial = None;
                 tab.activity.fences.reset();
                 session.syncing = false;
@@ -440,11 +476,9 @@ impl Workspace {
         if tab.pasting > 0 || text.trim().is_empty() {
             return;
         }
-        if let Some(session) = &mut tab.session {
-            if session.proposal.is_some() {
-                return;
-            }
-            if tab.deleted
+        if let Some(session) = &tab.session {
+            if session.proposal.is_some()
+                || tab.deleted
                 || tab.archived
                 || tab.mutating
                 || tab.dock_send.is_some()
@@ -452,16 +486,27 @@ impl Workspace {
             {
                 return;
             }
-            let mut options = tab.options.clone();
-            options.space = tab.space_id.clone();
+            if tab.outgoing.is_some() && !tab.editing_unsent() {
+                tab.notice =
+                    Some("Resolve the unsent message before sending your next draft.".into());
+                cx.notify();
+                return;
+            }
             let original = tab.editor.read(cx).value().to_string();
-            tab.pending_command = (original != text).then(|| (original, text.clone()));
-            session.submit(Intent::Send {
-                text,
-                options: Box::new(options),
-                edit: tab.editing,
-            });
-            if inline && session.busy {
+            if tab.editing {
+                let mut options = tab.options.clone();
+                options.space = tab.space_id.clone();
+                tab.pending_command = (original != text).then(|| (original, text.clone()));
+                tab.session.as_mut().unwrap().submit(Intent::Send {
+                    text,
+                    options: Box::new(options),
+                    edit: true,
+                    delivery: None,
+                });
+            } else {
+                tab.begin_send(original, text, window, cx);
+            }
+            if inline {
                 self.open_space_draft(index, window, cx);
             }
         } else if tab.page.post(&text) {
@@ -496,6 +541,7 @@ impl Workspace {
             || d.deleted
             || d.mutating
             || d.editing
+            || d.outgoing.is_some()
             || d.prompt.is_some()
             || d.notice.is_some()
             || d.options.research
@@ -518,6 +564,7 @@ impl Workspace {
         options.space = d.space_id.clone();
         options.voice = true;
         session.submit(Intent::Send {
+            delivery: None,
             text,
             options: Box::new(options),
             edit: false,
@@ -772,3 +819,6 @@ fn activity_dock_owns_running_status_but_errors_stay_visible() {
     s.error = Some("Connection lost");
     assert_eq!(s.status(), "Connection lost");
 }
+
+#[cfg(all(test, feature = "snapshots"))]
+mod delivery_tests;

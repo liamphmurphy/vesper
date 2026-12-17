@@ -1,0 +1,202 @@
+use super::*;
+use crate::live::{Attachment, Transcript};
+use gpui_component::Root;
+use serde_json::json;
+
+#[gpui::test]
+fn instant_send_retries_only_missing_files_and_keeps_the_next_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut workspace = None;
+    let (commands, requests) = async_channel::bounded(1);
+    let handle = cx.open_window(size(px(760.), px(740.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        view.update(cx, |ws, cx| {
+            let d = &mut ws.pages[0];
+            d.session = Some(Session {
+                commands,
+                ..Session::fixture()
+            });
+            d.page.messages.clear();
+            d.options.harness = Some("antigravity".into());
+            d.options.files = vec!["one.csv".into(), "two.md".into()];
+            d.editor
+                .update(cx, |e, cx| e.set_value("Inspect both", w, cx));
+            ws.send(w, cx);
+            let d = &mut ws.pages[0];
+            assert!(d.editor.read(cx).value().is_empty() && d.options.files.is_empty());
+            assert!(d.outgoing.is_some() && d.page.messages.is_empty());
+        });
+        workspace = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = workspace.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    // The transport has not consumed a single command.
+    assert!(ui.debug_bounds("outgoing-message").is_some());
+    let Intent::Send { options, .. } = requests.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(options.files.len(), 2);
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            ws.receive(0, Update::Uploaded("receipt-one".into()), w, cx);
+            ws.receive(
+                0,
+                Update::Uploading {
+                    index: 1,
+                    bytes: 5,
+                    total: 10,
+                },
+                w,
+                cx,
+            );
+            ws.receive(0, Update::Failed("Attachment upload failed"), w, cx);
+            let d = &mut ws.pages[0];
+            d.editor
+                .update(cx, |e, cx| e.set_value("Inspect both", w, cx));
+            d.options.harness = Some("codex".into());
+            d.options.files.push(Attachment::from("followup.txt"));
+            d.options.context_refs.push(json!({"id":"next"}));
+        })
+    });
+    ui.run_until_parked();
+    for key in ["edit-unsent", "cancel-unsent-edit", "retry-send"] {
+        let bounds = ui
+            .debug_bounds(key)
+            .unwrap_or_else(|| panic!("missing {key}"));
+        ui.simulate_click(bounds.center(), Modifiers::default());
+        ui.run_until_parked();
+        if key == "edit-unsent" {
+            ui.read(|cx| assert_eq!(view.read(cx).pages[0].options.files.len(), 2));
+        }
+    }
+    let Intent::Send {
+        options,
+        delivery: Some(delivery),
+        ..
+    } = requests.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(options.harness.as_deref(), Some("antigravity"));
+    assert_eq!(delivery.uploaded, ["receipt-one"]);
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            ws.receive(0, Update::Uploaded("receipt-two".into()), w, cx);
+            ws.receive(0, Update::Posting, w, cx);
+            ws.receive(0, Update::Accepted("Inspect both".into(), false), w, cx);
+            let d = &ws.pages[0];
+            assert_eq!(d.editor.read(cx).value().as_ref(), "Inspect both");
+            assert_eq!(d.options.files[0].name(), "followup.txt");
+            assert_eq!(d.options.harness.as_deref(), Some("codex"));
+            assert_eq!(d.options.context_refs.len(), 1);
+            assert_eq!(d.page.messages.len(), 1);
+            ws.receive(0, Update::Settled(transcript(11), None), w, cx);
+            assert!(ws.pages[0].outgoing.is_none());
+            assert_eq!(ws.pages[0].page.messages.len(), 1);
+        })
+    });
+    assert!(requests.is_empty());
+}
+
+fn transcript(seq: u64) -> Transcript {
+    Transcript::parse(
+        &json!({"messages":[{"id":"msg","seq":seq,"role":"user","body_md":"Inspect both"}]}),
+    )
+    .unwrap()
+}
+
+#[gpui::test]
+fn lost_acknowledgement_checks_history_before_allowing_a_retry(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(960.), px(700.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        view.update(cx, |ws, cx| {
+            let (commands, requests) = async_channel::bounded(1);
+            ws.pages[0].session = Some(Session {
+                commands,
+                ..Session::fixture()
+            });
+            ws.pages[0].existing = Some("chat".into());
+            ws.receive(0, Update::Settled(transcript(10), None), w, cx);
+            for seq in [10, 11] {
+                if seq == 10 {
+                    ws.pages[0]
+                        .editor
+                        .update(cx, |e, cx| e.set_value("Inspect both", w, cx));
+                    ws.send(w, cx);
+                } else {
+                    ws.pages[0].retry_unsent(cx);
+                }
+                assert!(matches!(requests.try_recv(), Ok(Intent::Send { .. })));
+                ws.receive(0, Update::Posting, w, cx);
+                ws.receive(0, Update::Failed("Request timed out"), w, cx);
+                ws.pages[0].retry_unsent(cx);
+                assert!(matches!(requests.try_recv(), Ok(Intent::Refresh)));
+                ws.receive(0, Update::Settled(transcript(seq), None), w, cx);
+                assert_eq!(ws.pages[0].outgoing.is_none(), seq == 11);
+                assert!(requests.is_empty());
+            }
+        });
+        Root::new(view, w, cx)
+    });
+}
+
+#[gpui::test]
+fn cancel_upload_targets_the_outgoing_file_and_keeps_the_follow_up(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let (commands, requests) = async_channel::bounded(1);
+    let mut workspace = None;
+    let handle = cx.open_window(size(px(760.), px(740.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        view.update(cx, |ws, cx| {
+            let d = &mut ws.pages[0];
+            d.session = Some(Session {
+                commands,
+                ..Session::fixture()
+            });
+            d.options.files = vec!["first.csv".into()];
+            d.editor.update(cx, |e, cx| e.set_value("First", w, cx));
+            ws.send(w, cx);
+            ws.receive(
+                0,
+                Update::Uploading {
+                    index: 0,
+                    bytes: 50,
+                    total: 100,
+                },
+                w,
+                cx,
+            );
+            ws.pages[0]
+                .editor
+                .update(cx, |e, cx| e.set_value("Next", w, cx));
+        });
+        workspace = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    let view = workspace.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let Intent::Send {
+        delivery: Some(delivery),
+        ..
+    } = requests.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    let bounds = ui.debug_bounds("cancel-upload").unwrap();
+    ui.simulate_click(bounds.center(), Modifiers::default());
+    ui.run_until_parked();
+    assert_eq!(delivery.cancel.try_recv(), Ok(()));
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            ws.receive(0, Update::Failed("Upload canceled"), w, cx);
+            assert_eq!(ws.pages[0].editor.read(cx).value().as_ref(), "Next");
+        })
+    });
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("retry-send").is_some());
+    assert!(requests.is_empty());
+}

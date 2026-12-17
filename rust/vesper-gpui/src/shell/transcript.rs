@@ -127,6 +127,7 @@ impl Workspace {
         let meta = d.meta.get(n).unwrap_or(&Value::Null);
         let live = d.items.get(n).is_some() && d.existing.is_some();
         let editable = live
+            && d.outgoing.is_none()
             && !d.archived
             && !d.mutating
             && d.session

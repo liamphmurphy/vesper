@@ -29,7 +29,7 @@ vesper-client-markdown = { path = "../crates/client/vesper-client-markdown" }
 vesper-client-chat = { path = "../crates/client/vesper-client-chat" }
 vesper-client-api = { path = "../crates/client/vesper-client-api" }
 vesper-client-rich-blocks = { path = "../crates/client/vesper-client-rich-blocks" }
-reqwest = { version = "0.13", default-features = false, features = ["multipart", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["multipart", "json", "stream"] }
 url = "2"
 tempfile = "3"
 ratex-layout = { version = "=0.1.16", default-features = false }

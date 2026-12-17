@@ -81,6 +81,7 @@ impl Workspace {
             && d.route.is_none()
             && d.existing.is_none()
             && !d.saved
+            && d.outgoing.is_none()
             && d.page.messages.is_empty()
             && d.options.files.is_empty()
             && d.options.context_refs.is_empty()

@@ -1,7 +1,7 @@
 use super::*;
 use crate::live::Attachment;
 
-fn preview(file: &Attachment) -> Option<Img> {
+pub(in crate::shell) fn preview(file: &Attachment) -> Option<Img> {
     match file {
         Attachment::Paste { image, .. } => image.clone().map(img),
         Attachment::File(path) => is_image(path).then(|| img(path.clone())),

@@ -281,6 +281,7 @@ fn divider() -> Div {
 // the corresponding word. Both expose the same accessible name.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Cue {
+    Sending,
     Unread,
     Running,
     Attention,
@@ -289,6 +290,13 @@ enum Cue {
 
 impl Cue {
     fn for_page(doc: &Document, active: bool, page: usize, cx: &App) -> Option<Self> {
+        if let Some(o) = doc.outgoing.as_ref().filter(|o| !o.accepted()) {
+            return Some(if o.waiting() {
+                Self::Sending
+            } else {
+                Self::Attention
+            });
+        }
         match doc.activity(active).as_deref() {
             Some("running") => Some(Self::Running),
             Some("needsAttention") => Some(Self::Attention),
@@ -304,6 +312,7 @@ impl Cue {
     }
     fn label(self) -> &'static str {
         match self {
+            Self::Sending => "Sending",
             Self::Running => "Running",
             Self::Attention => "Needs you",
             Self::Draft => "Draft",
@@ -312,7 +321,7 @@ impl Cue {
     }
     fn color(self) -> u32 {
         match self {
-            Self::Running | Self::Unread => hig::BLUE,
+            Self::Sending | Self::Running | Self::Unread => hig::BLUE,
             Self::Attention => hig::ORANGE,
             Self::Draft => MUTED,
         }
@@ -328,13 +337,13 @@ impl Cue {
                     .bg(rgb(self.color()))
                     .into_any_element();
             }
-            Self::Running if !still => {
+            Self::Sending | Self::Running if !still => {
                 return gpui_component::spinner::Spinner::new()
                     .with_size(px(13.))
                     .color(rgb(self.color()).into())
                     .into_any_element();
             }
-            Self::Running => Glyph::LoaderCircle,
+            Self::Sending | Self::Running => Glyph::LoaderCircle,
             Self::Attention => Glyph::CircleAlert,
             Self::Draft => Glyph::SquarePen,
         };

@@ -66,11 +66,18 @@ impl Choices {
     }
 }
 
+/// Local delivery state. Receipts only live for the lifetime of this submission.
+pub struct Delivery {
+    pub uploaded: Vec<String>,
+    pub cancel: Receiver<()>,
+}
+
 pub enum Intent {
     Send {
         text: String,
         options: Box<Choices>,
         edit: bool,
+        delivery: Option<Delivery>,
     },
     Decide {
         id: String,
@@ -112,6 +119,14 @@ pub enum Update {
     Connection(bool),
     Invalidated,
     Opened(ChatSummary),
+    Uploading {
+        index: usize,
+        bytes: usize,
+        total: usize,
+    },
+    Uploaded(String),
+    Posting,
+    Rejected,
     Accepted(String, bool),
     Partial(String),
     GateProgress(
@@ -559,6 +574,7 @@ async fn run(
         text,
         options,
         edit: false,
+        ..
     } = &command
         && id.is_none()
     {
@@ -590,6 +606,7 @@ async fn run(
             text,
             options,
             edit,
+            delivery,
         } => {
             let endpoint = if edit { "edit-last" } else { "messages" };
             let mut data = options.options(false);
@@ -606,25 +623,56 @@ async fn run(
             if !edit && options.research {
                 data["research"] = json!(true);
             }
+            if edit && !options.files.is_empty() {
+                return Err("Remove attachments before editing");
+            }
             if !options.files.is_empty() {
-                if edit {
-                    return Err("Remove attachments before editing");
-                }
-                let mut ids = Vec::new();
-                for file in options.files {
-                    ids.push(
-                        timeout(Duration::from_secs(60), network::upload(app, file, None))
-                            .await
-                            .map_err(|_| "Upload timed out")??,
+                let mut ids = delivery
+                    .as_ref()
+                    .map(|d| d.uploaded.clone())
+                    .unwrap_or_default();
+                for (index, file) in options.files.into_iter().enumerate().skip(ids.len()) {
+                    events
+                        .send(Update::Uploading {
+                            index,
+                            bytes: 0,
+                            total: 0,
+                        })
+                        .await
+                        .ok();
+                    let upload = timeout(
+                        Duration::from_secs(60),
+                        network::chat_upload(app, file, index, events),
                     );
+                    let result = if let Some(d) = &delivery {
+                        tokio::select! {
+                            biased;
+                            _ = d.cancel.recv() => return Err("Upload canceled"),
+                            result = upload => result,
+                        }
+                    } else {
+                        upload.await
+                    };
+                    let id = result.map_err(|_| "Upload timed out")??;
+                    events.send(Update::Uploaded(id.clone())).await.ok();
+                    ids.push(id);
                 }
                 data["attachment_ids"] = json!(ids);
             }
-            request(
+            if let Some(d) = delivery {
+                if !matches!(d.cancel.try_recv(), Err(async_channel::TryRecvError::Empty)) {
+                    return Err("Send canceled");
+                }
+                events
+                    .send(Update::Posting)
+                    .await
+                    .map_err(|_| "Session closed")?;
+            }
+            network::post_message(
                 app,
-                Method::POST,
                 &format!("/api/v1/chats/{chat}/{endpoint}"),
-                Some(&data),
+                &data,
+                events,
             )
             .await?;
             events.send(Update::Accepted(text, edit)).await.ok();
@@ -759,3 +807,6 @@ mod tests {
         assert_eq!(opts.options(false), json!({"effort":"default"}));
     }
 }
+
+#[cfg(test)]
+mod delivery_tests;
