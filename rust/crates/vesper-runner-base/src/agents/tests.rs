@@ -137,6 +137,32 @@ fn agents_assistant_instructions_interactive_apps() {
     }
 }
 
+#[test]
+fn agents_assistant_teaches_product_gallery_and_comparison_fields() {
+    let (_, example) = ASSISTANT_RICH_REPLIES_SECTION
+        .split_once("in a product block: ")
+        .unwrap();
+    let block = serde_json::Deserializer::from_str(example)
+        .into_iter::<serde_json::Value>()
+        .next()
+        .unwrap()
+        .unwrap();
+    let item = &block["items"][0];
+    for key in [
+        "brand",
+        "name",
+        "description",
+        "price",
+        "msrp",
+        "url",
+        "image",
+    ] {
+        assert!(item[key].is_string(), "{key}");
+    }
+    assert_eq!(item["specs"].as_array().unwrap().len(), 2);
+    assert!(example.contains("omit MSRP unless verified"));
+}
+
 // The chat turns a cell opening with ✅/⚠️/❌ into a status pill and a
 // too-wide table into row cards; every harness has to hear that.
 #[test]
