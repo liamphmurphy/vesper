@@ -81,6 +81,20 @@ fn choice_prompt(label: &str) -> Option<String> {
     (text != cc_chat_choice_prompt(String::new())).then_some(text)
 }
 
+fn split_recommended(label: &str) -> (&str, bool) {
+    let trimmed = label.trim();
+    const SUFFIX: &str = "(recommended)";
+    if trimmed.len() > SUFFIX.len()
+        && trimmed[trimmed.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+    {
+        let title = trimmed[..trimmed.len() - SUFFIX.len()].trim_end();
+        if !title.is_empty() {
+            return (title, true);
+        }
+    }
+    (trimmed, false)
+}
+
 pub(super) fn choices(
     base: Div,
     v: &cards::RbChoicesCard,
@@ -88,23 +102,197 @@ pub(super) fn choices(
     next: Option<String>,
 ) -> Div {
     let chosen = cc_chat_choices_chosen_option(v.clone(), next);
-    base.child(v.question.clone())
-        .children(v.options.iter().enumerate().map(|(i, opt)| {
-            let mut button = Button::new(("choice", i))
-                .small()
-                .label(opt.label.clone())
-                .when(chosen.as_ref() == Some(&opt.label), |b| b.primary());
-            button = match (reply, choice_prompt(&opt.label)) {
-                (Some(r), Some(text)) if chosen.is_none() => r.bind(button, text),
-                _ => button.disabled(true),
-            };
+    let answered = chosen.is_some();
+    let all_compact = v.options.iter().all(|o| o.detail.is_empty());
+    let question = if v.question.trim().is_empty() {
+        "Choose an option".to_owned()
+    } else {
+        v.question.clone()
+    };
+    let subtitle = match chosen.as_deref() {
+        Some(label) => format!("Answered · {}", split_recommended(label).0),
+        None => format!(
+            "{} options · Click to draft, ⌥-click to send",
+            v.options.len()
+        ),
+    };
+
+    let header = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(px(10.))
+        .px(px(16.))
+        .pt(px(14.))
+        .pb(px(12.))
+        .border_b_1()
+        .border_color(rgb(BORDER))
+        .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .items_center()
-                .gap_2()
-                .child(button)
-                .child(muted(opt.detail.clone()))
-        }))
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .line_height(px(21.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(question),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(rgb(MUTED))
+                        .child(subtitle),
+                ),
+        )
+        .when(answered, |d| d.child(card_pill("✓ Chosen", hig::GREEN)));
+
+    let rows =
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .children(v.options.iter().enumerate().map(|(i, opt)| {
+                let is_chosen = chosen.as_ref() == Some(&opt.label);
+                let is_dimmed = answered && !is_chosen;
+                let (title, recommended) = split_recommended(&opt.label);
+                let prompt = (!answered)
+                    .then(|| reply.zip(choice_prompt(&opt.label)))
+                    .flatten();
+                let interactive = prompt.is_some();
+
+                let index_badge = div()
+                    .flex_none()
+                    .size(px(22.))
+                    .when(!all_compact, |d| d.mt(px(1.)))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if is_chosen {
+                        rgb(hig::GREEN)
+                    } else {
+                        rgb(BORDER)
+                    })
+                    .bg(if is_chosen {
+                        rgb(hig::GREEN)
+                    } else {
+                        rgb(hig::RAISED)
+                    })
+                    .text_color(if is_chosen {
+                        rgb(hig::SUNKEN)
+                    } else {
+                        rgb(MUTED)
+                    })
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(if is_chosen {
+                        "✓".to_owned()
+                    } else {
+                        (i + 1).to_string()
+                    });
+
+                let title_row = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(14.))
+                            .line_height(px(19.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title.to_owned()),
+                    )
+                    .when(recommended, |d| {
+                        d.child(card_pill("Recommended", hig::BLUE))
+                    });
+
+                let body = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(title_row)
+                    .when(!opt.detail.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_size(px(13.))
+                                .line_height(px(19.))
+                                .text_color(rgb(MUTED))
+                                .child(opt.detail.clone()),
+                        )
+                    });
+
+                let trailing = div()
+                    .flex_none()
+                    .self_center()
+                    .when(is_chosen, |d| d.child(card_pill("Chosen", hig::GREEN)))
+                    .when(!answered, |d| {
+                        d.text_size(px(15.)).text_color(rgb(MUTED)).child("›")
+                    });
+
+                let mut row = div()
+                    .id(("choice-row", i))
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .when(all_compact, |d| d.items_center().py(px(10.)))
+                    .when(!all_compact, |d| d.items_start().py(px(12.)))
+                    .px(px(16.))
+                    .gap(px(12.))
+                    .when(i > 0, |d| d.border_t_1().border_color(rgb(BORDER)))
+                    .when(is_chosen, |d| {
+                        d.bg(rgb(hig::SELECTED))
+                            .border_l(px(3.))
+                            .border_color(rgb(hig::BLUE))
+                            .pl(px(13.))
+                    })
+                    .when(is_dimmed, |d| d.opacity(0.48))
+                    .child(index_badge)
+                    .child(body)
+                    .child(trailing);
+
+                if let Some((target, text)) = prompt {
+                    let target = target.clone();
+                    row = row
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(hig::RAISED)))
+                        .on_click(move |event, w, cx| {
+                            cx.stop_propagation();
+                            target.send_choice(&text, event.modifiers().alt, w, cx);
+                        });
+                } else if !interactive {
+                    row = row.cursor_default();
+                }
+                row
+            }));
+
+    base.p_0().gap_0().child(
+        div()
+            .w_full()
+            .min_w_0()
+            .rounded(px(15.))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(rows),
+    )
 }
 
 #[cfg(test)]
@@ -117,6 +305,20 @@ mod tests {
             Some("Going with: Ada plan")
         );
         assert_eq!(choice_prompt(" @[] "), None);
+    }
+
+    #[test]
+    fn split_recommended_extracts_trailing_marker_without_dropping_label() {
+        assert_eq!(split_recommended("Hybrid (Recommended)"), ("Hybrid", true));
+        assert_eq!(
+            split_recommended("One PR (recommended)  "),
+            ("One PR", true)
+        );
+        assert_eq!(
+            split_recommended("Vesper-owned only"),
+            ("Vesper-owned only", false)
+        );
+        assert_eq!(split_recommended("(Recommended)"), ("(Recommended)", false));
     }
 
     use super::ask::pick;

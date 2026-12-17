@@ -116,6 +116,10 @@ impl Reply {
             })
     }
 
+    pub(super) fn send_choice(&self, text: &str, send: bool, w: &mut Window, cx: &mut App) {
+        self.apply_reply(text, send, w, cx);
+    }
+
     fn suggestion(&self, button: Button, text: String, send: bool) -> Button {
         let target = self.clone();
         button
