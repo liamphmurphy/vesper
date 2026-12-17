@@ -313,7 +313,7 @@ impl Review {
         v.child(self.canvases("", cx))
     }
 
-    fn outline(&self, doc: &Document, cx: &mut Context<Workspace>) -> Div {
+    fn outline(&self, ws: &Workspace, doc: &Document, cx: &mut Context<Workspace>) -> Div {
         let q = query(&self.filter, cx);
         let mut chips = row().gap_1().flex_wrap();
         for (tag, label) in [
@@ -363,7 +363,7 @@ impl Review {
                 .filter(|x| x["id"] == m.id)
                 .unwrap_or(&Value::Null);
             let tags = tags(&m.body_md, msg);
-            let name = Self::speaker(msg, doc);
+            let name = Self::speaker(ws, msg, doc);
             if self.tag.is_some_and(|tag| !tags.contains(&tag))
                 || (!q.is_empty()
                     && !format!("{name} {} {} {}", m.role, tags.join(" "), m.body_md)
@@ -376,7 +376,7 @@ impl Review {
             let scroll = doc.scroll.clone();
             let index = i + usize::from(doc.more);
             v = v.child(
-                threads::message_row(i, msg, &name, &m.body_md, i == current)
+                threads::message_row(ws, i, msg, &name, &m.body_md, i == current)
                     .when(!tags.is_empty(), |v| {
                         v.child(muted(tags.join(" · ")).pl_8())
                     })
@@ -498,7 +498,7 @@ impl Workspace {
         {
             return;
         }
-        let budget = path.ends_with("/budget");
+
         r.sending = true;
         r.notice = None;
         let generation = r.generation.clone();
@@ -533,25 +533,9 @@ impl Workspace {
                         }
                         r.notice = Some(if target.is_some() {
                             "Message sent."
-                        } else if budget {
-                            "Thread budget updated."
                         } else {
-                            "Push decision submitted."
+                            "Thread budget updated."
                         });
-                        if target.is_none() && !budget {
-                            // Keep the transcript's inline push card in sync with this decision.
-                            if let Some(push) = doc
-                                .pushes
-                                .iter_mut()
-                                .find(|p| p["id"] == value["id"] && valid(field(&value, "id")))
-                            {
-                                *push = value;
-                            }
-                            r.data.remove("push-requests");
-                        }
-                        if target.is_none() && !budget {
-                            ws.sync_cards(i, w, cx)
-                        }
                         if ws.inspector && ws.nav.current() == i {
                             ws.refresh_inspector(i, w, cx);
                         }
@@ -607,7 +591,7 @@ impl Review {
         }
         let mut view = stack().child(tabs);
         if !selected {
-            return view.child(self.outline(doc, cx));
+            return view.child(self.outline(ws, doc, cx));
         }
         let q = query(&self.result_filter, cx);
         view = view.child(search(&self.result_filter)).child(

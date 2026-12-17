@@ -108,7 +108,7 @@ impl Sheet {
         self.swatches = colors;
         self
     }
-    pub(super) fn on_cancel(
+    pub(in crate::shell) fn on_cancel(
         mut self,
         label: &'static str,
         cancel: impl FnOnce(&mut Workspace, &mut Window, &mut Cx) + 'static,

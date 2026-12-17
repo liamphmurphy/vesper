@@ -40,6 +40,29 @@ fn owner_credentials(
 }
 
 impl Workspace {
+    // Keep the profile picture outside the small, evictable attachment cache.
+    pub(in crate::shell) fn update_chat_profile(
+        &mut self,
+        user: &Value,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.account.name = string(user, "name");
+        let path = avatar_path(user);
+        if path == self.account.photo_path && self.account.photo.is_some() {
+            return;
+        }
+        self.account.photo = None;
+        self.account.photo_path = path.clone();
+        if let Some(path) = path {
+            if let Ok(Some(image)) = self.media.picture(&path) {
+                self.account.photo = Some(image);
+            } else {
+                self.load_preview(path, w, cx);
+            }
+        }
+    }
+
     pub(in crate::shell::hub::tools) fn init_owner_fields(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.hub.tools.prefs.page != "sign-in" {
             return;

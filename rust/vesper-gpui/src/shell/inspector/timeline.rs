@@ -230,10 +230,9 @@ impl Review {
                         .label("Retry")
                         .tooltip("Retry last turn…")
                         .disabled(!can_retry)
-                        .on_click(cx.listener(|ws, _, _, cx| {
-                            ws.pages[ws.nav.current()].prompt = Some(actions::Prompt::Retry);
-                            cx.notify()
-                        })),
+                        .on_click(
+                            cx.listener(|ws, _, w, cx| ws.ask_retry(ws.nav.current(), w, cx)),
+                        ),
                 )
             })
     }

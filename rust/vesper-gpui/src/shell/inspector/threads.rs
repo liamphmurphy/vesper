@@ -1,7 +1,12 @@
 use super::*;
 use gpui_component::input::InputEvent;
 impl Review {
-    pub(super) fn threads(&self, doc: &Document, cx: &mut Context<Workspace>) -> Div {
+    pub(super) fn threads(
+        &self,
+        ws: &Workspace,
+        doc: &Document,
+        cx: &mut Context<Workspace>,
+    ) -> Div {
         let mut v = stack();
         let space = self.get("space");
         if field(space, "coordinator_chat_id") == self.chat
@@ -177,10 +182,15 @@ impl Review {
                         .child(
                             row()
                                 .flex_wrap()
-                                .child(muted(Self::speaker(
+                                .child(byline(
+                                    ws,
+                                    &Self::speaker(
+                                        ws,
+                                        doc.meta.get(i).unwrap_or(&Value::Null),
+                                        doc,
+                                    ),
                                     doc.meta.get(i).unwrap_or(&Value::Null),
-                                    doc,
-                                )))
+                                ))
                                 .child(div().flex_1())
                                 .child(jump_button("original", "Original", i, cx)),
                         )
@@ -195,10 +205,10 @@ impl Review {
                 {
                     field(&t["persona"], "name").to_owned()
                 } else {
-                    Self::speaker(msg, doc)
+                    Self::speaker(ws, msg, doc)
                 };
                 v = v.child(
-                    stack().mt_2().child(byline(&name, msg)).child(
+                    stack().mt_2().child(byline(ws, &name, msg)).child(
                         div()
                             .pl_8()
                             .text_sm()
@@ -399,7 +409,7 @@ impl Review {
             let Some(meta) = doc.meta.get(i) else {
                 continue;
             };
-            let name = Self::speaker(meta, doc);
+            let name = Self::speaker(ws, meta, doc);
             if !format!("{name} {}", m.body_md)
                 .to_lowercase()
                 .contains(&filter)
@@ -410,6 +420,7 @@ impl Review {
             let id = m.id.clone();
             v = v.child(
                 message_row(
+                    ws,
                     i,
                     meta,
                     &name,
@@ -445,9 +456,10 @@ impl Review {
         }
         v
     }
-    pub(super) fn speaker(meta: &Value, doc: &Document) -> String {
+    pub(super) fn speaker(ws: &Workspace, meta: &Value, doc: &Document) -> String {
         if meta["role"] == "user" {
-            return "You".into();
+            let name = ws.account.name.trim();
+            return if name.is_empty() { "You" } else { name }.into();
         }
         meta["persona"]["name"]
             .as_str()
@@ -574,15 +586,30 @@ impl Review {
         )
     }
 }
-pub(super) fn byline(name: &str, meta: &Value) -> Div {
+pub(super) fn byline(ws: &Workspace, name: &str, meta: &Value) -> Div {
     row()
         .gap_2()
         .flex_wrap()
-        .child(character::badge(name, &meta["persona"]))
+        .child(if meta["role"] == "user" {
+            if let Some(image) = ws.account.photo.clone() {
+                div()
+                    .size(px(19.))
+                    .flex_none()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    .into_any_element()
+            } else {
+                character::badge(name, &Value::Null)
+            }
+        } else {
+            character::badge(name, &meta["persona"])
+        })
         .child(title(name.to_owned()))
         .child(muted(when(field(meta, "created_at"))))
 }
 pub(super) fn message_row(
+    ws: &Workspace,
     i: usize,
     meta: &Value,
     name: &str,
@@ -606,7 +633,7 @@ pub(super) fn message_row(
         })
         .hover(|v| v.bg(rgb(hig::HOVER)))
         .focus(|v| v.bg(rgb(hig::SELECTED)))
-        .child(byline(name, meta))
+        .child(byline(ws, name, meta))
         .child(div().pl_8().text_sm().child(short(body.trim(), 150)))
 }
 pub(super) fn jump_button(

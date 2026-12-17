@@ -231,8 +231,11 @@ impl Workspace {
                     }),
                     &tab.extra,
                     self.hub.appearance,
-                    log.child(self.reply_status(index, cx))
-                        .child(self.recovery(index, cx)),
+                    (
+                        log.child(self.reply_status(index, cx))
+                            .child(self.recovery(index, cx)),
+                        None,
+                    ),
                 )
                 .into_any_element();
             }

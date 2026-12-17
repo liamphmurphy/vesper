@@ -267,10 +267,7 @@ impl Workspace {
         let data = self.hub.data(key);
         match key {
             "Profile" => {
-                self.account.name = string(data, "name");
-                if let Some(path) = profile::avatar_path(data) {
-                    self.load_preview(path, w, cx);
-                }
+                self.update_chat_profile(&data.clone(), w, cx);
             }
             "Owner" => self.init_owner_fields(w, cx),
             "Models" => self.models = data.clone(),

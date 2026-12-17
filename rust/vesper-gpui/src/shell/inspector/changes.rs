@@ -78,7 +78,7 @@ pub(in crate::shell) fn push_allowed(req: &Value) -> bool {
 impl Review {
     pub(super) fn changes(&self, doc: &Document, still: bool, cx: &mut Context<Workspace>) -> Div {
         let repos = list(self.get("code-review"), "repositories");
-        let requests = list(self.get("push-requests"), "requests");
+        let requests = &doc.pushes;
         let mut body = stack().gap_3();
         let calls = timeline::group(list(self.get("run"), "events"));
         if self.panel == Live {
@@ -134,7 +134,9 @@ impl Review {
             return body;
         }
         if self.panel == Push {
-            if requests.is_empty() && self.data.contains_key("push-requests") {
+            if doc.proposals.push_failed() {
+                body = body.child(muted("Couldn’t refresh pushes. Refresh before deciding."));
+            } else if requests.is_empty() && self.pending == 0 {
                 body = body.child(muted("No push requests for this chat."));
             }
             for req in requests {
@@ -366,10 +368,15 @@ impl Review {
                         .flex_wrap()
                         .justify_between()
                         .child(hig::badge(
-                            if pending {
+                            if doc.proposals.expired_push(q).is_some() {
+                                "Review expired".into()
+                            } else if pending {
                                 "Needs review".to_owned()
                             } else {
-                                field(q, "state").replace('_', " ")
+                                doc.proposals.decision_summary(q).map_or_else(
+                                    || field(q, "state").replace('_', " "),
+                                    |(label, _)| label.into(),
+                                )
                             },
                             if pending {
                                 hig::ORANGE
@@ -399,14 +406,16 @@ impl Review {
                         field(q, "head_sha").to_owned(),
                     ),
                 ));
+        if let Some(reason) = doc.proposals.expired_push(q) {
+            v = v.child(card().child(title("Review expired")).child(muted(reason)));
+        } else if let Some(receipt) = doc.proposals.push_receipt(q) {
+            v = v.child(muted(receipt));
+            if let Some((_, scope)) = doc.proposals.decision_summary(q) {
+                v = v.child(muted(scope));
+            }
+        }
         if q["state"] == "failed" {
-            v = v.child(push::failure(
-                q,
-                &self.chat,
-                list(self.get("push-requests"), "requests"),
-                true,
-                cx,
-            ));
+            v = v.child(push::failure(q, &self.chat, &doc.pushes, true, cx));
         } else if pending {
             v = v.child(muted(push::effect(q)));
         }
@@ -519,122 +528,22 @@ impl Review {
         if q["state"] != "pending" || !valid(&id) || self.pending > 0 || self.sending {
             return v;
         }
-        if !push_allowed(q) {
+        if doc.proposals.expired_push(q).is_some() {
+            v = v.child(muted("Review the latest changes to enable approval."));
+        } else if push_allowed(q) {
+            v = v
+                .child(section("Approval scope"))
+                .child(muted("Push once applies only to this branch and commit."))
+                .children(doc.repo_grant_button(q, true, cx));
+        } else {
             v = v.child(muted(
                 "Push unavailable. Check the gate report and refresh.",
             ));
         }
-        if push_allowed(q) {
-            v = v
-                .child(section("Approval scope"))
-                .child(muted("Push once applies only to this branch and commit."));
-        }
-        if self.push_confirm.is_none() && push::can_remember(q) {
-            let reviewed = q.clone();
-            v = v.child(
-                button(
-                    format!("review-{id}-always"),
-                    "Always allow for this repository…",
-                )
-                .ghost()
-                .text_color(rgb(hig::BLUE))
-                .on_click(cx.listener(move |ws, _, _, cx| {
-                    ws.pages[ws.nav.current()].review.push_confirm =
-                        Some((reviewed.clone(), "always"));
-                    cx.notify()
-                })),
-            );
-        }
-        if list(self.get("push-requests"), "requests").len() == 1 {
+        if doc.pushes.len() == 1 {
             return v;
         }
-        v.child(self.push_actions(q, cx))
-    }
-
-    pub(super) fn push_actions(&self, q: &Value, cx: &mut Context<Workspace>) -> Div {
-        let id = field(q, "id");
-        let mut v = stack();
-        let mut actions = row().flex_wrap().gap_2();
-        if let Some((_, choice)) = self
-            .push_confirm
-            .as_ref()
-            .filter(|(reviewed, _)| reviewed == q)
-            && let Some(summary) = push::review(q, choice)
-        {
-            let choice = *choice;
-            let reviewed = q.clone();
-            v = v.child(card().child(summary));
-            actions = actions
-                .child(
-                    button(format!("cancel-{id}"), "Cancel").on_click(cx.listener(
-                        |ws, _, _, cx| {
-                            ws.pages[ws.nav.current()].review.push_confirm = None;
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    button(
-                        format!("confirm-{id}"),
-                        match choice {
-                            "always" => "Confirm repository access",
-                            "push" => "Confirm push once",
-                            _ => "Confirm decline",
-                        },
-                    )
-                    .on_click(
-                        cx.listener(move |ws, _, w, cx| ws.decide_push(&reviewed, choice, w, cx)),
-                    ),
-                );
-        } else {
-            for (choice, caption) in [("deny", "Decline…"), ("push", "Push once…")] {
-                if push::review(q, choice).is_none() {
-                    continue;
-                }
-                let reviewed = q.clone();
-                actions = actions.child(
-                    button(format!("review-{id}-{choice}"), caption)
-                        .flex_1()
-                        .when(choice == "deny", |v| v.text_color(rgb(hig::RED)))
-                        .when(choice == "push", |v| v.primary())
-                        .on_click(cx.listener(move |ws, _, _, cx| {
-                            ws.pages[ws.nav.current()].review.push_confirm =
-                                Some((reviewed.clone(), choice));
-                            cx.notify();
-                        })),
-                );
-            }
-        }
-        v.child(actions)
-    }
-}
-
-impl Workspace {
-    pub(super) fn decide_push(
-        &mut self,
-        reviewed: &Value,
-        choice: &'static str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let r = &mut self.pages[self.nav.current()].review;
-        if r.panel != Push
-            || r.pending != 0
-            || r.sending
-            || r.push_confirm.take() != Some((reviewed.clone(), choice))
-            || !list(r.get("push-requests"), "requests").contains(reviewed)
-            || push::review(reviewed, choice).is_none()
-        {
-            return;
-        }
-        let id = field(reviewed, "id");
-        self.inspector_post(
-            format!("/api/v1/push-requests/{id}"),
-            json!({"decision":choice}),
-            None,
-            w,
-            cx,
-        );
+        v.child(doc.push_buttons(q, true, cx))
     }
 }
 

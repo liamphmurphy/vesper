@@ -16,6 +16,8 @@ pub(super) struct Account {
     pub loading: bool,
     pub server: String,
     pub name: String,
+    pub photo: Option<std::sync::Arc<Image>>,
+    pub photo_path: Option<String>,
     pub needs_setup: bool,
 }
 impl Account {
@@ -31,6 +33,8 @@ impl Account {
             loading: false,
             server: String::new(),
             name: String::new(),
+            photo: None,
+            photo_path: None,
             needs_setup: false,
         }
     }
@@ -392,7 +396,10 @@ impl Workspace {
                 view.usage = Default::default();
                 view.refresh_usage(w, cx);
                 view.watch_connection(w, cx);
-                view.account.name = data.name;
+                view.media = Default::default();
+                view.account.photo_path = None;
+                view.account.photo = None;
+                view.update_chat_profile(&data.profile, w, cx);
                 view.spaces = data.spaces;
                 view.update_personas(&data.personas, w, cx);
                 view.repos = data.repos;
