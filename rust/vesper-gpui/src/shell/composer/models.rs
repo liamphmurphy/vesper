@@ -13,6 +13,25 @@ struct Model<'a> {
     default: Option<&'a str>,
 }
 
+fn is_antigravity_orchestrator(harness: &str, id: &str, label: &str) -> bool {
+    if harness != "antigravity" {
+        return false;
+    }
+    let trimmed = label.trim();
+    let prefix = "orchestrator";
+    let label_prefixed = trimmed.len() >= prefix.len()
+        && trimmed.is_char_boundary(prefix.len())
+        && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+        && trimmed[prefix.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+    label_prefixed
+        || id
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| tok.eq_ignore_ascii_case(prefix))
+}
+
 fn catalog(data: &Value) -> Vec<Model<'_>> {
     let mut rows = vec![];
     for group in data
@@ -26,10 +45,14 @@ fn catalog(data: &Value) -> Vec<Model<'_>> {
         };
         for m in group["models"].as_array().into_iter().flatten() {
             let Some(id) = m["id"].as_str() else { continue };
+            let label = m["label"].as_str().unwrap_or(id);
+            if is_antigravity_orchestrator(harness, id, label) {
+                continue;
+            }
             rows.push(Model {
                 id,
                 harness,
-                label: m["label"].as_str().unwrap_or(id),
+                label,
                 group: group["label"].as_str().unwrap_or(harness),
                 efforts: m["efforts"]
                     .as_array()
@@ -406,6 +429,25 @@ mod tests {
         assert_eq!(items[selected].label, "Big");
         assert_eq!(effort_label(items[selected].efforts[1]), "Extra high");
         assert_eq!(resolve(&items, None, None), None);
+    }
+
+    #[test]
+    fn catalog_omits_antigravity_orchestrator_models() {
+        let data = serde_json::json!([
+            {
+                "available": true,
+                "harness": "antigravity",
+                "label": "Antigravity",
+                "models": [
+                    {"id": "gemini-4-neon", "label": "Gemini 4 Neon"},
+                    {"id": "gemini-pro-orchestrator-neon", "label": "Orchestrator (Neon)"},
+                    {"id": "gemini-pro-orchestrator", "label": "Orchestrator (Carbon)"},
+                    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}
+                ]
+            }
+        ]);
+        let ids: Vec<&str> = catalog(&data).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["gemini-4-neon", "claude-opus-5-5"]);
     }
 
     #[cfg(feature = "snapshots")]

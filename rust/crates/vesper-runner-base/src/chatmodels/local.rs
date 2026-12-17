@@ -377,6 +377,36 @@ fn versioned_label(label: &str, description: &str) -> String {
     }
 }
 
+/// Whether an Antigravity catalog entry is an "Orchestrator (...)" wrapper
+/// model. Those delegate internally and overlap with Vesper's own subagent
+/// system, so they are omitted from model pickers.
+pub(crate) fn is_antigravity_orchestrator_model(id: &str, label: &str) -> bool {
+    let trimmed = label.trim();
+    let prefix = "orchestrator";
+    if trimmed.len() >= prefix.len()
+        && trimmed.is_char_boundary(prefix.len())
+        && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+        && trimmed[prefix.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric())
+    {
+        return true;
+    }
+    id.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok.eq_ignore_ascii_case(prefix))
+}
+
+/// Drops Antigravity orchestrator wrapper models and keeps the single-default
+/// invariant intact if a removed model was marked default.
+pub(crate) fn filter_antigravity_models(models: Vec<Model>) -> Vec<Model> {
+    let filtered: Vec<Model> = models
+        .into_iter()
+        .filter(|m| !is_antigravity_orchestrator_model(&m.id, &m.label))
+        .collect();
+    normalize_local_models(filtered)
+}
+
 /// Fills empty labels with the ID and keeps exactly one default (the first
 /// marked, else the first model).
 fn normalize_local_models(mut models: Vec<Model>) -> Vec<Model> {
@@ -475,12 +505,16 @@ pub fn parse_agy_models(text: &str) -> Result<Vec<Model>, DiscoverError> {
     if groups.is_empty() {
         return Err(DiscoverError::msg("agy listed no models"));
     }
-    let out = groups
+    let out: Vec<Model> = groups
         .into_iter()
         .map(|(mut m, efforts)| {
             m.efforts = known_efforts(&efforts);
             m
         })
         .collect();
-    Ok(normalize_local_models(out))
+    let out = filter_antigravity_models(out);
+    if out.is_empty() {
+        return Err(DiscoverError::msg("agy listed no models"));
+    }
+    Ok(out)
 }

@@ -281,6 +281,9 @@ fn usage_row(row: Row, still: bool) -> Div {
         Tone::Warn => style::ORANGE,
         Tone::Limited => style::RED,
     };
+    let row_id = row.id.clone();
+    let meta_id = row.id.clone();
+    let value_id = row.id.clone();
     let track = div().h(px(4.)).rounded_full().overflow_hidden();
     let track = match row.fraction {
         Some(f) => {
@@ -307,20 +310,29 @@ fn usage_row(row: Row, still: bool) -> Div {
         .flex_col()
         .gap_1()
         .text_xs()
+        .debug_selector(move || format!("usage-row-{row_id}"))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(if row.unavailable {
-                    "Status".into()
-                } else {
-                    row.title
-                })
-                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(if row.unavailable {
+                            "Status".into()
+                        } else {
+                            row.title
+                        }),
+                )
                 .when_some(row.meta, |v, meta| {
                     v.child(
                         div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .debug_selector(move || format!("usage-meta-{meta_id}"))
                             .text_color(rgb(MUTED))
                             .text_size(px(11.))
                             .children(meta),
@@ -328,6 +340,9 @@ fn usage_row(row: Row, still: bool) -> Div {
                 })
                 .child(
                     div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .debug_selector(move || format!("usage-value-{value_id}"))
                         .font_weight(FontWeight::SEMIBOLD)
                         .when(row.tone != Tone::Normal, |v| v.text_color(rgb(tint)))
                         .child(row.value),

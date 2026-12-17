@@ -12,7 +12,7 @@ use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
 
-use super::parse::{Snapshot, Window, current, merge};
+use super::parse::{Snapshot, Window, current, merge, normalize_antigravity_window_label, sort};
 use super::probe::{PROBE_TIMEOUT, ProbeError, probe};
 use super::store;
 use crate::chatmodels;
@@ -144,7 +144,14 @@ impl Service {
         Ok(rows
             .into_iter()
             .map(|r| {
-                let windows: Vec<Window> = serde_json::from_value(r.windows).unwrap_or_default();
+                let mut windows: Vec<Window> =
+                    serde_json::from_value(r.windows).unwrap_or_default();
+                if r.harness == HARNESS_ANTIGRAVITY {
+                    for w in &mut windows {
+                        w.label = normalize_antigravity_window_label(w.kind, &w.label);
+                    }
+                    sort(&mut windows);
+                }
                 let snap = Snapshot {
                     harness: r.harness.clone(),
                     plan: r.plan,
@@ -604,5 +611,66 @@ mod tests {
         svc.refresh(ws, &HashMap::new()).await;
         tokio::task::yield_now().await;
         assert!(rx.try_recv().is_err(), "checked during back-off");
+    }
+
+    #[tokio::test]
+    async fn readings_normalizes_legacy_antigravity_labels() {
+        let Some(e) = QueuedEnv::new().await else {
+            return;
+        };
+        let future = Utc::now() + TimeDelta::hours(2);
+        let legacy = Snapshot {
+            harness: HARNESS_ANTIGRAVITY.into(),
+            plan: String::new(),
+            available: true,
+            observed_at: Utc::now(),
+            windows: vec![
+                Window {
+                    id: "agy_3p_weekly".into(),
+                    kind: Kind::Weekly,
+                    label: "Claude and GPT models · Weekly Limit Remaining".into(),
+                    used_percent: 12.0,
+                    resets_at: Some(future),
+                },
+                Window {
+                    id: "agy_gemini_5h".into(),
+                    kind: Kind::Session,
+                    label: "Gemini Models · Five Hour Limit Remaining".into(),
+                    used_percent: 3.0,
+                    resets_at: Some(future),
+                },
+                Window {
+                    id: "agy_3p_5h".into(),
+                    kind: Kind::Session,
+                    label: "Claude and GPT models · Five Hour Limit Remaining".into(),
+                    used_percent: 0.0,
+                    resets_at: None,
+                },
+                Window {
+                    id: "agy_gemini_weekly".into(),
+                    kind: Kind::Weekly,
+                    label: "Gemini Models · Weekly Limit Remaining".into(),
+                    used_percent: 9.0,
+                    resets_at: Some(future),
+                },
+            ],
+        };
+        e.svc.save(e.ws, &legacy).await.unwrap();
+        let readings = e.svc.readings(e.ws).await.unwrap();
+        let labels: Vec<&str> = readings[HARNESS_ANTIGRAVITY]
+            .windows
+            .iter()
+            .map(|w| w.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Session · Gemini",
+                "Session · Claude/GPT",
+                "Weekly · Gemini",
+                "Weekly · Claude/GPT",
+            ]
+        );
+        e.db.close().await;
     }
 }
