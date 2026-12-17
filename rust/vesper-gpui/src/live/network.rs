@@ -10,7 +10,7 @@ pub struct Directory {
     pub spaces: Vec<SpaceSummary>,
     pub personas: Value,
     pub repos: Vec<RepositorySummary>,
-    pub name: String,
+    pub profile: Value,
     pub chats: Vec<Value>,
     pub models: Value,
 }
@@ -510,7 +510,7 @@ async fn directory(app: &VesperAppRuntime, demo: bool) -> Result<Directory> {
     Ok(Directory {
         user,
         spaces,
-        name: me["name"].as_str().unwrap_or_default().to_owned(),
+        profile: me,
         chats: {
             let mut v = chats?;
             let items = v

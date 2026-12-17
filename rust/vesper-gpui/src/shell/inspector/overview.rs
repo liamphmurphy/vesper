@@ -352,7 +352,7 @@ impl Review {
                     .child(muted(format!(
                         "{} · {} · {}",
                         field(reference, "kind"),
-                        Self::speaker(msg, doc),
+                        Self::speaker(ws, msg, doc),
                         when(field(msg, "created_at"))
                     )));
                 if let Some(i) = doc.items.iter().position(|m| m.id == field(msg, "id")) {

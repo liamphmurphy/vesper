@@ -758,7 +758,7 @@ impl Workspace {
                 Visual => r.visual(self, cx),
                 Goals => r.goals(cx),
                 Outline => r.outline_tabs(self, doc, cx),
-                Threads => r.threads(doc, cx),
+                Threads => r.threads(self, doc, cx),
                 Panel::Usage => r.context_panel(doc, self, cx),
             });
         }

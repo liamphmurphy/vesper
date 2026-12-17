@@ -64,7 +64,11 @@ impl Workspace {
                 };
                 *slot = match result {
                     Ok(Preview::Png(data)) => {
-                        State::Image(Arc::new(Image::from_bytes(ImageFormat::Png, data)))
+                        let image = Arc::new(Image::from_bytes(ImageFormat::Png, data));
+                        if this.account.photo_path.as_ref() == Some(&path) {
+                            this.account.photo = Some(image.clone());
+                        }
+                        State::Image(image)
                     }
                     Ok(Preview::Text(s)) => State::Text(s),
                     Err(err) => State::Failed(err),

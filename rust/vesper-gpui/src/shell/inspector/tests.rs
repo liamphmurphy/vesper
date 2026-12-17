@@ -476,3 +476,25 @@ fn push_review_rejects_changed_request_after_confirmation(cx: &mut TestAppContex
     ui.run_until_parked();
     assert!(requests.try_recv().is_err());
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn thread_identity_uses_current_profile_and_keeps_persona_distinct(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(760.),px(800.)), |w,cx|{
+        let view=cx.new(|cx|{
+            let mut ws=Workspace::new(w,cx);
+            let user=json!({"role":"user"});
+            ws.update_chat_profile(&json!({"id":"owner","name":"Liam Murphy","avatar_url":"/api/v1/users/owner/avatar?v=5"}),w,cx);
+            assert_eq!(Review::speaker(&ws,&user,&ws.pages[0]),"Liam Murphy");
+            assert_eq!(ws.account.photo_path.as_deref(),Some("/api/v1/users/owner/avatar?v=5"));
+            let assistant=json!({"role":"assistant","persona":{"name":"Judy"}});
+            assert_eq!(Review::speaker(&ws,&assistant,&ws.pages[0]),"Judy");
+            ws.update_chat_profile(&json!({"id":"other","name":" ","avatar_url":"/api/v1/users/owner/avatar"}),w,cx);
+            assert!(ws.account.photo_path.is_none() && ws.account.photo.is_none());
+            assert_eq!(Review::speaker(&ws,&user,&ws.pages[0]),"You");
+            ws
+        });
+        gpui_component::Root::new(view,w,cx)
+    });
+}
