@@ -229,6 +229,8 @@ pub(super) enum ActiveCanvasDrag {
 
 #[derive(Default)]
 pub(in crate::shell) struct CanvasState {
+    pub(super) compact_rail: bool,
+    pub(super) compact_inspector: bool,
     pub(in crate::shell) selected: Option<usize>,
     pub(in crate::shell) selected_ids: Vec<String>,
     pub(in crate::shell::hub::tools::pages) undo: Vec<LayerEdit>,

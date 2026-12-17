@@ -509,6 +509,7 @@ fn docked_companion_chat_links_knowledge_and_documents_with_context_and_design_m
                         .push((method.clone(), path.to_owned(), body.clone()));
                 }
                 match (method, path) {
+                    (Method::POST, "/api/v1/chats") if body["title"] == "Failed creation" => json!({"chat": {}}),
                     (Method::POST, "/api/v1/chats") => json!({
                         "chat": {"id": if body["title"]=="Checkout" {"chat-linked-2"}else{"chat-linked-1"}, "title": "Companion"}
                     }),
@@ -616,7 +617,7 @@ fn docked_companion_chat_links_knowledge_and_documents_with_context_and_design_m
                     assert_ne!(page,NOTE);
                     let d=&mut ws.pages[page];
                     let transcript=crate::live::Transcript::parse(&json!({"messages":[
-                        {"id":"row","role":role,"body_md":"Read the benchmark [4].\\n\\nSources:\\n4. [Report](https://example.org)"}
+                        {"id":"row","role":role,"body_md":"Read the benchmark [4].\n\nSources:\n4. [Report](https://example.org)"}
                     ]})).unwrap();
                     d.meta=transcript.meta;d.items=transcript.items;d.rebuild();cx.notify();
                 }));
@@ -637,6 +638,23 @@ fn docked_companion_chat_links_knowledge_and_documents_with_context_and_design_m
     }
     ui.update(|w, cx| {
         view.update(cx, |ws, cx| {
+            ws.knowledge.page["title"] = json!("Failed creation");
+            ws.submit_knowledge_dock_chat(None, w, cx);
+        })
+    });
+    ui.run_until_parked();
+    assert!(
+        !writes
+            .borrow()
+            .iter()
+            .any(|(_, path, _)| path.ends_with("/messages") || path.ends_with("/chat"))
+    );
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            let dock = &ws.knowledge.dock_chat;
+            assert!(dock.error.is_some() && !dock.creating);
+            assert_eq!(dock.composer.read(cx).value().as_ref(), "Only page A");
+            ws.knowledge.page["title"] = json!("Release Plan");
             ws.submit_knowledge_dock_chat(Some("Tighten the summary".into()), w, cx);
         })
     });

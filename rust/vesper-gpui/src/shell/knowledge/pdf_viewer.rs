@@ -22,6 +22,23 @@ struct AnnotationDraft {
     range: Option<std::ops::Range<usize>>,
 }
 
+impl AnnotationDraft {
+    fn quote_range(&self, text: &str) -> Option<std::ops::Range<usize>> {
+        let quote = self.quote.as_str();
+        if quote.is_empty() {
+            return None;
+        }
+        if let Some(range) = &self.range
+            && text.get(range.clone()) == Some(quote)
+        {
+            return Some(range.clone());
+        }
+        // A typed passage can be anchored only if its location is unambiguous.
+        let start = text.find(quote)?;
+        (text.rfind(quote) == Some(start)).then_some(start..start + quote.len())
+    }
+}
+
 pub(in crate::shell) struct InlinePdfViewer {
     pub source_path: String,
     pub title: String,
@@ -462,16 +479,7 @@ impl Workspace {
                 .get(v.page - 1)
                 .map(String::as_str)
                 .unwrap_or("");
-            let range = draft
-                .range
-                .clone()
-                .filter(|r| text.get(r.clone()) == Some(quote))
-                .or_else(|| {
-                    let mut found = text.match_indices(quote);
-                    let (i, _) = found.next()?;
-                    found.next().is_none().then_some(i..i + quote.len())
-                });
-            let Some(range) = range else {
+            let Some(range) = draft.quote_range(text) else {
                 self.knowledge.pdf.error=Some("Select the exact passage from the page text, or clear the quote to save a page note.".into());
                 cx.notify();
                 return;
@@ -1134,4 +1142,20 @@ impl Workspace {
                     .child(stage),
             )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn quote_anchors_use_the_selected_occurrence_and_utf8_byte_offsets() {
+    let text = "café café";
+    let mut draft = AnnotationDraft {
+        quote: "café".into(),
+        ..Default::default()
+    };
+    assert_eq!(draft.quote_range(text), None);
+    draft.range = Some(6..11);
+    assert_eq!(draft.quote_range(text), Some(6..11));
+    assert_eq!(draft.quote_range("café"), Some(0..5));
+    draft.quote = "aa".into();
+    assert_eq!(draft.quote_range("aaa"), None);
 }

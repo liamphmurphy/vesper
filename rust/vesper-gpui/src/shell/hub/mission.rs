@@ -581,26 +581,18 @@ impl Workspace {
                     .child(muted(item.scope.clone())),
             )
             .child(label(item.title.clone()).text_size(px(15.)));
-        if !target.is_empty() {
-            detail = detail.child(muted(target));
-        }
-        if !item.subtitle.is_empty() {
-            detail = detail.child(muted(item.subtitle.clone()));
-        }
         if item.payload_kind == "pushRequest" {
-            detail = detail.child(
-                div()
-                    .id("push-review")
-                    .max_h(px(196.))
-                    .overflow_y_scroll()
-                    .child(push::details(payload, &[])),
-            );
+            detail = detail.child(push::details(payload, &[]));
+        } else {
+            if !target.is_empty() {
+                detail = detail.child(muted(target));
+            }
+            if !item.subtitle.is_empty() {
+                detail = detail.child(muted(item.subtitle.clone()));
+            }
         }
         if item.payload_kind == "knowledgeReview" && !array(payload, "changes").is_empty() {
-            let mut changes = div()
-                .id(("mission-changes", i))
-                .max_h(px(230.))
-                .overflow_y_scroll();
+            let mut changes = stack().flex_none().gap_2();
             for (ordinal, c) in array(payload, "changes").iter().enumerate() {
                 let index = c["index"].as_i64().unwrap_or(ordinal as i64);
                 let mut diff = card()
@@ -652,7 +644,23 @@ impl Workspace {
             }
             detail = detail.child(changes);
         }
-        detail.child(actions)
+        stack()
+            .flex_1()
+            .child(
+                div()
+                    .id(("mission-detail", i))
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(detail),
+            )
+            .child(
+                actions
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgb(BORDER)),
+            )
     }
     pub(super) fn mission_screen(&self, width: f32, cx: &mut Cx) -> Div {
         let m = &self.hub.mission;
@@ -861,15 +869,15 @@ impl Workspace {
             }
             if let Some(item) = m.items().get(m.selected) {
                 split = split.child(
-                    div()
-                        .id(("mission-detail", m.selected))
+                    stack()
                         .when(width >= 830., |v| {
                             v.w(relative(0.46)).border_l_1().border_color(rgb(BORDER))
                         })
-                        .when(width < 830. && !m.expanded, |v| v.max_h(relative(0.55)))
+                        .when(width < 830. && !m.expanded, |v| {
+                            v.h(relative(0.67)).flex_shrink_0()
+                        })
                         .when(width < 830. && m.expanded, |v| v.flex_1().min_h_0())
                         .bg(rgb(SURFACE))
-                        .overflow_y_scroll()
                         .child(self.mission_detail(item, m.selected, width, cx)),
                 );
             }

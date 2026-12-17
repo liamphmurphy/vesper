@@ -660,7 +660,7 @@ impl Workspace {
             .child(heading(title))
             .child(self.tool_actions(Route::Page(p), cx))
     }
-    pub(super) fn page_screen(&self, p: Destination, width: f32, cx: &Cx) -> Div {
+    pub(super) fn page_screen(&self, p: Destination, width: f32, cx: &mut Cx) -> Div {
         let mut d = stack().gap_3().w_full().max_w(px(1080.));
         if !self.selected(p).is_empty() {
             d = d.child(

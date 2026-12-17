@@ -958,7 +958,7 @@ impl Workspace {
     pub(in crate::shell) fn render_dock_chat(
         &self,
         for_knowledge: bool,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
         let dc = if for_knowledge {
             &self.knowledge.dock_chat
