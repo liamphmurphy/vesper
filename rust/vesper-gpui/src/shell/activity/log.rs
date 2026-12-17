@@ -244,14 +244,26 @@ impl Workspace {
         } else {
             text
         };
+        let cards = run.cards.get(&seq);
+        let inline_recall = (!log.chapters.is_empty())
+            .then(|| {
+                cards.and_then(|c| c.recall_view(i, id, seq, self.hub.appearance.still, true, cx))
+            })
+            .flatten();
+        let has_inline_recall = inline_recall.is_some();
         (
-            self.work_log(i, log, cx)
+            self.work_log(i, log, inline_recall, cx)
                 .children(self.gate_views(i, id, seq, None, cx))
-                .children(
-                    run.cards
-                        .get(&seq)
-                        .map(|c| c.view(i, id, seq, self.hub.appearance.still, cx)),
-                ),
+                .children(cards.map(|c| {
+                    c.view(
+                        i,
+                        id,
+                        seq,
+                        self.hub.appearance.still,
+                        !has_inline_recall,
+                        cx,
+                    )
+                })),
             text,
         )
     }
@@ -321,17 +333,37 @@ impl Workspace {
                             this.read_activity(i, key.0.clone(), w, cx);
                         })),
                 )
-                .child(self.work_log(i, log, cx))
+                .child(self.work_log(i, log, None, cx))
                 .children(gates);
         }
-        self.work_log(i, log, cx).children(gates).children(
-            history
-                .and_then(|r| r.cards.get(&seq))
-                .map(|c| c.view(i, id, seq, self.hub.appearance.still, cx)),
-        )
+        let cards = history.and_then(|r| r.cards.get(&seq));
+        let inline_recall = (!log.chapters.is_empty())
+            .then(|| {
+                cards.and_then(|c| c.recall_view(i, id, seq, self.hub.appearance.still, true, cx))
+            })
+            .flatten();
+        let has_inline_recall = inline_recall.is_some();
+        self.work_log(i, log, inline_recall, cx)
+            .children(gates)
+            .children(cards.map(|c| {
+                c.view(
+                    i,
+                    id,
+                    seq,
+                    self.hub.appearance.still,
+                    !has_inline_recall,
+                    cx,
+                )
+            }))
     }
 
-    fn work_log(&self, i: usize, log: Log<'_>, cx: &mut Context<Self>) -> Div {
+    fn work_log(
+        &self,
+        i: usize,
+        log: Log<'_>,
+        inline_recall: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if log.chapters.is_empty() {
             return div();
         }
@@ -425,9 +457,21 @@ impl Workspace {
                 .border_1()
                 .border_color(rgb(crate::shell::BORDER))
                 .bg(rgb(crate::shell::SURFACE));
-            head = head.px_4().py_3();
+            head = head.flex_1().min_w_0();
         }
-        base = base.child(head);
+        let header_row = match inline_recall {
+            Some(recall) => div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .when(live || open, |d| d.px_4().py_2())
+                .child(head)
+                .when(!(live || open), |d| d.child("·"))
+                .child(recall),
+            None => div().when(live || open, |d| d.px_4().py_3()).child(head),
+        };
+        base = base.child(header_row);
         if !open {
             return base.when(live && !log.lanes.is_empty(), |d| {
                 d.child(lanes::folded(log.lanes))
@@ -736,5 +780,97 @@ mod tests {
             let key = (("test".to_owned(), 1), "explorer".to_owned());
             assert_eq!(a.log.lanes.get(&key), Some(&true));
         });
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn recalled_context_sits_inline_on_work_header_without_toggling_steps(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let handle = cx.open_window(size(px(760.), px(1200.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.pages[0].meta[1]["run_id"] = json!("test");
+                ws.pages[0].meta[1]["turn_seq"] = json!(1);
+                ws.pages[0].activity.sample_log(false);
+                ws.pages[0]
+                    .activity
+                    .runs
+                    .get_mut("test")
+                    .unwrap()
+                    .ingest(&json!({"events":[{
+                        "seq": 99,
+                        "turn_seq": 1,
+                        "type": "lifecycle",
+                        "at": "2026-01-01T00:00:01Z",
+                        "payload": {
+                            "state": "context_recalled",
+                            "items": [
+                                {"kind": "chat", "id": "chat-1", "title": "Build notes", "snippet": "Cooler clearance"},
+                                {"kind": "page", "id": "page-1", "title": "Hardware", "snippet": "AM5 specs"}
+                            ]
+                        }
+                    }]}));
+                ws.hub.appearance.still = true;
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let header = visual
+            .debug_bounds("work-header-1")
+            .expect("missing work-header-1");
+        let recalled = visual
+            .debug_bounds("recalled-pill")
+            .expect("missing recalled-pill");
+        // Sits inline to the right of "Worked for…" on the same row, not stacked below.
+        assert!(recalled.left() >= header.right());
+        assert!((recalled.center().y - header.center().y).abs() < px(8.));
+        // Clicking the inline recall trigger opens its popover without expanding the work log.
+        visual.simulate_click(recalled.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sources-popup").is_some());
+        assert!(visual.debug_bounds("chapter-0").is_none());
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn recalled_context_renders_standalone_without_work_log(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let handle = cx.open_window(size(px(760.), px(1200.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.pages[0].meta[1]["run_id"] = json!("recall-only");
+                ws.pages[0].meta[1]["turn_seq"] = json!(1);
+                let mut run = Run::default();
+                run.ingest(&json!({"events":[{
+                    "seq": 1,
+                    "turn_seq": 1,
+                    "type": "lifecycle",
+                    "at": "2026-01-01T00:00:01Z",
+                    "payload": {
+                        "state": "context_recalled",
+                        "items": [
+                            {"kind": "page", "id": "page-1", "title": "Hardware", "snippet": "AM5 specs"}
+                        ]
+                    }
+                }]}));
+                ws.pages[0].activity.runs.insert("recall-only".into(), run);
+                ws.hub.appearance.still = true;
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("work-header-1").is_none());
+        let recalled = visual
+            .debug_bounds("recalled-pill")
+            .expect("missing standalone recalled-pill");
+        visual.simulate_click(recalled.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("sources-popup").is_some());
     }
 }

@@ -81,7 +81,53 @@ impl TurnCards {
             self.notices.push(notice);
         }
     }
-    pub fn view(&self, i: usize, run: &str, seq: u64, still: bool, cx: &Context<Workspace>) -> Div {
+    pub fn recall_view(
+        &self,
+        i: usize,
+        run: &str,
+        seq: u64,
+        still: bool,
+        inline: bool,
+        cx: &Context<Workspace>,
+    ) -> Option<Div> {
+        if self.recall.is_empty() {
+            return None;
+        }
+        let run = run.to_string();
+        let view = cx.weak_entity();
+        let count = self.recall.len();
+        Some(
+            div()
+                .flex()
+                .when(!inline, |d| d.my_1())
+                .child(bubble::Sources {
+                    citation: None,
+                    numbers: vec![],
+                    id: format!("recall-{run}-{seq}"),
+                    title: "Recalled context",
+                    label: Some(format!("{count} recalled")),
+                    inline,
+                    count,
+                    still,
+                    badges: self
+                        .recall
+                        .iter()
+                        .take(3)
+                        .map(|r| bubble::identity(&r.kind).0)
+                        .collect(),
+                    rows: move |state, w, cx| recall_rows(view, i, run, seq, state, w, cx),
+                }),
+        )
+    }
+    pub fn view(
+        &self,
+        i: usize,
+        run: &str,
+        seq: u64,
+        still: bool,
+        include_recall: bool,
+        cx: &Context<Workspace>,
+    ) -> Div {
         let mut cards = div().flex().flex_col().min_w_0();
         for n in &self.notices {
             let color = match n.tone {
@@ -126,26 +172,8 @@ impl TurnCards {
                     ),
             );
         }
-        if !self.recall.is_empty() {
-            let run = run.to_string();
-            let view = cx.weak_entity();
-            cards = cards.child(
-                div().flex().my_1().child(bubble::Sources {
-                    citation: None,
-                    numbers: vec![],
-                    id: format!("recall-{run}-{seq}"),
-                    title: "Recalled sources",
-                    count: self.recall.len(),
-                    still,
-                    badges: self
-                        .recall
-                        .iter()
-                        .take(3)
-                        .map(|r| bubble::identity(&r.kind).0)
-                        .collect(),
-                    rows: move |state, w, cx| recall_rows(view, i, run, seq, state, w, cx),
-                }),
-            )
+        if include_recall {
+            cards = cards.children(self.recall_view(i, run, seq, still, false, cx));
         }
         cards
     }

@@ -329,6 +329,8 @@ pub(super) fn strip(
             count: refs.len(),
             numbers: refs.iter().map(|r| r.number).collect(),
             title: "Sources",
+            label: None,
+            inline: false,
             still,
             badges,
             rows: move |state, w, cx| source_rows(id, refs, reply, state, selected, w, cx),
