@@ -233,8 +233,25 @@ impl Service {
         id: Uuid,
         input: WorkflowEdit,
     ) -> Result<Workflow, AppError> {
+        self.save_workflow_checked(ws, user, id, input, None).await
+    }
+
+    /// Compare the exact draft the editor reviewed while holding the write lock.
+    pub async fn save_workflow_checked(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        id: Uuid,
+        input: WorkflowEdit,
+        expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Workflow, AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let mut w = lock_workflow(&mut tx, ws, user, id).await?;
+        if expected_updated_at.is_some_and(|revision| revision != w.updated_at) {
+            return Err(AppError::conflict(
+                "Workflow changed. Refresh and review the latest draft.",
+            ));
+        }
         let mut name = w.name.clone();
         let mut description = w.description.clone();
         let mut draft = w.draft.clone();

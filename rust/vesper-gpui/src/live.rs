@@ -206,7 +206,16 @@ pub(crate) fn settings_fixture(
 #[cfg(all(test, feature = "snapshots"))]
 pub(crate) fn documents_fixture(
     cx: &mut gpui::App,
-    handle: impl FnMut(Method, &str, Value) -> Value + 'static,
+    mut handle: impl FnMut(Method, &str, Value) -> Value + 'static,
+    bytes: impl FnMut(&str) -> Vec<u8> + 'static,
+) -> Client {
+    documents_fixture_result(cx, move |m, path, body| Ok(handle(m, path, body)), bytes)
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+pub(crate) fn documents_fixture_result(
+    cx: &mut gpui::App,
+    handle: impl FnMut(Method, &str, Value) -> Result<Value> + 'static,
     mut bytes: impl FnMut(&str) -> Vec<u8> + 'static,
 ) -> Client {
     use std::{cell::RefCell, rc::Rc};
@@ -218,7 +227,7 @@ pub(crate) fn documents_fixture(
             match work {
                 Work::Request(method, path, body, reply) => {
                     let out = (handle.borrow_mut())(method, &path, body.unwrap_or_default());
-                    let _ = reply.try_send(Ok(out));
+                    let _ = reply.try_send(out);
                 }
                 Work::AssetBytes(id, reply) | Work::LibraryBytes(id, reply) => {
                     let _ = reply.try_send(Ok(bytes(&id)));
@@ -247,7 +256,7 @@ pub(crate) fn documents_fixture(
                                     "persona_id": options.persona,
                                 });
                                 let path = format!("/api/v1/chats/{chat_id}/messages");
-                                (handle.borrow_mut())(Method::POST, &path, payload);
+                                let _ = (handle.borrow_mut())(Method::POST, &path, payload);
                                 let _ = events.try_send(Update::Accepted(text, false));
                             }
                         }

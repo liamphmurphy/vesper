@@ -655,3 +655,22 @@ fn goal_can_be_hidden_and_restored_from_the_collapsed_rail(cx: &mut TestAppConte
     assert!(ui.debug_bounds("hide-goal").is_some());
     assert!(ui.debug_bounds("restore-goals").is_none());
 }
+
+#[test]
+fn calendar_batch_names_every_target_and_blocks_unknown_deletions() {
+    let mut t = Ticket {
+        kind: Calendar,
+        rows: vec![
+            json!({"id":"a","session_id":"c","status":"pending","kind":"delete_event","target":{"title":"Kickoff"}}),
+            json!({"id":"b","session_id":"c","status":"pending","kind":"create_reminder","payload_json":{"title":"Send notes"}}),
+        ],
+    };
+    let summary = ui::summary(&t);
+    assert!(summary.contains("Kickoff") && summary.contains("Send notes"));
+    assert!(ui::label(&t, Batch).contains("Delete 1 · Create 1"));
+    t.rows[1]["kind"] = json!("delete_event");
+    assert!(ui::label(&t, Batch).contains("Delete 2"));
+    assert!(t.post("c", Batch, "").is_none());
+    t.rows[1]["target"] = json!({"title":"Review"});
+    assert!(t.post("c", Batch, "").is_some());
+}

@@ -7,6 +7,19 @@ use vesper_client_workbenches::personal::sheets::pe_sheets_call;
 
 type CellKey = (String, String, String);
 
+struct CellEdit {
+    sheet: String,
+    address: String,
+    before: String,
+    after: String,
+}
+
+enum History {
+    Edit(CellEdit),
+    Undo,
+    Redo,
+}
+
 #[derive(Default)]
 pub(in crate::shell::hub::tools) struct SpreadsheetState {
     pub workbook_id: String,
@@ -15,8 +28,8 @@ pub(in crate::shell::hub::tools) struct SpreadsheetState {
     pub selected_row: usize,
     pub formula: Option<Entity<InputState>>,
     pub loaded_cell_key: String,
-    pub undo: Vec<(String, String, String)>, // (sheet_name, cell_ref, previous_raw)
-    pub redo: Vec<(String, String, String)>, // (sheet_name, cell_ref, next_raw)
+    undo: Vec<CellEdit>,
+    redo: Vec<CellEdit>,
     pub show_proposals: bool,
     local_overrides: HashMap<CellKey, String>,
     loaded: Option<(CellKey, String)>,
@@ -28,6 +41,20 @@ pub(in crate::shell::hub::tools) struct SpreadsheetState {
 }
 
 impl SpreadsheetState {
+    // Only the acknowledged mutation can advance the history cursor.
+    fn acknowledge(&mut self, history: History) {
+        match history {
+            History::Edit(edit) => {
+                self.undo.push(edit);
+                if self.undo.len() > 128 {
+                    self.undo.remove(0);
+                }
+                self.redo.clear();
+            }
+            History::Undo => self.redo.extend(self.undo.pop()),
+            History::Redo => self.undo.extend(self.redo.pop()),
+        }
+    }
     fn capture(&mut self, cx: &App) {
         if let (Some((key, last)), Some(input)) = (&mut self.loaded, &self.formula) {
             let raw = input.read(cx).value().to_string();
@@ -303,6 +330,9 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        self.write_spreadsheet_cell(false, w, cx)
+    }
+    fn write_spreadsheet_cell(&mut self, resolve: bool, w: &mut Window, cx: &mut Cx) {
         let Some(input) = self.hub.tools.pages.spreadsheet.formula.clone() else {
             return;
         };
@@ -331,17 +361,32 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let key = (id.clone(), sheet_identity(&sheets[s_idx]), a1.clone());
+        if resolve != st.conflict.is_some()
+            || st.conflict.as_ref().is_some_and(|k| k != &key)
+            || st.loaded.as_ref().is_none_or(|(k, _)| k != &key)
+            || self.hub.pending.contains_key("Workbook")
+        {
+            self.hub.notice = Some("Review the refreshed cell before applying your edit.".into());
+            cx.notify();
+            return;
+        }
         if prev == raw {
+            st.conflict = None;
             st.local_overrides
                 .remove(&(id.clone(), sheet_identity(&sheets[s_idx]), a1));
             return;
         }
-        st.undo
-            .push((sheet_identity(&sheets[s_idx]), a1.clone(), prev));
-        if st.undo.len() > 128 {
-            st.undo.remove(0);
-        }
-        st.redo.clear();
+        let history = History::Edit(CellEdit {
+            sheet: sheet_identity(&sheets[s_idx]),
+            address: a1.clone(),
+            before: prev,
+            after: if raw.trim().is_empty() {
+                String::new()
+            } else {
+                raw.clone()
+            },
+        });
         st.local_overrides.insert(
             (id.clone(), sheet_identity(&sheets[s_idx]), a1.clone()),
             raw.clone(),
@@ -352,7 +397,7 @@ impl Workspace {
         } else {
             json!({ "op": "set_cell", "sheet": sheet_name, "cell": a1, "raw": raw })
         };
-        self.mutate_spreadsheet(&id, base_version, vec![op], w, cx);
+        self.send_sheet_ops(&id, base_version, vec![op], Some(history), w, cx);
     }
 
     pub(in crate::shell::hub::tools) fn spreadsheet_undo(
@@ -374,35 +419,47 @@ impl Workspace {
             return;
         }
         st.capture(cx);
-        let entry = if redo { st.redo.pop() } else { st.undo.pop() };
-        let Some((sheet_id, a1, target_raw)) = entry else {
+        if st.conflict.is_some() {
+            self.hub.notice = Some("Resolve the cell conflict before undoing changes.".into());
+            return;
+        }
+        let Some(entry) = (if redo { st.redo.last() } else { st.undo.last() }) else {
             return;
         };
-        let Some(idx) = sheets.iter().position(|s| sheet_identity(s) == sheet_id) else {
+        let Some(idx) = sheets.iter().position(|s| sheet_identity(s) == entry.sheet) else {
+            self.hub.notice = Some("The original worksheet no longer exists.".into());
             return;
         };
         let sheet_name = string(&sheets[idx], "name");
-        st.sheet_idx = idx;
-        let current_raw = string(&sheets[idx]["cells"][&a1], "raw");
-        if redo {
-            st.undo.push((sheet_id.clone(), a1.clone(), current_raw));
+        let a1 = entry.address.clone();
+        let (expected, target_raw) = if redo {
+            (&entry.before, &entry.after)
         } else {
-            st.redo.push((sheet_id.clone(), a1.clone(), current_raw));
+            (&entry.after, &entry.before)
+        };
+        if field(&sheets[idx]["cells"][&a1], "raw") != expected
+            || st
+                .local_overrides
+                .contains_key(&(id.clone(), entry.sheet.clone(), a1.clone()))
+        {
+            self.hub.notice = Some("This cell has changed. Review it before editing again.".into());
+            cx.notify();
+            return;
         }
+        let target_raw = target_raw.clone();
+        let history = if redo { History::Redo } else { History::Undo };
+        st.sheet_idx = idx;
         if let Some((c, r)) = parse_a1(&a1) {
             st.selected_col = c;
             st.selected_row = r;
         }
-        st.local_overrides
-            .insert((id.clone(), sheet_id, a1.clone()), target_raw.clone());
-        st.loaded_cell_key.clear();
         self.sync_spreadsheet_formula_bar(w, cx);
         let op = if target_raw.trim().is_empty() {
             json!({ "op": "clear_cell", "sheet": sheet_name, "cell": a1 })
         } else {
             json!({ "op": "set_cell", "sheet": sheet_name, "cell": a1, "raw": target_raw })
         };
-        self.mutate_spreadsheet(&id, base_version, vec![op], w, cx);
+        self.send_sheet_ops(&id, base_version, vec![op], Some(history), w, cx);
     }
 
     fn mutate_spreadsheet(
@@ -410,6 +467,18 @@ impl Workspace {
         id: &str,
         base_version: i64,
         ops: Vec<Value>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        self.send_sheet_ops(id, base_version, ops, None, w, cx)
+    }
+
+    fn send_sheet_ops(
+        &mut self,
+        id: &str,
+        base_version: i64,
+        ops: Vec<Value>,
+        history: Option<History>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
@@ -467,6 +536,9 @@ impl Workspace {
                             return;
                         }
                         let st = &mut ws.hub.tools.pages.spreadsheet;
+                        if let Some(action) = history {
+                            st.acknowledge(action);
+                        }
                         for (key, raw) in acknowledged {
                             if st.conflict.as_ref() == Some(&key) {
                                 st.conflict = None;
@@ -481,8 +553,9 @@ impl Workspace {
                         ws.hub.notice = Some("Saved".into());
                     }
                     Err(e) => {
-                        if e.to_ascii_lowercase().contains("conflict")
-                            || e.to_ascii_lowercase().contains("version")
+                        if matches!(history, Some(History::Edit(_)))
+                            && (e.to_ascii_lowercase().contains("conflict")
+                                || e.to_ascii_lowercase().contains("version"))
                         {
                             ws.hub.tools.pages.spreadsheet.conflict =
                                 acknowledged.first().map(|(key, _)| key.clone());
@@ -638,13 +711,13 @@ impl Workspace {
                 link("sheet-undo", "Undo", cx, |ws, w, cx| {
                     ws.spreadsheet_undo(false, w, cx)
                 })
-                .disabled(st.undo.is_empty()),
+                .disabled(st.saving || st.conflict.is_some() || st.undo.is_empty()),
             )
             .child(
                 link("sheet-redo", "Redo", cx, |ws, w, cx| {
                     ws.spreadsheet_undo(true, w, cx)
                 })
-                .disabled(st.redo.is_empty()),
+                .disabled(st.saving || st.conflict.is_some() || st.redo.is_empty()),
             )
             .child({
                 let wb_id = wb_id.clone();
@@ -777,7 +850,7 @@ impl Workspace {
                         row()
                             .child(
                                 link("sheet-conflict-apply", "Apply my edit", cx, |ws, w, cx| {
-                                    ws.commit_spreadsheet_cell(w, cx)
+                                    ws.write_spreadsheet_cell(true, w, cx)
                                 })
                                 .primary(),
                             )
@@ -1244,4 +1317,85 @@ mod tests {
             Some("42")
         );
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn conflicted_cell_is_not_undoable_or_implicitly_retried(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let writes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = writes.clone();
+    let handle = cx.open_window(size(px(1280.), px(825.)), |w,cx| {
+        let client = crate::live::documents_fixture_result(cx, move |_, path, _| {
+            if path == "/api/v1/sheets/wb/mutate" {
+                count.set(count.get()+1);
+                match count.get() {
+                    1 => return Err("version conflict"),
+                    2 => {},
+                    3 => return Err("offline"),
+                    _ => panic!("unexpected write"),
+                }
+            } else if path != "/api/v1/sheets/wb" {
+                return Ok(json!({"workbooks":[],"proposals":[]}));
+            }
+            let (version,raw) = match count.get() {0=>(1,"10"),1=>(2,"20"),_=>(3,"11")};
+            let sheet = json!({"id":"s","name":"Budget","cells":{"A1":{"raw":raw}}});
+            Ok(json!({"workbook":{"id":"wb","title":"Budget","version":version,"sheets":[sheet]}}))
+        }, |_| vec![]);
+        let ws = cx.new(|cx| Workspace::new(w,cx));
+        ws.update(cx, |s,cx| {
+            s.client = Some(client);
+            s.hub.appearance.still = true;
+            s.open_page(Sheets, "wb", w, cx);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws,w,cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            let input = s.hub.tools.pages.spreadsheet.formula.clone().unwrap();
+            input.update(cx, |s, cx| s.set_value("11", w, cx));
+            s.commit_spreadsheet_cell(w, cx);
+        })
+    });
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            let st = &s.hub.tools.pages.spreadsheet;
+            assert!(st.conflict.is_some() && st.undo.is_empty());
+            assert_eq!(s.hub.data("Workbook")["workbook"]["version"], 2);
+            s.commit_spreadsheet_cell(w, cx);
+            s.spreadsheet_undo(false, w, cx);
+        })
+    });
+    ui.run_until_parked();
+
+    assert_eq!(writes.get(), 1);
+    ui.update(|w, cx| ws.update(cx, |s, cx| s.write_spreadsheet_cell(true, w, cx)));
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            let st = &s.hub.tools.pages.spreadsheet;
+            assert!(st.conflict.is_none());
+            assert_eq!(st.undo.last().unwrap().before, "20");
+            s.spreadsheet_undo(false, w, cx);
+        })
+    });
+    ui.run_until_parked();
+    ui.update(|w, cx| {
+        ws.update(cx, |s, cx| {
+            let st = &s.hub.tools.pages.spreadsheet;
+            assert_eq!(st.undo.len(), 1);
+            assert!(st.redo.is_empty());
+            let workbook = &mut s.hub.data.get_mut("Workbook").unwrap()["workbook"];
+            workbook["sheets"][0]["cells"]["A1"]["raw"] = json!("99");
+            s.spreadsheet_undo(false, w, cx);
+        })
+    });
+    ui.run_until_parked();
+    assert_eq!(writes.get(), 3);
 }

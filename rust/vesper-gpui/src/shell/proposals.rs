@@ -13,6 +13,7 @@ pub(super) mod push;
 mod tests;
 mod ui;
 use contract::*;
+pub(super) use ui::{all_day_dates, calendar_summary, calendar_unresolved};
 
 fn valid(id: &str) -> bool {
     !id.is_empty()
@@ -587,8 +588,9 @@ impl Workspace {
         if let Some(s) = d.session.as_mut().filter(|s| s.ready()) {
             s.submit(crate::live::Intent::Refresh)
         }
-        let message = (!array(&v, "failed").is_empty())
-            .then_some("Some events could not be approved. Review the remaining requests.");
+        let message = (!array(&v, "failed").is_empty()).then_some(
+            "Some calendar changes could not be approved. Review the remaining requests.",
+        );
         self.finish_card(i, message, w, cx);
         self.refresh_context(i, w, cx);
         self.hub_changed(w, cx);

@@ -74,6 +74,8 @@ pub(in crate::shell) struct State {
     recent_voices: Option<(String, Vec<Value>)>,
     confirm_discard: bool,
     pending_audio: Option<recorder::Recording>,
+    #[cfg(target_os = "macos")]
+    playback: Option<recorder::playback::Session>,
 }
 fn title(v: &Value) -> String {
     ["title", "name", "topic", "filename", "label", "id"]
@@ -133,9 +135,11 @@ fn clear(id: impl Into<ElementId>, path: String, v: &Value, cx: &Cx) -> Button {
     )
     .text_color(rgb(RED))
 }
-fn chat(_id: String, cx: &Cx) -> Button {
-    link("discussion", "Companion Chat", cx, move |s, w, cx| {
-        s.toggle_doc_inspector(w, cx)
+fn chat(id: String, cx: &Cx) -> Button {
+    link("discussion", "Open chat", cx, move |s, w, cx| {
+        if valid(&id) {
+            s.hub_open(&format!("/chat/{id}"), w, cx)
+        }
     })
 }
 impl Workspace {
@@ -188,7 +192,7 @@ impl Workspace {
                 documents::manipulation::InspectorTab::Properties
             };
         }
-        if self.doc_inspector_open {
+        if self.doc_inspector_open && self.document_dock_host().is_some() {
             let brief = self.hub.tools.pages.pending_brief.take();
             self.sync_document_dock_chat(brief, w, cx);
         }
@@ -274,7 +278,12 @@ impl Workspace {
             .unwrap_or(&Value::Null)
     }
     fn set_page_id(&mut self, p: Destination, id: &str) {
+        self.stop_playback();
         self.detach_console();
+        if matches!(p, Slides | Designs | Canvases | Sheets) {
+            self.hub.tools.pages.pending_brief = None;
+            self.doc_chat.invalidate();
+        }
         if matches!(p, Slides | Designs | Canvases) {
             self.hub.pending.remove("Document version");
             self.hub.tools.pages.present = false;
@@ -287,9 +296,12 @@ impl Workspace {
             pages.document = pages.canvas_drafts.remove(&(p, id.to_owned()));
         }
         let state = &mut self.hub.tools.pages;
+        let same = state.selected.get(&p).is_some_and(|s| s == id);
         state.selected.insert(p, id.into());
         state.sub.remove(&p);
-        state.section.remove(&p);
+        if p != Learn || !same {
+            state.section.remove(&p);
+        }
         state.feedback = None;
         state.reveal = false;
     }
@@ -332,7 +344,15 @@ impl Workspace {
             ]),
             Calendar => keys.extend([
                 ("Reminders", "calendar/reminders".into()),
-                ("Calendar proposals", "calendar/proposals".into()),
+                (
+                    "Calendar proposals",
+                    if self.section(Calendar) == 3 {
+                        "calendar/proposals"
+                    } else {
+                        "calendar/proposals?status=pending"
+                    }
+                    .into(),
+                ),
             ]),
             Learn if id.is_empty() => {
                 let deck =
@@ -411,6 +431,13 @@ impl Workspace {
         _w: &mut Window,
         _cx: &mut Cx,
     ) {
+        if p == Learn && path.ends_with("/tutor") {
+            let id = string(self.hub.data("Course"), "chat_id");
+            if valid(&id) {
+                self.hub_open(&format!("/chat/{id}"), _w, _cx);
+            }
+            return;
+        }
         if p == Learn && path.ends_with("/review") {
             self.hub.tools.pages.reveal = false;
             self.hub.tools.pages.review_start = None;
@@ -710,6 +737,35 @@ impl Workspace {
             self.document_fixture(p);
             return;
         }
+        if std::env::var_os("VESPER_GPUI_DETAIL").is_some() {
+            if p == Learn {
+                self.set_page_id(Learn, "course");
+                self.hub.data.insert("Course",json!({"summary":{"id":"course","topic":"Color and contrast","state":"ready","studyable":true},"goal":"Improve readability","chat_id":"study-chat",
+            "lessons":[{"key":"contrast","title":"Contrast","minutes":12,"progress":"new","shaky_prereqs":["Luminance"],"objectives":["Read a contrast ratio"],"body":[{"kind":"paragraph","text":"Check both appearances.","sources":[7]}],
+            "checks":[{"kind":"short","id":"check","ungraded_attempt_id":"trial","attempts":1,"ungraded_response":["The contrast can change in dark mode."],"prompt":"Why check both appearances?","reveal":{"rubric":"Should discuss foreground contrast in both modes.","explanation":"Contrast depends on the pair."}}]}],
+            "sources":[{"n":7,"title":"Text contrast","url":"https://example.org/contrast"},{"n":13,"title":"Unrelated lesson","url":"https://example.org/size"}]}));
+                return;
+            }
+            if p == Calendar {
+                self.hub.tools.pages.section.insert(Calendar, 2);
+                self.hub.data.insert("Calendar proposals",json!({"proposals":[
+                {"id":"1b63c8a0-4567-40b4-b42d-52e017d59093","status":"pending","kind":"delete_event","target":{"title":"Client review","calendar_name":"Work","start_at":"2026-12-17T17:00:00Z","end_at":"2026-12-17T18:00:00Z"},"payload_json":{"event_id":"6832d758-4ae6-48bd-9a28-6303ee3a44bc"},"reason":"The customer asked to reschedule."},
+                {"id":"76719460-45af-4010-a761-e937ff1f1b64","status":"approved","kind":"create_event","payload_json":{"title":"Release review","start_at":"2026-12-17T17:00:00Z","end_at":"2026-12-17T18:00:00Z","location":"Studio"},"reason":"Discuss launch readiness."},
+                {"id":"3c2145fc-632d-43c0-bd2c-e152200a59bd","status":"pending","kind":"create_reminder","payload_json":{"title":"Call the designer","due_at":"2026-12-17T17:00:00Z","list_name":"Work"},"reason":"Follow up."}
+            ]}));
+                return;
+            }
+
+            if p == Recorder {
+                self.set_page_id(Recorder, "one");
+                #[cfg(target_os = "macos")]
+                {
+                    self.hub.tools.pages.playback = Some(recorder::playback::sample().0);
+                }
+                self.hub.data.insert("Recording",json!({"id":"one","title":"Weekly team sync","audio_size":8192,"status":"ready","segments":[{"speaker":"Maya","text":"How does the release look?","start_ms":0,"end_ms":9000},{"speaker":"Judy","text":"Ready for design review.","start_ms":10000,"end_ms":16000}]}));
+                return;
+            }
+        }
         let (key, _, list) = p.index();
         let row = json!({"id":"fixture","title":"Release planning","name":"Release planning","topic":"Release planning","instructions":"Summarize changes and open questions.","frequency":"daily","at_time":"09:00","timezone":"UTC","enabled":true,"kind":"prompt","state":"ready","description":"Review the latest work and decide what comes next."});
         let v = match p {
@@ -737,5 +793,112 @@ impl Workspace {
             _ => json!({(list):[row]}),
         };
         self.hub.data.insert(key, v);
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn opening_inspector_during_navigation_never_attaches_previous_chat(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    for kind in [Designs, Slides, Canvases] {
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        let mut view = None;
+        let handle = cx.open_window(size(px(1280.), px(825.)), |w, cx| {
+            let client = crate::live::documents_fixture_result(
+                cx,
+                move |method, path, body| {
+                    if method == Method::POST && path.ends_with("/messages") {
+                        log.borrow_mut().push((path.to_string(), body));
+                    }
+                    Ok(match path {
+                        "/api/v1/designs/failed" | "/api/v1/canvases/failed" => {
+                            return Err("offline");
+                        }
+                        "/api/v1/designs/unlinked" | "/api/v1/canvases/unlinked" => {
+                            json!({"id":"unlinked","title":"Scratch"})
+                        }
+
+                        "/api/v1/designs/a" | "/api/v1/canvases/a" => {
+                            json!({"id":"a","title":"Design A","chat_id":"chat-a","seq":1})
+                        }
+                        "/api/v1/designs/b" | "/api/v1/canvases/b" => {
+                            json!({"id":"b","title":"Design B","chat_id":"chat-b","seq":1})
+                        }
+                        "/api/v1/designs" => {
+                            json!({"designs":[{"id":"a","title":"A"},{"id":"b","title":"B"}]})
+                        }
+                        p if p.ends_with("/versions") => json!({"versions":[{"seq":1}]}),
+                        p if p.ends_with("/versions/1") => {
+                            json!({"seq":1,"body":"{\"v\":1,\"pages\":[]}"})
+                        }
+                        _ => json!({"chats":[],"messages":[],"has_more":false}),
+                    })
+                },
+                |_| vec![],
+            );
+            let ws = cx.new(|cx| Workspace::new(w, cx));
+            ws.update(cx, |s, cx| {
+                s.client = Some(client);
+                s.hub.appearance.still = true;
+                s.open_page(kind, "a", w, cx);
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let ws = view.unwrap();
+        let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                assert_eq!(
+                    s.hub
+                        .data(if kind == Designs { "Design" } else { "Canvas" })["id"],
+                    "a"
+                );
+                s.open_page(kind, "b", w, cx);
+                s.toggle_doc_inspector(w, cx);
+                assert!(s.document_dock_host().is_none());
+                s.submit_document_dock_chat(Some("Too soon".into()), w, cx);
+            })
+        });
+        ui.run_until_parked();
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                assert_eq!(s.doc_chat.active_chat_id.as_deref(), Some("chat-b"));
+                s.submit_document_dock_chat(Some("For B".into()), w, cx);
+            })
+        });
+        ui.run_until_parked();
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                s.select_dock_chat(false, "manual-b".into(), w, cx);
+                s.sync_document_dock_chat(None, w, cx);
+                assert_eq!(s.doc_chat.active_chat_id.as_deref(), Some("manual-b"));
+                s.open_page(kind, "a", w, cx);
+                s.open_page(kind, "unlinked", w, cx);
+                s.submit_document_dock_chat(Some("Too fast".into()), w, cx);
+            })
+        });
+        ui.run_until_parked();
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                assert!(s.document_dock_host().is_some());
+                assert!(s.doc_chat.active_chat_id.is_none());
+                s.open_page(kind, "failed", w, cx);
+            })
+        });
+        ui.run_until_parked();
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                assert!(s.document_dock_host().is_none());
+                s.submit_document_dock_chat(Some("No document".into()), w, cx);
+            })
+        });
+        ui.run_until_parked();
+        let sent = sent.borrow();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "/api/v1/chats/chat-b/messages");
+        assert_eq!(sent[0].1["context_refs"][0]["id"], "b");
     }
 }

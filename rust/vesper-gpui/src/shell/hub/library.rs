@@ -18,7 +18,7 @@ pub(super) use files::open_reader;
 #[cfg(target_os = "macos")]
 pub(in crate::shell) use files::reader_mode;
 #[cfg(target_os = "macos")]
-pub(super) use files::{reader_at, reader_process};
+pub(super) use files::reader_process;
 mod fridge;
 pub(super) const KINDS: [(&str, &str); 9] = [
     ("image", "Images"),

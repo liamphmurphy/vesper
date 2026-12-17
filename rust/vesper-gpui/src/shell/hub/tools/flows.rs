@@ -36,6 +36,8 @@ impl Flow {
             k.push(("Run", format!("workflow-runs/{id}")))
         } else if self.workflow.is_some() {
             k.push(("Schedules", "scheduled-tasks".into()));
+            k.push(("Personas", "personas".into()));
+            k.push(("Models", "chat-models".into()));
             if self.launch {
                 k.push((
                     "Chats",
@@ -49,7 +51,7 @@ impl Flow {
 pub(super) fn active(run: &Value) -> bool {
     ng_workflow_run_active(string(run, "state"))
 }
-fn as_graph(g: &Value) -> NgWorkflowGraphInput {
+pub(super) fn as_graph(g: &Value) -> NgWorkflowGraphInput {
     let nodes = array(g, "nodes")
         .iter()
         .map(|v| {
@@ -106,6 +108,16 @@ fn connect(g: &mut Value, from: &str, to: &str, condition: &str) -> Result<(), S
         .push(json!({"from":from,"to":to,"condition":condition}));
     Ok(())
 }
+pub(super) fn step_name(graph: &Value, id: &str) -> String {
+    array(graph, "nodes")
+        .iter()
+        .find(|v| v["id"] == id)
+        .map(|v| field(v, "title"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id)
+        .to_owned()
+}
+
 fn remove(g: &mut Value, id: &str) {
     if array(g, "nodes")
         .iter()
@@ -240,7 +252,7 @@ impl Workspace {
                 s.hub_write(
                     method,
                     path,
-                    Some(json!({"name":required(&v["Name"])?,"description":v["Description"]})),
+                    Some(json!({"name":required(&v["Name"])?,"description":v["Description"],"expected_updated_at":data["updated_at"]})),
                     w,
                     cx,
                 );
@@ -264,7 +276,8 @@ impl Workspace {
         let options: &[(&str, &str)] = match ty.as_str() {
             "agent" | "enrich" => &[
                 ("Prompt", "prompt"),
-                ("Persona ID", "persona_id"),
+                ("Step persona", "persona_id"),
+                ("Harness override", "harness_override"),
                 ("Model override", "model_override"),
             ],
             "trigger" => &[("Trigger kind", "trigger_kind")],
@@ -283,6 +296,13 @@ impl Workspace {
             _ => &[("Title for output", "title")],
         };
         let mut config = node["config"].take();
+        let gate = ty == "gate";
+        if gate {
+            fields.push(item("Review limit", n(&config, "max_attempts").to_string()));
+            if let Some(map) = config.as_object_mut() {
+                map.remove("max_attempts");
+            }
+        }
         let branch = ty == "branch";
         if branch {
             fields.push(item(
@@ -335,6 +355,9 @@ impl Workspace {
                         config[k] = json!(v[name])
                     }
                 }
+                if gate {
+                    config["max_attempts"] = json!(number(&v["Review limit"], 0, 5)?);
+                }
                 if branch {
                     config["case_sensitive"] = json!(v["Case sensitive"] == "Yes")
                 }
@@ -368,22 +391,85 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) -> Result<(), String> {
-        if !self
+        let Some(workflow) = self
             .hub
             .rows("Automation", "workflows")
             .iter()
-            .any(|it| it["id"] == id && it["draft"] == *original)
-        {
+            .find(|it| it["id"] == id && it["draft"] == *original)
+        else {
             return Err("The workflow changed. Reopen the step to use the latest draft.".into());
-        }
+        };
         self.hub_write(
             Method::PATCH,
             format!("workflows/{id}"),
-            Some(json!({"graph":g})),
+            Some(json!({"graph":g,"expected_updated_at":workflow["updated_at"]})),
             w,
             cx,
         );
         Ok(())
+    }
+
+    fn edge_form(&mut self, flow: &Value, from: &str, to: &str, w: &mut Window, cx: &mut Cx) {
+        let original = flow["draft"].clone();
+        let key = string(flow, "id");
+        let index = array(&original, "edges")
+            .iter()
+            .position(|e| e["from"] == from && e["to"] == to);
+        let edge = index.map(|i| &original["edges"][i]).unwrap_or(&Value::Null);
+        let branch = array(&original, "nodes")
+            .iter()
+            .any(|n| n["id"] == from && n["type"] == "branch");
+        let mut fields = vec![item("Connection label", field(edge, "label"))];
+        if branch {
+            let cond = field(edge, "condition");
+            let value = cond.strip_prefix("match:");
+            fields.push(item(
+                "Branch route",
+                if value.is_some() {
+                    "match"
+                } else if cond.is_empty() {
+                    "always"
+                } else {
+                    cond
+                },
+            ));
+            fields.push(item("Match value", value.unwrap_or_default()));
+        }
+        let title = format!(
+            "{} → {}",
+            step_name(&original, from),
+            step_name(&original, to)
+        );
+        let (from, to) = (from.to_owned(), to.to_owned());
+        self.form(
+            title,
+            if index.is_some() {
+                "Save connection"
+            } else {
+                "Connect"
+            },
+            fields,
+            w,
+            cx,
+            move |s, v, w, cx| {
+                let cond = match v.get("Branch route").map(String::as_str) {
+                    None | Some("always") => String::new(),
+                    Some("match") => format!("match:{}", required(&v["Match value"])?),
+                    Some(k @ ("true" | "false" | "default")) => k.to_owned(),
+                    _ => return Err("Choose a branch condition.".into()),
+                };
+                let mut next = original.clone();
+                let idx = if let Some(i) = index {
+                    i
+                } else {
+                    connect(&mut next, &from, &to, &cond)?;
+                    array(&next, "edges").len() - 1
+                };
+                next["edges"][idx]["condition"] = json!(cond);
+                next["edges"][idx]["label"] = json!(v["Connection label"].trim());
+                s.save_graph(&key, &original, next, w, cx)
+            },
+        );
     }
     fn flow_editor(&self, v: &Value, cx: &Cx) -> Div {
         let key = string(v, "id");
@@ -470,72 +556,95 @@ impl Workspace {
                 let mut graph = g.clone();
                 remove(&mut graph, &f.node);
                 let id = key.clone();
+                let revision = v["updated_at"].clone();
+                let name = step_name(g, &f.node);
                 c = c.child(link(
                     "remove",
                     "Remove step and its connections…",
                     cx,
                     move |s, _, cx| {
                         s.ask(
-                            "Remove this step from the draft?".into(),
+                            format!("Remove “{name}” and all its connections from the draft?"),
                             Method::PATCH,
                             format!("workflows/{id}"),
-                            Some(json!({"graph":graph})),
+                            Some(json!({"graph":graph,"expected_updated_at":revision})),
                             cx,
                         )
                     },
                 ))
             }
-            let mut edges = row().flex_wrap();
+            let mut available = row().flex_wrap();
             for (i, target) in array(g, "nodes").iter().enumerate() {
                 let from = f.node.clone();
                 let to = string(target, "id");
-                let key = key.clone();
-                let original = g.clone();
+                let name = step_name(g, &to);
+                let flow = v.clone();
+                let open = {
+                    let from = from.clone();
+                    let to = to.clone();
+                    move |s: &mut Workspace, w: &mut Window, cx: &mut Cx| {
+                        s.edge_form(&flow, &from, &to, w, cx)
+                    }
+                };
                 if let Some(index) = array(g, "edges")
                     .iter()
                     .position(|e| e["from"] == from && e["to"] == to)
                 {
-                    edges = edges.child(link(
-                        ("disconnect", i),
-                        format!("Disconnect {to}"),
-                        cx,
-                        move |s, _, cx| {
-                            let mut graph = original.clone();
-                            graph["edges"].as_array_mut().unwrap().remove(index);
-                            s.ask(
-                                "Disconnect these steps?".into(),
-                                Method::PATCH,
-                                format!("workflows/{key}"),
-                                Some(json!({"graph":graph})),
-                                cx,
+                    let edge = &g["edges"][index];
+                    let condition = field(edge, "condition");
+                    let caption = field(edge, "label");
+                    let mut graph = g.clone();
+                    graph["edges"].as_array_mut().unwrap().remove(index);
+                    let endpoint = format!("{} → {name}", step_name(g, &from));
+                    let id = key.clone();
+                    let revision = v["updated_at"].clone();
+                    c = c.child(
+                        row()
+                            .flex_wrap()
+                            .child(
+                                stack()
+                                    .flex_1()
+                                    .child(label(format!("→ {name}")))
+                                    .child(muted(
+                                        [
+                                            if condition.is_empty() {
+                                                "Always"
+                                            } else {
+                                                condition
+                                            },
+                                            caption,
+                                        ]
+                                        .into_iter()
+                                        .filter(|s| !s.is_empty())
+                                        .collect::<Vec<_>>()
+                                        .join(" · "),
+                                    )),
                             )
-                        },
-                    ))
-                } else if ng_workflow_can_connect(as_graph(g), from.clone(), to.clone()) {
-                    edges = edges.child(link(
+                            .child(link(("edge", i), "Edit connection…", cx, open))
+                            .child(
+                                link(("disconnect", i), "Disconnect…", cx, move |s, _, cx| {
+                                    s.ask(
+                                        format!("Disconnect {endpoint} from the draft?"),
+                                        Method::PATCH,
+                                        format!("workflows/{id}"),
+                                        Some(json!({"graph":graph,"expected_updated_at":revision})),
+                                        cx,
+                                    )
+                                })
+                                .accessibility_label(format!("Disconnect {name}"))
+                                .text_color(rgb(RED)),
+                            ),
+                    );
+                } else if ng_workflow_can_connect(as_graph(g), from, to) {
+                    available = available.child(link(
                         ("connect", i),
-                        format!("→ {to}"),
+                        format!("Connect to {name}…"),
                         cx,
-                        move |s, w, cx| {
-                            let (from, to, original, key) =
-                                (from.clone(), to.clone(), original.clone(), key.clone());
-                            s.form(
-                                format!("Connect {from} → {to}"),
-                                "Connect",
-                                vec![item("Condition · optional", "")],
-                                w,
-                                cx,
-                                move |s, v, w, cx| {
-                                    let mut next = original.clone();
-                                    connect(&mut next, &from, &to, &v["Condition · optional"])?;
-                                    s.save_graph(&key, &original, next, w, cx)
-                                },
-                            )
-                        },
-                    ))
+                        open,
+                    ));
                 }
             }
-            d = d.child(c.child(edges))
+            d = d.child(c.child(available));
         }
         let mut add = row().flex_wrap().child(label("Add step"));
         for (i, step) in ng_workflow_palette()
@@ -1019,4 +1128,60 @@ mod tests {
         assert!(array(&graph, "edges").is_empty());
         assert_eq!(array(&graph, "nodes").len(), 2);
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn disconnect_rechecks_the_named_workflow_revision(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1300.), px(980.)), |w, cx| {
+        let client = crate::live::documents_fixture(
+            cx,
+            |method, _, _| {
+                assert_eq!(method, Method::GET);
+                json!({})
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.hub.appearance.still = true;
+            s.show_route(Route::Workflows, w, cx);
+            s.tool_fixture(Route::Workflows, 0, cx);
+            s.client = Some(client);
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ws = view.unwrap();
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let b = ui.debug_bounds("hub-Disconnect…").unwrap();
+    ui.simulate_click(b.center(), Default::default());
+    ui.run_until_parked();
+    ui.update(|_, cx| {
+        ws.update(cx, |s, cx| {
+            let flow = &mut s.hub.data.get_mut("Automation").unwrap()["workflows"][0];
+            flow["draft"]["nodes"][1]["title"] = json!("Newer name");
+            flow["updated_at"] = json!("2026-12-17T00:00:00Z");
+            let title = &s.hub.confirmation.as_ref().unwrap().title;
+            assert!(title.contains("Review changes") && title.contains("Human review"));
+            cx.notify()
+        })
+    });
+    ui.run_until_parked();
+    let b = ui.debug_bounds("hub-Confirm").unwrap();
+    ui.simulate_click(b.center(), Default::default());
+    ui.run_until_parked();
+    ui.read(|cx| {
+        assert!(
+            ws.read(cx)
+                .hub
+                .notice
+                .as_deref()
+                .unwrap()
+                .contains("workflow changed")
+        )
+    });
 }

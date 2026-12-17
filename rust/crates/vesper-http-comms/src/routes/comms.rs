@@ -3214,7 +3214,50 @@ async fn list_calendar_proposals(
             parse_int_query(q.limit.as_deref(), 0),
         )
         .await?;
-    let items_json: Vec<Value> = items.iter().map(cal_proposal_json).collect();
+    // Referenced events can be outside the visible agenda. Resolve them in
+    // one scoped query without adding private notes to the proposal payload.
+    let mut items_json: Vec<Value> = items.iter().map(cal_proposal_json).collect();
+    let mut ids = Vec::new();
+    for p in &items {
+        if matches!(
+            p.kind.as_str(),
+            "delete_event" | "update_event" | "complete_reminder"
+        ) {
+            ids.push(p.id);
+        }
+    }
+    if !ids.is_empty() {
+        let targets = sqlx::query_as::<_, (Uuid, Value)>(
+            "SELECT p.id, jsonb_build_object('title',e.title,'start_at',e.start_at,
+                     'end_at',e.end_at,'timezone',e.timezone,'all_day',e.all_day,
+                     'calendar_name',e.calendar_name,'location',e.location)
+             FROM calendar_proposals p
+             JOIN calendar_events e ON e.workspace_id=p.workspace_id AND e.user_id=p.user_id
+                  AND e.id::text=p.payload_json->>'event_id'
+             WHERE p.workspace_id=$1 AND p.user_id=$2 AND p.id=ANY($3)
+                   AND p.kind IN ('update_event','delete_event')
+             UNION ALL
+             SELECT p.id, jsonb_build_object('title',r.title,'due_at',r.due_at,'list_name',r.list_name)
+             FROM calendar_proposals p
+             JOIN reminders r ON r.workspace_id=p.workspace_id AND r.user_id=p.user_id
+                  AND r.id::text=p.payload_json->>'reminder_id'
+             WHERE p.workspace_id=$1 AND p.user_id=$2 AND p.id=ANY($3)
+                   AND p.kind='complete_reminder'",
+        )
+        .bind(user.workspace_id)
+        .bind(user.id)
+        .bind(&ids)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| ApiError::internal("calendar proposal targets", e))?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+        for (p, row) in items.iter().zip(&mut items_json) {
+            if let Some(target) = targets.get(&p.id) {
+                row["target"] = target.clone();
+            }
+        }
+    }
     Ok(json_no_store(
         StatusCode::OK,
         &json!({ "proposals": items_json }),

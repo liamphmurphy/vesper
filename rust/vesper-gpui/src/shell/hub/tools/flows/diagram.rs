@@ -13,6 +13,46 @@ impl Render for MoveNode {
         card().w(px(176.)).child(label(self.title.clone()))
     }
 }
+// Keep sibling order stable while laying out each dependency layer.
+fn auto_layout(mut g: Value) -> Result<Value, String> {
+    let mut depths = HashMap::<String, usize>::new();
+    let nodes = array(&g, "nodes");
+    while depths.len() < nodes.len() {
+        let before = depths.len();
+        for node in nodes {
+            let id = field(node, "id");
+            if depths.contains_key(id) {
+                continue;
+            }
+            let mut depth = Some(0);
+            for edge in array(&g, "edges").iter().filter(|e| e["to"] == id) {
+                let Some(parent) = depths.get(field(edge, "from")) else {
+                    depth = None;
+                    break;
+                };
+                depth = depth.map(|d| d.max(parent + 1));
+            }
+            if let Some(layer) = depth {
+                depths.insert(id.to_owned(), layer);
+            }
+        }
+        if before == depths.len() {
+            return Err("Resolve cycles or missing connections before arranging steps.".into());
+        }
+    }
+    let mut rows = HashMap::new();
+    if let Some(nodes) = g["nodes"].as_array_mut() {
+        for node in nodes {
+            let column = depths[field(node, "id")];
+            let row = rows.entry(column).or_insert(0);
+            node["x"] = json!(24 + column * 292);
+            node["y"] = json!(48 + *row * 136);
+            *row += 1;
+        }
+    }
+    Ok(g)
+}
+
 impl Workspace {
     pub(super) fn flow_graph(
         &self,
@@ -161,27 +201,82 @@ impl Workspace {
                 );
             }
         }
+        if editable {
+            let original = graph.clone();
+            let id = self.hub.tools.flow.workflow.clone().unwrap_or_default();
+            navigator = navigator.child(link("auto-layout", "Auto-layout", cx, move |s, w, cx| {
+                match auto_layout(original.clone())
+                    .and_then(|next| s.save_graph(&id, &original, next, w, cx))
+                {
+                    Ok(()) => {
+                        s.hub.tools.flow.zoom = None;
+                        s.hub.tools.flow.graph_scroll.set_offset(Point::default());
+                    }
+                    Err(msg) => s.hub.notice = Some(msg),
+                }
+            }));
+        }
         let mut paths = vec![];
         let mut labels = vec![];
+        let mut routes = row().flex_wrap().gap_1();
+        let mut lane = 0;
         for edge in document.edges {
             if let (Some(&(x, y)), Some(&(u, v))) = (points.get(&edge.from), points.get(&edge.to)) {
+                // Jump over intermediate steps in the gutter, including joins
+                // where a branch skips a human gate. Keep route names outside
+                // the zoomed content so they remain legible at Fit.
+                let bypass = u <= x + 176.
+                    || points.values().any(|&(a, b)| {
+                        a > x && a < u && b + 72. >= y.min(v) && b <= y.max(v) + 72.
+                    });
+                let track = bypass.then(|| {
+                    let level = 8. + (lane % 4) as f32 * 6.;
+                    lane += 1;
+                    level
+                });
                 paths.push((
                     x + 176.,
                     y + 36.,
                     u,
                     v + 36.,
                     selected == edge.from || selected == edge.to,
+                    track,
                 ));
-                if let Some(name) = edge.label
-                    && scale >= 0.8
-                {
-                    labels.push(
-                        muted(name)
-                            .absolute()
-                            .left(px(((x + u + 176.) * 0.5 - 12.) * scale))
-                            .top(px(((y + v) * 0.5 + 13.) * scale))
-                            .bg(rgb(hig::SUNKEN)),
-                    )
+                if let Some(name) = edge.label.filter(|s| !s.trim().is_empty()) {
+                    let id = edge.from.clone();
+                    let route = array(graph, "edges")
+                        .iter()
+                        .find(|e| e["from"] == edge.from && e["to"] == edge.to);
+                    let condition = route
+                        .filter(|e| !field(e, "label").is_empty())
+                        .map(|e| field(e, "condition"))
+                        .unwrap_or_default();
+                    let caption = if !condition.is_empty() && !name.eq_ignore_ascii_case(condition)
+                    {
+                        format!("{condition} · {name} → {}", step_name(graph, &edge.to))
+                    } else {
+                        format!("{name} → {}", step_name(graph, &edge.to))
+                    };
+                    routes = routes.child(
+                        tab(("route-label", paths.len()), caption, selected == id).on_click(
+                            cx.listener(move |s, _, _, cx| {
+                                s.hub.tools.flow.follow = false;
+                                s.hub.tools.flow.node = id.clone();
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                    if scale >= 0.9 && track.is_none() && u - x > 270. {
+                        labels.push(
+                            muted(name)
+                                .absolute()
+                                .left(px((x + 181.) * scale))
+                                .top(px((y + v) * 0.5 * scale + 7.))
+                                .w(px((u - x - 186.) * scale))
+                                .truncate()
+                                .bg(rgb(hig::SUNKEN)),
+                        );
+                    }
                 }
             }
         }
@@ -190,12 +285,24 @@ impl Workspace {
         let plot = canvas(
             move |a, _, _| bounds.set(a.origin),
             move |a, _, w, _| {
-                for (x, y, u, v, highlight) in paths {
+                for (x, y, u, v, highlight, track) in paths {
                     let mut path = PathBuilder::stroke(px(1.6));
                     let pt = |x: f32, y: f32| a.origin + point(px(x * scale), px(y * scale));
                     let bend = ((u - x).abs() * 0.45).max(25.);
                     path.move_to(pt(x, y));
-                    path.cubic_bezier_to(pt(u, v), pt(x + bend, y), pt(u - bend, v));
+                    if let Some(level) = track {
+                        for (a, b) in [
+                            (x + 16., y),
+                            (x + 16., level),
+                            (u - 16., level),
+                            (u - 16., v),
+                            (u, v),
+                        ] {
+                            path.line_to(pt(a, b));
+                        }
+                    } else {
+                        path.cubic_bezier_to(pt(u, v), pt(x + bend, y), pt(u - bend, v));
+                    }
                     path.move_to(pt(u - 7., v - 5.));
                     path.line_to(pt(u, v));
                     path.line_to(pt(u - 7., v + 5.));
@@ -332,6 +439,7 @@ impl Workspace {
             .gap_1()
             .child(navigator)
             .child(frame)
+            .child(routes)
             .when(editable, |d| {
                 d.child(muted("Select a step to edit. Drag to reposition."))
             })
@@ -366,4 +474,14 @@ fn step_navigation_reveals_the_last_step_in_a_narrow_editor(cx: &mut TestAppCont
         let frame = flow.graph_scroll.bounds();
         assert!(end.right() <= frame.right() && end.left() >= frame.left());
     });
+}
+
+#[core::prelude::v1::test]
+fn layout_handles_out_of_order_steps_and_preserves_branch_rules() {
+    let g = json!({"nodes":[{"id":"end"},{"id":"b"},{"id":"a"}],"edges":[{"from":"a","to":"end","condition":"ok"},{"from":"a","to":"b"},{"from":"b","to":"end"}]});
+    let mut out = auto_layout(g.clone()).unwrap();
+    assert_eq!(out["edges"], g["edges"]);
+    assert!(n(&out["nodes"][0], "x") > n(&out["nodes"][1], "x"));
+    out["edges"][1]["from"] = json!("end");
+    assert!(auto_layout(out).is_err());
 }

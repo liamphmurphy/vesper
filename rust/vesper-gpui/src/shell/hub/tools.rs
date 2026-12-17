@@ -299,6 +299,8 @@ impl Workspace {
                         | "Weekdays"
                         | "Cron expression"
                         | "Authentication"
+                        | "Branch route"
+                        | "Harness override"
                         | "Task kind"
                         | "App slug"
                 ) && let Editor::Line(ref i) = editor
@@ -519,6 +521,15 @@ impl Workspace {
                                 Editor::Line(i) => self.choice_field(f, idx, field, name, i, cx),
                                 Editor::Area(i) => {
                                     let mut field = field;
+                                    if *name == "Selected line" && f.action == "Save comment" {
+                                        return field.child(
+                                            card().child(
+                                                div()
+                                                    .child(i.read(cx).value().to_string())
+                                                    .font_family("Menlo"),
+                                            ),
+                                        );
+                                    }
                                     if matches!(*name, "Units and lessons" | "Cases · JSON") {
                                         if *name == "Units and lessons" {
                                             field = field.child(self.outline_rows(i, f, cx));
@@ -550,33 +561,82 @@ impl Workspace {
                                             return field;
                                         }
                                     }
-                                    if *name == "Answer · one option per line" {
+                                    if *name == "Choose one" {
                                         for (ix, opt) in f.answers.iter().enumerate() {
                                             let editor = i.clone();
                                             let opt = opt.clone();
-                                            let selected =
-                                                i.read(cx).value().lines().any(|v| v == opt);
                                             field = field.child(
-                                                tab(("option", ix), opt.clone(), selected)
-                                                    .disabled(self.hub.busy)
-                                                    .on_click(cx.listener(move |_, _, w, cx| {
-                                                        let mut vals = editor
-                                                            .read(cx)
-                                                            .value()
-                                                            .lines()
-                                                            .filter(|v| *v != opt)
-                                                            .map(str::to_string)
-                                                            .collect::<Vec<_>>();
-                                                        if !selected {
-                                                            vals.push(opt.clone())
-                                                        }
-                                                        editor.update(cx, |s, cx| {
-                                                            s.set_value(vals.join("\n"), w, cx)
-                                                        });
-                                                        cx.notify()
-                                                    })),
+                                                tab(
+                                                    ("option", ix),
+                                                    opt.clone(),
+                                                    i.read(cx).value().as_ref() == opt.as_str(),
+                                                )
+                                                .disabled(self.hub.busy)
+                                                .on_click(cx.listener(move |_, _, w, cx| {
+                                                    editor.update(cx, |s, cx| {
+                                                        s.set_value(opt.clone(), w, cx)
+                                                    });
+                                                    cx.notify()
+                                                })),
                                             );
                                         }
+                                        return field;
+                                    }
+                                    if *name == "Arrange in order" {
+                                        let values = serde_json::from_str::<Vec<String>>(
+                                            &i.read(cx).value(),
+                                        )
+                                        .unwrap_or_default();
+                                        for (ix, opt) in values.iter().enumerate() {
+                                            let mut line = row().child(
+                                                label(format!("{}. {opt}", ix + 1)).flex_1(),
+                                            );
+                                            for (delta, caption) in
+                                                [(-1isize, "Move up"), (1, "Move down")]
+                                            {
+                                                let editor = i.clone();
+                                                let dest = ix
+                                                    .checked_add_signed(delta)
+                                                    .filter(|j| *j < values.len());
+                                                line =
+                                                    line.child(
+                                                        link(
+                                                            format!("order-{ix}-{delta}"),
+                                                            caption,
+                                                            cx,
+                                                            move |_, w, cx| {
+                                                                if let Some(j) = dest
+                                                                    && let Ok(mut v) =
+                                                                        serde_json::from_str::<
+                                                                            Vec<String>,
+                                                                        >(
+                                                                            &editor
+                                                                                .read(cx)
+                                                                                .value(),
+                                                                        )
+                                                                    && ix < v.len()
+                                                                    && j < v.len()
+                                                                {
+                                                                    v.swap(ix, j);
+                                                                    editor.update(cx, |s, cx| {
+                                                                        s.set_value(
+                                                                            json!(v).to_string(),
+                                                                            w,
+                                                                            cx,
+                                                                        )
+                                                                    });
+                                                                }
+                                                            },
+                                                        )
+                                                        .disabled(dest.is_none() || self.hub.busy)
+                                                        .accessibility_label(format!(
+                                                            "{caption} {opt}"
+                                                        )),
+                                                    );
+                                            }
+                                            field = field.child(line);
+                                        }
+                                        return field;
                                     }
                                     field.child(Textarea::new(i).disabled(self.hub.busy))
                                 }
@@ -623,14 +683,14 @@ impl Workspace {
         self.settings_loaded(key, w, cx);
         if key == "Workbook" {
             self.ensure_spreadsheet_editor(w, cx);
-            if self.doc_inspector_open {
+            if self.doc_inspector_open && self.document_dock_host().is_some() {
                 let brief = self.hub.tools.pages.pending_brief.take();
                 self.sync_document_dock_chat(brief, w, cx);
             }
         }
         if matches!(key, "Design" | "Canvas" | "Document version") {
             self.document_loaded(key, w, cx);
-            if self.doc_inspector_open {
+            if self.doc_inspector_open && self.document_dock_host().is_some() {
                 let brief = self.hub.tools.pages.pending_brief.take();
                 self.sync_document_dock_chat(brief, w, cx);
             }
@@ -848,7 +908,12 @@ impl Workspace {
                 let key = "demo";
                 t.flow.select(key);
                 t.flow.node = "review".into();
-                data.insert("Automation",json!({"workflows":[{"name":"Release readiness","description":"Check changes, review the findings and share a summary.","id":key,"published_version":4,"unpublished_changes":true,"issues":[],"draft":{"nodes":[{"id":"start","title":"New request","type":"trigger","config":{}},{"id":"review","title":"Review changes","type":"agent","config":{"prompt":"Review the diff and summarize risk."}},{"id":"gate","title":"Human review","type":"gate","config":{"prompt":"Ready for release?"}},{"id":"post","type":"chat","title":"Post summary","config":{}}],"edges":[{"from":"start","to":"review"},{"from":"review","to":"gate"},{"from":"gate","to":"post"}]}}]}));
+                data.insert("Automation",json!({"workflows":[{"name":"Release readiness","description":"Check changes, review the findings and share a summary.","id":key,"updated_at":"2026-12-16T17:30:00Z","published_version":4,"unpublished_changes":true,"issues":[],"draft":{"nodes":[{"id":"start","title":"New request","type":"trigger","config":{}},{"id":"review","title":"Review changes","type":"agent","config":{"prompt":"Review the diff and summarize risk."}},{"id":"gate","title":"Human review","type":"gate","config":{"prompt":"Ready for release?"}},{"id":"post","type":"chat","title":"Post summary","config":{}}],"edges":[{"from":"start","to":"review"},{"from":"review","to":"gate"},{"from":"gate","to":"post"}]}}]}));
+                if std::env::var_os("VESPER_GPUI_DETAIL").is_some() {
+                    let g = &mut data.get_mut("Automation").unwrap()["workflows"][0]["draft"];
+                    g["nodes"][1] = json!({"id":"review","title":"Review changes","type":"branch","config":{"condition_op":"contains","condition_value":"ready"}});
+                    g["edges"] = json!([{"from":"start","to":"review"},{"from":"review","to":"gate","condition":"true"},{"from":"gate","to":"post"},{"from":"review","to":"post","condition":"false"}]);
+                }
             }
             Route::War => {
                 t.room.open("session");
@@ -867,6 +932,20 @@ impl Workspace {
                     })
                     .collect::<String>();
                 data.insert("PR detail",json!({"pr":{"title":"Keep drafts when reconnecting to a session","owner":"studio","repo":"project","number":42,"head_sha":"1234","repository":"studio/project","head_ref":"fix/restore","base_ref":"main","changed_files":1,"state":"open","additions":20,"deletions":20,"ci":{"state":"passing"},"files":[{"filename":"src/session.rs","patch":patch}]},"guide":{"files":[{"path":"src/session.rs","level":"high","patch_hash":"abc"}]}}));
+                if std::env::var_os("VESPER_GPUI_DETAIL").is_some() {
+                    let pr = data.get_mut("PR detail").unwrap();
+                    let path = "src/desktop/navigation/companion/session.rs";
+                    pr["pr"]["files"][0]["filename"] = json!(path);
+                    pr["guide"]["files"][0]["path"] = json!(path);
+                    pr["pr"]["changed_files"] = json!(2);
+                    pr["pr"]["files"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"filename":"src/mobile/session.rs","patch":patch}));
+                    pr["guide"]["files"].as_array_mut().unwrap().push(
+                        json!({"path":"src/mobile/session.rs","level":"low","patch_hash":"def"}),
+                    );
+                }
                 self.prepare_diff()
             }
             _ => {}

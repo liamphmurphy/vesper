@@ -9980,6 +9980,7 @@ components:
     WorkflowPatch:
       type: object
       properties:
+        expected_updated_at: { type: string, format: date-time, description: Reject edits when the draft has changed since this revision }
         name: { type: string }
         description: { type: string }
         graph: { $ref: "#/components/schemas/WorkflowGraph" }
@@ -10174,6 +10175,7 @@ components:
         attempts: { type: integer }
         solved: { type: boolean }
         last_correct: { type: boolean }
+        ungraded_response: { type: array, items: { type: string }, description: The learner’s response awaiting a mark }
         ungraded_attempt_id: { type: string, format: uuid, description: A short answer waiting for the person's own mark }
         reveal: { $ref: "#/components/schemas/CourseReveal" }
     CourseLesson:

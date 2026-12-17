@@ -77,7 +77,7 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                 (Method::GET, "/api/v1/slides") => json!({
                     "decks": [{"id": "deck-1", "title": "Launch Deck", "chat_id": "chat-d1"}]
                 }),
-                (Method::GET, "/api/v1/slides/deck-1") => json!({
+                (Method::GET, "/api/v1/canvases/deck-1") => json!({
                     "id": "deck-1",
                     "title": "Launch Deck",
                     "chat_id": "chat-d1",
@@ -87,7 +87,8 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                 (Method::GET, "/api/v1/chats/chat-d1/canvases/deck-1/versions") => {
                     json!({ "versions": [{"seq": 1}] })
                 }
-                (Method::GET, "/api/v1/chats/chat-d1/canvases/deck-1/versions/1") => json!({
+                (Method::GET, "/api/v1/chats/chat-d1/canvases/deck-1") => json!({
+                    "id":"deck-1",
                     "seq": 1,
                     "body": serde_json::to_string(&json!({
                         "v": 1,
@@ -102,7 +103,7 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                 (Method::GET, "/api/v1/designs/design-1") => json!({
                     "id": "design-1",
                     "title": "Checkout Flow",
-                    "current_seq": 1
+                    "seq": 1
                 }),
                 (Method::GET, "/api/v1/designs/design-1/versions") => {
                     json!({ "versions": [{"seq": 1}] })
@@ -117,7 +118,7 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                 (Method::GET, "/api/v1/canvases") => json!({
                     "canvases": [{"id": "canvas-1", "title": "Architecture Draft", "chat_id": "chat-c1", "kind": "markdown"}]
                 }),
-                (Method::GET, "/api/v1/chats/chat-c1/canvases/canvas-1") => json!({
+                (Method::GET, "/api/v1/canvases/canvas-1") => json!({
                     "id": "canvas-1",
                     "title": "Architecture Draft",
                     "chat_id": "chat-c1",
@@ -127,7 +128,8 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
                 (Method::GET, "/api/v1/chats/chat-c1/canvases/canvas-1/versions") => {
                     json!({ "versions": [{"seq": 1}] })
                 }
-                (Method::GET, "/api/v1/chats/chat-c1/canvases/canvas-1/versions/1") => json!({
+                (Method::GET, "/api/v1/chats/chat-c1/canvases/canvas-1") => json!({
+                    "id":"canvas-1",
                     "seq": 1,
                     "body": "# Architecture Draft\n\nLive canvas content."
                 }),
@@ -179,6 +181,11 @@ fn knowledge_opens_decks_designs_canvases_sheets_and_pdfs_in_native_gpui_editors
         let s = view.read(cx);
         assert_eq!(s.route(), Some(Route::Page(HubDest::Slides)));
         assert_eq!(s.selected(HubDest::Slides), "deck-1");
+        assert_eq!(s.doc_chat.active_chat_id.as_deref(), Some("chat-d1"));
+        assert_eq!(
+            s.doc_chat.composer.read(cx).value().as_ref(),
+            "Ship launch slides"
+        );
         assert!(s.doc_inspector_open);
     });
     assert!(ui.debug_bounds("document-docked-chat").is_some());

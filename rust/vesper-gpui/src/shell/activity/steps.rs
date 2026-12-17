@@ -292,7 +292,7 @@ fn short(v: &Value, keys: &[&str]) -> String {
 }
 
 impl Step {
-    fn new(p: &Value) -> Self {
+    pub(super) fn new(p: &Value) -> Self {
         let tool = short(p, &["tool", "name"]);
         let tool = tool
             .strip_prefix("mcp__vesper__")
@@ -500,10 +500,7 @@ impl Run {
                         e["type"].as_str().unwrap_or_default(),
                         payload,
                         at.as_millisecond() as f64 / 1000.,
-                        self.turns
-                            .get(&turn)
-                            .map(Vec::as_slice)
-                            .unwrap_or_default(),
+                        self.turns.get(&turn).map(Vec::as_slice).unwrap_or_default(),
                     );
                 }
                 continue;
@@ -769,12 +766,7 @@ mod tests {
                 Verb::Edit,
                 "src/log.rs",
             ),
-            (
-                "mcp__vesper__read_page",
-                json!({}),
-                Verb::Read,
-                "page",
-            ),
+            ("mcp__vesper__read_page", json!({}), Verb::Read, "page"),
             (
                 "mcp__vesper__save_memory",
                 json!({"title":"Prefers Rust"}),
@@ -789,7 +781,11 @@ mod tests {
             ),
         ] {
             let step = Step::new(&json!({"tool":tool,"input":input}));
-            assert_eq!((step.verb, step.subject.as_str()), (verb, subject), "{tool}");
+            assert_eq!(
+                (step.verb, step.subject.as_str()),
+                (verb, subject),
+                "{tool}"
+            );
         }
         let edit = Step::new(&json!({"tool":"Edit","input":{
             "file_path":"a.rs","old_string":"a\nb\nc","new_string":"a\nx\ny\nc"

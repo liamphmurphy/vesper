@@ -1089,7 +1089,12 @@ impl Workspace {
                 .child(heading(title(v)).flex_1().min_w_0())
                 .child(chip(format!("v{seq}"), BLUE).flex_shrink_0()),
         );
-        let mut actions = row().flex_wrap().child(chat(string(v, "chat_id"), cx));
+        let mut actions = row().flex_wrap().child(link(
+            "discussion",
+            "Companion Chat",
+            cx,
+            Self::toggle_doc_inspector,
+        ));
         let compact = width < 900.;
         if let Some(remote) = self.hub.tools.pages.incoming.get(&(p, id.to_string())) {
             let local = doc.json.clone();
