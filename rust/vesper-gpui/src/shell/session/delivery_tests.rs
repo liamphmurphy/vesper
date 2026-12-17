@@ -5,12 +5,27 @@ use serde_json::json;
 
 #[gpui::test]
 fn instant_send_retries_only_missing_files_and_keeps_the_next_draft(cx: &mut TestAppContext) {
+    check_delivery_layout(cx, 1280., "dark", "default");
+}
+
+#[gpui::test]
+fn compact_recovery_actions_remain_reachable_at_large_text(cx: &mut TestAppContext) {
+    check_delivery_layout(cx, 760., "light", "xxxlarge");
+}
+
+fn check_delivery_layout(cx: &mut TestAppContext, width: f32, mode: &str, text_size: &str) {
     cx.update(gpui_component::init);
     let mut workspace = None;
     let (commands, requests) = async_channel::bounded(1);
-    let handle = cx.open_window(size(px(760.), px(740.)), |w, cx| {
+    let handle = cx.open_window(size(px(width), px(740.)), |w, cx| {
         let view = cx.new(|cx| Workspace::new(w, cx));
         view.update(cx, |ws, cx| {
+            ws.change_appearance(
+                json!({"appearance":{"mode":mode,"textSize":text_size}}),
+                w,
+                cx,
+            );
+            ws.hub.appearance.still = true;
             let d = &mut ws.pages[0];
             d.session = Some(Session {
                 commands,
@@ -61,6 +76,17 @@ fn instant_send_retries_only_missing_files_and_keeps_the_next_draft(cx: &mut Tes
         })
     });
     ui.run_until_parked();
+    if text_size == "xxxlarge" {
+        ui.read(|cx| assert_eq!(view.read(cx).interface_scale, 1.75));
+    }
+    let composer = ui.debug_bounds("composer").unwrap();
+    let retry = ui.debug_bounds("retry-send").unwrap();
+    let edit = ui.debug_bounds("edit-unsent").unwrap();
+    assert!(!retry.intersects(&edit));
+    for button in [retry, edit] {
+        assert!(button.top() >= px(0.) && button.bottom() <= composer.top());
+        assert!(button.left() >= px(0.) && button.right() <= px(width));
+    }
     for key in ["edit-unsent", "cancel-unsent-edit", "retry-send"] {
         let bounds = ui
             .debug_bounds(key)
