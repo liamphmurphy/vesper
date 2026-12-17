@@ -9,6 +9,7 @@ mod check_sql;
 mod gen_icons;
 mod gen_models;
 mod glob;
+mod lint_gpui;
 mod lint_macos;
 mod lint_vendor;
 mod rust_changed;
@@ -34,6 +35,8 @@ struct Cli {
 enum Command {
     /// Check macOS/iOS Swift entrypoints, VesperCore Rust-boundary lock, LOC ratchet, and script policy.
     LintMacos,
+    /// Check new GPUI colors, text sizes and shared button labels.
+    LintGpui,
     /// Diff-scoped vendor-agnostic tooling gate across Swift and Rust.
     LintVendor {
         /// Read unified diff from a file (`-` for stdin) instead of running git diff.
@@ -98,6 +101,7 @@ fn resolve_repo_root(explicit: Option<PathBuf>) -> Result<PathBuf> {
 fn run(cli: Cli) -> Result<bool> {
     let root = resolve_repo_root(cli.repo_root)?;
     match cli.command {
+        Command::LintGpui => lint_gpui::run(&root),
         Command::LintMacos => lint_macos::run(&root),
         Command::LintVendor { diff_file } => lint_vendor::run(&root, diff_file.as_deref()),
         Command::CheckGatesParity => check_gates_parity::run(&root),
