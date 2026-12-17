@@ -1,5 +1,7 @@
 use super::*;
 use crate::live::{Client, media::Preview};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use std::collections::HashMap;
 use vesper_client_scenes::embeds::*;
 use vesper_transport::Method;
 
@@ -68,6 +70,7 @@ impl RenderOnce for View {
                 let Some(client) = ws.client.clone() else {
                     return panel().child("Sign in to view this mockup");
                 };
+                let me = ws.account.name.clone();
                 let state = w.use_state(cx, |w, cx| {
                     let note = cx.new(|cx| InputState::new(w, cx).placeholder("Review note"));
                     cx.observe_in(&note, w, |_: &mut Review, _, w, _| w.refresh())
@@ -79,11 +82,13 @@ impl RenderOnce for View {
                         note,
                         standing: EmMockupStanding::Missing,
                         title: card.title.clone(),
-                        previous: String::new(),
-                        image: None,
+                        data: Value::Null,
+                        me,
+                        shown: card.version_id.clone(),
+                        images: HashMap::new(),
                         busy: false,
                         error: None,
-                        decision: None,
+                        requesting: false,
                         large: false,
                     };
                     review.load(None, w, cx);
@@ -176,12 +181,52 @@ struct Review {
     note: Entity<InputState>,
     standing: EmMockupStanding,
     title: String,
-    previous: String,
-    image: Option<Arc<Image>>,
+    /// The last artifact response: versions, notes, reviews and pins.
+    data: Value,
+    /// The signed-in person's name, so their own review reads "by you".
+    me: String,
+    /// The version on screen. Reviews still post only to `card.version_id`.
+    shown: String,
+    images: HashMap<String, Drawing>,
     busy: bool,
     error: Option<&'static str>,
-    decision: Option<bool>,
+    requesting: bool,
     large: bool,
+}
+
+#[derive(Clone)]
+struct Drawing {
+    image: Arc<Image>,
+    /// Width over height, from the PNG header; pins are placed against it.
+    ratio: f32,
+}
+
+fn png_ratio(bytes: &[u8]) -> Option<f32> {
+    if bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap_or_default());
+    let (w, h) = (side(16), side(20));
+    (w > 0 && h > 0).then(|| w as f32 / h as f32)
+}
+
+/// "just now", "12m ago", "2:14 PM" today, otherwise "Dec 16".
+fn stamp(at: &Value, relative: bool) -> String {
+    let Some(t) = at.as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()) else {
+        return String::new();
+    };
+    let elapsed = jiff::Timestamp::now().duration_since(t).as_secs();
+    if relative && elapsed < 60 {
+        return "just now".into();
+    }
+    if relative && elapsed < 3600 {
+        return format!("{}m ago", elapsed / 60);
+    }
+    let local = t.to_zoned(jiff::tz::TimeZone::system());
+    let today = local.date() == jiff::Zoned::now().date();
+    local
+        .strftime(if today { "%-I:%M %p" } else { "%b %-d" })
+        .to_string()
 }
 
 fn standing(card: &EmMockupCard, data: &Value) -> EmMockupStanding {
@@ -221,11 +266,13 @@ impl Review {
         let client = self.client.clone();
         let reply = self.reply.clone();
         let expected = self.standing.clone();
-        let needs_image = self.image.is_none();
+        let shown = self.shown.clone();
+        let needs_image = !self.images.contains_key(&shown);
         let submitted = submission.is_some();
         cx.spawn_in(w, async move |this, cx| {
             let path = format!("/api/v1/artifacts/{}", card.artifact_id);
-            let version = format!("{path}/versions/{}", card.version_id);
+            let reviewed = format!("{path}/versions/{}/review", card.version_id);
+            let preview = format!("{path}/versions/{shown}/content");
             let result = async {
                 let fetch = || client.request(Method::GET, path.clone(), None);
                 let mut data = fetch().recv().await.map_err(|_| "Disconnected")??;
@@ -242,7 +289,7 @@ impl Review {
                         return Err("Chat changed");
                     }
                     client
-                        .request(Method::POST, format!("{version}/review"), Some(body))
+                        .request(Method::POST, reviewed, Some(body))
                         .recv()
                         .await
                         .map_err(|_| "Disconnected")??;
@@ -257,14 +304,18 @@ impl Review {
                 }
                 let image = if needs_image {
                     let Preview::Png(bytes) = client
-                        .preview(format!("{version}/content"))
+                        .preview(preview)
                         .recv()
                         .await
                         .map_err(|_| "Disconnected")??
                     else {
                         return Err("Preview unavailable");
                     };
-                    Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
+                    let ratio = png_ratio(&bytes).ok_or("Preview unavailable")?;
+                    Some(Drawing {
+                        image: Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
+                        ratio,
+                    })
                 } else {
                     None
                 };
@@ -277,16 +328,17 @@ impl Review {
                     Ok((data, status, image)) => {
                         s.standing = status;
                         if let Some(image) = image {
-                            s.image = Some(image)
+                            s.images.insert(shown, image);
                         }
                         s.title = data["title"].as_str().unwrap_or(&s.card.title).into();
-                        s.previous = data["current_version"]["review"]["note"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .into();
-                        s.decision = None;
+                        s.data = data;
                         if submitted {
+                            s.requesting = false;
                             s.note.update(cx, |n, cx| n.set_value("", w, cx))
+                        }
+                        // The person switched versions while this load ran.
+                        if !s.images.contains_key(&s.shown) {
+                            s.load(None, w, cx)
                         }
                     }
                     Err(e) => s.error = Some(e),
@@ -305,9 +357,12 @@ impl Review {
         w.refresh();
     }
 
-    fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(changes) = self.decision else { return };
-        let note = self.note.read(cx).value().trim().to_string();
+    fn send(&mut self, changes: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let note = if changes {
+            self.note.read(cx).value().trim().to_string()
+        } else {
+            String::new()
+        };
         if em_mockup_can_send(changes, note.clone()) {
             let decision = if changes {
                 "changes_requested"
@@ -322,108 +377,507 @@ impl Review {
         }
     }
 
+    fn show(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.shown = id;
+        self.requesting = false;
+        if !self.images.contains_key(&self.shown) {
+            self.load(None, w, cx)
+        }
+    }
+
+    /// Versions oldest first, for the switch.
+    fn versions(&self) -> Vec<&Value> {
+        let mut versions: Vec<&Value> = self.data["versions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|v| v["id"].is_string())
+            .collect();
+        versions.sort_by_key(|v| v["seq"].as_i64().unwrap_or_default());
+        versions
+    }
+
+    fn version(&self, id: &str) -> Option<&Value> {
+        self.versions().into_iter().find(|v| v["id"] == id)
+    }
+
     fn panel(&self, state: &Entity<Self>, cx: &App) -> Div {
-        let button = |id: &'static str,
-                      label: &'static str,
-                      action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+        let act = |action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let target = state.clone();
+            move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                target.update(cx, |s, cx| {
+                    action(s, w, cx);
+                    s.refresh(w, cx)
+                });
+            }
+        };
+        let button = |id: &'static str, label: &'static str| {
             let b = Button::new(id);
             #[cfg(all(test, feature = "snapshots"))]
             let b = b.debug_selector(move || format!("mockup-{id}"));
-            b.small()
-                .label(label)
-                .disabled(self.busy)
-                .on_click(move |_, w, cx| {
-                    cx.stop_propagation();
-                    target.update(cx, |s, cx| {
-                        action(s, w, cx);
-                        s.refresh(w, cx)
-                    });
-                })
+            b.label(label).disabled(self.busy)
         };
-        let mut header = div().flex().items_center().gap_2().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(self.title.clone()),
-        );
-        if self.image.is_some() {
-            header = header.child(button(
-                "zoom",
-                if self.large { "Fit" } else { "Enlarge" },
-                |s, _, _| s.large = !s.large,
-            ));
+        let shown = self.version(&self.shown);
+        fn label(v: Option<&Value>) -> &str {
+            v.and_then(|v| v["label"].as_str()).unwrap_or_default()
         }
-        let mut base = panel()
-            .child(style::card_header(
-                gpui_kit_assets::IconName::Sparkles,
-                style::VIOLET,
-                "Mockup",
-                if self.busy { "Loading…" } else { "Design" },
-            ))
-            .child(header.child(button("refresh", "Refresh", |s, w, cx| s.load(None, w, cx))));
-        if let Some(image) = &self.image {
-            base = base.child(crate::shell::style::preview(
-                image.clone(),
-                if self.large { 650. } else { 345. },
-            ));
+        let author = shown
+            .and_then(|v| v["created_by"]["name"].as_str())
+            .or(self.data["author"]["name"].as_str())
+            .unwrap_or_default();
+        let byline = [
+            "Mockup".to_string(),
+            author.to_string(),
+            stamp(
+                &shown.map_or(Value::Null, |v| v["created_at"].clone()),
+                true,
+            ),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+
+        // Header: one compact row of identity, versions and the two quiet tools.
+        let mut controls = div().flex().flex_none().items_center().gap(px(8.));
+        let versions = self.versions();
+        if versions.len() > 1 {
+            let mut switch = div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .p(px(3.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(rgb(style::LINE))
+                .bg(rgb(style::SUNKEN));
+            for (index, v) in versions.iter().enumerate() {
+                let id = v["id"].as_str().unwrap_or_default().to_string();
+                let selected = id == self.shown;
+                let target = state.clone();
+                switch = switch.child(
+                    div()
+                        .id(("mockup-version", index))
+                        .px(px(8.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .when(selected, |d| {
+                            d.bg(rgb(style::SELECTED))
+                                .text_color(rgb(style::BLUE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(!selected, |d| {
+                            d.text_color(rgb(style::SOFT))
+                                .font_weight(FontWeight::MEDIUM)
+                                .hover(|d| d.text_color(rgb(TEXT)))
+                        })
+                        .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
+                            let id = id.clone();
+                            target.update(cx, |s, cx| {
+                                s.show(id, w, cx);
+                                s.refresh(w, cx)
+                            });
+                        })
+                        .child(label(Some(*v)).to_string()),
+                );
+            }
+            controls = controls.child(switch);
+        } else if !label(shown).is_empty() {
+            controls = controls.child(
+                div()
+                    .px(px(4.))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(style::SOFT))
+                    .child(label(shown).to_string()),
+            );
         }
-        if self.busy {
-            return base.child(muted("Loading mockup…".into()));
-        }
-        if let Some(e) = self.error {
-            return base.child(e);
-        }
-        let (label, review) = match &self.standing {
-            EmMockupStanding::Missing => return base,
-            EmMockupStanding::Superseded {
-                label,
-                current_label,
-            } => return base.child(muted(format!("{label} · Superseded by {current_label}"))),
-            EmMockupStanding::Current { label, review } => (label, *review),
-        };
-        let status = muted(format!("{label} · {}", em_mockup_review_pill(review).label)).flex_1();
-        if !self.previous.is_empty() {
-            base = base.child(muted(self.previous.clone()))
-        }
-        let actions = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(status);
-        if let Some(changes) = self.decision {
-            let note = self.note.read(cx).value().trim().to_string();
-            let valid = em_mockup_can_send(changes, note);
-            let label = if changes {
-                "Submit changes request"
-            } else {
-                "Confirm approval"
-            };
-            let submit = button("submit", label, Self::submit)
-                .primary()
-                .disabled(!valid);
-            base.child(Input::new(&self.note))
-                .child(muted("Submitting a review may resume waiting runs.".into()))
-                .child(
-                    actions
-                        .child(button("cancel", "Cancel", |s, _, _| s.decision = None))
-                        .child(submit),
+        let quiet = |b: Button| b.ghost().w(px(28.)).h(px(28.)).bg(rgb(style::RAISED));
+        if self.images.contains_key(&self.shown) {
+            let zoom = if self.large { "Fit" } else { "Enlarge" };
+            controls = controls.child(
+                quiet(
+                    Button::new("mockup-zoom")
+                        .icon(if self.large {
+                            gpui_kit_assets::IconName::Minimize
+                        } else {
+                            gpui_kit_assets::IconName::Maximize
+                        })
+                        .accessibility_label(zoom)
+                        .tooltip(zoom),
                 )
-        } else {
-            base.child(
-                actions
-                    .child(button("changes", "Request changes…", |s, w, cx| {
-                        s.decision = Some(true);
-                        s.note.update(cx, |n, cx| n.focus(w, cx))
-                    }))
+                .on_click(act(|s, _, _| s.large = !s.large)),
+            );
+        }
+        let target = state.clone();
+        controls = controls.child(
+            quiet(
+                Button::new("mockup-more")
+                    .icon(gpui_kit_assets::IconName::Ellipsis)
+                    .accessibility_label("More")
+                    .tooltip("More"),
+            )
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let target = target.clone();
+                menu.item(PopupMenuItem::new("Refresh").on_click(move |_, w, cx| {
+                    target.update(cx, |s, cx| {
+                        s.load(None, w, cx);
+                        s.refresh(w, cx)
+                    })
+                }))
+            }),
+        );
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(34.))
+                    .rounded(px(9.))
+                    .bg(rgb(style::SELECTED))
+                    .child(style::icon(
+                        gpui_kit_assets::IconName::Sparkles,
+                        style::BLUE,
+                        18.,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
                     .child(
-                        button("approve", "Approve…", |s, _, _| s.decision = Some(false)).primary(),
+                        div()
+                            .truncate()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT))
+                            .child(self.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(rgb(style::SOFT))
+                            .child(byline),
                     ),
             )
+            .child(controls);
+        let mut base = style::review_panel(style::BLUE)
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .child(header);
+
+        // What changed: the version's own note, only when there is one.
+        if let Some(v) = shown
+            && let Some(note) = v["note"].as_str().map(str::trim).filter(|n| !n.is_empty())
+        {
+            base = base.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .rounded(px(8.))
+                    .bg(rgb(style::RAISED))
+                    .overflow_hidden()
+                    .child(div().flex_none().w(px(3.)).h(px(30.)).bg(rgb(style::BLUE)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .px(px(11.))
+                            .py(px(7.))
+                            .text_size(px(12.))
+                            .text_color(rgb(MUTED))
+                            .child(
+                                StyledText::new(format!(
+                                    "What changed in {}  ·  {note}",
+                                    label(shown)
+                                ))
+                                .with_highlights([(
+                                    0.."What changed in ".len() + label(shown).len(),
+                                    HighlightStyle {
+                                        color: Some(rgb(TEXT).into()),
+                                        font_weight: Some(FontWeight::SEMIBOLD),
+                                        ..Default::default()
+                                    },
+                                )]),
+                            ),
+                    ),
+            );
         }
+
+        // Preview: the whole card width, pins numbered on the drawing itself.
+        let pins: Vec<(f32, f32, String)> = shown
+            .and_then(|v| v["review"]["pins"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                Some((
+                    p["x"].as_f64()?.clamp(0., 1.) as f32,
+                    p["y"].as_f64()?.clamp(0., 1.) as f32,
+                    p["text"].as_str()?.to_string(),
+                ))
+            })
+            .collect();
+        let frame = div()
+            .w_full()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(style::LINE))
+            .bg(rgb(style::SUNKEN))
+            .overflow_hidden();
+        base = base.child(match self.images.get(&self.shown) {
+            Some(drawing) => {
+                // Compact cards cap tall drawings at 60% of the card width.
+                let width = if self.large {
+                    1.
+                } else {
+                    (drawing.ratio * 0.6).min(1.)
+                };
+                let mut sheet = div()
+                    .relative()
+                    .w(relative(width))
+                    .aspect_ratio(drawing.ratio)
+                    .child(
+                        img(drawing.image.clone())
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    );
+                for (index, (x, y, text)) in pins.into_iter().enumerate() {
+                    sheet = sheet.child(
+                        div()
+                            .id(("mockup-pin", index))
+                            .absolute()
+                            .left(relative(x))
+                            .top(relative(y))
+                            .ml(px(-11.))
+                            .mt(px(-11.))
+                            .size(px(22.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(style::BLUE))
+                            .text_color(rgb(BG))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::BOLD)
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(text.clone()).build(w, cx)
+                            })
+                            .child((index + 1).to_string()),
+                    );
+                }
+                frame
+                    .id("mockup-preview")
+                    .relative()
+                    .flex()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(act(|s, _, _| s.large = !s.large))
+                    .child(sheet)
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(10.))
+                            .bottom(px(10.))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .rounded_full()
+                            .bg(black().opacity(0.55))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(white().opacity(0.92))
+                            .child(if self.large {
+                                "Click to fit"
+                            } else {
+                                "Click to enlarge"
+                            }),
+                    )
+                    .into_any_element()
+            }
+            None => frame
+                .h(px(200.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(muted(if self.busy {
+                    "Loading mockup…".into()
+                } else {
+                    "Preview unavailable".into()
+                }))
+                .into_any_element(),
+        });
+        if let Some(note) = shown
+            .and_then(|v| v["review"]["note"].as_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            base = base.child(muted(note.to_string()));
+        }
+
+        // Footer: where the review stands on the left, the decision on the right.
+        let mut footer = div().flex().flex_wrap().items_center().gap(px(10.));
+        let reviewable = self.shown == self.card.version_id;
+        let review = match &self.standing {
+            EmMockupStanding::Current { review, .. } if reviewable => Some(*review),
+            _ => None,
+        };
+        if let Some(v) = shown {
+            let state = match v["review"]["state"].as_str() {
+                Some("approved") => EmMockupReview::Approved,
+                Some("changes_requested") => EmMockupReview::ChangesRequested,
+                _ => EmMockupReview::Pending,
+            };
+            let current = &self.data["current_version"];
+            let superseded = (current["id"] != v["id"]).then(|| label(Some(current)).to_string());
+            let reviewer = match v["review"]["reviewed_by"]["name"].as_str() {
+                Some(name) if name == self.me => "you",
+                Some(name) => name,
+                None => "",
+            };
+            let text = em_mockup_status_label(
+                state,
+                superseded.clone(),
+                reviewer.into(),
+                stamp(&v["review"]["reviewed_at"], false),
+            );
+            let (fill, ink, mark) = match (state, &superseded) {
+                (EmMockupReview::Approved, _) => (style::POSITIVE, style::GREEN, true),
+                (EmMockupReview::ChangesRequested, _) => (style::NEGATIVE, style::RED, false),
+                (EmMockupReview::Pending, None) => (style::CAUTION, style::ORANGE, false),
+                (EmMockupReview::Pending, Some(_)) => (style::RAISED, style::SOFT, false),
+            };
+            footer = footer.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(7.))
+                    .h(px(26.))
+                    .px(px(11.))
+                    .rounded_full()
+                    .bg(rgb(fill))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(ink))
+                    .child(if mark {
+                        style::icon(gpui_kit_assets::IconName::Check, ink, 13.).into_any_element()
+                    } else {
+                        div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(rgb(ink))
+                            .into_any_element()
+                    })
+                    .child(text),
+            );
+            let comments = em_mockup_comment_count(
+                v["review"]["pins"].as_array().map_or(0, |p| p.len()) as u32,
+            );
+            if !comments.is_empty() {
+                footer = footer.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(style::SOFT))
+                        .child(comments),
+                );
+            }
+        }
+        footer = footer.child(div().flex_1());
+        if let Some(e) = self.error {
+            footer = footer.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(style::RED))
+                    .child(e),
+            );
+        } else if self.busy {
+            footer = footer.child(muted("Loading…".into()));
+        }
+        if !reviewable && self.version(&self.card.version_id).is_some() {
+            let back = format!("Back to {}", label(self.version(&self.card.version_id)));
+            let target = state.clone();
+            let id = self.card.version_id.clone();
+            footer = footer.child(Button::new("mockup-back").ghost().label(back).on_click(
+                move |_, w, cx| {
+                    cx.stop_propagation();
+                    let id = id.clone();
+                    target.update(cx, |s, cx| {
+                        s.show(id, w, cx);
+                        s.refresh(w, cx)
+                    });
+                },
+            ));
+            return base.child(footer);
+        }
+        let Some(review) = review else {
+            return base.child(footer);
+        };
+        if self.requesting {
+            let note = self.note.read(cx).value().trim().to_string();
+            let valid = em_mockup_can_send(true, note);
+            return base
+                .child(Input::new(&self.note))
+                .child(muted("Submitting a review may resume waiting runs.".into()))
+                .child(
+                    footer
+                        .child(
+                            button("cancel", "Cancel")
+                                .outline()
+                                .on_click(act(|s, _, _| s.requesting = false)),
+                        )
+                        .child(
+                            button("submit", "Send request")
+                                .primary()
+                                .disabled(self.busy || !valid)
+                                .on_click(act(|s, w, cx| s.send(true, w, cx))),
+                        ),
+                );
+        }
+        let start = act(|s, w, cx| {
+            s.requesting = true;
+            s.note.update(cx, |n, cx| n.focus(w, cx))
+        });
+        if review == EmMockupReview::Approved {
+            // Approved: only a quiet way back.
+            return base.child(
+                footer.child(
+                    button("changes", "Request changes")
+                        .ghost()
+                        .text_color(rgb(style::SOFT))
+                        .on_click(start),
+                ),
+            );
+        }
+        base.child(
+            footer
+                .child(
+                    button("changes", "Request changes")
+                        .outline()
+                        .on_click(start),
+                )
+                .child(
+                    button("approve", "Approve")
+                        .primary()
+                        .on_click(act(|s, w, cx| s.send(false, w, cx))),
+                ),
+        )
     }
 }
 
@@ -456,6 +910,23 @@ fn reviews_are_bound_to_the_artifact_and_exact_version() {
     assert!(parse("html", "<script/>").is_none());
 }
 
+#[cfg(test)]
+#[test]
+fn pins_are_placed_against_the_png_header_size() {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(1520u32.to_be_bytes());
+    png.extend(686u32.to_be_bytes());
+    assert!((png_ratio(&png).unwrap() - 1520. / 686.).abs() < 1e-4);
+    assert!(png_ratio(&png[..20]).is_none());
+    let mut empty = png.clone();
+    empty[20..24].copy_from_slice(&0u32.to_be_bytes());
+    assert!(png_ratio(&empty).is_none());
+    assert!(png_ratio(b"GIF89a not a png at all.").is_none());
+    assert_eq!(stamp(&Value::Null, true), "");
+    let now = jiff::Timestamp::now().to_string();
+    assert_eq!(stamp(&Value::String(now), true), "just now");
+}
+
 #[cfg(all(test, feature = "snapshots"))]
 #[gpui::test]
 fn assistant_fence_requires_confirmation_and_posts_to_the_shown_version(cx: &mut TestAppContext) {
@@ -485,13 +956,13 @@ fn assistant_fence_requires_confirmation_and_posts_to_the_shown_version(cx: &mut
     let requests = requests.unwrap();
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
     visual.run_until_parked();
-    // A blank change request must not send a decision, even on click.
+    // A blank change request must not send a decision, even on click;
+    // Approve is the one primary action and sends at once.
     for id in [
         "mockup-changes",
         "mockup-submit",
         "mockup-cancel",
         "mockup-approve",
-        "mockup-submit",
     ] {
         assert!(requests.is_empty());
         let bounds = visual
