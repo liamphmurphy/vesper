@@ -9,6 +9,7 @@ pub(super) struct Room {
     repo: Entity<InputState>,
     temporary: Vec<Value>,
     section: usize,
+    tab: usize,
     pub(super) session: String,
     chosen: Vec<String>,
 }
@@ -30,6 +31,7 @@ impl Room {
             temporary: vec![],
             chosen: vec![],
             section: 0,
+            tab: 0,
             session: String::new(),
         }
     }
@@ -51,6 +53,9 @@ impl Room {
 
     pub(super) fn open(&mut self, id: &str) {
         self.section = 0;
+        if self.session != id {
+            self.tab = 0;
+        }
         self.session = id.into()
     }
     pub(super) fn keys(&self) -> Keys {
@@ -91,7 +96,7 @@ impl Workspace {
     }
     pub(super) fn war_side(&self, cx: &Cx) -> Div {
         let r = &self.hub.tools.room;
-        let mut d = stack().gap_1().child(muted("WAR ROOM").mt_4());
+        let mut d = stack().gap_1().child(sidebar_group("War Room"));
         for (i, text) in [
             "Sessions",
             "Decision ledger",
@@ -102,28 +107,37 @@ impl Workspace {
         .enumerate()
         {
             d = d.child(
-                side_item(("section", i), text, r.section == i && r.session.is_empty()).on_click(
-                    cx.listener(move |s, _, w, cx| {
+                side_item(("section", i), text, r.section == i && r.session.is_empty())
+                    .icon(hig::icon(
+                        [
+                            Glyph::MessageSquare,
+                            Glyph::FileText,
+                            Glyph::Clock,
+                            Glyph::Activity,
+                        ][i],
+                        MUTED,
+                        16.,
+                    ))
+                    .on_click(cx.listener(move |s, _, w, cx| {
                         let r = &mut s.hub.tools.room;
                         r.session.clear();
                         r.section = i;
                         s.choose_tool(Route::War, w, cx)
-                    }),
-                ),
+                    })),
             )
         }
-        d.child(muted("RECENT").mt_3()).children(
+        d.child(sidebar_group("Recent sessions")).children(
             self.hub
                 .rows("Sessions", "sessions")
                 .iter()
                 .enumerate()
                 .map(|(i, v)| {
                     let id = string(v, "id");
-                    side_item(("session", i), string(v, "title"), id == r.session).on_click(
-                        cx.listener(move |s, _, w, cx| {
+                    side_item(("session", i), string(v, "title"), id == r.session)
+                        .icon(hig::icon(Glyph::MessageSquare, MUTED, 16.))
+                        .on_click(cx.listener(move |s, _, w, cx| {
                             s.hub_open(&format!("/war-room/{id}"), w, cx)
-                        }),
-                    )
+                        }))
                 }),
         )
     }
@@ -361,19 +375,24 @@ impl Workspace {
         if key != self.hub.tools.room.session {
             return stack().child(muted("Waiting for session details…"));
         }
+        let tab = self.hub.tools.room.tab;
         let mut actions = row().flex_wrap();
         let syn = &session["synthesis"];
         for (phase, title) in [
-            ("all", "Run again"),
+            ("all", "Rerun…"),
             ("blind", "Blind round"),
             ("red_team", "Red team"),
             ("synthesize", "Synthesize"),
         ] {
+            if phase != "all" && tab != 3 {
+                continue;
+            }
             let path = format!("war-room/sessions/{key}/run");
+            let name = string(session, "title");
             actions = actions.child(
                 link(phase, title, cx, move |s, _, cx| {
                     s.ask(
-                        format!("Start {title} for this panel?"),
+                        format!("Start {title} for “{name}”?"),
                         Method::POST,
                         path.clone(),
                         Some(json!({"phase":phase})),
@@ -386,70 +405,199 @@ impl Workspace {
         let data = session.clone();
         if syn.is_object() && !active(session) {
             actions = actions.child(
-                link("commit", "Commit decision…", cx, move |s, w, cx| {
+                link("commit", "Review decision…", cx, move |s, w, cx| {
                     s.decision(data.clone(), w, cx)
                 })
                 .primary(),
             )
         }
+        let blind = array(v, "blind_entries");
+        let red = array(v, "red_team_entries");
+        let mut tabs = strip();
+        for (i, caption) in [
+            "Synthesis".into(),
+            format!("Responses   {}", blind.len()),
+            format!("Red team   {}", red.len()),
+            "Context".into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tabs = tabs.child(
+                strip_tab(("war-tab", i), caption, tab == i).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        s.hub.tools.room.tab = i;
+                        cx.notify()
+                    },
+                )),
+            );
+        }
         let mut d = stack()
+            .gap_4()
             .child(
                 row()
-                    .child(heading(string(session, "title")))
-                    .child(status(field(session, "status"))),
+                    .flex_wrap()
+                    .child(
+                        title_text(string(session, "title"))
+                            .min_w(px(200.))
+                            .flex_1(),
+                    )
+                    .child(actions),
             )
-            .child(div().child(string(session, "prompt")))
-            .child(muted(string(session, "context_summary")))
-            .child(actions);
+            .child(meta(format!(
+                "{}   ·   {} responses   ·   {} red team reviews",
+                field(session, "status").replace('_', " "),
+                blind.len(),
+                red.len()
+            )))
+            .child(tabs);
         if !field(session, "error_message").is_empty() {
-            d = d.child(muted(string(session, "error_message")).text_color(rgb(RED)))
+            d = d.child(meta(string(session, "error_message")).text_color(rgb(RED)))
         }
-        if syn.is_object() {
-            let mut c = card()
-                .child(row().child(label("Synthesis").flex_1()).child(chip(
-                    format!("{}% confidence", n(syn, "recommended_confidence_pct")),
-                    GREEN,
-                )))
-                .child(heading(string(syn, "recommended_bet")))
+        if tab == 0 {
+            if !syn.is_object() {
+                return d.child(meta(if active(session) {
+                    "Panel in progress…"
+                } else {
+                    "No synthesis yet. Review the responses or run synthesis from Context."
+                }));
+            }
+            let mut brief = stack()
+                .gap_4()
+                .text_size(rems(15. / 16.))
+                .child(section_title("Recommendation"))
+                .child(title_text(string(syn, "recommended_bet")))
                 .child(div().child(string(syn, "summary_markdown")));
-            for item in lines(syn, "consensus_points") {
-                c = c.child(muted(format!("✓  {item}")))
+            let points = lines(syn, "consensus_points");
+            if !points.is_empty() {
+                brief = brief
+                    .child(rule())
+                    .child(
+                        row()
+                            .child(hig::icon(Glyph::Check, GREEN, 18.))
+                            .child(section_title("Common ground")),
+                    )
+                    .children(points.into_iter().map(|s| div().child(s)));
+            }
+            let objections = array(syn, "dissent_register");
+            if !objections.is_empty() {
+                brief = brief.child(rule()).child(
+                    row()
+                        .child(hig::icon(Glyph::CircleAlert, GOLD, 18.))
+                        .child(section_title("Dissent"))
+                        .child(meta(objections.len().to_string()).text_color(rgb(GOLD))),
+                );
+                for entry in objections {
+                    brief = brief
+                        .child(div().child(string(entry, "objection")))
+                        .when(!field(entry, "key_risk").is_empty(), |v| {
+                            v.child(meta(string(entry, "key_risk")))
+                        });
+                }
+                brief = brief.child(
+                    link("read-positions", "Read responses  ›", cx, |s, _, _| {
+                        s.hub.tools.room.tab = 1
+                    })
+                    .text_color(rgb(BLUE)),
+                );
+            }
+            let risks = red
+                .iter()
+                .flat_map(|r| lines(r, "risks"))
+                .collect::<Vec<_>>();
+            if !risks.is_empty() {
+                brief = brief
+                    .child(rule())
+                    .child(section_title("Open risks"))
+                    .children(risks.into_iter().map(|r| div().child(r)))
             }
             for t in array(syn, "tradeoff_matrix") {
-                c = c
+                brief = brief
+                    .child(rule())
                     .child(label(string(t, "option")))
-                    .child(div().child(format!(
+                    .child(meta(format!(
                         "+ {}   /   − {}",
                         field(t, "upside"),
                         field(t, "downside")
-                    )))
+                    )));
             }
-            for t in array(syn, "dissent_register") {
-                c = c.child(
-                    muted(format!(
-                        "{} · {}",
-                        field(t, "persona_name"),
-                        field(t, "objection")
-                    ))
-                    .text_color(rgb(GOLD)),
-                )
+            let mut evidence = inspector().child(section_title("Evidence"));
+            for path in lines(session, "linked_paths") {
+                evidence = evidence.child(meta(path).text_color(rgb(BLUE)))
             }
-            d = d.child(c)
+            if !field(session, "context_summary").is_empty() {
+                evidence = evidence.child(div().child(string(session, "context_summary")))
+            }
+            for (i, r) in red.iter().enumerate() {
+                let summary = string(r, "summary");
+                let text = string(r, "body_markdown");
+                evidence = evidence.child(rule()).child(div().child(summary)).child(
+                    link(
+                        ("war-evidence", i),
+                        format!("Read red team review {}  ›", i + 1),
+                        cx,
+                        move |s, w, cx| s.result_sheet("Red team review", &text, w, cx),
+                    )
+                    .text_color(rgb(BLUE)),
+                );
+            }
+            if red.is_empty()
+                && lines(session, "linked_paths").is_empty()
+                && field(session, "context_summary").is_empty()
+            {
+                evidence = evidence.child(meta("No linked sources or red team reviews."));
+            }
+            evidence = evidence
+                .child(rule())
+                .child(section_title("Confidence"))
+                .child(label(
+                    syn["recommended_confidence_pct"].as_i64().map_or_else(
+                        || "Unavailable".into(),
+                        |n| format!("{n}%   ·   Panel estimate"),
+                    ),
+                ))
+                .child(
+                    link("calibration", "View past forecasts  ›", cx, |s, w, cx| {
+                        s.hub.tools.room.section = 3;
+                        s.hub.tools.room.session.clear();
+                        s.choose_tool(Route::War, w, cx)
+                    })
+                    .text_color(rgb(BLUE)),
+                );
+            return d.child(if self.roomy(cx) {
+                row()
+                    .items_start()
+                    .gap_5()
+                    .child(brief.flex_1())
+                    .child(evidence.w(px(315.)).flex_none())
+            } else {
+                stack().gap_4().child(brief).child(evidence)
+            });
         }
         for (k, title) in [
             ("blind_entries", "Blind responses"),
             ("red_team_entries", "Red team"),
         ] {
-            let entries = array(v, k);
-            if entries.is_empty() {
+            if tab != if k == "blind_entries" { 1 } else { 2 } {
                 continue;
             }
-            d = d.child(heading(title));
-            for e in entries {
+            let entries = array(v, k);
+            if entries.is_empty() {
+                return d.child(meta("No responses in this round yet."));
+            }
+            d = d.child(section_title(title));
+            for (index, e) in entries.iter().enumerate() {
                 let mut c = card()
                     .child(
                         row()
-                            .child(label(string(e, "persona_name")).flex_1())
+                            .child(
+                                label(if k == "blind_entries" {
+                                    format!("Response {}", index + 1)
+                                } else {
+                                    string(e, "persona_name")
+                                })
+                                .flex_1(),
+                            )
                             .child(status(field(e, "stance")))
                             .child(chip(format!("{}%", n(e, "confidence_pct")), BLUE)),
                     )
@@ -463,13 +611,22 @@ impl Workspace {
                 d = d.child(c)
             }
         }
+        if tab != 3 {
+            return d;
+        }
+        d = d
+            .child(section_title("Question"))
+            .child(div().child(string(session, "prompt")))
+            .child(meta(string(session, "context_summary")))
+            .children(lines(session, "linked_paths").into_iter().map(meta));
+        let title = string(session, "title");
         for entry in array(v, "linked_decisions") {
             d = d.child(label(format!("Decision · {}", field(entry, "title"))))
         }
         d.child(
             link("delete-room", "Delete session…", cx, move |s, _, cx| {
                 s.ask(
-                    "Delete this session?".into(),
+                    format!("Delete “{title}” and its responses?"),
                     Method::DELETE,
                     format!("war-room/sessions/{key}"),
                     None,
@@ -701,6 +858,6 @@ impl Workspace {
             _ if !room.session.is_empty() => self.deliberation(self.hub.data("Session"), cx),
             _ => self.launcher(cx),
         };
-        body(("room", room.section), d)
+        body(("room", room.section * 4 + room.tab), d)
     }
 }
