@@ -269,11 +269,8 @@ pub(in crate::shell::hub) fn open_reader(bytes: Vec<u8>, name: String) -> Result
         .tempfile_in(path)
         .map_err(|_| "Cannot create preview")?;
     copy.write_all(&bytes).map_err(|_| "Cannot write preview")?;
-    let status = std::process::Command::new("xdg-open")
-        .arg(copy.path())
-        .status();
-    if !status.is_ok_and(|s| s.success()) {
-        return Err("No default application could open this preview.");
+    if !crate::shell::linux::open_preview(copy.path()) {
+        return Err("Cannot open this preview. Check the OpenURI desktop portal.");
     }
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(120));

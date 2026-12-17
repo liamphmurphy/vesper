@@ -534,6 +534,25 @@ async fn supervise_loop(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // kill_on_drop cannot run if the desktop crashes. Let the Linux
+        // kernel ask the server to stop its database even after SIGKILL.
+        #[cfg(target_os = "linux")]
+        {
+            let parent = std::process::id();
+            // SAFETY: only direct system calls in the post-fork child. Check
+            // PPID after arming the signal to cover death between fork and prctl.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != parent {
+                        return Err(std::io::Error::from_raw_os_error(libc::ECHILD));
+                    }
+                    Ok(())
+                });
+            }
+        }
         for (k, v) in &config.env {
             cmd.env(k, v);
         }

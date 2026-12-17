@@ -28,10 +28,21 @@ fn run(
     commands: mpsc::Receiver<String>,
     updates: async_channel::Sender<Position>,
 ) -> std::io::Result<()> {
-    let mut child = Command::new(std::env::current_exe()?.with_file_name("VesperReader"))
-        .env_clear()
-        .arg("Meeting.m4a")
-        .arg("--recording")
+    #[cfg(target_os = "macos")]
+    let mut player = {
+        let mut cmd = Command::new(std::env::current_exe()?.with_file_name("VesperReader"));
+        cmd.env_clear().arg("Meeting.m4a").arg("--recording");
+        cmd
+    };
+    #[cfg(target_os = "linux")]
+    let mut player = {
+        let mut cmd = Command::new("/usr/bin/python3");
+        cmd.args(["-I", "-u", "-c", include_str!("playback.py")])
+            .env_remove("SECRETS_KEY")
+            .env_remove("VESPER_SCRATCH_SECRETS_KEY");
+        cmd
+    };
+    let mut child = player
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;

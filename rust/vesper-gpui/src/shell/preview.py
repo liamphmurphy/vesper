@@ -1,4 +1,4 @@
-"""Private, network-isolated Qt WebEngine renderer. Only pixels leave the helper."""
+"""Private, network-isolated Qt WebEngine renderer. Returns PNG frames and scoped Custom App messages."""
 import json
 import os
 import struct

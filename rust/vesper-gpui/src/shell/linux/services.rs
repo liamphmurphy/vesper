@@ -6,7 +6,7 @@ use std::{
 };
 
 fn helper(action: &str) -> Command {
-    let mut cmd = Command::new("python3");
+    let mut cmd = Command::new("/usr/bin/python3");
     cmd.args(["-I", "-u", "-c", include_str!("portal.py"), action])
         .env_remove("VESPER_SCRATCH_SECRETS_KEY")
         .env_remove("SECRETS_KEY");
@@ -27,7 +27,7 @@ pub(super) fn listen(tx: Sender<Event>) {
                 "activate" => Event::Open(String::new()),
                 "capture" => Event::Open("/capture".into()),
                 "screenshot" => {
-                    screenshot(tx.clone());
+                    screenshot(tx.clone(), "screenshot");
                     continue;
                 }
                 "denied" => Event::Warning(
@@ -43,10 +43,17 @@ pub(super) fn listen(tx: Sender<Event>) {
     });
 }
 
-pub(super) fn screenshot(tx: Sender<Event>) {
+pub(crate) fn open_preview(path: &std::path::Path) -> bool {
+    helper("open")
+        .arg(path)
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout.is_empty())
+}
+
+pub(super) fn screenshot(tx: Sender<Event>, action: &'static str) {
     std::thread::spawn(move || {
-        let event = match helper("screenshot").output() {
-            Ok(out) if out.status.success() => {
+        let event = match helper(action).output() {
+            Ok(out) if out.status.success() && out.stdout.trim_ascii() != b"failed" => {
                 if out.stdout.is_empty() {
                     return;
                 }

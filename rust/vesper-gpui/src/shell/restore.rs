@@ -100,14 +100,6 @@ impl Workspace {
     ) {
         #[cfg(target_os = "linux")]
         self.linux_close_check(w, cx);
-        let (store, login) = match startup {
-            Ok(data) => data,
-            Err(e) => {
-                self.desktop.warning = Some(e);
-                cx.notify();
-                return;
-            }
-        };
         if !host::managed() {
             self.apply_palette(w, cx);
             cx.observe_window_appearance(w, |ws, w, cx| {
@@ -118,6 +110,14 @@ impl Workspace {
             })
             .detach();
         }
+        let (store, login) = match startup {
+            Ok(data) => data,
+            Err(e) => {
+                self.desktop.warning = Some(e);
+                cx.notify();
+                return;
+            }
+        };
         self.desktop.store = Some(store);
         self.desktop.frame = Some(Frame::from(w.window_bounds()));
         self.desktop.pending = true;
@@ -946,6 +946,14 @@ impl Workspace {
                             w,
                             cx,
                         );
+                    }
+                    #[cfg(target_os = "linux")]
+                    {
+                        if ws.desktop.store.is_none() {
+                            ws.linux_close_check(w, cx);
+                            ws.desktop.warning = Some("Unlock Secret Service to save drafts.");
+                        }
+                        ws.listen_linux(w, cx);
                     }
                     if host::managed() {
                         ws.attach_host(w, cx);

@@ -1,5 +1,4 @@
 use super::*;
-#[cfg(target_os = "macos")]
 pub(super) mod playback;
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Recording {
@@ -390,71 +389,7 @@ impl Workspace {
         )
     }
     pub(in crate::shell) fn stop_playback(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            self.hub.tools.pages.playback = None;
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    fn play_recording(&self, id: String, ms: i64, w: &mut Window, cx: &mut Cx) {
-        let Some(client) = &self.client else { return };
-        let rx = client.recording_audio(id.clone(), None);
-        let epoch = self.account.epoch;
-        cx.spawn_in(w, async move |this, cx| {
-            let bytes = rx.recv().await.unwrap_or(Err("Audio unavailable"));
-            if !this
-                .update_in(cx, |s, _, _| {
-                    s.account.epoch == epoch
-                        && s.selected(Recorder) == id
-                        && s.route() == Some(Route::Page(Recorder))
-                })
-                .unwrap_or(false)
-            {
-                return;
-            }
-
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    {
-                        use std::{
-                            io::Write,
-                            process::{Command, Stdio},
-                        };
-                        let bytes = bytes?;
-                        let mut player = Command::new("ffplay")
-                            .args([
-                                "-autoexit",
-                                "-nodisp",
-                                "-loglevel",
-                                "error",
-                                "-ss",
-                                &format!("{:.3}", ms as f64 / 1000.),
-                                "-i",
-                                "pipe:0",
-                            ])
-                            .stdin(Stdio::piped())
-                            .spawn()
-                            .map_err(|_| "Install FFplay to play recordings.")?;
-                        let input = player.stdin.take();
-                        std::thread::spawn(move || {
-                            if let Some(mut input) = input {
-                                let _ = input.write_all(&bytes);
-                            }
-                            let _ = player.wait();
-                        });
-                        Ok::<(), &'static str>(())
-                    }
-                })
-                .await;
-            if let Err(e) = result {
-                let _ = this.update_in(cx, |s, _, cx| {
-                    s.hub.notice = Some(e.into());
-                    cx.notify()
-                });
-            }
-        })
-        .detach()
+        self.hub.tools.pages.playback = None;
     }
     pub(in crate::shell::hub::tools) fn meeting_form(
         &mut self,
@@ -612,8 +547,6 @@ impl Workspace {
         let path = format!("recordings/{id}");
         let items = v.clone();
         let edit = path.clone();
-        #[cfg(not(target_os = "macos"))]
-        let playback = id.to_string();
         let fields = [
             string(v, "title"),
             string(v, "notes_md"),
@@ -624,19 +557,7 @@ impl Workspace {
                 .child(heading(title(v)))
                 .child(status(field(v, "status"))),
         );
-        #[cfg(target_os = "macos")]
-        {
-            d = d.child(self.playback_bar(id, n(v, "audio_size") > 0, cx));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            d = d.child(
-                link("play", "Play", cx, move |s, w, cx| {
-                    s.play_recording(playback.clone(), 0, w, cx)
-                })
-                .disabled(n(v, "audio_size") == 0),
-            );
-        }
+        d = d.child(self.playback_bar(id, n(v, "audio_size") > 0, cx));
         d = d.child(
             row()
                 .flex_wrap()
@@ -689,9 +610,6 @@ impl Workspace {
         for (i, t) in array(v, "segments").iter().enumerate() {
             let ms = n(t, "start_ms").max(0);
             let key = id.to_owned();
-            #[cfg(not(target_os = "macos"))]
-            let active = false;
-            #[cfg(target_os = "macos")]
             let active = pages.playback.as_ref().is_some_and(|s| s.active == Some(i));
             transcript = transcript.child(
                 row()
@@ -712,7 +630,6 @@ impl Workspace {
                     .child(lines_view(string(t, "text")).flex_1()),
             );
         }
-        #[cfg(target_os = "macos")]
         let transcript = if let Some(session) = &pages.playback {
             transcript
                 .id("playing-transcript")

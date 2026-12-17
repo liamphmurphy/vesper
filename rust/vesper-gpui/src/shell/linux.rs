@@ -9,10 +9,12 @@ use vesper_desktop::{
     supervisor::{DeepLinkIpc, SingleInstanceGuard},
 };
 mod services;
+pub(crate) use services::open_preview;
 mod stack;
 
 pub const ID: &str = "dev.vesper.Desktop";
 const ACTIVATE: &str = "vesper://activate";
+#[derive(Clone)]
 pub enum Event {
     Open(String),
     Ready(Box<vesper_transport::Profile>),
@@ -35,6 +37,7 @@ pub struct Launch {
     actions: Sender<Event>,
 }
 pub(super) struct Services {
+    windows: Vec<Sender<Event>>,
     start: Sender<()>,
     actions: Sender<Event>,
 }
@@ -50,6 +53,11 @@ fn target(raw: &str) -> Option<String> {
 }
 
 pub fn init() -> Result<Option<(Session, Launch)>, &'static str> {
+    if std::env::var_os("VESPER_USER_DATA_DIR")
+        .is_some_and(|s| s.is_empty() || !std::path::Path::new(&s).is_absolute())
+    {
+        return Err("VESPER_USER_DATA_DIR must be an absolute directory.");
+    }
     let dirs = DesktopDirs::resolve().map_err(|_| "Missing XDG directories")?;
     if !dirs.data_dir.is_absolute()
         || !std::env::var_os("XDG_RUNTIME_DIR")
@@ -162,12 +170,59 @@ impl Workspace {
             actions,
         } = launch;
         services::listen(actions.clone());
-        cx.set_global(Services { start, actions });
+        cx.set_global(Services {
+            start,
+            actions,
+            windows: Vec::new(),
+        });
+        self.listen_linux(w, cx);
+        // Keep the single-instance listener alive after the first window closes.
+        let app: &mut App = cx;
+        app.spawn(async move |cx| {
+            while let Ok(event) = events.recv().await {
+                cx.update(|cx| {
+                    let windows = &mut cx.global_mut::<Services>().windows;
+                    windows.retain(|sender| !sender.is_closed());
+                    if matches!(
+                        event,
+                        Event::Ready(_) | Event::Restarting | Event::Failed(_)
+                    ) {
+                        for window in windows {
+                            let _ = window.try_send(event.clone());
+                        }
+                    } else if let Some(active) = windows.first() {
+                        let _ = active.try_send(event);
+                    }
+                });
+            }
+        })
+        .detach();
         if local {
             self.start_local(cx);
         } else if self.desktop.login.is_none() {
             self.account.showing = true;
         }
+    }
+    pub(super) fn listen_linux(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !cx.has_global::<Services>() {
+            return;
+        }
+        let (tx, events) = async_channel::unbounded();
+        cx.global_mut::<Services>().windows.push(tx.clone());
+        let close = tx.clone();
+        cx.on_release(move |_, _| {
+            close.close();
+        })
+        .detach();
+        cx.observe_window_activation(w, move |_, w, cx| {
+            if w.is_window_active() {
+                let windows = &mut cx.global_mut::<Services>().windows;
+                if let Some(i) = windows.iter().position(|s| s.same_channel(&tx)) {
+                    windows.swap(0, i);
+                }
+            }
+        })
+        .detach();
         cx.spawn_in(w, async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 if this
@@ -194,10 +249,12 @@ impl Workspace {
                                 s.begin(*profile, false, w, cx);
                             }
                             Event::Restarting => {
+                                s.desktop.retry = false;
                                 s.desktop.host_status = Some("Restarting local server…".into());
                                 s.account.loading = true;
                             }
                             Event::Failed(e) => {
+                                s.desktop.retry = false;
                                 s.desktop.host_status = None;
                                 s.account.loading = false;
                                 s.account.showing = true;
@@ -216,6 +273,11 @@ impl Workspace {
     }
     pub(super) fn start_local(&mut self, cx: &mut Context<Self>) {
         if self.account.loading || !cx.has_global::<Services>() {
+            return;
+        }
+        if cx.windows().len() > 1 && !self.desktop.embedded {
+            self.account.error = Some("Close other windows before starting a local workspace.");
+            cx.notify();
             return;
         }
         if cx.global::<Services>().start.try_send(()).is_ok() {
@@ -243,26 +305,14 @@ pub(super) fn notify(chat: &str, description: &'static str, cx: &App) {
         services::notify(bus.actions.clone(), description, path);
     }
 }
-pub(super) fn screenshot(cx: &App) {
+pub(super) fn screenshot(cx: &App, window: bool) {
     if let Some(bus) = cx.try_global::<Services>() {
-        services::screenshot(bus.actions.clone());
+        services::screenshot(
+            bus.actions.clone(),
+            if window { "window" } else { "screenshot" },
+        );
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn links_use_the_shared_allowlist() {
-        assert_eq!(target("vesper://mission").as_deref(), Some("/mission"));
-        assert_eq!(target(ACTIVATE).as_deref(), Some(""));
-        for uri in [
-            "vesper://chat/../../private",
-            "file:///etc/issue",
-            "vesper://capture?cmd=run",
-            "vesper://activate/launch",
-        ] {
-            assert!(target(uri).is_none());
-        }
-    }
-}
+mod tests;

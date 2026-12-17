@@ -145,3 +145,7 @@ reset: ## Stop the dev Postgres and delete all local dev data (.dev/pgdata, blob
 # The native macOS app lives in macos/.
 mac-app: ## Auto-rebuild VM images if needed, build Vesper.app, and install to /Applications
 	@scripts/install-mac-app.sh
+
+.PHONY: linux-app
+linux-app: ## Build the Wayland desktop archive with the local server and PostgreSQL 17
+	./scripts/package-linux.sh

@@ -51,6 +51,19 @@ fn main() {
             assert!(!token.trim().is_empty(), "missing demo session");
             (port, token)
         });
+    let app = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
+    #[cfg(target_os = "linux")]
+    let app = if std::env::var_os("GPUI_HEADLESS").is_none() {
+        let mut env = GraphicalEnvironment::detect();
+        if env.wayland_display.as_ref().is_none_or(|s| s.is_empty()) {
+            eprintln!("Vesper requires a Wayland session.");
+            std::process::exit(1);
+        }
+        env.x11_display = None;
+        app.with_windowing(WindowingRequest::Windowed(env))
+    } else {
+        app
+    };
     // Fixtures must never connect to a remembered server or touch a real keychain.
     let persistent = demo.is_none()
         && (!cfg!(feature = "snapshots")
@@ -78,19 +91,6 @@ fn main() {
         startup
     };
     let managed = persistent && shell::host::managed();
-    let app = gpui_platform::application().with_assets(gpui_kit_assets::AllAssets);
-    #[cfg(target_os = "linux")]
-    let app = if std::env::var_os("GPUI_HEADLESS").is_none() {
-        let mut env = GraphicalEnvironment::detect();
-        if env.wayland_display.as_ref().is_none_or(|s| s.is_empty()) {
-            eprintln!("Vesper requires a Wayland session.");
-            std::process::exit(1);
-        }
-        env.x11_display = None;
-        app.with_windowing(WindowingRequest::Windowed(env))
-    } else {
-        app
-    };
     let (tx, rx) = async_channel::unbounded();
     if managed {
         let reopen = tx.clone();

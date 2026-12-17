@@ -120,6 +120,13 @@ impl Workspace {
     }
 
     fn authorize(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.desktop.embedded {
+            self.account.error =
+                Some("Quit the local workspace before connecting to another server.");
+            cx.notify();
+            return;
+        }
         let base = match live::origin(self.account.url.read(cx).value().as_ref()) {
             Ok(url) => url,
             Err(e) => {
@@ -182,7 +189,12 @@ impl Workspace {
             .child("Enter the server address and approve this device in your browser.")
             .map(|panel| {
                 #[cfg(target_os = "linux")]
-                if !waiting && self.desktop.login.is_none() && cx.has_global::<linux::Services>() {
+                if !waiting
+                    && (self.desktop.login.is_none() || self.desktop.embedded)
+                    && cx.has_global::<linux::Services>()
+                    && std::env::current_exe()
+                        .is_ok_and(|path| path.with_file_name("vesper").is_file())
+                {
                     return panel.child(
                         Button::new("local-workspace")
                             .label("Start local workspace")

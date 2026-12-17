@@ -263,7 +263,11 @@ impl Workspace {
         Self::register_workspace(cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search spaces"));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        let pages = if host::managed() || cfg!(all(target_os="linux", not(any(test,feature="snapshots")))) {
+        let pages = if host::managed()
+            || cfg!(all(
+                target_os = "linux",
+                not(any(test, feature = "snapshots"))
+            )) {
             vec![Page::chat("New chat"), Page::chat("Knowledge")]
         } else {
             model::samples()

@@ -2,6 +2,8 @@
 import os
 import sys
 import secrets
+import pathlib
+import tempfile
 import dbus
 import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
@@ -29,7 +31,10 @@ def request(method, args, options, callback):
 
     def response(code, result):
         match.remove()
-        callback(code, result)
+        try:
+            callback(code, result)
+        except Exception:
+            complete(2, {})
 
     match = bus.add_signal_receiver(response, "Response", "org.freedesktop.portal.Request",
                                     bus_name=desktop, path=path)
@@ -37,10 +42,69 @@ def request(method, args, options, callback):
     method(*args, dbus.Dictionary(options, signature="sv"))
 
 
-def screenshot(code, result):
-    if code == 0:
+def complete(code, result):
+    if code == 0 and "uri" in result:
         print(result["uri"])
+    elif code not in (0, 1):
+        print("failed")
     loop.quit()
+
+
+def capture_window():
+    # Ask for one window, without audio or a persistent grant. Close the stream
+    # immediately after the first frame and stage the image for review in Chat.
+    api = portal("org.freedesktop.portal.ScreenCast")
+
+    def created_session(code, result):
+        if code:
+            return complete(code, {})
+        session = dbus.ObjectPath(result["session_handle"])
+
+        def selected(code, result):
+            if code:
+                return complete(code, {})
+            request(api.Start, [session, ""], {}, started)
+
+        def started(code, result):
+            if code:
+                return complete(code, {})
+            node, _ = result["streams"][0]
+            remote = api.OpenPipeWireRemote(session, dbus.Dictionary({}, signature="sv"))
+            fd = remote.take()
+            try:
+                frame = window_frame(fd, int(node))
+            finally:
+                os.close(fd)
+                obj = bus.get_object(desktop, session, introspect=False)
+                dbus.Interface(obj, "org.freedesktop.portal.Session").Close()
+            with tempfile.NamedTemporaryFile(prefix="vesper-", suffix=".png",
+                                             dir=os.environ["XDG_RUNTIME_DIR"], delete=False) as image:
+                image.write(frame)
+            complete(0, {"uri": pathlib.Path(image.name).as_uri()})
+
+        request(api.SelectSources, [session], {"types": dbus.UInt32(2), "multiple": False}, selected)
+
+    request(api.CreateSession, [], {"session_handle_token": "v" + secrets.token_hex(12)}, created_session)
+
+
+def window_frame(fd, node):
+    import gi
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+    Gst.init(None)
+    pipe = Gst.parse_launch(
+        f"pipewiresrc fd={fd} path={node} num-buffers=1 ! videoconvert ! "
+        "video/x-raw,format=RGB ! pngenc ! appsink name=frame sync=false"
+    )
+    try:
+        pipe.set_state(Gst.State.PLAYING)
+        sample = pipe.get_by_name("frame").emit("try-pull-sample", 8 * Gst.SECOND)
+        if not sample:
+            raise RuntimeError("No window frame")
+        buf = sample.get_buffer()
+        return buf.extract_dup(0, buf.get_size())
+    finally:
+        pipe.set_state(Gst.State.NULL)
 
 
 class Tray(dbus.service.Object):
@@ -98,7 +162,13 @@ def created(code, result):
 
 if sys.argv[1] == "screenshot":
     request(portal("org.freedesktop.portal.Screenshot").Screenshot,
-            [""], {"interactive": True}, screenshot)
+            [""], {"interactive": True}, complete)
+elif sys.argv[1] == "window":
+    capture_window()
+elif sys.argv[1] == "open":
+    with open(sys.argv[2], "rb") as preview:
+        request(portal("org.freedesktop.portal.OpenURI").OpenFile,
+                ["", dbus.types.UnixFd(preview.fileno())], {}, complete)
 else:
     GLib.io_add_watch(0, GLib.IO_HUP | GLib.IO_ERR, lambda *_: loop.quit())
     tray = Tray(bus, "/StatusNotifierItem")
@@ -109,4 +179,6 @@ else:
             request(api.CreateSession, [], {"session_handle_token": "v" + secrets.token_hex(12)}, created)
         except dbus.DBusException:
             print("denied")
+if sys.argv[1] != "listen":
+    GLib.timeout_add_seconds(120, lambda: complete(2, {}))
 loop.run()
