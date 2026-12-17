@@ -277,10 +277,8 @@ impl Workspace {
                 .text_color(rgb(MUTED))
                 .child(title)
         };
-        let compact_tool = !self.searching
-            && self.area == Area::Home
-            && self.route().is_some_and(Route::workspace_tool);
         let sidebar = div()
+            .debug_selector(|| "area-sidebar".into())
             .h_full()
             .flex()
             .flex_col()
@@ -291,25 +289,6 @@ impl Workspace {
             .border_color(rgb(hig::LINE))
             .p_3()
             .gap_1()
-            .when(!compact_tool, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_2()
-                        .px_1()
-                        .mb_1()
-                        .child(hig::tile(Glyph::Sparkles, hig::BLUE, 26.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::BOLD)
-                                .child("Vesper"),
-                        ),
-                )
-            })
             .child(
                 div()
                     .flex()
@@ -831,6 +810,9 @@ fn primary_sections_stay_in_one_row_when_switching_areas(cx: &mut TestAppContext
     for dest in selectors {
         ui.run_until_parked();
         let buttons = selectors.map(|id| ui.debug_bounds(id).unwrap());
+        let sidebar = ui.debug_bounds("area-sidebar").unwrap();
+        // Navigation comes first, with only the sidebar padding above it.
+        assert!(buttons[0].top() - sidebar.top() <= px(16.));
         for pair in buttons.windows(2) {
             assert_eq!(pair[0].origin.y, pair[1].origin.y);
             assert!(pair[0].right() <= pair[1].left());
