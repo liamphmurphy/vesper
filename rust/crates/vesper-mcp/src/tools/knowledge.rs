@@ -7807,8 +7807,8 @@ async fn web_search(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     };
 
     let (provider, raw_items) = execute_web_search(
-        &ctx.deps.services.http_client,
-        ctx.deps.web_search_endpoint.as_deref(),
+        &ctx.deps,
+        ctx.caller.agent.workspace_id,
         &effective_query,
         limit,
     )
@@ -7920,6 +7920,31 @@ impl WebSearchConfig {
             ddg_lite_url: DDG_LITE_URL.to_owned(),
         }
     }
+    async fn resolve(deps: &Deps, workspace_id: Uuid) -> Self {
+        let mut cfg = Self::from_env(deps.web_search_endpoint.as_deref());
+        let secret_first = |keys: &'static [&'static str]| async move {
+            for &key in keys {
+                if let Ok(val) = deps.services.secrets.reveal(workspace_id, key).await {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+            None
+        };
+        if cfg.searxng_url.is_none() {
+            cfg.searxng_url = secret_first(&["VESPER_WEB_SEARCH_URL"]).await;
+        }
+        if cfg.brave_api_key.is_none() {
+            cfg.brave_api_key =
+                secret_first(&["BRAVE_SEARCH_API_KEY", "VESPER_BRAVE_API_KEY"]).await;
+        }
+        if cfg.tavily_api_key.is_none() {
+            cfg.tavily_api_key = secret_first(&["TAVILY_API_KEY", "VESPER_TAVILY_API_KEY"]).await;
+        }
+        cfg
+    }
 }
 
 async fn read_body_limited(
@@ -7942,13 +7967,13 @@ async fn read_body_limited(
 }
 
 async fn execute_web_search(
-    client: &reqwest::Client,
-    custom_endpoint: Option<&str>,
+    deps: &Deps,
+    workspace_id: Uuid,
     query: &str,
     limit: usize,
 ) -> Result<(String, Vec<WebSearchResultItem>), String> {
-    let cfg = WebSearchConfig::from_env(custom_endpoint);
-    execute_web_search_with_config(client, &cfg, query, limit).await
+    let cfg = WebSearchConfig::resolve(deps, workspace_id).await;
+    execute_web_search_with_config(&deps.services.http_client, &cfg, query, limit).await
 }
 
 async fn execute_web_search_with_config(

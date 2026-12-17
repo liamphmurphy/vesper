@@ -415,6 +415,10 @@ pub(crate) fn invalid(field: &str, msg: impl Into<String>) -> ValidationError {
 /// ("true") enables a harness's built-in web search and page fetch tools for a
 /// read-only run. Only the Personal Assistant's chat spec sets it.
 pub const OPTION_WEB_SEARCH: &str = "web_search";
+/// ("true") indicates a real Vesper web_search backend (Brave, Tavily, SearXNG,
+/// or a custom endpoint) is configured, so personas can prefer Vesper's
+/// `web_search` MCP tool over native harness search.
+pub const OPTION_VESPER_WEB_SEARCH: &str = "vesper_web_search";
 /// ("true") turns on a harness's built-in image generation for a chat. Only
 /// the Personal Assistant's chat spec sets it; Claude Code never receives it.
 pub const OPTION_IMAGE_GENERATION: &str = "image_generation";

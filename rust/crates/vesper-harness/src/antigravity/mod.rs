@@ -649,5 +649,70 @@ fn raw_text(v: &Value) -> String {
     }
 }
 
+/// Extracts unique `http://` / `https://` URLs from an Antigravity `search_web`
+/// tool result so `fetch_url`'s allowlist can open cited pages without calling
+/// Vesper's MCP `web_search`.
+pub(super) fn extract_search_urls(output: &str) -> Vec<String> {
+    const MAX_LINKS: usize = 200;
+    let mut out = Vec::new();
+    for raw in output.split_whitespace() {
+        // Handle markdown links like [Title](https://example.com/path) and
+        // bare or bracketed URLs.
+        let mut rest = raw;
+        while let Some(idx) = rest.find("https://").or_else(|| rest.find("http://")) {
+            let candidate = &rest[idx..];
+            let end = candidate
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']')
+                })
+                .unwrap_or(candidate.len());
+            let mut url = candidate[..end].trim_end_matches(['.', ',', ';', ':']);
+            // Strip any unmatched trailing ')' left over from prose.
+            while url.ends_with(')') && url.matches('(').count() < url.matches(')').count() {
+                url = &url[..url.len() - 1];
+            }
+            if (url.starts_with("https://") || url.starts_with("http://"))
+                && url.len() > "https://".len()
+                && !out.iter().any(|existing| existing == url)
+            {
+                out.push(url.to_owned());
+                if out.len() >= MAX_LINKS {
+                    return out;
+                }
+            }
+            if end == 0 || end >= candidate.len() {
+                break;
+            }
+            rest = &candidate[end..];
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod search_url_tests {
+    use super::extract_search_urls;
+
+    #[test]
+    fn extracts_markdown_bare_and_deduplicated_urls() {
+        let out = "Summary with [Tom's Hardware](https://www.tomshardware.com/cpus/best-cpus), \
+                   bare https://www.techspot.com/review/1234/. and duplicate \
+                   https://www.tomshardware.com/cpus/best-cpus plus (https://amd.com/en/ryzen).";
+        assert_eq!(
+            extract_search_urls(out),
+            vec![
+                "https://www.tomshardware.com/cpus/best-cpus",
+                "https://www.techspot.com/review/1234/",
+                "https://amd.com/en/ryzen",
+            ]
+        );
+    }
+
+    #[test]
+    fn ignores_non_url_text() {
+        assert!(extract_search_urls("no links here, just https:// and prose").is_empty());
+    }
+}
