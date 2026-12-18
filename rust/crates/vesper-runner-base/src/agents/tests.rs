@@ -10,7 +10,8 @@ use vesper_harness::agentdef::{BATCH_EXPLORATION_GUIDE, Mode, SCREENSHOT_GUIDE};
 
 use super::assistant::{
     ASSISTANT_CANVAS_SECTION, ASSISTANT_INSTRUCTIONS, ASSISTANT_KNOWLEDGE_SECTION,
-    ASSISTANT_RICH_REPLIES_SECTION, ASSISTANT_WORKFLOW_BUILD_SECTION,
+    ASSISTANT_RECOMMEND_SECTION, ASSISTANT_RICH_REPLIES_SECTION, ASSISTANT_VISUAL_BLOCKS_SECTION,
+    ASSISTANT_WORKFLOW_BUILD_SECTION, ASSISTANT_WORKFLOW_SECTION,
 };
 use super::assistant_skills::RICH_BLOCKS_PLAYBOOK;
 use super::tokens::{
@@ -139,7 +140,7 @@ fn agents_assistant_instructions_interactive_apps() {
 
 #[test]
 fn agents_assistant_teaches_product_gallery_and_comparison_fields() {
-    let (_, example) = ASSISTANT_RICH_REPLIES_SECTION
+    let (_, example) = ASSISTANT_VISUAL_BLOCKS_SECTION
         .split_once("in a product block: ")
         .unwrap();
     let block = serde_json::Deserializer::from_str(example)
@@ -163,6 +164,7 @@ fn agents_assistant_teaches_product_gallery_and_comparison_fields() {
     assert_eq!(item["specs"].as_array().unwrap().len(), 2);
     assert!(example.contains("omit MSRP unless verified"));
     assert!(example.contains("falls back to your SVG only when no real image is available"));
+    assert!(ASSISTANT_RICH_REPLIES_SECTION.contains("vesper-visual-blocks"));
 }
 
 // The chat turns a cell opening with ✅/⚠️/❌ into a status pill and a
@@ -193,23 +195,57 @@ fn agents_assistant_canvas_section_routes_mockups_and_designs() {
     }
 }
 
-// Memory guidance keeps technical decisions and PR/branch logs out of
-// personal memory and points them at Knowledge instead.
+// Memory guidance appears once (via chat_agents_md's ## Memory guide, not
+// duplicated in ASSISTANT_INSTRUCTIONS) and keeps technical decisions and
+// PR/branch logs out of personal memory.
 #[test]
 fn agents_assistant_instructions_memory_vs_knowledge() {
     for ins in [
         ASSISTANT_INSTRUCTIONS.to_owned(),
         assistant_instructions_for(true, true, false),
     ] {
-        for want in [
-            "technical or architecture decisions",
-            "durable project knowledge belongs in Knowledge",
-            "PR/branch/implementation logs",
-        ] {
-            assert!(ins.contains(want), "instructions lack {want:?}");
-        }
+        assert!(
+            !ins.contains("## Memory\n"),
+            "ASSISTANT_INSTRUCTIONS must not duplicate chat_agents_md's ## Memory section"
+        );
+        assert!(
+            !ins.contains("## Showing your plan\n"),
+            "ASSISTANT_INSTRUCTIONS must not duplicate set_plan guidance"
+        );
         assert!(!ins.contains("write the shared wiki"));
     }
+    let mut spec = vesper_harness::agentdef::Resolved {
+        harness: vesper_harness::agentdef::HARNESS_ANTIGRAVITY.into(),
+        instructions: format!(
+            "{}{}{}{}{}",
+            assistant_instructions_for(true, true, false),
+            ASSISTANT_RECOMMEND_SECTION,
+            ASSISTANT_RICH_REPLIES_SECTION,
+            ASSISTANT_KNOWLEDGE_SECTION,
+            ASSISTANT_WORKFLOW_SECTION
+        ),
+        ..Default::default()
+    };
+    spec.scopes.push(vesper_harness::agentdef::ResolvedScope {
+        scope: "repo:write".into(),
+        mode: vesper_harness::agentdef::Mode::Allowed,
+        source: vesper_harness::agentdef::Source::Agent,
+    });
+    let rendered = vesper_harness::instructions::chat_agents_md(&spec, &[], "", "", None);
+    assert_eq!(
+        rendered.matches("## Memory\n").count(),
+        1,
+        "rendered chat instructions should contain ## Memory exactly once"
+    );
+    assert!(rendered.contains("Keep Memory for the person, not project logs"));
+    // The full baseline coding chat prompt (before user memory/persona/space)
+    // must stay comfortably under Antigravity's 22 KB per-rule-file budget so
+    // vesper-02.md is never silently dropped.
+    assert!(
+        rendered.len() <= 19_000,
+        "baseline coding chat prompt is too large: {} bytes (budget <= 19000)",
+        rendered.len()
+    );
 }
 
 #[test]

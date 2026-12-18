@@ -161,6 +161,10 @@ impl Workspace {
         };
         let auth = f.line("Authentication", cx);
         let mut choices = match name {
+            "Open as" if f.title == "New Linux desktop" => vec![
+                ("desktop".into(), "Desktop".into()),
+                ("terminal".into(), "Terminal".into()),
+            ],
             "Basic username" if auth != "basic" => return div(),
             "API key name" | "API key location" if auth != "apikey" => return div(),
             "API key location" => select(&["header", "query"]),

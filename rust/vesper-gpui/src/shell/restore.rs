@@ -16,6 +16,7 @@ pub(super) struct Desktop {
     pub(super) dismissed_receipts: Vec<String>,
     pub(super) host_status: Option<String>,
     pub(super) host_error: bool,
+    pub(super) local_machines: Value,
     pub(super) embedded: bool,
     pub(super) preferences: Value,
     pub(super) local_appearance: Value,

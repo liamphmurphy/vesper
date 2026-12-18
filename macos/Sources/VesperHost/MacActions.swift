@@ -90,6 +90,8 @@ extension Services {
                     if await prepareToQuit() { DesktopHost.emit(["action": "quit"]) }
                 }
             }
+        case _ where command == "vm-list" || command == "vm-install" || command.hasPrefix("vm-open ") || command.hasPrefix("vm-start "):
+            handleMachine(command)
         case "virtual-machines":
             NSApp.activate()
             if vmWindow == nil {

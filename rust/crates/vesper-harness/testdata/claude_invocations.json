@@ -4,7 +4,7 @@
       "argv": [
         "claude",
         "-p",
-        "Hi \u003cthere\u003e \u0026 \"friend\"",
+        "Hi <there> & \"friend\"",
         "--output-format",
         "stream-json",
         "--verbose",
@@ -40,7 +40,8 @@
         "VESPER_POLICY_TOKEN": "vsp_tok",
         "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
         "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
-        "VESPER_TOKEN": "vsp_tok"
+        "VESPER_TOKEN": "vsp_tok",
+        "BASH_MAX_OUTPUT_LENGTH": "16000"
       },
       "files": {
         ".claude/skills/deploy/SKILL.md": "---\nname: \"deploy\"\ndescription: \"Ship it \\u0026 \\u003ccheck\\u003e\"\n---\n\nRun make deploy.\n",
@@ -87,7 +88,8 @@
         "DISABLE_ERROR_REPORTING": "1",
         "DISABLE_TELEMETRY": "1",
         "MCP_TOOL_TIMEOUT": "2400000",
-        "VESPER_TOKEN": "vsp_tok"
+        "VESPER_TOKEN": "vsp_tok",
+        "BASH_MAX_OUTPUT_LENGTH": "16000"
       },
       "files": {
         ".claude/skills/deploy/SKILL.md": "---\nname: \"deploy\"\ndescription: \"Ship it \\u0026 \\u003ccheck\\u003e\"\n---\n\nRun make deploy.\n",
@@ -99,7 +101,7 @@
     "turn": {
       "config_tag": "",
       "inline_images": [],
-      "prompt": "Hi \u003cthere\u003e \u0026 \"friend\"",
+      "prompt": "Hi <there> & \"friend\"",
       "session_id": "",
       "spec": {
         "harness": "claude-code",
@@ -132,7 +134,7 @@
           },
           {
             "name": "docs",
-            "url": "https://docs.example/mcp?a=1\u0026b=\u003c2\u003e"
+            "url": "https://docs.example/mcp?a=1&b=<2>"
           }
         ],
         "harness_options": {
@@ -147,7 +149,7 @@
         "skills": [
           {
             "name": "deploy",
-            "description": "Ship it \u0026 \u003ccheck\u003e",
+            "description": "Ship it & <check>",
             "body": "Run make deploy."
           }
         ],
@@ -198,7 +200,8 @@
         "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
         "VESPER_POLICY_TOKEN": "vsp_policy",
         "VESPER_POLICY_URL": "http://api:8000/base/api/v1/agent/tool-policy",
-        "VESPER_STEER_URL": "http://api:8000/base/api/v1/agent/steers/claim"
+        "VESPER_STEER_URL": "http://api:8000/base/api/v1/agent/steers/claim",
+        "BASH_MAX_OUTPUT_LENGTH": "16000"
       },
       "files": {
         ".vesper-run/aside-claude-settings.json": "{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"python3 '/workspace/.vesper-run/tool-policy.py'\",\"timeout\":20,\"type\":\"command\"}],\"matcher\":\"*\"}]}}",
@@ -237,7 +240,8 @@
         "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
         "DISABLE_BUG_COMMAND": "1",
         "DISABLE_ERROR_REPORTING": "1",
-        "DISABLE_TELEMETRY": "1"
+        "DISABLE_TELEMETRY": "1",
+        "BASH_MAX_OUTPUT_LENGTH": "16000"
       },
       "files": {
         ".vesper-run/aside-claude-settings.json": "{}",
@@ -270,7 +274,7 @@
           },
           {
             "name": "docs",
-            "url": "https://docs.example/mcp?a=1\u0026b=\u003c2\u003e"
+            "url": "https://docs.example/mcp?a=1&b=<2>"
           }
         ],
         "harness_options": {
@@ -300,7 +304,7 @@
       "argv": [
         "sh",
         "-c",
-        "exec \"$@\" \u003c .vesper-run/t1-claude-input.jsonl",
+        "exec \"$@\" < .vesper-run/t1-claude-input.jsonl",
         "vesper-claude-input",
         "claude",
         "-p",
@@ -345,7 +349,8 @@
         "VESPER_POLICY_TOKEN": "vsp_tok",
         "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
         "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
-        "VESPER_TOKEN": "vsp_tok"
+        "VESPER_TOKEN": "vsp_tok",
+        "BASH_MAX_OUTPUT_LENGTH": "16000"
       },
       "files": {
         ".vesper-run/t1-claude-input.jsonl": "{\"message\":{\"content\":[{\"text\":\"what's in these?\",\"type\":\"text\"},{\"source\":{\"data\":\"iVBORwABAg==\",\"media_type\":\"image/png\",\"type\":\"base64\"},\"type\":\"image\"},{\"source\":{\"data\":\"anBlZ2RhdGE=\",\"media_type\":\"image/jpeg\",\"type\":\"base64\"},\"type\":\"image\"}],\"role\":\"user\"},\"type\":\"user\"}\n",
@@ -395,7 +400,8 @@
         "DISABLE_ERROR_REPORTING": "1",
         "DISABLE_TELEMETRY": "1",
         "MCP_TOOL_TIMEOUT": "2400000",
-        "VESPER_TOKEN": "vsp_tok"
+        "VESPER_TOKEN": "vsp_tok",
+        "BASH_MAX_OUTPUT_LENGTH": "16000"
       },
       "files": {
         ".vesper-run/t1-claude-settings.json": "{}",
@@ -442,7 +448,7 @@
           },
           {
             "name": "docs",
-            "url": "https://docs.example/mcp?a=1\u0026b=\u003c2\u003e"
+            "url": "https://docs.example/mcp?a=1&b=<2>"
           }
         ],
         "harness_options": {
@@ -507,7 +513,8 @@
         "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
         "VESPER_POLICY_TOKEN": "vsp_tok",
         "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
-        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim"
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
+        "BASH_MAX_OUTPUT_LENGTH": "16000"
       },
       "files": {
         ".vesper-run/claude-settings.json": "{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"python3 '/workspace/.vesper-run/tool-policy.py'\",\"timeout\":20,\"type\":\"command\"}],\"matcher\":\"*\"}]}}",
@@ -549,7 +556,8 @@
         "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
         "DISABLE_BUG_COMMAND": "1",
         "DISABLE_ERROR_REPORTING": "1",
-        "DISABLE_TELEMETRY": "1"
+        "DISABLE_TELEMETRY": "1",
+        "BASH_MAX_OUTPUT_LENGTH": "16000"
       },
       "files": {
         ".vesper-run/claude-settings.json": "{}",
@@ -597,7 +605,7 @@
           },
           {
             "name": "docs",
-            "url": "https://docs.example/mcp?a=1\u0026b=\u003c2\u003e"
+            "url": "https://docs.example/mcp?a=1&b=<2>"
           }
         ],
         "harness_options": {
@@ -661,7 +669,8 @@
         "VESPER_POLICY_HOOK_PATH": "/workspace/.vesper-run/tool-policy.py",
         "VESPER_POLICY_TOKEN": "vsp_tok",
         "VESPER_POLICY_URL": "http://api:8000/api/v1/agent/tool-policy",
-        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim"
+        "VESPER_STEER_URL": "http://api:8000/api/v1/agent/steers/claim",
+        "BASH_MAX_OUTPUT_LENGTH": "16000"
       },
       "files": {
         ".vesper-run/claude-settings.json": "{\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"python3 '/workspace/.vesper-run/tool-policy.py'\",\"timeout\":20,\"type\":\"command\"}],\"matcher\":\"*\"}]}}",
@@ -703,7 +712,8 @@
         "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
         "DISABLE_BUG_COMMAND": "1",
         "DISABLE_ERROR_REPORTING": "1",
-        "DISABLE_TELEMETRY": "1"
+        "DISABLE_TELEMETRY": "1",
+        "BASH_MAX_OUTPUT_LENGTH": "16000"
       },
       "files": {
         ".vesper-run/claude-settings.json": "{}",

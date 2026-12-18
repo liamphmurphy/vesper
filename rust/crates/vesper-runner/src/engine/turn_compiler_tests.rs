@@ -660,3 +660,80 @@ async fn workflow_judge_requires_the_previous_steps_image_even_without_generatio
     );
     e.finish().await;
 }
+
+#[test]
+fn assemble_turn_spec_skips_system_append_fallback_when_harness_loads_workspace_rules() {
+    let instructions = "<!-- vesper:start (generated for this run; edits are replaced) -->\n# Vesper chat\nRules body\n<!-- vesper:end -->\n";
+    for harness in vesper_harness::agentdef::HARNESSES {
+        let loads_rules = vesper_harness::registry::for_name(harness)
+            .unwrap()
+            .capabilities()
+            .loads_workspace_rules;
+        let spec = assemble_turn_spec(AssembleTurnParams {
+            run_id: Uuid::now_v7(),
+            turn_id: Uuid::now_v7(),
+            workspace_id: Uuid::now_v7(),
+            chat_id: Some(Uuid::now_v7()),
+            seq: 2,
+            harness: harness.to_string(),
+            model: None,
+            effort: None,
+            prompt: "Short follow-up question".into(),
+            instructions_markdown: instructions.into(),
+            system_append: None,
+            resume_session_id: Some("sess-1".into()),
+            checkpoint_branch: None,
+            public_url: "https://cp.vesper.dev".into(),
+            mcp_token: "vsp_tok".into(),
+            scopes: vec!["chat".into()],
+            repo_checkouts: Vec::new(),
+            attachment_digests: Vec::new(),
+            credentials: PreparedCredentialBundle::default(),
+            env: BTreeMap::new(),
+            policy_mode: RunnerPolicyMode::VmAuto,
+            timeout_secs: None,
+        });
+        if loads_rules {
+            assert!(
+                spec.system_append.is_none(),
+                "{harness}: must not duplicate instructions_markdown into system_append"
+            );
+        } else {
+            assert_eq!(
+                spec.system_append.as_deref(),
+                Some(instructions),
+                "{harness}: must fall back system_append to instructions_markdown"
+            );
+        }
+        // Explicit per-turn system_append (e.g. subagent role brief) is preserved everywhere.
+        let explicit = assemble_turn_spec(AssembleTurnParams {
+            run_id: Uuid::now_v7(),
+            turn_id: Uuid::now_v7(),
+            workspace_id: Uuid::now_v7(),
+            chat_id: None,
+            seq: 1,
+            harness: harness.to_string(),
+            model: None,
+            effort: None,
+            prompt: "Do a quick search".into(),
+            instructions_markdown: instructions.into(),
+            system_append: Some("Role: Explorer".into()),
+            resume_session_id: None,
+            checkpoint_branch: None,
+            public_url: "https://cp.vesper.dev".into(),
+            mcp_token: "vsp_tok".into(),
+            scopes: vec!["chat".into()],
+            repo_checkouts: Vec::new(),
+            attachment_digests: Vec::new(),
+            credentials: PreparedCredentialBundle::default(),
+            env: BTreeMap::new(),
+            policy_mode: RunnerPolicyMode::VmAuto,
+            timeout_secs: None,
+        });
+        assert_eq!(
+            explicit.system_append.as_deref(),
+            Some("Role: Explorer"),
+            "{harness}: explicit system_append must be preserved"
+        );
+    }
+}

@@ -105,6 +105,14 @@ fn all_harnesses_capabilities_match_trait_objects() {
             SteerMode::None,
             "{name}: all adapters declare a steering mechanism"
         );
+        assert_eq!(
+            caps.reports_context_tokens, declared[name].reports_context_tokens,
+            "{name}: HarnessCapabilities::reports_context_tokens must match agentdef::caps_of"
+        );
+        assert!(
+            caps.reports_context_tokens,
+            "{name}: every registered harness must report context_tokens"
+        );
     }
 }
 
@@ -373,4 +381,149 @@ fn typed_event_body_covers_plan_and_activity_shapes() {
     assert_eq!(ev.kind.as_str(), "tool_call");
     assert_eq!(ev.payload["tool"], Value::from("Read"));
     assert!(matches!(ev.as_body(), Some(EventBody::ToolCall(_))));
+}
+
+#[test]
+fn resumed_antigravity_turn_does_not_reinject_vesper_rules_into_prompt() {
+    let ws = sample_workspace();
+    let h = for_name(HARNESS_ANTIGRAVITY).unwrap();
+    let mut turn = sample_turn(HARNESS_ANTIGRAVITY, &[]);
+    turn.session_id = "conv-existing".into();
+    turn.prompt = "Why is flake.nix needed?".into();
+    turn.system_append = format!(
+        "{}\n# Vesper chat\nHuge instructions\n{}",
+        vesper_harness::instructions::SECTION_START,
+        vesper_harness::instructions::SECTION_END
+    );
+
+    let inv = h.invocation(&ws, &turn).unwrap();
+    let p_idx = inv
+        .argv
+        .iter()
+        .position(|a| a == "-p")
+        .expect("-p flag present");
+    assert_eq!(
+        inv.argv[p_idx + 1],
+        "Why is flake.nix needed?",
+        "resumed Antigravity turns must not re-prepend generated Vesper instructions into the prompt"
+    );
+}
+
+#[test]
+fn loads_workspace_rules_matches_harness_contracts() {
+    for name in HARNESSES {
+        let caps = for_name(name).unwrap().capabilities();
+        let expected = matches!(name, HARNESS_ANTIGRAVITY | HARNESS_CODEX);
+        assert_eq!(
+            caps.loads_workspace_rules, expected,
+            "{name}: unexpected loads_workspace_rules"
+        );
+    }
+}
+
+#[test]
+fn all_harnesses_report_context_tokens_in_parser() {
+    // 1. Codex: single-step turn reports exact input_tokens.
+    let codex = for_name(HARNESS_CODEX).unwrap();
+    let mut p = codex.new_parser("gpt-5.4");
+    p.line(br#"{"type":"thread.started","thread_id":"th-1"}"#);
+    p.line(br#"{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"ok"}}"#);
+    p.line(br#"{"type":"turn.completed","usage":{"input_tokens":42000,"cached_input_tokens":30000,"output_tokens":500}}"#);
+    assert_eq!(p.context_tokens(), 42000);
+    assert_eq!(p.result().usage.context_tokens, 42000);
+
+    // 2. Codex: multi-step turn with 2 parallel tools in step 1 + reply in step 2
+    // divides turn-cumulative input_tokens by 2 distinct model steps (not 3 tool calls).
+    let mut p = codex.new_parser("gpt-5.4");
+    p.line(br#"{"type":"thread.started","thread_id":"th-2"}"#);
+    p.line(
+        br#"{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"ls"}}"#,
+    );
+    p.line(
+        br#"{"type":"item.started","item":{"id":"c2","type":"command_execution","command":"pwd"}}"#,
+    );
+    p.line(br#"{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"ls","exit_code":0,"aggregated_output":"a"}}"#);
+    p.line(br#"{"type":"item.completed","item":{"id":"c2","type":"command_execution","command":"pwd","exit_code":0,"aggregated_output":"/w"}}"#);
+    p.line(br#"{"type":"item.completed","item":{"id":"m2","type":"agent_message","text":"done"}}"#);
+    p.line(br#"{"type":"turn.completed","usage":{"input_tokens":120000,"cached_input_tokens":80000,"output_tokens":400}}"#);
+    assert_eq!(p.context_tokens(), 60000);
+
+    // 3. Codex: explicit token_count event overrides the heuristic with exact last_token_usage.
+    let mut p = codex.new_parser("gpt-5.4");
+    p.line(br#"{"type":"thread.started","thread_id":"th-3"}"#);
+    p.line(br#"{"type":"token_count","info":{"last_token_usage":{"input_tokens":73500,"output_tokens":200}}}"#);
+    assert_eq!(p.context_tokens(), 73500);
+    p.line(br#"{"type":"turn.completed","usage":{"input_tokens":140000,"cached_input_tokens":90000,"output_tokens":400}}"#);
+    assert_eq!(p.context_tokens(), 73500);
+
+    // 4. Local: per-request "usage" updates context_tokens to the latest prompt_tokens
+    // (not the cumulative sum across requests).
+    let local = for_name(HARNESS_LOCAL).unwrap();
+    let mut p = local.new_parser("qwen2.5");
+    p.line(br#"{"type":"usage","usage":{"prompt_tokens":12000,"completion_tokens":100}}"#);
+    assert_eq!(p.context_tokens(), 12000);
+    p.line(br#"{"type":"usage","usage":{"prompt_tokens":18500,"completion_tokens":200}}"#);
+    assert_eq!(p.context_tokens(), 18500);
+    assert_eq!(p.result().usage.input_tokens, 30500);
+
+    // 5. Antigravity: step_update updates context_tokens live before result arrives.
+    let agy = for_name(HARNESS_ANTIGRAVITY).unwrap();
+    let mut p = agy.new_parser("gemini-4-neon");
+    p.line(br#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"hi","usage":{"input_tokens":5000,"output_tokens":100,"cache_read_tokens":40000}}}"#);
+    assert_eq!(p.context_tokens(), 45000);
+}
+
+#[test]
+fn all_harnesses_cap_tool_output_and_track_shell_output_bytes() {
+    let ws = sample_workspace();
+    let turn_for = |harness: &str| Turn {
+        spec: sample_spec(harness, &[]),
+        prompt: "hi".into(),
+        ..Turn::default()
+    };
+    // 1. Claude Code sets BASH_MAX_OUTPUT_LENGTH to the shared cap.
+    let claude = for_name(HARNESS_CLAUDE_CODE).unwrap();
+    let claude_inv = claude
+        .invocation(&ws, &turn_for(HARNESS_CLAUDE_CODE))
+        .unwrap();
+    assert_eq!(
+        claude_inv
+            .env
+            .get("BASH_MAX_OUTPUT_LENGTH")
+            .map(String::as_str),
+        Some("16000")
+    );
+
+    // 2. Codex sets tool_output_token_limit=4000 in its -c overrides.
+    let codex = for_name(HARNESS_CODEX).unwrap();
+    let codex_inv = codex.invocation(&ws, &turn_for(HARNESS_CODEX)).unwrap();
+    assert!(
+        codex_inv
+            .argv
+            .iter()
+            .any(|a| a == "tool_output_token_limit=4000"),
+        "expected tool_output_token_limit=4000 in codex argv: {:?}",
+        codex_inv.argv
+    );
+
+    // 3. Every registered harness parser records shell_output_bytes on Bash results.
+    let mut p = claude.new_parser("sonnet-5.6");
+    p.line(br#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"echo hi"}}]}}"#);
+    p.line(br#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","content":"hello world"}]}}"#);
+    assert_eq!(p.result().usage.shell_output_bytes, 11);
+
+    let mut p = codex.new_parser("gpt-5.4");
+    p.line(br#"{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"echo hi","exit_code":0,"aggregated_output":"hello world"}}"#);
+    assert_eq!(p.result().usage.shell_output_bytes, 11);
+
+    let agy = for_name(HARNESS_ANTIGRAVITY).unwrap();
+    let mut p = agy.new_parser("gemini-4-neon");
+    p.line(br#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_info":{"name":"run_command","parameters":{"CommandLine":"echo hi"},"output":"hello world"}}}"#);
+    assert_eq!(p.result().usage.shell_output_bytes, 11);
+
+    let local = for_name(HARNESS_LOCAL).unwrap();
+    let mut p = local.new_parser("qwen2.5");
+    p.line(br#"{"type":"tool_call","tool_call_id":"tc1","tool_name":"Bash","tool_args":"{}"}"#);
+    p.line(br#"{"type":"tool_result","tool_call_id":"tc1","tool_name":"Bash","tool_output":"hello world"}"#);
+    assert_eq!(p.result().usage.shell_output_bytes, 11);
 }

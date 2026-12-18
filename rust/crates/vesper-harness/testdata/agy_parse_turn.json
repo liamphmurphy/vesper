@@ -179,7 +179,10 @@
       "tool_calls": 5,
       "cost_usd": 0.001566,
       "cost_source": "computed",
-      "context_tokens": 1200
+      "context_tokens": 1200,
+      "explore_output_bytes": 17,
+      "shell_output_bytes": 47,
+      "other_output_bytes": 198
     },
     "usage_limited": false
   }

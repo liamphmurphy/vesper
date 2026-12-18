@@ -870,11 +870,17 @@ impl Client {
                     is_error,
                     ..event("tool_result", iter)
                 });
+                // Cap what enters the local model's conversation history while
+                // keeping both head and tail (where errors/summaries live).
+                let model_output = crate::core::clip_head_tail(
+                    &output,
+                    crate::core::DEFAULT_MODEL_TOOL_OUTPUT_BYTES,
+                );
                 messages.push(ChatMessage {
                     role: "tool".into(),
                     tool_call_id: tc.id,
                     name: tc.function.name,
-                    content: output,
+                    content: model_output,
                     ..ChatMessage::default()
                 });
             }

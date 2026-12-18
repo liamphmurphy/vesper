@@ -456,7 +456,12 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
     let hydrate_from_checkpoint = checkpoint_branch.is_some();
 
     let rules_files = build_rules_files(&backend, &params.instructions_markdown);
+    let loads_workspace_rules = vesper_harness::registry::for_name(&backend)
+        .is_ok_and(|h| h.capabilities().loads_workspace_rules);
     let system_append = params.system_append.or_else(|| {
+        if loads_workspace_rules {
+            return None;
+        }
         let trimmed = params.instructions_markdown.trim();
         (!trimmed.is_empty()).then(|| params.instructions_markdown.clone())
     });

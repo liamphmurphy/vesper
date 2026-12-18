@@ -269,6 +269,82 @@ pub(crate) fn copy_file_into_root(
     Ok(())
 }
 
+/// Reads a regular file strictly inside `root` without following any symlink
+/// along the path or at the leaf, bounded at `max_bytes`.
+pub(crate) fn read_file_in_root(
+    root: &Path,
+    rel: &Path,
+    max_bytes: usize,
+) -> Result<Vec<u8>, NodeError> {
+    use std::io::Read as _;
+    let comps = normal_components(rel)?;
+    let (file_name, dirs) = comps.split_last().ok_or_else(|| {
+        NodeError::InvalidInput(format!(
+            "unsafe relative path: {:?}",
+            rel.display().to_string()
+        ))
+    })?;
+    let mut cur = open_root(root)?;
+    for name in dirs {
+        match openat(
+            &cur,
+            name,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+            0,
+        ) {
+            Ok(next) => cur = next,
+            Err(_) if is_symlink_at(&cur, name) => {
+                return Err(NodeError::InvalidInput(format!(
+                    "refusing to read through symbolic link in workspace path {:?}",
+                    rel.display().to_string()
+                )));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    // `O_NONBLOCK` so a FIFO planted at the target can't block the open.
+    let fd = match openat(
+        &cur,
+        file_name,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        0,
+    ) {
+        Ok(fd) => fd,
+        Err(_) if is_symlink_at(&cur, file_name) => {
+            return Err(NodeError::InvalidInput(format!(
+                "refusing to read symbolic link in workspace path {:?}",
+                rel.display().to_string()
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let file = File::from(fd);
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(NodeError::InvalidInput(format!(
+            "workspace path {:?} is not a regular file",
+            rel.display().to_string()
+        )));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(NodeError::InvalidInput(format!(
+            "workspace file {:?} exceeds the {} byte limit",
+            rel.display().to_string(),
+            max_bytes
+        )));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes as u64 + 1).read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(NodeError::InvalidInput(format!(
+            "workspace file {:?} exceeds the {} byte limit",
+            rel.display().to_string(),
+            max_bytes
+        )));
+    }
+    Ok(buf)
+}
+
 /// Opens the existing parent directory of `rel` under `root` without
 /// following links or creating anything; returns it with the file name.
 fn open_existing_parent(root: &Path, rel: &Path) -> Option<(OwnedFd, CString)> {
@@ -562,5 +638,36 @@ mod tests {
         symlink(&target, &link).expect("symlink");
         create_private_dir_all(&link, 0o700).expect_err("must refuse");
         assert_eq!(mode_of(&target), 0o755);
+    }
+
+    #[test]
+    fn read_file_in_root_reads_regular_files_and_refuses_symlinks_dirs_or_oversized() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ws");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("assets")).expect("mkdir");
+        std::fs::create_dir_all(&outside).expect("mkdir");
+        std::fs::write(root.join("assets/logo.svg"), b"<svg/>").expect("write");
+        std::fs::write(outside.join("secret.txt"), b"top-secret").expect("write");
+
+        let got = read_file_in_root(&root, Path::new("assets/logo.svg"), 1024).expect("read");
+        assert_eq!(got, b"<svg/>");
+
+        // Oversized refused.
+        read_file_in_root(&root, Path::new("assets/logo.svg"), 3)
+            .expect_err("must refuse oversized file");
+
+        // Directory refused.
+        read_file_in_root(&root, Path::new("assets"), 1024).expect_err("must refuse dir");
+
+        // Leaf symlink refused.
+        symlink(outside.join("secret.txt"), root.join("assets/link.txt")).expect("symlink");
+        read_file_in_root(&root, Path::new("assets/link.txt"), 1024)
+            .expect_err("must refuse leaf symlink");
+
+        // Parent dir symlink refused.
+        symlink(&outside, root.join("escape")).expect("symlink dir");
+        read_file_in_root(&root, Path::new("escape/secret.txt"), 1024)
+            .expect_err("must refuse dir symlink");
     }
 }

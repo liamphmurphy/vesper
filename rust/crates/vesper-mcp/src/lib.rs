@@ -44,6 +44,19 @@ pub use crate::tools::parity::{
 /// Shared dynamic handle to the local microVM runner's Desktop VM backend.
 pub type SharedDesktopVmSlot = Arc<tokio::sync::RwLock<Option<Arc<dyn DesktopVmBackend>>>>;
 
+/// Async workspace file reader hook for MCP `source_path` uploads.
+/// In production [`ToolContext::read_workspace_file`] dispatches
+/// `NodeJobKind::ReadWorkspaceFile` over Node Link to the node holding the
+/// active turn's run; tests can inject a stub via [`Deps::with_workspace_file_reader`].
+pub trait WorkspaceFileReader: Send + Sync {
+    fn read_file(
+        &self,
+        run_id: uuid::Uuid,
+        path: String,
+        max_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, McpError>> + Send>>;
+}
+
 /// Async tool handler signature invoked by both MCP `tools/call` and REST
 /// `POST /api/v1/agent/tools/{name}`.
 pub type ToolHandler = Arc<
@@ -58,6 +71,90 @@ pub struct ToolContext {
     pub deps: Deps,
     pub caller: Caller,
     pub tool_name: String,
+}
+
+impl ToolContext {
+    /// Reads a workspace-relative file from the active turn's workspace,
+    /// enforcing path confinement and `max_bytes`. Returns `(normalized_path, bytes)`.
+    pub async fn read_workspace_file(
+        &self,
+        raw_path: &str,
+        max_bytes: usize,
+    ) -> Result<(String, Vec<u8>), McpError> {
+        use std::time::Duration;
+
+        use base64::Engine as _;
+        use serde_json::json;
+        use vesper_node_proto::{
+            MAX_WORKSPACE_FILE_READ_BYTES, NodeJobKind, NodeJobRequest,
+            validate_workspace_read_path,
+        };
+
+        let clean = validate_workspace_read_path(raw_path)
+            .map_err(|msg| McpError::invalid(format!("source_path: {msg}")))?;
+        let limit = max_bytes.min(MAX_WORKSPACE_FILE_READ_BYTES);
+        let run_id = self
+            .caller
+            .run_id
+            .ok_or_else(|| McpError::conflict("source_path requires an active turn workspace"))?;
+
+        let bytes = if let Some(reader) = &self.deps.workspace_file_reader {
+            reader.read_file(run_id, clean.clone(), limit).await?
+        } else {
+            let jobs = self.deps.node_jobs.as_ref().ok_or_else(|| {
+                McpError::conflict("reading workspace files isn't available here")
+            })?;
+            let req = NodeJobRequest {
+                job_id: uuid::Uuid::now_v7().to_string(),
+                workspace_id: self.caller.agent.workspace_id.to_string(),
+                kind: NodeJobKind::ReadWorkspaceFile,
+                payload: json!({
+                    "run_id": run_id.to_string(),
+                    "path": clean,
+                    "max_bytes": limit,
+                }),
+                secrets: Default::default(),
+            };
+            let result = jobs
+                .dispatch_for_run(&run_id.to_string(), req, Duration::from_secs(30))
+                .await
+                .map_err(|err| {
+                    McpError::conflict(format!("failed to read workspace file '{clean}': {err}"))
+                })?;
+            if !result.ok || result.kind != NodeJobKind::ReadWorkspaceFile {
+                let reason = result
+                    .error
+                    .unwrap_or_else(|| "node refused workspace file read".to_owned());
+                return Err(McpError::invalid(format!("source_path: {reason}")));
+            }
+            let encoded = result.output["data_base64"].as_str().ok_or_else(|| {
+                McpError::internal("workspace file reader returned missing data_base64")
+            })?;
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|err| {
+                    McpError::internal(format!("workspace file reader returned bad base64: {err}"))
+                })?
+        };
+        if bytes.len() > limit {
+            return Err(McpError::invalid(format!(
+                "source_path: file exceeds the {limit} byte limit"
+            )));
+        }
+        Ok((clean, bytes))
+    }
+
+    /// Reads a UTF-8 text file from the active turn's workspace.
+    pub async fn read_workspace_text(
+        &self,
+        raw_path: &str,
+        max_bytes: usize,
+    ) -> Result<(String, String), McpError> {
+        let (clean, bytes) = self.read_workspace_file(raw_path, max_bytes).await?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| McpError::invalid("source_path: file is not valid UTF-8"))?;
+        Ok((clean, text))
+    }
 }
 
 /// Metadata and handler for a single Agent API / MCP tool.
@@ -170,6 +267,7 @@ pub struct Deps {
     pub codegraph_provider: Option<Arc<dyn CodeGraphMcpProvider>>,
     pub connector_caller: Option<Arc<dyn ConnectorCallProvider>>,
     pub desktop_vm: Option<SharedDesktopVmSlot>,
+    pub workspace_file_reader: Option<Arc<dyn WorkspaceFileReader>>,
     pub dev_tools_timing: DevToolsTiming,
     pub browser_copilot_timing: BrowserCoPilotTiming,
 }
@@ -206,9 +304,16 @@ impl Deps {
             codegraph_provider: None,
             connector_caller: None,
             desktop_vm: None,
+            workspace_file_reader: None,
             dev_tools_timing: DevToolsTiming::default(),
             browser_copilot_timing: BrowserCoPilotTiming::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_workspace_file_reader(mut self, reader: Arc<dyn WorkspaceFileReader>) -> Self {
+        self.workspace_file_reader = Some(reader);
+        self
     }
 
     #[must_use]

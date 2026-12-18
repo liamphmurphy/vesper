@@ -1027,6 +1027,21 @@ impl NodeLeaseCoordinator {
                 .any(|l| l.node_id == node_id && l.run_id == run_id)
     }
 
+    /// Returns the `node_id` currently holding an active turn lease for
+    /// `run_id`, if any.
+    #[must_use]
+    pub fn node_for_run(&self, run_id: &str) -> Option<String> {
+        let run_id = run_id.trim();
+        if run_id.is_empty() {
+            return None;
+        }
+        self.lock()
+            .leases
+            .values()
+            .find(|l| l.run_id == run_id)
+            .map(|l| l.node_id.clone())
+    }
+
     /// Adds an uploaded `sha256` to the blob read scope of the turns `node_id`
     /// holds, so the node can read back what it wrote for them. When
     /// `run_hint` names the run of one or more held leases only those are

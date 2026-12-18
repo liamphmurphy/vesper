@@ -198,8 +198,8 @@ fn codex_exec_resume_usage_uses_deltas() {
         ],
     );
     assert_eq!((res.usage.input_tokens, res.usage.output_tokens), (200, 30));
-    // Codex reports only cumulative totals: context size stays unknown.
-    assert_eq!(res.usage.context_tokens, 0);
+    // Single-step turn reports exact input_tokens as context_tokens.
+    assert_eq!(res.usage.context_tokens, 200);
 }
 
 #[test]

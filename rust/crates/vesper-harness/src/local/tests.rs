@@ -1250,3 +1250,77 @@ async fn local_session_interrupt_ends_active_turn_cleanly() {
     server_cancel.cancel();
     let _ = srv_task.await;
 }
+
+#[tokio::test]
+async fn agent_loop_truncates_oversized_tool_output_with_head_tail() {
+    struct BigOutputExecutor(String);
+    impl ToolExecutor for BigOutputExecutor {
+        fn execute<'a>(
+            &'a self,
+            _name: &'a str,
+            _args_json: &'a str,
+        ) -> BoxFuture<'a, Result<String, HarnessError>> {
+            let out = self.0.clone();
+            Box::pin(async move { Ok(out) })
+        }
+    }
+
+    let mut huge = String::from("HEAD_MARKER: cargo test started\n");
+    for i in 0..1200 {
+        huge.push_str(&format!("   Compiling noisy-dep-{i:04} v0.1.0\n"));
+    }
+    huge.push_str("TAIL_MARKER: test auth::login FAILED\n");
+    assert!(huge.len() > crate::core::DEFAULT_MODEL_TOOL_OUTPUT_BYTES * 2);
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_c = Arc::clone(&step);
+    let (url, rec) = serve(Arc::new(move |_r: &Recorded| {
+        if step_c.fetch_add(1, Ordering::SeqCst) == 0 {
+            Reply::sse(sse_tool_call("c1", "run_tests", "{}"))
+        } else {
+            Reply::sse(sse_text("saw failure"))
+        }
+    }))
+    .await;
+
+    let req = AgentLoopRequest {
+        base_url: url,
+        model: "qwen2.5".into(),
+        user_prompt: "run tests".into(),
+        tool_executor: Some(Arc::new(BigOutputExecutor(huge.clone()))),
+        max_iterations: 4,
+        ..AgentLoopRequest::default()
+    };
+    let mut events = Vec::new();
+    let res = Client::default()
+        .run_agent_loop(&req, &mut |ev| events.push(ev), &CancellationToken::new())
+        .await
+        .unwrap();
+
+    assert_eq!(res.final_text, "saw failure");
+    // StreamEvent retains the full output length for usage telemetry.
+    let tool_ev = events
+        .iter()
+        .find(|e| e.kind == "tool_result")
+        .expect("tool_result event");
+    assert_eq!(tool_ev.tool_output.len(), huge.len());
+
+    // The follow-up request sent to the model carries the head+tail capped content.
+    let reqs = rec.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    let sent_msgs = reqs[1].json()["messages"].as_array().unwrap().clone();
+    let tool_msg = sent_msgs
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .expect("tool message in second request");
+    let content = tool_msg["content"].as_str().unwrap();
+    assert!(
+        content.len() <= crate::core::DEFAULT_MODEL_TOOL_OUTPUT_BYTES,
+        "expected capped tool message <= {}, got {}",
+        crate::core::DEFAULT_MODEL_TOOL_OUTPUT_BYTES,
+        content.len()
+    );
+    assert!(content.starts_with("HEAD_MARKER: cargo test started"));
+    assert!(content.contains("truncated "));
+    assert!(content.contains("TAIL_MARKER: test auth::login FAILED"));
+}
