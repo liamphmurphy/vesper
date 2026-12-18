@@ -1241,14 +1241,6 @@ impl Service {
                 self.rollover_context_tokens,
             )
             .await?;
-        if let Some(key) = input.delivery_id {
-            sqlx::query("UPDATE chat_messages SET delivery_id = $1 WHERE id = $2")
-                .bind(key)
-                .bind(out.id)
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
-        }
         tx.commit().await.map_err(db)?;
         if let Some(t) = &self.transcripts {
             t.prefetch(&input.body);
@@ -1412,7 +1404,7 @@ impl Service {
                 )
                 .await)?;
                 chat = one(qc::set_chat_interrupt(&mut *conn, Some(msg.id), chat.id).await)?;
-                bind_chat_attachments(conn, &chat, &msg, &attach_ids).await?;
+                bind_chat_delivery(conn, &chat, &msg, &attach_ids, input.delivery_id).await?;
                 return Ok((chat, msg));
             }
             // Nothing had started: this turn replaces the stopped one.
@@ -1486,7 +1478,7 @@ impl Service {
             },
         )
         .await)?;
-        bind_chat_attachments(conn, &chat, &msg, &attach_ids).await?;
+        bind_chat_delivery(conn, &chat, &msg, &attach_ids, input.delivery_id).await?;
         Ok((chat, msg))
     }
 
@@ -2433,12 +2425,21 @@ pub(crate) async fn lock_chat(
 }
 
 /// Claims the uploads a person's message carries.
-async fn bind_chat_attachments(
+async fn bind_chat_delivery(
     conn: &mut PgConnection,
     chat: &ChatSession,
     msg: &ChatMessage,
     attach_ids: &[Uuid],
+    delivery: Option<Uuid>,
 ) -> Result<(), AppError> {
+    if let Some(key) = delivery {
+        sqlx::query("UPDATE chat_messages SET delivery_id = $1 WHERE id = $2")
+            .bind(key)
+            .bind(msg.id)
+            .execute(&mut *conn)
+            .await
+            .map_err(db)?;
+    }
     if attach_ids.is_empty() {
         return Ok(());
     }

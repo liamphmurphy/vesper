@@ -326,10 +326,21 @@ impl Spine {
     async fn post(&self, chat_id: Uuid, body: &str) {
         let mut msg = ChatMessageInput::default();
         msg.body = body.into();
-        self.runs
-            .post_chat_message(self.workspace_id, self.user_id, chat_id, msg)
+        msg.delivery_id = Some(Uuid::new_v4());
+        let original = self
+            .runs
+            .post_chat_message(self.workspace_id, self.user_id, chat_id, msg.clone())
             .await
             .expect("post chat message");
+        let replay = self
+            .runs
+            .post_chat_message(self.workspace_id, self.user_id, chat_id, msg)
+            .await
+            .expect("recover lost acknowledgement");
+        assert_eq!(
+            original.id, replay.id,
+            "the same delivery must never start another turn"
+        );
     }
 
     async fn run_id(&self, chat_id: Uuid) -> Uuid {

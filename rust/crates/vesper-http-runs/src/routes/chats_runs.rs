@@ -2851,7 +2851,7 @@ async fn list_chat_messages(
         .map_err(|e| db_err("chat delivery receipt", e))?;
         return Ok(json_response(
             StatusCode::OK,
-            &serde_json::json!({"delivered":delivered}),
+            &serde_json::json!({"messages":[],"has_more":false,"delivered":delivered}),
         ));
     }
     let limit = q.limit.unwrap_or(100);

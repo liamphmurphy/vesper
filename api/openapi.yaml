@@ -2590,6 +2590,7 @@ paths:
       summary: Messages in order of seq
       tags: [chats]
       parameters:
+        - { name: delivery_id, in: query, description: Check this receipt independently of message pagination. Returns delivered with an empty page., schema: { type: string, format: uuid } }
         - { name: after, in: query, description: Only messages with a greater seq (refetch after chat.updated), schema: { type: integer, minimum: 0 } }
         - { name: before, in: query, description: Only messages with a smaller seq (page back through history), schema: { type: integer, minimum: 1 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
@@ -2604,6 +2605,7 @@ paths:
                 properties:
                   messages: { type: array, items: { $ref: "#/components/schemas/ChatMessage" } }
                   has_more: { type: boolean, description: Older messages exist before the first one returned }
+                  delivered: { type: boolean, description: Present for a delivery_id lookup }
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
     post:
@@ -3038,6 +3040,7 @@ paths:
       summary: List recent Mail Butler triage decisions
       tags: [mail]
       parameters:
+        - { name: id, in: query, description: Look up one decision in the current account, schema: { type: string, format: uuid } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
         "200":
@@ -9750,6 +9753,7 @@ components:
       type: object
       required: [body]
       properties:
+        delivery_id: { type: string, format: uuid, description: Use a new ID per send. Reusing the ID in this chat returns the stored message while it exists. }
         research: { type: boolean, description: "Ask for a research plan to approve instead of an answer" }
         voice: { type: boolean, description: "Said out loud in Live Voice: the reply is short and conversational, at the quickest automatic effort (a chat's chosen effort still applies)" }
         body: { type: string, minLength: 1, maxLength: 100000 }
@@ -9789,6 +9793,14 @@ components:
       type: object
       required: [body]
       properties:
+        expected_tail:
+          type: array
+          description: Ordered pairs of message ID and Markdown from the newest user message to the end. Returns 409 on mismatch.
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items: { type: string }
         body: { type: string }
         harness: { $ref: "#/components/schemas/Harness" }
         model: { type: string, description: "Optional model override when redoing or regenerating the last turn" }
