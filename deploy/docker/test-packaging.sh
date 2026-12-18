@@ -130,6 +130,7 @@ for df in "${VESPER_DOCKERFILE}" "${RUNNER_DOCKERFILE}"; do
   assert_grep 'id=vesper-cargo-registry,target=/usr/local/cargo/registry' "${df}" "${df} mounts shared Cargo registry cache"
   assert_grep 'id=vesper-cargo-target-\$\{TARGETARCH\},target=/src/rust/target' "${df}" "${df} mounts arch-scoped Cargo target cache"
   assert_grep 'RUSTFLAGS="-C link-arg=-fuse-ld=mold"' "${df}" "${df} links release builds with mold"
+  assert_no_grep '^ARG CARGO_BUILD_JOBS=[[:space:]]*$' "${df}" "${df} must not export an empty CARGO_BUILD_JOBS env var to Cargo"
 done
 pass "both Dockerfiles share an identical mold-enabled builder stage and BuildKit Cargo cache mounts"
 
