@@ -85,7 +85,7 @@ impl ToolContext {
 
         use base64::Engine as _;
         use serde_json::json;
-        use vesper_proto::runner_node::{
+        use vesper_node_proto::{
             MAX_WORKSPACE_FILE_READ_BYTES, NodeJobKind, NodeJobRequest,
             validate_workspace_read_path,
         };

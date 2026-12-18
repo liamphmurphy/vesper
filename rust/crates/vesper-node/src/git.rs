@@ -14,7 +14,7 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_harness::login_files::{HARNESS_LOGIN_FILES, LOGIN_EXCLUDE_PATTERNS, is_login_file};
-use vesper_proto::runner_node::RepoCheckoutSpec;
+use vesper_node_proto::RepoCheckoutSpec;
 
 use crate::credentials::validate_safe_relative_path;
 use crate::error::NodeError;

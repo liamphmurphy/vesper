@@ -372,7 +372,7 @@ fn open_existing_parent(root: &Path, rel: &Path) -> Option<(OwnedFd, CString)> {
 pub(crate) fn drain_images(root: &Path) -> Option<Vec<(String, Vec<u8>)>> {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
-    use vesper_proto::runner_node::{IMAGE_BYTES, IMAGE_SLOTS};
+    use vesper_node_proto::{IMAGE_BYTES, IMAGE_SLOTS};
     let (dir, _) = open_existing_parent(root, Path::new(".vesper-run/outbox/.keep"))?;
     // Enumerate the pinned directory itself. Darwin's /dev/fd entries cannot
     // be listed with read_dir, and reopening the workspace path would race
@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn drain_images_takes_only_files_that_live_in_the_outbox() {
-        use vesper_proto::runner_node::IMAGE_BYTES;
+        use vesper_node_proto::IMAGE_BYTES;
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let root = tmp.path().join("ws");

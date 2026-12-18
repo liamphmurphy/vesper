@@ -15,7 +15,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vesper_node::{BoxTurnFuture, TurnExecutionContext, TurnExecutor};
-use vesper_proto::runner_node::{RunnerTurnEvent, TurnJobKind, TurnJobRequest, TurnJobResult};
+use vesper_node_proto::{RunnerTurnEvent, TurnJobKind, TurnJobRequest, TurnJobResult};
 use vesper_runner::engine::node_control::ControlClient;
 
 type JobFuture<'a> = Pin<Box<dyn Future<Output = TurnJobResult> + Send + 'a>>;

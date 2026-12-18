@@ -28,8 +28,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame as TungCloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use uuid::Uuid;
+use vesper_node_proto::{TunnelOpen, TunnelProtocol};
 use vesper_proto::error::ErrorCode;
-use vesper_proto::runner_node::{TunnelOpen, TunnelProtocol};
 use vesper_realtime::node_tunnel::{NodeTunnelError, TunnelHttpRequest, TunnelHttpResponse};
 use vesper_runner::engine::desktop_vm::{
     CreateDesktopSpec, DesktopCapabilities, DesktopControlMode, DesktopDevOverlayReq,
@@ -191,8 +191,8 @@ fn resolve_remote_desktop_node(
             .into_iter()
             .find(|w| {
                 w.node_id == snap.node_id
-                    && w.kind == vesper_proto::runner_node::WorkloadKind::DesktopVm
-                    && w.state == vesper_proto::runner_node::WorkloadState::Running
+                    && w.kind == vesper_node_proto::WorkloadKind::DesktopVm
+                    && w.state == vesper_node_proto::WorkloadState::Running
             })
             && let Some(port) = tracked.select_port(header_port)
         {
@@ -207,8 +207,8 @@ fn resolve_remote_desktop_node(
         .list_for_workspace(workspace_id)
         .into_iter()
         .find(|w| {
-            w.kind == vesper_proto::runner_node::WorkloadKind::DesktopVm
-                && w.state == vesper_proto::runner_node::WorkloadState::Running
+            w.kind == vesper_node_proto::WorkloadKind::DesktopVm
+                && w.state == vesper_node_proto::WorkloadState::Running
                 && state.node_tunnels.has_node(&w.node_id)
         })
         && let Some(port) = tracked.select_port(header_port)
@@ -668,13 +668,13 @@ async fn start_desktop(
             .into_iter()
             .find(|n| {
                 n.pinned_chat_id.is_none()
-                    && n.admin_state == vesper_proto::runner_node::NodeAdminState::Active
+                    && n.admin_state == vesper_node_proto::NodeAdminState::Active
             })
         {
-            let spec = vesper_proto::runner_node::WorkloadSpec {
+            let spec = vesper_node_proto::WorkloadSpec {
                 workload_id: format!("desktop:{id}"),
                 workspace_id: user.workspace_id.to_string(),
-                kind: vesper_proto::runner_node::WorkloadKind::DesktopVm,
+                kind: vesper_node_proto::WorkloadKind::DesktopVm,
                 run_id: None,
                 config: serde_json::json!({ "desktop_id": id }),
                 env: std::collections::BTreeMap::new(),
@@ -685,7 +685,7 @@ async fn start_desktop(
                 .manage_and_wait(
                     &state.node_leases,
                     &node.node_id,
-                    vesper_proto::runner_node::WorkloadAction::Start,
+                    vesper_node_proto::WorkloadAction::Start,
                     spec,
                     Duration::from_secs(30),
                 )
@@ -740,10 +740,10 @@ async fn stop_desktop(
             .get(&format!("desktop:{id}"))
             .filter(|w| w.workspace_id == user.workspace_id)
         {
-            let spec = vesper_proto::runner_node::WorkloadSpec {
+            let spec = vesper_node_proto::WorkloadSpec {
                 workload_id: format!("desktop:{id}"),
                 workspace_id: user.workspace_id.to_string(),
-                kind: vesper_proto::runner_node::WorkloadKind::DesktopVm,
+                kind: vesper_node_proto::WorkloadKind::DesktopVm,
                 run_id: None,
                 config: serde_json::json!({ "desktop_id": id }),
                 env: std::collections::BTreeMap::new(),
@@ -754,7 +754,7 @@ async fn stop_desktop(
                 .manage_and_wait(
                     &state.node_leases,
                     &tracked_existing.node_id,
-                    vesper_proto::runner_node::WorkloadAction::Stop,
+                    vesper_node_proto::WorkloadAction::Stop,
                     spec,
                     Duration::from_secs(30),
                 )
@@ -1630,7 +1630,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_remote_desktop_node_enforces_workspace_membership_and_advertised_ports() {
-        use vesper_proto::runner_node::{
+        use vesper_node_proto::{
             ClientFrame, NodeAdminState, NodeDiskStats, NodePowerState,
             RUNNER_NODE_PROTOCOL_VERSION,
         };

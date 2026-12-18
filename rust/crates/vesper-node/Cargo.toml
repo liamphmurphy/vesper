@@ -33,6 +33,7 @@ url.workspace = true
 uuid.workspace = true
 vesper-harness.workspace = true
 vesper-proto.workspace = true
+vesper-node-proto.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

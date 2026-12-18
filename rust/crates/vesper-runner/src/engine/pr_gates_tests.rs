@@ -1225,17 +1225,22 @@ checks:
     assert_eq!(tests_ch.subcommands[0].command, "ci: playwright-e2e");
 
     // Now enforce a v2 `needs: [mac]` check alongside a sibling `linux-rust`
-    // check when VESPER_MACOS is unset: the unmet `mac` capability probe must
-    // fail fast with OUTCOME_ERROR (`probe_failed`) WITHOUT cancelling the
-    // healthy sibling `linux-rust` lane, and subsequent `mac` checks in the
-    // same lane must also resolve to `probe_failed` rather than staying pending.
+    // build check and a separate `lint` gate when VESPER_MACOS is unset: the
+    // pre-flight capability check must fail fast with OUTCOME_ERROR
+    // (`probe_failed`) BEFORE launching slow sibling pools (`linux-rust-build`
+    // and `linux-rust-lint`), resolving every `mac` check to `probe_failed`
+    // and skipping unaffected checks cleanly.
     let mac_cfg = crate::prgates::config::parse_yaml(
         br#"version: 2
 checks:
+  - id: linux-rust-lint
+    gate: lint
+    pool: linux-rust
+    run: mkdir -p .vesper-run && sleep 0.5 && echo ok > .vesper-run/linux-lint-ran
   - id: linux-rust-build
     gate: build
     pool: linux-rust
-    run: mkdir -p .vesper-run && sleep 0.15 && echo ok > .vesper-run/linux-sibling-ran
+    run: mkdir -p .vesper-run && sleep 0.5 && echo ok > .vesper-run/linux-sibling-ran
   - id: mac-swift-build
     gate: build
     pool: mac
@@ -1265,7 +1270,7 @@ checks:
     let mac_params = PrGateRunJobParams {
         repository: REPO.into(),
         branch: BRANCH.into(),
-        policy: parse_policy(&json!({"preset": "custom", "build": true})),
+        policy: parse_policy(&json!({"preset": "custom", "build": true, "lint": true})),
         user_id: e.me.to_string(),
         ..PrGateRunJobParams::default()
     };
@@ -1275,7 +1280,7 @@ checks:
         .await;
     assert!(
         started.elapsed() < Duration::from_secs(2),
-        "unmet mac capability probe took {:?} (>= 2s)",
+        "unmet mac capability pre-flight took {:?} (>= 2s)",
         started.elapsed()
     );
     assert!(
@@ -1283,8 +1288,12 @@ checks:
         "unmet mac check must not execute cmd.run"
     );
     assert!(
-        ws.join(".vesper-run/linux-sibling-ran").exists(),
-        "healthy linux-rust sibling lane must still run when mac probe fails"
+        !ws.join(".vesper-run/linux-sibling-ran").exists(),
+        "slow linux-rust sibling lane must not launch when pre-flight capability check fails"
+    );
+    assert!(
+        !ws.join(".vesper-run/linux-lint-ran").exists(),
+        "slow lint gate must not launch when pre-flight capability check fails"
     );
     assert_eq!(mac_rep.verdict, VERDICT_INCONCLUSIVE, "{mac_rep:?}");
     assert_eq!((mac_rep.failed_count, mac_rep.error_count), (0, 1));
@@ -1293,12 +1302,20 @@ checks:
     assert_eq!(build_ch.outcome, OUTCOME_ERROR);
     assert_eq!(build_ch.cause_code, "probe_failed");
     assert_eq!(build_ch.subcommands.len(), 3, "{build_ch:?}");
-    assert_eq!(build_ch.subcommands[0].status, STATUS_PASSED);
-    assert_eq!(build_ch.subcommands[0].outcome, OUTCOME_PASS);
+    assert_eq!(build_ch.subcommands[0].status, STATUS_SKIPPED);
+    assert_eq!(build_ch.subcommands[0].outcome, OUTCOME_NOT_APPLICABLE);
     assert_eq!(build_ch.subcommands[1].outcome, OUTCOME_ERROR);
     assert_eq!(build_ch.subcommands[1].cause_code, "probe_failed");
     assert_eq!(build_ch.subcommands[2].outcome, OUTCOME_ERROR);
     assert_eq!(build_ch.subcommands[2].cause_code, "probe_failed");
+    let lint_ch = mac_rep.checks.iter().find(|g| g.id == GATE_LINT).unwrap();
+    assert_eq!(lint_ch.status, STATUS_SKIPPED);
+    assert_eq!(lint_ch.outcome, OUTCOME_NOT_APPLICABLE);
+    assert!(
+        lint_ch
+            .summary
+            .contains("pre-flight capability check failed")
+    );
 
     e.finish().await;
 }

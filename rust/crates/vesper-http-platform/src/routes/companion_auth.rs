@@ -3530,10 +3530,7 @@ async fn handle_start_sign_in(
     }
     let live = state
         .node_jobs
-        .pick_capable_node(
-            user.workspace_id,
-            vesper_proto::runner_node::NodeJobKind::SignIn,
-        )
+        .pick_capable_node(user.workspace_id, vesper_node_proto::NodeJobKind::SignIn)
         .is_some();
     if !live {
         return Err(ApiError::new(

@@ -21,7 +21,7 @@ toml = "1"
 url = "2"
 vesper-client-api.workspace = true
 vesper-client-store.workspace = true
-vesper-proto.workspace = true
+vesper-node-proto.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

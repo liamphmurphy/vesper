@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_harness::core::TurnResult;
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     EmbeddedTurnOperation as Op, EmbeddedTurnRequest, PreparedTurnSpec, TurnJobKind,
     TurnJobRequest, TurnJobResult,
 };

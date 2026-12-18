@@ -19,14 +19,14 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, Notify, mpsc};
 use tokio_util::sync::CancellationToken;
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     AttachmentDigest, ClientFrame, NodeAdminState, NodePowerState, PreparedCredentialBundle,
     PreparedTurnSpec, RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_PROTOCOL_VERSION, RUNNER_NODE_WS_PATH,
     RepoCheckoutSpec, RulesFileSpec, ServerFrame, TunnelDataHeader, TunnelOpen, TunnelProtocol,
     TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction, WorkloadKind, WorkloadSpec,
     WorkloadState,
 };
-use vesper_proto::runner_node::{RunnerPolicyMode, RunnerTurnEvent, RunnerTurnUsage};
+use vesper_node_proto::{RunnerPolicyMode, RunnerTurnEvent, RunnerTurnUsage};
 
 use crate::blobs::{NodeCasBlobClient, NodeCasBlobConfig};
 use crate::credentials::{ZeroizingCredentialGuard, open_readonly};
@@ -989,7 +989,7 @@ async fn process_turn_executor_and_reverse_loopback_tunnel_work() {
             payload,
         } = ev
             && event_type == "lifecycle"
-            && payload["state"] == vesper_proto::runner_node::TURN_TIMING_STATE
+            && payload["state"] == vesper_node_proto::TURN_TIMING_STATE
         {
             timings.push(payload);
         }

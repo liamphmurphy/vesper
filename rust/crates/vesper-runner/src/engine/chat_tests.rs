@@ -849,7 +849,7 @@ async fn eval_turn_fail_chat_marks_failed_and_ends_segment() {
 #[tokio::test]
 async fn node_turn_keeps_staged_images_only_when_the_run_generates_images() {
     use vesper_core::blob::{BlobError, Store};
-    use vesper_proto::runner_node::image_slot_key;
+    use vesper_node_proto::image_slot_key;
 
     let Some(e) = setup().await else { return };
     let dir = tempfile::tempdir().unwrap();

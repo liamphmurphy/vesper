@@ -34,8 +34,8 @@ use vesper_customapps::dbstudio::{
 };
 use vesper_db::identity::User;
 use vesper_harness::agentdef::Mode;
+use vesper_node_proto::{TunnelOpen, TunnelProtocol};
 use vesper_proto::error::ErrorCode;
-use vesper_proto::runner_node::{TunnelOpen, TunnelProtocol};
 use vesper_realtime::node_tunnel::{NodeTunnelError, TunnelHttpRequest, TunnelHttpResponse};
 
 use crate::error::{ApiError, json_response};
@@ -1459,8 +1459,8 @@ fn resolve_remote_customapp_node(
             .into_iter()
             .find(|w| {
                 w.node_id == snap.node_id
-                    && w.kind == vesper_proto::runner_node::WorkloadKind::CustomApp
-                    && w.state == vesper_proto::runner_node::WorkloadState::Running
+                    && w.kind == vesper_node_proto::WorkloadKind::CustomApp
+                    && w.state == vesper_node_proto::WorkloadState::Running
             })
             && let Some(port) = tracked.select_port(header_port)
         {
@@ -1475,8 +1475,8 @@ fn resolve_remote_customapp_node(
         .list_for_workspace(workspace_id)
         .into_iter()
         .find(|w| {
-            w.kind == vesper_proto::runner_node::WorkloadKind::CustomApp
-                && w.state == vesper_proto::runner_node::WorkloadState::Running
+            w.kind == vesper_node_proto::WorkloadKind::CustomApp
+                && w.state == vesper_node_proto::WorkloadState::Running
                 && state.node_tunnels.has_node(&w.node_id)
         })
         && let Some(port) = tracked.select_port(header_port)

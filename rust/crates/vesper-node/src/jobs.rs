@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     NodeJobEvent, NodeJobKind, NodeJobRequest, NodeJobResult, WorkloadAction, WorkloadSpec,
     WorkloadState,
 };
@@ -139,9 +139,7 @@ impl NodeJobHandler for ProcessReadWorkspaceFileHandler {
         let workspaces_dir = self.workspaces_dir.clone();
         Box::pin(async move {
             use base64::Engine as _;
-            use vesper_proto::runner_node::{
-                MAX_WORKSPACE_FILE_READ_BYTES, validate_workspace_read_path,
-            };
+            use vesper_node_proto::{MAX_WORKSPACE_FILE_READ_BYTES, validate_workspace_read_path};
 
             let err_out = |msg: String| NodeJobResult {
                 job_id: req.job_id.clone(),

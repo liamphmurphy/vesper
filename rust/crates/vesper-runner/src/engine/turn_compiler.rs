@@ -1,5 +1,5 @@
 //! Plane 1 `TurnCompiler` & Just-in-Time `SecretBroker`: compiles self-contained
-//! [`vesper_proto::runner_node::PreparedTurnSpec`] payloads so compute nodes
+//! [`vesper_node_proto::PreparedTurnSpec`] payloads so compute nodes
 //! execute turns without `PgPool` or `SECRETS_KEY`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,8 +18,8 @@ use vesper_harness::agentdef::{
 };
 use vesper_harness::instructions::{AGENTS_SECTION_PATH, instruction_files, persona_agents_md};
 use vesper_harness::skills::{SKILLS_EXCLUDE_FILE, merge_skills, skill_files_for};
-use vesper_proto::runner_node::RunnerPolicyMode;
-use vesper_proto::runner_node::{
+use vesper_node_proto::RunnerPolicyMode;
+use vesper_node_proto::{
     AttachmentDigest, ISOLATION_CONTAINED, ISOLATION_HOST, ISOLATION_MICROVM, McpServerSpec,
     PreparedCredentialBundle, PreparedTurnSpec, RepoCheckoutSpec, RulesFileSpec,
 };

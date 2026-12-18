@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
-use vesper_proto::runner_node::{NodeJobKind, NodeJobRequest};
+use vesper_node_proto::{NodeJobKind, NodeJobRequest};
 use vesper_realtime::node_jobs::{NodeJobDispatcher, NodeJobError};
 use vesper_realtime::node_lease::NodeLeaseCoordinator;
 use vesper_runner::chatmodels::store as qcm;

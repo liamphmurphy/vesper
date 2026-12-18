@@ -3,7 +3,7 @@
 //! decides whether they become chat attachments (it checks the run may
 //! generate images); a node only stages what the compiled spec asked for.
 use crate::{NodeCasBlobClient, turn_common::TRANSCRIPT_BUCKET};
-use vesper_proto::runner_node::{IMAGE_BYTES, IMAGE_SLOTS, PreparedTurnSpec, image_slot_key};
+use vesper_node_proto::{IMAGE_BYTES, IMAGE_SLOTS, PreparedTurnSpec, image_slot_key};
 
 /// The rules file `TurnCompiler` writes when the turn may generate images.
 const OUTBOX_MARKER: &str = ".vesper-run/outbox/.keep";
@@ -57,8 +57,8 @@ pub async fn stage(
 }
 
 /// Report the same warning from both executors without leaking host paths.
-pub fn outbox_warning() -> vesper_proto::runner_node::RunnerTurnEvent {
-    vesper_proto::runner_node::RunnerTurnEvent::RunEvent {
+pub fn outbox_warning() -> vesper_node_proto::RunnerTurnEvent {
+    vesper_node_proto::RunnerTurnEvent::RunEvent {
         event_type: "lifecycle".into(),
         payload: serde_json::json!({
             "state": "chat_images_failed",

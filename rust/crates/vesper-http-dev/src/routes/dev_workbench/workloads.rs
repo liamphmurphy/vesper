@@ -12,8 +12,8 @@ use super::{
 };
 use axum::body::Bytes;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use vesper_node_proto::{WorkloadAction, WorkloadKind, WorkloadState};
 use vesper_proto::error::ErrorCode;
-use vesper_proto::runner_node::{WorkloadAction, WorkloadKind, WorkloadState};
 use vesper_realtime::node_workloads::{NodeWorkloadError, TrackedWorkload, WaitPolicy};
 
 /// How long a request waits for the node before answering `202`; the action keeps going and

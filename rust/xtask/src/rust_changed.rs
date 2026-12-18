@@ -19,6 +19,7 @@ use clap::ValueEnum;
 use serde::Deserialize;
 
 use crate::check_gates_parity::collect_rust_embedders;
+use crate::check_sql::is_checked_sql_source;
 use crate::glob::match_any_glob;
 use crate::lint_macos::walk_files;
 
@@ -49,6 +50,10 @@ const ALL_GLOBS: &[&str] = &[
     "rust/vesper-client/domain-api-schemas.yaml",
     "protocol/**",
 ];
+
+/// Directories under `rust/` that define their own standalone `[workspace]`
+/// and are never built or tested by `rust/Cargo.toml`.
+const STANDALONE_WORKSPACES: &[&str] = &["rust/vesper-gpui", "rust/contained-exec"];
 
 const SQL_MARKERS: &[&str] = &[
     "sqlx::",
@@ -127,13 +132,21 @@ struct Workspace {
     rdeps_runtime: BTreeMap<String, BTreeSet<String>>,
     /// dependency -> dependents through dev edges.
     rdeps_dev: BTreeMap<String, BTreeSet<String>>,
+    /// Standalone sub-workspace directories under `rust/` (e.g. `rust/vesper-gpui`).
+    standalone_dirs: BTreeSet<String>,
 }
 
 impl Workspace {
     fn from_metadata(meta: &Metadata, root: &Path) -> Result<Self> {
         let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let members: BTreeSet<&str> = meta.workspace_members.iter().map(String::as_str).collect();
-        let mut ws = Workspace::default();
+        let mut ws = Workspace {
+            standalone_dirs: STANDALONE_WORKSPACES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            ..Workspace::default()
+        };
         let mut id_to_name: BTreeMap<&str, &str> = BTreeMap::new();
         for p in &meta.packages {
             if !members.contains(p.id.as_str()) {
@@ -185,6 +198,17 @@ impl Workspace {
             }
         }
         Ok(ws)
+    }
+
+    /// Whether `path` belongs to a standalone Cargo workspace under `rust/`
+    /// that `rust/Cargo.toml` does not build or test.
+    fn is_standalone(&self, path: &str) -> bool {
+        self.standalone_dirs.iter().any(|dir| {
+            path == dir
+                || path
+                    .strip_prefix(dir.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        })
     }
 
     /// The package whose directory is the longest prefix of `path`.
@@ -314,6 +338,7 @@ fn full_reason(changed: &[String], ws: Option<&Workspace>, full_flag: bool) -> O
             if f.starts_with("rust/")
                 && !f.starts_with("rust/target/")
                 && !f.ends_with(".md")
+                && !ws.is_standalone(f)
                 && ws.owner(f).is_none()
             {
                 return Some(format!("{f} is not owned by any workspace package"));
@@ -397,6 +422,20 @@ fn cargo_all(parts: &[&str], tail: &[&str]) -> Step {
     Step::Cargo(a)
 }
 
+fn cargo_workspace_excluding(parts: &[&str], excludes: &BTreeSet<String>, tail: &[&str]) -> Step {
+    let mut a: Vec<String> = parts.iter().map(|s| s.to_string()).collect();
+    a.extend([
+        "--manifest-path".into(),
+        "rust/Cargo.toml".into(),
+        "--workspace".into(),
+    ]);
+    for p in excludes {
+        a.extend(["--exclude".into(), p.clone()]);
+    }
+    a.extend(tail.iter().map(|s| s.to_string()));
+    Step::Cargo(a)
+}
+
 /// Builds the plan for lint/test/bins. `doc_pkgs` holds packages whose sources
 /// contain doc-test fences (only consulted for directly changed lib packages).
 fn plan_mode(
@@ -452,23 +491,43 @@ fn plan_mode(
             });
         }
         Mode::Test => {
-            if nextest {
-                plan.steps.push(if all {
-                    cargo_all(
+            // Run directly changed packages before transitive reverse dependents
+            // so regressions in edited crates fail fast instead of waiting for
+            // hundreds or thousands of downstream workspace tests.
+            let nextest_tail = ["--no-tests=pass", "--retries", "1"];
+            let test_pkgs = |set: &BTreeSet<String>| {
+                if nextest {
+                    cargo(&["nextest", "run"], set, &nextest_tail)
+                } else {
+                    cargo(&["test"], set, &[])
+                }
+            };
+            if all {
+                if !plan.direct.is_empty() && plan.direct.len() < ws.pkgs.len() {
+                    plan.steps.push(test_pkgs(&plan.direct));
+                    plan.steps.push(if nextest {
+                        cargo_workspace_excluding(&["nextest", "run"], &plan.direct, &nextest_tail)
+                    } else {
+                        cargo_workspace_excluding(&["test"], &plan.direct, &[])
+                    });
+                } else if nextest {
+                    plan.steps.push(cargo_all(
                         &["nextest", "run"],
                         &["--workspace", "--no-tests=pass", "--retries", "1"],
-                    )
+                    ));
                 } else {
-                    cargo(
-                        &["nextest", "run"],
-                        pkgs,
-                        &["--no-tests=pass", "--retries", "1"],
-                    )
-                });
-                if all {
+                    plan.steps.push(cargo_all(&["test"], &["--workspace"]));
+                }
+                if nextest {
                     plan.steps
                         .push(cargo_all(&["test"], &["--workspace", "--doc"]));
-                } else {
+                }
+            } else {
+                let transitive: BTreeSet<String> = pkgs.difference(&plan.direct).cloned().collect();
+                if !plan.direct.is_empty() {
+                    plan.steps.push(test_pkgs(&plan.direct));
+                }
+                if nextest {
                     let docs: BTreeSet<String> = plan
                         .direct
                         .iter()
@@ -480,12 +539,9 @@ fn plan_mode(
                         plan.steps.push(cargo(&["test"], &docs, &["--doc"]));
                     }
                 }
-            } else {
-                plan.steps.push(if all {
-                    cargo_all(&["test"], &["--workspace"])
-                } else {
-                    cargo(&["test"], pkgs, &[])
-                });
+                if !transitive.is_empty() {
+                    plan.steps.push(test_pkgs(&transitive));
+                }
             }
         }
         Mode::Bins => {
@@ -523,7 +579,7 @@ fn sql_reason(
         }
     }
     for f in changed {
-        if f.ends_with(".rs")
+        if is_checked_sql_source(f)
             && let Some(text) = read(f)
             && let Some(m) = SQL_MARKERS.iter().find(|m| text.contains(**m))
         {
@@ -702,6 +758,28 @@ fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| v.trim() == "1")
 }
 
+/// Finds directories directly under `rust/` whose `Cargo.toml` declares its own `[workspace]`.
+fn discover_standalone_workspaces(root: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let Ok(entries) = fs::read_dir(root.join("rust")) else {
+        return out;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let manifest = path.join("Cargo.toml");
+        if let Ok(text) = fs::read_to_string(&manifest)
+            && text.lines().any(|l| l.trim() == "[workspace]")
+            && let Some(name) = path.file_name().and_then(|n| n.to_str())
+        {
+            out.insert(format!("rust/{name}"));
+        }
+    }
+    out
+}
+
 pub fn run(root: &Path, mode: Mode, plan_only: bool) -> Result<bool> {
     let changed = discover_changed(root);
     if changed.is_empty() {
@@ -716,7 +794,9 @@ pub fn run(root: &Path, mode: Mode, plan_only: bool) -> Result<bool> {
         })
     } else {
         let meta = cargo_metadata(root)?;
-        let ws = Workspace::from_metadata(&meta, root)?;
+        let mut ws = Workspace::from_metadata(&meta, root)?;
+        ws.standalone_dirs
+            .extend(discover_standalone_workspaces(root));
         let embedders = if full_reason(&changed, Some(&ws), full_flag).is_some() {
             BTreeMap::new()
         } else {
@@ -893,6 +973,41 @@ mod tests {
     }
 
     #[test]
+    fn standalone_workspaces_do_not_trigger_full_sweep() {
+        let ws = chain_ws();
+        for f in [
+            "rust/vesper-gpui/src/shell/host.rs",
+            "rust/vesper-gpui/Cargo.toml",
+            "rust/vesper-gpui/Cargo.lock",
+            "rust/contained-exec/src/main.rs",
+        ] {
+            assert!(
+                full_reason(&strs(&[f]), Some(&ws), false).is_none(),
+                "standalone workspace file {f} must not trigger full sweep"
+            );
+            for mode in [Mode::Lint, Mode::Test, Mode::Bins] {
+                let p = plan(mode, &[f], false, true, &[]);
+                assert!(p.full_reason.is_none(), "{mode:?} on {f}");
+                assert!(p.steps.is_empty(), "{mode:?} on {f}");
+                assert_eq!(
+                    p.skip.as_deref(),
+                    Some("no affected Rust packages; skipping"),
+                    "{mode:?} on {f}"
+                );
+            }
+        }
+        // Prefix boundary: a directory that merely starts with the same string is NOT standalone.
+        assert!(
+            full_reason(
+                &strs(&["rust/vesper-gpui-extra/src/lib.rs"]),
+                Some(&ws),
+                false
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
     fn embedded_asset_marks_embedding_package() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
@@ -954,18 +1069,40 @@ mod tests {
         for m in SQL_MARKERS {
             let text = format!("let q = \"{m}x\";");
             assert!(
-                sql_reason(&strs(&["rust/a.rs"]), false, |_| Some(text.clone())).is_some(),
+                sql_reason(&strs(&["rust/crates/vesper-db/src/a.rs"]), false, |_| Some(
+                    text.clone()
+                ))
+                .is_some(),
                 "{m}"
             );
         }
         assert!(
-            sql_reason(&strs(&["rust/a.rs"]), false, |_| Some(
+            sql_reason(&strs(&["rust/crates/vesper-db/src/a.rs"]), false, |_| Some(
                 "fn main() {}".into()
             ))
             .is_none()
         );
+        // Standalone workspaces, client crates, test files, and non-Postgres files never trigger.
+        for ignored in [
+            "rust/vesper-gpui/src/shell/hub.rs",
+            "rust/contained-exec/src/main.rs",
+            "rust/crates/client/vesper-client-chat/src/lib.rs",
+            "rust/vesper-client/src/lib.rs",
+            "rust/xtask/src/rust_changed.rs",
+            "rust/crates/vesper-db/src/foo_tests.rs",
+            "rust/crates/vesper-db/tests/integration.rs",
+            "rust/crates/vesper-customapps/src/customapps/sqlite.rs",
+        ] {
+            assert!(
+                sql_reason(&strs(&[ignored]), false, |_| Some(
+                    "let action = \"DELETE item\";".into()
+                ))
+                .is_none(),
+                "{ignored} must not trigger check-sql"
+            );
+        }
         // deleted file (unreadable) and non-rs file never trigger
-        assert!(sql_reason(&strs(&["rust/a.rs"]), false, none).is_none());
+        assert!(sql_reason(&strs(&["rust/crates/vesper-db/src/a.rs"]), false, none).is_none());
         assert!(sql_reason(&strs(&["docs/a.md"]), false, |_| Some("SELECT x".into())).is_none());
         let p = plan_sql(&strs(&["docs/a.md"]), false, none);
         assert_eq!(
@@ -1015,7 +1152,7 @@ mod tests {
 
     #[test]
     fn test_commands_and_doc_selection() {
-        // a changed: affected a,b,c,d,e; a is a lib with doc tests, d (not direct) has some too.
+        // a changed: direct={a}, transitive={b,c,d,e}; direct tests and docs run before transitive rdeps.
         let p = plan(
             Mode::Test,
             &["rust/crates/a/src/lib.rs"],
@@ -1026,11 +1163,18 @@ mod tests {
         assert_eq!(
             cargo_args(&p),
             vec![
-                "nextest run --manifest-path rust/Cargo.toml -p a -p b -p c -p d -p e --no-tests=pass --retries 1",
+                "nextest run --manifest-path rust/Cargo.toml -p a --no-tests=pass --retries 1",
                 "test --manifest-path rust/Cargo.toml -p a --doc",
+                "nextest run --manifest-path rust/Cargo.toml -p b -p c -p d -p e --no-tests=pass --retries 1",
             ]
         );
-        // no doc tests -> no doc step; bin-only direct pkg -> no doc step
+        // Leaf crate with no transitive dependents -> single nextest step (no empty second step).
+        let p = plan(Mode::Test, &["rust/crates/d/src/lib.rs"], false, true, &[]);
+        assert_eq!(
+            cargo_args(&p),
+            vec!["nextest run --manifest-path rust/Cargo.toml -p d --no-tests=pass --retries 1"]
+        );
+        // bin-only direct pkg -> no doc step, direct before transitive e.
         let p = plan(
             Mode::Test,
             &["rust/bins/c/src/main.rs"],
@@ -1038,7 +1182,14 @@ mod tests {
             true,
             &["c"],
         );
-        assert_eq!(cargo_args(&p).len(), 1);
+        assert_eq!(
+            cargo_args(&p),
+            vec![
+                "nextest run --manifest-path rust/Cargo.toml -p c --no-tests=pass --retries 1",
+                "nextest run --manifest-path rust/Cargo.toml -p e --no-tests=pass --retries 1",
+            ]
+        );
+        // cargo test fallback also runs direct packages before transitive dependents.
         let p = plan(
             Mode::Test,
             &["rust/crates/a/src/lib.rs"],
@@ -1048,13 +1199,33 @@ mod tests {
         );
         assert_eq!(
             cargo_args(&p),
-            vec!["test --manifest-path rust/Cargo.toml -p a -p b -p c -p d -p e"]
+            vec![
+                "test --manifest-path rust/Cargo.toml -p a",
+                "test --manifest-path rust/Cargo.toml -p b -p c -p d -p e",
+            ]
         );
+        // Full fallback with no directly-changed crate -> single workspace pass.
         let p = plan(Mode::Test, &["rust/Cargo.lock"], false, true, &[]);
         assert_eq!(
             cargo_args(&p),
             vec![
                 "nextest run --manifest-path rust/Cargo.toml --workspace --no-tests=pass --retries 1",
+                "test --manifest-path rust/Cargo.toml --workspace --doc",
+            ]
+        );
+        // Full fallback WITH a directly-changed crate -> direct runs first, then remaining workspace.
+        let p = plan(
+            Mode::Test,
+            &["rust/Cargo.lock", "rust/crates/d/src/lib.rs"],
+            false,
+            true,
+            &[],
+        );
+        assert_eq!(
+            cargo_args(&p),
+            vec![
+                "nextest run --manifest-path rust/Cargo.toml -p d --no-tests=pass --retries 1",
+                "nextest run --manifest-path rust/Cargo.toml --workspace --exclude d --no-tests=pass --retries 1",
                 "test --manifest-path rust/Cargo.toml --workspace --doc",
             ]
         );
@@ -1117,5 +1288,36 @@ mod tests {
             (Some("/t".to_string()), "4".to_string())
         );
         assert_eq!(child_env(Some(" "), Some("")), (None, "2".to_string()));
+    }
+
+    #[test]
+    fn vesper_node_proto_changes_do_not_affect_vesper_client() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("repo root");
+        let meta = cargo_metadata(root).expect("cargo metadata");
+        let ws = Workspace::from_metadata(&meta, root).expect("workspace");
+        let p = plan_mode(
+            Mode::Test,
+            &strs(&["rust/crates/vesper-node-proto/src/runner_node.rs"]),
+            &ws,
+            &BTreeMap::new(),
+            false,
+            true,
+            &BTreeSet::new(),
+        );
+        assert!(p.full_reason.is_none(), "{p:?}");
+        assert_eq!(p.direct, set(&["vesper-node-proto"]));
+        assert!(
+            !p.affected.contains("vesper-client"),
+            "vesper-client must stay decoupled from vesper-node-proto: {:?}",
+            p.affected
+        );
+        assert!(
+            !p.affected.contains("vesper-client-store"),
+            "vesper-client-store must stay decoupled from vesper-node-proto: {:?}",
+            p.affected
+        );
     }
 }

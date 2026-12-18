@@ -13,6 +13,7 @@ workspace = true
 vesper-http-base.workspace = true
 vesper-http-comms.workspace = true
 vesper-proto.workspace = true
+vesper-node-proto.workspace = true
 vesper-core.workspace = true
 vesper-db.workspace = true
 vesper-dev.workspace = true

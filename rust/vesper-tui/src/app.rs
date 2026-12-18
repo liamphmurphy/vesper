@@ -100,7 +100,7 @@ pub enum AppEffect {
     },
     ResolveLocalTool {
         request_id: String,
-        decision: vesper_proto::runner_node::RunnerPolicyDecision,
+        decision: vesper_node_proto::RunnerPolicyDecision,
     },
     StartWorkflow {
         chat_id: String,

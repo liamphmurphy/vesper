@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use vesper_proto::runner_node::{RepoCheckoutSpec, RunnerTurnEvent};
+use vesper_node_proto::{RepoCheckoutSpec, RunnerTurnEvent};
 
 use super::*;
 

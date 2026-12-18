@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_customapps::customapps::{VmAppSpec, VmBackend as _};
 use vesper_node::{BoxNodeFuture, WorkloadHandler, WorkloadStatusOutcome};
-use vesper_proto::runner_node::{WorkloadAction, WorkloadKind, WorkloadSpec, WorkloadState};
+use vesper_node_proto::{WorkloadAction, WorkloadKind, WorkloadSpec, WorkloadState};
 use vesper_runner::engine::desktop_vm::DesktopVmBackend as _;
 use vesper_runner::engine::microvm_backend::{MicroVm, path_join};
 use vesper_runner::engine::playgrounds::{

@@ -507,7 +507,7 @@ fn transcript_turn_ref(key: &str) -> Option<Option<Uuid>> {
 }
 
 /// The turn id of a generated-image slot name (`{turn}.image-{slot}`, see
-/// `vesper_proto::runner_node::image_slot_key`). These slots carry a turn's
+/// `vesper_node_proto::image_slot_key`). These slots carry a turn's
 /// outbox images to settlement, so they're scoped to the turn like its
 /// transcript.
 fn image_slot_turn(name: &str) -> Option<&str> {
@@ -516,7 +516,7 @@ fn image_slot_turn(name: &str) -> Option<&str> {
         && slot.bytes().all(|b| b.is_ascii_digit())
         && slot
             .parse::<usize>()
-            .is_ok_and(|s| s < vesper_proto::runner_node::IMAGE_SLOTS);
+            .is_ok_and(|s| s < vesper_node_proto::IMAGE_SLOTS);
     in_range.then_some(turn)
 }
 
@@ -1118,7 +1118,7 @@ mod tests {
         env: &TestEnv,
         node_id: &str,
     ) -> (String, vesper_realtime::node_lease::NodeConnectionHandle) {
-        use vesper_proto::runner_node::{NodeAdminState, NodeDiskStats, NodePowerState};
+        use vesper_node_proto::{NodeAdminState, NodeDiskStats, NodePowerState};
         let minted = vesper_db::runner_nodes::mint_enrollment_token(
             &env.db.pool,
             &vesper_db::runner_nodes::MintEnrollmentTokenParams {
@@ -1183,8 +1183,8 @@ mod tests {
         turn_id: &str,
         run_id: &str,
         attachment_shas: &[&str],
-    ) -> vesper_proto::runner_node::PreparedTurnSpec {
-        vesper_proto::runner_node::PreparedTurnSpec {
+    ) -> vesper_node_proto::PreparedTurnSpec {
+        vesper_node_proto::PreparedTurnSpec {
             turn_id: turn_id.into(),
             run_id: run_id.into(),
             workspace_id: env.workspace_id.to_string(),
@@ -1193,7 +1193,7 @@ mod tests {
             prompt: "hi".into(),
             attachment_digests: attachment_shas
                 .iter()
-                .map(|sha| vesper_proto::runner_node::AttachmentDigest {
+                .map(|sha| vesper_node_proto::AttachmentDigest {
                     sha256: (*sha).to_owned(),
                     ..Default::default()
                 })
@@ -1487,7 +1487,7 @@ mod tests {
                 node_id: "node-reconciled".into(),
                 active_slots: 1,
                 slot_limit: 4,
-                power_state: vesper_proto::runner_node::NodePowerState::Ac,
+                power_state: vesper_node_proto::NodePowerState::Ac,
                 ac_only: false,
                 disk_stats: Default::default(),
                 running_turn_ids: vec![turn_id.to_string()],
@@ -2203,7 +2203,7 @@ mod tests {
     #[test]
     fn image_slots_are_scoped_to_their_turn() {
         let id = Uuid::new_v4();
-        let max = vesper_proto::runner_node::IMAGE_SLOTS;
+        let max = vesper_node_proto::IMAGE_SLOTS;
         assert_eq!(
             transcript_turn_ref(&format!("runs/r/turns/{id}.image-0")),
             Some(Some(id))

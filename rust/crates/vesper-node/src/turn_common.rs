@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use tokio::sync::mpsc;
 use vesper_harness::agentdef::McpServer;
 use vesper_harness::core::{Event, EventBody, Parser, TurnResult};
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     PreparedCredentialBundle, PreparedTurnSpec, RunnerTurnEvent, RunnerTurnUsage,
 };
 

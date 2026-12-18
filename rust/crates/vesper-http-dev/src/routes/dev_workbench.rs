@@ -48,8 +48,8 @@ use vesper_knowledge::wiki::{
     FolderSyncCreateInput, FolderSyncService, FolderSyncUpdateInput, Save as WikiSave,
     Service as WikiService,
 };
+use vesper_node_proto::{TunnelOpen, TunnelProtocol};
 use vesper_proto::error::ErrorCode;
-use vesper_proto::runner_node::{TunnelOpen, TunnelProtocol};
 use vesper_realtime::node_tunnel::{NodeTunnelError, TunnelHttpRequest, TunnelHttpResponse};
 use vesper_runner::runs::chat::{ChatInput, ChatMessageInput};
 

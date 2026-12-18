@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use vesper_proto::runner_node::{NodeJobKind, NodeJobRequest};
+use vesper_node_proto::{NodeJobKind, NodeJobRequest};
 use vesper_runner::localmodel::locality::{
     LocalModelLocality, mesh_inference_model, validate_local_only_privacy_target,
 };

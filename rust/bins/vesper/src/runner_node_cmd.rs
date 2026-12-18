@@ -17,7 +17,7 @@ use vesper_node::{
     NodeCasBlobConfig, NodeError, NodeLinkClient, NodeLinkConfig, NodeSandboxMode,
     ProcessTurnExecutor, ProcessTurnExecutorConfig, TurnExecutor, detect_hostname,
 };
-use vesper_proto::runner_node::{ISOLATION_HOST, ISOLATION_MICROVM};
+use vesper_node_proto::{ISOLATION_HOST, ISOLATION_MICROVM};
 
 use crate::commands::Shutdown;
 
@@ -515,7 +515,7 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
 
     let mut registry = vesper_node::NodeJobRegistry::new();
     registry.register(
-        vesper_proto::runner_node::NodeJobKind::ReadWorkspaceFile,
+        vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
         Arc::new(vesper_node::ProcessReadWorkspaceFileHandler::new(
             args.data_dir.join("workspaces"),
         )),
@@ -860,7 +860,7 @@ pub async fn spawn_local_loopback_node(
         Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
     let mut job_registry = vesper_node::NodeJobRegistry::new();
     job_registry.register(
-        vesper_proto::runner_node::NodeJobKind::ReadWorkspaceFile,
+        vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
         Arc::new(vesper_node::ProcessReadWorkspaceFileHandler::new(
             data_dir.join("workspaces"),
         )),
@@ -998,7 +998,7 @@ pub async fn spawn_local_host_node(
     );
     let mut job_registry = vesper_node::NodeJobRegistry::new();
     job_registry.register(
-        vesper_proto::runner_node::NodeJobKind::ReadWorkspaceFile,
+        vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
         Arc::new(vesper_node::ProcessReadWorkspaceFileHandler::new(
             data_dir.join("workspaces"),
         )),

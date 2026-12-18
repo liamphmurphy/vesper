@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use uuid::Uuid;
 use vesper_node::{BoxNodeFuture, NodeJobContext, NodeJobHandler, NodeJobRegistry};
-use vesper_proto::runner_node::{NodeJobKind, NodeJobRequest, NodeJobResult};
+use vesper_node_proto::{NodeJobKind, NodeJobRequest, NodeJobResult};
 use vesper_runner::engine::microvm_backend::MicroVm;
 use vesper_runner::engine::microvm_utility::LoginSpec;
 use vesper_runner::engine::signin::{build_antigravity_auth_bundle, is_antigravity_login_file};
@@ -538,9 +538,7 @@ impl NodeJobHandler for ReadWorkspaceFileJobHandler {
         let mv = Arc::clone(&self.0);
         Box::pin(async move {
             use base64::Engine as _;
-            use vesper_proto::runner_node::{
-                MAX_WORKSPACE_FILE_READ_BYTES, validate_workspace_read_path,
-            };
+            use vesper_node_proto::{MAX_WORKSPACE_FILE_READ_BYTES, validate_workspace_read_path};
             use vesper_runner::engine::backend::Backend as _;
 
             let Some(run_id) = req.payload.get("run_id").and_then(|v| v.as_str()) else {

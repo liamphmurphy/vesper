@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 use uuid::Uuid;
 use vesper_harness::login_files::HARNESS_LOGIN_FILES;
-use vesper_proto::runner_node::PreparedCredentialBundle;
+use vesper_node_proto::PreparedCredentialBundle;
 
 use crate::error::NodeError;
 use crate::safe_fs;

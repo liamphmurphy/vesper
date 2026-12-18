@@ -20,7 +20,7 @@ use url::Url;
 use uuid::Uuid;
 use vesper_core::error::AppError;
 use vesper_harness::agentdef::{HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX};
-use vesper_proto::runner_node::{NodeJobEvent, NodeJobKind, NodeJobRequest, NodeJobResult};
+use vesper_node_proto::{NodeJobEvent, NodeJobKind, NodeJobRequest, NodeJobResult};
 use vesper_realtime::node_jobs::{NodeJobDispatcher, NodeJobError};
 
 use super::backend::ProcessWriter;

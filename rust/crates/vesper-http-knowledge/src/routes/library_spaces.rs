@@ -538,10 +538,7 @@ async fn list_secrets(State(state): State<AppState>, ext: Extensions) -> Handled
             sign_in_available: key_configured
                 && state
                     .node_jobs
-                    .pick_capable_node(
-                        user.workspace_id,
-                        vesper_proto::runner_node::NodeJobKind::SignIn,
-                    )
+                    .pick_capable_node(user.workspace_id, vesper_node_proto::NodeJobKind::SignIn)
                     .is_some(),
             harness_keys_required: state.runs.require_harness_key,
         },

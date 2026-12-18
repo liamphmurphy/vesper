@@ -18,12 +18,12 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use vesper_harness::login_files::is_login_file;
+use vesper_node_proto::{
+    RepoCheckoutSpec, RunnerTurnEvent, TURN_CODE_CHANGES_STATE, TURN_REPOSITORY_BRANCHES_STATE,
+};
 use vesper_proto::codechanges::{
     CODE_CHANGE_MAX_FILES, CodeChange, apply_code_change_budget, parse_code_changes,
     untracked_change,
-};
-use vesper_proto::runner_node::{
-    RepoCheckoutSpec, RunnerTurnEvent, TURN_CODE_CHANGES_STATE, TURN_REPOSITORY_BRANCHES_STATE,
 };
 
 use crate::git::resolve_repo_target_dir;

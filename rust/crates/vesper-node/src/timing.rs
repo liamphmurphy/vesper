@@ -13,7 +13,7 @@
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use vesper_proto::runner_node::{PreparedTurnSpec, RunnerTurnEvent, TURN_TIMING_STATE};
+use vesper_node_proto::{PreparedTurnSpec, RunnerTurnEvent, TURN_TIMING_STATE};
 
 /// Marks passed during one turn, each recorded at most once.
 #[derive(Debug, Clone)]

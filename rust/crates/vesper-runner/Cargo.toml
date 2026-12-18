@@ -47,6 +47,7 @@ vesper-guest-proto.workspace = true
 vesper-harness.workspace = true
 vesper-microvm.workspace = true
 vesper-proto.workspace = true
+vesper-node-proto.workspace = true
 vesper-realtime.workspace = true
 vesper-runner-base.workspace = true
 vesper-runner-runs.workspace = true
