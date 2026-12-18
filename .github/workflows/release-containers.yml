@@ -340,15 +340,13 @@ jobs:
         run: |
           cosign sign --yes "${IMAGE_NAME}@${MANIFEST_DIGEST}"
 
-  verify-and-publish-charts:
-    name: Verify, kind E2E smoke & publish OCI Helm charts
+  verify-charts:
+    name: Verify & kind E2E smoke test Helm charts
     needs: [packaging-checks, smoke]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     permissions:
       contents: read
-      packages: write
-      id-token: write
     steps:
       - uses: actions/checkout@v7
 
@@ -520,12 +518,26 @@ jobs:
             exit 1
           fi
 
+  publish-charts:
+    name: Package, push & Cosign-sign OCI Helm charts
+    needs: [verify-charts, publish-manifests]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+
       - name: Install Cosign for OCI Helm chart signing
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: sigstore/cosign-installer@v4
 
       - name: Package, push, and Cosign-sign OCI Helm charts
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           OWNER: ${{ github.repository_owner }}
