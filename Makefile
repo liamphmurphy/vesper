@@ -109,7 +109,7 @@ lint-vendor-agnostic: lint-gpui ## Check new code for harness compatibility and 
 lint-gpui: ## Check new desktop UI against measurable interface guidelines
 	@$(XTASK) lint-gpui
 
-lint-gates-parity: ## Verify .vesper/gates.yaml v2 checks, embedded Rust paths, and CI parity
+lint-gates-parity: ## Verify .vesper/gates.yaml v2 checks, embedded Rust paths, GitHub workflows, and CI parity
 	@$(XTASK) check-gates-parity
 
 lint: lint-rust lint-macos lint-vendor-agnostic lint-gates-parity ## Run all static lint and formatting checks
