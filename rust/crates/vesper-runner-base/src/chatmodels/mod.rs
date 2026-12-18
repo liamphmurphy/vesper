@@ -29,11 +29,11 @@ use vesper_harness::gocompat::null_default;
 pub use auto::{MODEL_AUTO, auto_effort, auto_level, auto_model, mentions_code};
 pub use catalog::{
     Catalog, DiscoverFn, EFFORT_DEFAULT, LocalModelsFn, PlanModelsFn, PlanQuery, SecretReader,
-    Selection, local_catalog_to_models, local_models_from_pool,
+    Selection, local_catalog_to_models, local_models_from_pool, local_models_refresh_from_pool,
 };
 pub use discovery::discover;
 pub use local::{discover_local, discovery_argv, list_over_stdio, parse_agy_models};
-pub use planlistings::QueuedListings;
+pub use planlistings::{DEFAULT_LISTING_TTL, QueuedListings};
 pub use subagent::{
     SubagentModelResult, SubagentTierModels, SubagentTierRules, TierRulesError,
     decode_subagent_tier_rules, normalize_subagent_tier_rules, resolve_subagent_from_models,

@@ -18,8 +18,11 @@ use super::catalog::{PlanModelsFn, PlanQuery};
 use super::store::{self, HarnessModelListing};
 use super::{DiscoverError, LISTING_UNAVAILABLE_MESSAGE, Model, key_secret};
 
+/// Default TTL for cached plan-login model listings (1 hour).
+pub const DEFAULT_LISTING_TTL: Duration = Duration::from_secs(3600);
+
 /// Lists plan-login models through a runner. Zero
-/// durations take the defaults: wait 20s, TTL 6h, poll 250ms, failure
+/// durations take the defaults: wait 20s, TTL 1h, poll 250ms, failure
 /// backoff 1m.
 #[derive(Clone, Debug)]
 pub struct QueuedListings {
@@ -80,10 +83,11 @@ impl QueuedListings {
     /// cached.
     pub async fn models(&self, q: &PlanQuery) -> Result<Vec<Model>, DiscoverError> {
         let wait_for = or_default(self.wait, Duration::from_secs(20));
-        let ttl = or_default(self.ttl, Duration::from_secs(6 * 3600));
+        let ttl = or_default(self.ttl, DEFAULT_LISTING_TTL);
         let poll = or_default(self.poll, Duration::from_millis(250));
         let backoff = or_default(self.fail_backoff, Duration::from_secs(60));
         let strict = q.current_login_only;
+        let force = q.force_refresh;
         let (ws, harness) = (q.ws, q.harness.as_str());
 
         let sv = match store::secret_version(&self.pool, ws, key_secret(harness)).await {
@@ -104,7 +108,7 @@ impl QueuedListings {
                 return Err(unavailable());
             }
         };
-        if let Some(r) = &row {
+        if !force && let Some(r) = &row {
             let models = listed_models(r);
             if !models.is_empty()
                 && current(r, &sv)
@@ -133,8 +137,9 @@ impl QueuedListings {
             return Err(unavailable());
         }
         // Expired or older-login models are served at once while the runner
-        // refreshes them: only a login with nothing listed yet waits.
-        if let Some(r) = &row {
+        // refreshes them: only a login with nothing listed yet (or an explicit
+        // manual refresh) waits.
+        if !force && let Some(r) = &row {
             let models = listed_models(r);
             if !models.is_empty() && (!strict || current(r, &sv)) {
                 return Ok(models);
