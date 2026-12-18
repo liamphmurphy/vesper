@@ -160,7 +160,7 @@ impl Harness for LocalHarness {
             persistent_sessions: true,
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::None,
-            reports_context_tokens: false,
+            reports_context_tokens: true,
             loads_workspace_rules: false,
         }
     }
@@ -324,6 +324,9 @@ impl Parser for LocalParser {
                 };
                 self.res.usage.input_tokens += u.prompt_tokens;
                 self.res.usage.output_tokens += u.completion_tokens;
+                if u.prompt_tokens > 0 {
+                    self.res.usage.context_tokens = u.prompt_tokens;
+                }
                 self.mark_free();
                 vec![self.usage_event()]
             }
@@ -343,6 +346,9 @@ impl Parser for LocalParser {
                     }
                     if u.completion_tokens >= self.res.usage.output_tokens {
                         self.res.usage.output_tokens = u.completion_tokens;
+                    }
+                    if self.res.usage.context_tokens == 0 && u.prompt_tokens > 0 {
+                        self.res.usage.context_tokens = u.prompt_tokens;
                     }
                 }
                 self.mark_free();

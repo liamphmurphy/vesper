@@ -355,6 +355,12 @@ impl AgyParser {
         total.output_tokens += u.output_tokens;
         total.cache_read_tokens += u.cache_read_tokens;
         self.context = u.input_tokens + u.cache_read_tokens;
+        // Keep `res.usage.context_tokens` current during the turn so
+        // `Parser::context_tokens()` drives the live context meter before
+        // `finish()` arrives.
+        if self.context > 0 {
+            self.res.usage.context_tokens = self.context;
+        }
     }
 
     fn fail(&mut self, msg: &str) -> Vec<Event> {

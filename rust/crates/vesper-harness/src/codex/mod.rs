@@ -299,7 +299,7 @@ impl Harness for Codex {
             persistent_sessions: true,
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::FilePath,
-            reports_context_tokens: false,
+            reports_context_tokens: true,
             loads_workspace_rules: true,
         }
     }
@@ -615,6 +615,22 @@ struct ExecUsage {
     cached_input_tokens: Option<i64>,
     #[serde(default, deserialize_with = "null_default")]
     output_tokens: i64,
+    #[serde(default)]
+    last_input_tokens: Option<i64>,
+    #[serde(default)]
+    context_tokens: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct ExecTokenCountInfo {
+    #[serde(default)]
+    last_token_usage: Option<ExecUsage>,
+}
+
+#[derive(Deserialize)]
+struct ExecTokenUsage {
+    #[serde(default)]
+    last: Option<ExecUsage>,
 }
 
 #[derive(Deserialize)]
@@ -636,6 +652,10 @@ struct ExecLine {
     #[serde(default)]
     usage: Option<ExecUsage>,
     #[serde(default)]
+    info: Option<ExecTokenCountInfo>,
+    #[serde(default, rename = "tokenUsage")]
+    token_usage: Option<ExecTokenUsage>,
+    #[serde(default)]
     error: Option<Message>,
 }
 
@@ -651,6 +671,11 @@ struct CodexParser {
     reply_item_id: String,
     reply_offset: usize,
     activity: ActivityTracker,
+    /// Distinct model request steps observed during this turn. Used when
+    /// `codex exec --json` reports only turn-cumulative `input_tokens` without
+    /// a dedicated per-step `last_input_tokens` / `context_tokens` field.
+    model_steps: i64,
+    saw_tool_result: bool,
 }
 
 impl Parser for CodexParser {
@@ -663,8 +688,24 @@ impl Parser for CodexParser {
                 self.res.session_id = l.thread_id;
                 vec![started_event(&self.model, &self.res.session_id)]
             }
+            "token_count" | "thread.token_usage.updated" => {
+                let last_input = l
+                    .info
+                    .and_then(|i| i.last_token_usage)
+                    .or_else(|| l.token_usage.and_then(|tu| tu.last))
+                    .map(|u| u.context_tokens.or(u.last_input_tokens).unwrap_or(u.input_tokens))
+                    .unwrap_or(0);
+                if last_input > 0 {
+                    self.res.usage.context_tokens = last_input;
+                }
+                Vec::new()
+            }
             "turn.completed" => {
                 if let Some(u) = l.usage {
+                    let explicit_ctx = u
+                        .context_tokens
+                        .or(u.last_input_tokens)
+                        .filter(|&n| n > 0);
                     apply_session_totals(
                         &mut self.res.usage,
                         &self.baseline,
@@ -673,6 +714,20 @@ impl Parser for CodexParser {
                         u.output_tokens,
                         u.cached_input_tokens,
                     );
+                    if let Some(ctx) = explicit_ctx {
+                        self.res.usage.context_tokens = ctx;
+                    } else if self.res.usage.context_tokens == 0 && self.res.usage.input_tokens > 0
+                    {
+                        // `codex exec --json` emits turn-level input_tokens without a
+                        // separate last-request prompt size. For a single-step turn
+                        // `input_tokens` is exact; for multi-step turns divide by
+                        // distinct model request steps so auto-rollover and the
+                        // context meter track real window size instead of staying 0
+                        // or exploding to cumulative totals.
+                        let steps = self.model_steps.max(1);
+                        self.res.usage.context_tokens =
+                            (self.res.usage.input_tokens / steps).max(1);
+                    }
                 }
                 vec![usage_event(&self.model, &mut self.res.usage, &self.prices)]
             }
@@ -728,10 +783,17 @@ impl Parser for CodexParser {
 }
 
 impl CodexParser {
+    fn note_model_output(&mut self) {
+        if self.model_steps == 0 || self.saw_tool_result {
+            self.model_steps += 1;
+            self.saw_tool_result = false;
+        }
+    }
+
     fn item(&mut self, done: bool, it: ExecItem, raw: &[u8]) -> Vec<Event> {
-        let u = &mut self.res.usage;
         match it.kind.as_str() {
             "agent_message" => {
+                self.note_model_output();
                 if !done {
                     return self.agent_message_snapshot(&it.id, &it.text);
                 }
@@ -748,11 +810,13 @@ impl CodexParser {
             "command_execution" => {
                 self.activity.reset();
                 if !done {
-                    return vec![shell_call_event(u, &it.id, &it.command)];
+                    self.note_model_output();
+                    return vec![shell_call_event(&mut self.res.usage, &it.id, &it.command)];
                 }
+                self.saw_tool_result = true;
                 let exit = it.exit_code.unwrap_or(0);
                 vec![shell_result_event(
-                    u,
+                    &mut self.res.usage,
                     &it.id,
                     &it.aggregated_output,
                     exit,
@@ -763,34 +827,48 @@ impl CodexParser {
                 self.activity.reset();
                 let tool = mcp_tool_name(&it.server, &it.tool);
                 if !done {
+                    self.note_model_output();
                     return vec![mcp_call_event(
-                        u,
+                        &mut self.res.usage,
                         &it.id,
                         &tool,
                         it.arguments.unwrap_or(Value::Null),
                     )];
                 }
+                self.saw_tool_result = true;
                 let result = rawjson::field(raw, "result").unwrap_or_default();
                 let err = rawjson::field(raw, "error").unwrap_or_default();
-                vec![mcp_result_event(u, &it.id, &tool, &it.status, result, err)]
+                vec![mcp_result_event(
+                    &mut self.res.usage,
+                    &it.id,
+                    &tool,
+                    &it.status,
+                    result,
+                    err,
+                )]
             }
             "file_change" => {
                 if !done {
+                    self.note_model_output();
                     return Vec::new();
                 }
+                self.saw_tool_result = true;
                 self.activity.reset();
                 let files = it
                     .changes
                     .iter()
                     .map(|c| format!("{} {}", c.kind, c.path))
                     .collect();
-                vec![patch_event(u, &it.id, files, &it.status)]
+                vec![patch_event(&mut self.res.usage, &it.id, files, &it.status)]
             }
             "web_search" if done => {
+                self.note_model_output();
+                self.saw_tool_result = true;
                 self.activity.reset();
-                vec![web_search_event(u, &it.id, &it.query)]
+                vec![web_search_event(&mut self.res.usage, &it.id, &it.query)]
             }
             "reasoning" => {
+                self.note_model_output();
                 if !done {
                     return self.activity.thinking_text(&it.text);
                 }

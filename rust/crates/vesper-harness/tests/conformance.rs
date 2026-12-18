@@ -105,6 +105,15 @@ fn all_harnesses_capabilities_match_trait_objects() {
             SteerMode::None,
             "{name}: all adapters declare a steering mechanism"
         );
+        assert_eq!(
+            caps.reports_context_tokens,
+            declared[name].reports_context_tokens,
+            "{name}: HarnessCapabilities::reports_context_tokens must match agentdef::caps_of"
+        );
+        assert!(
+            caps.reports_context_tokens,
+            "{name}: every registered harness must report context_tokens"
+        );
     }
 }
 
@@ -411,4 +420,52 @@ fn loads_workspace_rules_matches_harness_contracts() {
             "{name}: unexpected loads_workspace_rules"
         );
     }
+}
+
+#[test]
+fn all_harnesses_report_context_tokens_in_parser() {
+    // 1. Codex: single-step turn reports exact input_tokens.
+    let codex = for_name(HARNESS_CODEX).unwrap();
+    let mut p = codex.new_parser("gpt-5.4");
+    p.line(br#"{"type":"thread.started","thread_id":"th-1"}"#);
+    p.line(br#"{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"ok"}}"#);
+    p.line(br#"{"type":"turn.completed","usage":{"input_tokens":42000,"cached_input_tokens":30000,"output_tokens":500}}"#);
+    assert_eq!(p.context_tokens(), 42000);
+    assert_eq!(p.result().usage.context_tokens, 42000);
+
+    // 2. Codex: multi-step turn with 2 parallel tools in step 1 + reply in step 2
+    // divides turn-cumulative input_tokens by 2 distinct model steps (not 3 tool calls).
+    let mut p = codex.new_parser("gpt-5.4");
+    p.line(br#"{"type":"thread.started","thread_id":"th-2"}"#);
+    p.line(br#"{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"ls"}}"#);
+    p.line(br#"{"type":"item.started","item":{"id":"c2","type":"command_execution","command":"pwd"}}"#);
+    p.line(br#"{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"ls","exit_code":0,"aggregated_output":"a"}}"#);
+    p.line(br#"{"type":"item.completed","item":{"id":"c2","type":"command_execution","command":"pwd","exit_code":0,"aggregated_output":"/w"}}"#);
+    p.line(br#"{"type":"item.completed","item":{"id":"m2","type":"agent_message","text":"done"}}"#);
+    p.line(br#"{"type":"turn.completed","usage":{"input_tokens":120000,"cached_input_tokens":80000,"output_tokens":400}}"#);
+    assert_eq!(p.context_tokens(), 60000);
+
+    // 3. Codex: explicit token_count event overrides the heuristic with exact last_token_usage.
+    let mut p = codex.new_parser("gpt-5.4");
+    p.line(br#"{"type":"thread.started","thread_id":"th-3"}"#);
+    p.line(br#"{"type":"token_count","info":{"last_token_usage":{"input_tokens":73500,"output_tokens":200}}}"#);
+    assert_eq!(p.context_tokens(), 73500);
+    p.line(br#"{"type":"turn.completed","usage":{"input_tokens":140000,"cached_input_tokens":90000,"output_tokens":400}}"#);
+    assert_eq!(p.context_tokens(), 73500);
+
+    // 4. Local: per-request "usage" updates context_tokens to the latest prompt_tokens
+    // (not the cumulative sum across requests).
+    let local = for_name(HARNESS_LOCAL).unwrap();
+    let mut p = local.new_parser("qwen2.5");
+    p.line(br#"{"type":"usage","usage":{"prompt_tokens":12000,"completion_tokens":100}}"#);
+    assert_eq!(p.context_tokens(), 12000);
+    p.line(br#"{"type":"usage","usage":{"prompt_tokens":18500,"completion_tokens":200}}"#);
+    assert_eq!(p.context_tokens(), 18500);
+    assert_eq!(p.result().usage.input_tokens, 30500);
+
+    // 5. Antigravity: step_update updates context_tokens live before result arrives.
+    let agy = for_name(HARNESS_ANTIGRAVITY).unwrap();
+    let mut p = agy.new_parser("gemini-4-neon");
+    p.line(br#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"hi","usage":{"input_tokens":5000,"output_tokens":100,"cache_read_tokens":40000}}}"#);
+    assert_eq!(p.context_tokens(), 45000);
 }

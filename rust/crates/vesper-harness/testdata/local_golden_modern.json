@@ -357,6 +357,7 @@
   "Usage": {
    "cache_reported_input_tokens": 0,
    "cached_tokens": 0,
+   "context_tokens": 30,
    "cost_source": "computed",
    "cost_usd": 0,
    "input_tokens": 40,
