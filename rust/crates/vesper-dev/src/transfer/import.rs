@@ -2,14 +2,33 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Cursor, Read, Seek};
-use std::path::{Path, PathBuf};
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use vesper_core::blob;
 use vesper_db::migrate;
 use zip::ZipArchive;
+
+/// Fixed streaming buffer size for disk-backed table CSV and blob imports so
+/// `import_dir_with_handover` uses O(1) RAM regardless of database or blob size.
+const STREAM_BUF_BYTES: usize = 64 * 1024;
+
+enum ArchiveSource<'a> {
+    Memory(&'a HashMap<String, Vec<u8>>),
+    Dir(PathBuf),
+}
+
+impl ArchiveSource<'_> {
+    fn has_entry(&self, entry: &str) -> Result<bool, TransferError> {
+        match self {
+            Self::Memory(files) => Ok(files.contains_key(entry)),
+            Self::Dir(root) => Ok(safe_dir_entry_path(root, entry)?.is_file()),
+        }
+    }
+}
 
 use super::crypto::{
     decrypt_archive_to_temp, decrypt_stream, has_encrypted_magic, is_encrypted_file,
@@ -75,25 +94,10 @@ impl Importer {
         }
         let manifest_bytes = fs::read(&manifest_path)?;
         let m = parse_manifest_bytes(&manifest_bytes)?;
-        let mut entries = HashMap::new();
-        entries.insert(MANIFEST_NAME.to_string(), manifest_bytes);
-
-        let mut load_rel = |entry_name: &str| -> Result<(), TransferError> {
-            let p = resolved.join(entry_name);
-            if p.is_file() {
-                entries.insert(entry_name.to_string(), fs::read(p)?);
-            }
-            Ok(())
-        };
-        for t in &m.tables {
-            load_rel(&t.entry)?;
-        }
-        for b in &m.buckets {
-            for o in &b.objects {
-                load_rel(&o.entry)?;
-            }
-        }
-        self.import_from_entries(&entries, handover).await
+        // Stream table CSVs and blobs directly from disk one file at a time
+        // instead of loading the whole export into memory.
+        self.import_from_source(&m, &ArchiveSource::Dir(resolved), handover)
+            .await
     }
 
     async fn import_from_entries(
@@ -102,9 +106,19 @@ impl Importer {
         handover: Option<&Handover>,
     ) -> Result<(), TransferError> {
         let m = read_manifest(files)?;
-        self.preflight(&m, files, handover).await?;
-        self.import_blobs(&m, files).await?;
-        self.import_tables(&m, files, handover).await?;
+        self.import_from_source(&m, &ArchiveSource::Memory(files), handover)
+            .await
+    }
+
+    async fn import_from_source(
+        &self,
+        m: &Manifest,
+        source: &ArchiveSource<'_>,
+        handover: Option<&Handover>,
+    ) -> Result<(), TransferError> {
+        self.preflight(m, source, handover).await?;
+        self.import_blobs(m, source).await?;
+        self.import_tables(m, source, handover).await?;
 
         // Bring target schema up to latest after loading rows at the archive's schema version.
         let latest = migrate::latest_version();
@@ -122,7 +136,7 @@ impl Importer {
     async fn preflight(
         &self,
         m: &Manifest,
-        files: &HashMap<String, Vec<u8>>,
+        source: &ArchiveSource<'_>,
         handover: Option<&Handover>,
     ) -> Result<(), TransferError> {
         if let Some(key) = handover {
@@ -172,7 +186,7 @@ impl Importer {
                 .map_err(|e| TransferError::Message(format!("migrate target: {e}")))?;
         }
         for t in &m.tables {
-            if !files.contains_key(&t.entry) {
+            if !source.has_entry(&t.entry)? {
                 return Err(TransferError::Message(format!(
                     "archive is missing {}",
                     t.entry
@@ -181,7 +195,7 @@ impl Importer {
         }
         for b in &m.buckets {
             for o in &b.objects {
-                if !files.contains_key(&o.entry) {
+                if !source.has_entry(&o.entry)? {
                     return Err(TransferError::Message(format!(
                         "archive is missing {} ({}/{})",
                         o.entry, b.name, o.key
@@ -243,7 +257,7 @@ impl Importer {
     async fn import_blobs(
         &self,
         m: &Manifest,
-        files: &HashMap<String, Vec<u8>>,
+        source: &ArchiveSource<'_>,
     ) -> Result<(), TransferError> {
         for b in &m.buckets {
             self.blobs.ensure_bucket(&b.name).await?;
@@ -252,13 +266,32 @@ impl Importer {
                     tracing::info!(bucket = %b.name, key = %o.key, "skipping excluded object from archive");
                     continue;
                 }
-                let Some(data) = files.get(&o.entry) else {
-                    return Err(TransferError::Message(format!(
-                        "archive is missing {}",
-                        o.entry
-                    )));
-                };
-                self.import_object(&b.name, o, data).await?;
+                match source {
+                    ArchiveSource::Memory(files) => {
+                        let Some(data) = files.get(&o.entry) else {
+                            return Err(TransferError::Message(format!(
+                                "archive is missing {}",
+                                o.entry
+                            )));
+                        };
+                        self.import_object(&b.name, o, data).await?;
+                    }
+                    ArchiveSource::Dir(root) => {
+                        let path = safe_dir_entry_path(root, &o.entry)?;
+                        if !path.is_file() {
+                            return Err(TransferError::Message(format!(
+                                "archive is missing {}",
+                                o.entry
+                            )));
+                        }
+                        let label = format!("{}/{}", b.name, o.key);
+                        let file =
+                            open_verified_file(&path, &o.sha256, Some(o.size), &label).await?;
+                        self.blobs
+                            .put(&b.name, &o.key, file, o.size as u64, &o.content_type)
+                            .await?;
+                    }
+                }
             }
             tracing::info!(bucket = %b.name, objects = b.objects.len(), "imported bucket");
         }
@@ -296,7 +329,7 @@ impl Importer {
     async fn import_tables(
         &self,
         m: &Manifest,
-        files: &HashMap<String, Vec<u8>>,
+        source: &ArchiveSource<'_>,
         handover: Option<&Handover>,
     ) -> Result<(), TransferError> {
         let mut tx = self.pool.begin().await?;
@@ -346,22 +379,46 @@ impl Importer {
             let Some(&te) = by_name.get(t.name.as_str()) else {
                 continue;
             };
-            let Some(csv_bytes) = files.get(&te.entry) else {
-                return Err(TransferError::Message(format!(
-                    "archive is missing {}",
-                    te.entry
-                )));
+            let loaded = match source {
+                ArchiveSource::Memory(files) => {
+                    let Some(csv_bytes) = files.get(&te.entry) else {
+                        return Err(TransferError::Message(format!(
+                            "archive is missing {}",
+                            te.entry
+                        )));
+                    };
+                    let got = hex::encode(Sha256::digest(csv_bytes));
+                    if got != te.sha256 {
+                        return Err(TransferError::Message(format!(
+                            "{} is corrupt in the archive (checksum mismatch)",
+                            t.name
+                        )));
+                    }
+                    let mut copy_in = tx.copy_in_raw(&copy_in_sql(t)).await?;
+                    copy_in.send(csv_bytes.as_slice()).await?;
+                    copy_in.finish().await? as i64
+                }
+                ArchiveSource::Dir(root) => {
+                    let path = safe_dir_entry_path(root, &te.entry)?;
+                    if !path.is_file() {
+                        return Err(TransferError::Message(format!(
+                            "archive is missing {}",
+                            te.entry
+                        )));
+                    }
+                    let mut file = open_verified_file(&path, &te.sha256, None, &t.name).await?;
+                    let mut copy_in = tx.copy_in_raw(&copy_in_sql(t)).await?;
+                    let mut buf = vec![0u8; STREAM_BUF_BYTES];
+                    loop {
+                        let n = file.read(&mut buf).await?;
+                        if n == 0 {
+                            break;
+                        }
+                        copy_in.send(&buf[..n]).await?;
+                    }
+                    copy_in.finish().await? as i64
+                }
             };
-            let got = hex::encode(Sha256::digest(csv_bytes));
-            if got != te.sha256 {
-                return Err(TransferError::Message(format!(
-                    "{} is corrupt in the archive (checksum mismatch)",
-                    t.name
-                )));
-            }
-            let mut copy_in = tx.copy_in_raw(&copy_in_sql(t)).await?;
-            copy_in.send(csv_bytes.as_slice()).await?;
-            let loaded = copy_in.finish().await? as i64;
             if loaded != te.rows {
                 return Err(TransferError::Message(format!(
                     "{} loaded {loaded} rows, the export has {}",
@@ -555,6 +612,109 @@ fn parse_manifest_bytes(bytes: &[u8]) -> Result<Manifest, TransferError> {
     Ok(m)
 }
 
+fn safe_dir_entry_path(root: &Path, entry: &str) -> Result<PathBuf, TransferError> {
+    let rel = Path::new(entry);
+    if entry.is_empty() || rel.is_absolute() {
+        return Err(TransferError::Message(format!(
+            "invalid archive entry path {entry:?}"
+        )));
+    }
+    for component in rel.components() {
+        match component {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(TransferError::Message(format!(
+                    "invalid archive entry path {entry:?}"
+                )));
+            }
+        }
+    }
+    Ok(root.join(rel))
+}
+
+async fn open_verified_file(
+    path: &Path,
+    expected_sha256: &str,
+    expected_size: Option<i64>,
+    label: &str,
+) -> Result<tokio::fs::File, TransferError> {
+    let mut file = tokio::fs::File::open(path).await?;
+    if let Some(expected) = expected_size {
+        let actual = file.metadata().await?.len() as i64;
+        if actual != expected {
+            return Err(TransferError::Message(format!(
+                "{label} is {actual} bytes in the archive, the manifest says {expected}"
+            )));
+        }
+    }
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; STREAM_BUF_BYTES];
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let got = hex::encode(hasher.finalize());
+    if got != expected_sha256 {
+        return Err(TransferError::Message(format!(
+            "{label} is corrupt in the archive (checksum mismatch)"
+        )));
+    }
+    file.seek(SeekFrom::Start(0)).await?;
+    Ok(file)
+}
+
 fn same_columns(a: &[Column], b: &[Column]) -> bool {
     a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.name == y.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_dir_entry_path_rejects_traversal_and_absolute_paths() {
+        let root = Path::new("/tmp/export");
+        assert_eq!(
+            safe_dir_entry_path(root, "db/chat_messages.csv").unwrap(),
+            PathBuf::from("/tmp/export/db/chat_messages.csv")
+        );
+        for bad in ["", "/etc/passwd", "../secret", "db/../../secret"] {
+            assert!(
+                safe_dir_entry_path(root, bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn open_verified_file_streams_multi_chunk_and_rewinds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("big.csv");
+        // Larger than STREAM_BUF_BYTES so verification and rewind cross chunk boundaries.
+        let payload = vec![b'a'; STREAM_BUF_BYTES * 2 + 123];
+        fs::write(&path, &payload).expect("write payload");
+        let sha = hex::encode(Sha256::digest(&payload));
+
+        let mut file = open_verified_file(&path, &sha, Some(payload.len() as i64), "big")
+            .await
+            .expect("valid file should verify");
+        let mut read_back = Vec::new();
+        file.read_to_end(&mut read_back)
+            .await
+            .expect("read rewound file");
+        assert_eq!(read_back, payload);
+
+        let err = open_verified_file(&path, "0000", None, "big")
+            .await
+            .expect_err("corrupt sha should fail");
+        assert!(err.to_string().contains("checksum mismatch"), "{err}");
+
+        let err = open_verified_file(&path, &sha, Some(10), "big")
+            .await
+            .expect_err("wrong size should fail");
+        assert!(err.to_string().contains("manifest says 10"), "{err}");
+    }
 }
