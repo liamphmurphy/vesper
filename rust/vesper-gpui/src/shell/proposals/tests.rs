@@ -719,6 +719,55 @@ fn closing_changes_restores_the_push_card_button(cx: &mut TestAppContext) {
     });
 }
 
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn off_preset_workflow_change_renders_push_once_button(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut requests = None;
+    let handle = cx.open_window(size(px(900.), px(850.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            let d = &mut ws.pages[0];
+            d.existing = Some("review".into());
+            d.page.messages.clear();
+            d.items.clear();
+            d.meta.clear();
+            d.proposals.push_sample();
+            let request = &mut d.proposals.rows.get_mut(&Push).unwrap()[0];
+            request["gate_report"] = json!({
+                "preset": "off",
+                "status": "skipped",
+                "verdict": "skipped",
+                "total_count": 0,
+                "require_override": true,
+                "workflows_modified": true
+            });
+            let (client, rx) = crate::live::review_fixture(cx, json!({"requests":[request]}));
+            ws.client = Some(client);
+            requests = Some(rx);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let requests = requests.unwrap();
+    let push = ui.debug_bounds("Push-Approve").expect("Push once");
+    assert!(ui.debug_bounds("Push-AlwaysPush").is_none());
+    ui.simulate_click(push.center(), Default::default());
+    ui.run_until_parked();
+    assert!(ui.has_pending_prompt());
+    ui.simulate_prompt_answer("Push once");
+    ui.run_until_parked();
+    assert_eq!(
+        requests.try_recv().unwrap(),
+        (
+            "/api/v1/push-requests/push-1".into(),
+            json!({"decision":"push"})
+        )
+    );
+}
+
 #[test]
 fn workflow_changes_require_one_time_review_even_with_skipped_gates() {
     let mut v = serde_json::json!({"id":"one","state":"pending","repository":"org/project","head_sha":"a",
@@ -729,6 +778,17 @@ fn workflow_changes_require_one_time_review_even_with_skipped_gates() {
         assert!(push::review(&v, "push").unwrap().contains("GitHub Actions"));
         assert!(push::review(&v, "always").is_none());
     }
+    // Off preset emits status="skipped" without gates_skipped=true.
+    v["gate_report"] = serde_json::json!({
+        "preset": "off",
+        "workflows_modified": true,
+        "require_override": true,
+        "status": "skipped",
+        "verdict": "skipped",
+        "total_count": 0
+    });
+    assert!(push::review(&v, "push").unwrap().contains("GitHub Actions"));
+    assert!(push::review(&v, "always").is_none());
     v["gate_report"]["status"] = Value::from("failed");
     assert!(push::review(&v, "push").is_none());
 }
