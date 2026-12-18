@@ -99,6 +99,31 @@ impl Drop for TempPathCleanup {
     }
 }
 
+/// Removes a newly created `.git` marker if initial repo materialization fails
+/// or is cancelled mid-flight, leaving pre-existing workspace files (such as
+/// `.vesper-run/`) untouched.
+struct GitDirRollback(Option<PathBuf>);
+
+impl GitDirRollback {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for GitDirRollback {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take()
+            && let Ok(meta) = std::fs::symlink_metadata(&path)
+        {
+            if meta.is_dir() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 /// Resolves `RepoCheckoutSpec.target_dir` under `workspace_dir`.
 ///
 /// `""` or `"."` maps directly to `workspace_dir`; all other paths are validated
@@ -1454,6 +1479,7 @@ fn copy_file_preserving_mtime(src: &Path, dst: &Path) -> Result<(), std::io::Err
 async fn checkout_initial_ref(
     target_dir: &Path,
     repo: &RepoCheckoutSpec,
+    remote_is_empty: bool,
     hydrate_from_checkpoint: bool,
     cred_env: &BTreeMap<String, String>,
     cancel: &CancellationToken,
@@ -1469,6 +1495,25 @@ async fn checkout_initial_ref(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         });
+
+    if remote_is_empty {
+        if let Some(desired) = desired_ref {
+            validate_git_ref_arg("checkout_ref", desired)?;
+            let branch = desired.strip_prefix("refs/heads/").unwrap_or(desired);
+            if !branch.is_empty() {
+                let target_ref = format!("refs/heads/{branch}");
+                let _ = run_git(
+                    target_dir,
+                    cred_env,
+                    &[],
+                    &["symbolic-ref", "HEAD", &target_ref],
+                    Some(cancel),
+                )
+                .await?;
+            }
+        }
+        return Ok(());
+    }
 
     if let Some(desired) = desired_ref {
         validate_git_ref_arg("checkout_ref", desired)?;
@@ -1780,6 +1825,133 @@ async fn hydrate_repo_checkpoint(
     Ok(())
 }
 
+/// Runs `git fetch --depth=50 origin` and probes `ls-remote --heads --tags` on
+/// failure to distinguish a genuinely empty remote (which makes shallow fetch
+/// exit 1 with no output) from a real fetch error, without falling back to an
+/// unbounded full fetch on non-empty remotes.
+async fn fetch_initial_origin(
+    target_dir: &Path,
+    cred_env: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> Result<Result<bool, GitCmdOutput>, NodeError> {
+    let fetch_out = run_git(
+        target_dir,
+        cred_env,
+        &[],
+        &["fetch", "--depth=50", "origin"],
+        Some(cancel),
+    )
+    .await?;
+    if fetch_out.success {
+        return Ok(Ok(false));
+    }
+    let ls_out = run_git(
+        target_dir,
+        cred_env,
+        &[],
+        &["ls-remote", "--heads", "--tags", "origin"],
+        Some(cancel),
+    )
+    .await?;
+    if ls_out.success && ls_out.stdout_trimmed().is_empty() {
+        return Ok(Ok(true));
+    }
+    Ok(Err(fetch_out))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn initialize_repo_checkout(
+    target_dir: &Path,
+    git_marker: &Path,
+    repo: &RepoCheckoutSpec,
+    clone_url: &str,
+    hydrate_from_checkpoint: bool,
+    cred_env: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> Result<(String, bool), NodeError> {
+    // Arm rollback before `git init` so any error or cancellation removes the
+    // half-initialized `.git` directory instead of letting the next turn treat
+    // `target_dir` as already cloned and silently skip the initial fetch.
+    let mut rollback = GitDirRollback(Some(git_marker.to_path_buf()));
+
+    // Use `git init` + `git remote add origin` + `git fetch --depth=50 origin`
+    // + `git checkout -f` so checkouts into non-empty directories (e.g.
+    // `target_dir == "."` already holding `.vesper-run` or rules files)
+    // succeed cleanly without `git clone` failing on non-empty target!
+    let init_out = run_git(target_dir, cred_env, &[], &["init"], Some(cancel)).await?;
+    if !init_out.success {
+        return Err(NodeError::Protocol(
+            init_out.error_detail("git init failed"),
+        ));
+    }
+
+    let add_remote = run_git(
+        target_dir,
+        cred_env,
+        &[],
+        &["remote", "add", "origin", clone_url],
+        Some(cancel),
+    )
+    .await?;
+    if !add_remote.success {
+        return Err(NodeError::Protocol(
+            add_remote.error_detail("git remote add origin failed"),
+        ));
+    }
+
+    let mut effective_url = clone_url.to_string();
+    let mut used_ssh_fallback = false;
+    let mut fetch_result = fetch_initial_origin(target_dir, cred_env, cancel).await?;
+    let has_explicit_ssh = cred_env
+        .get("GIT_SSH_COMMAND")
+        .is_some_and(|v| !v.trim().is_empty());
+    if fetch_result.is_err()
+        && !has_explicit_ssh
+        && has_github_token(cred_env)
+        && let Some(https_fallback) = github_ssh_to_https(clone_url)
+    {
+        tracing::warn!(
+            ssh_url = %clone_url,
+            https_url = %https_fallback,
+            "host SSH fetch failed; falling back to GitHub HTTPS token"
+        );
+        let set_fallback = run_git(
+            target_dir,
+            cred_env,
+            &[],
+            &["remote", "set-url", "origin", &https_fallback],
+            Some(cancel),
+        )
+        .await?;
+        if set_fallback.success {
+            effective_url = https_fallback;
+            used_ssh_fallback = true;
+            fetch_result = fetch_initial_origin(target_dir, cred_env, cancel).await?;
+        }
+    }
+    let remote_is_empty = match fetch_result {
+        Ok(empty) => empty,
+        Err(fetch_out) => {
+            return Err(NodeError::Protocol(
+                fetch_out.error_detail("git fetch --depth=50 origin failed"),
+            ));
+        }
+    };
+
+    checkout_initial_ref(
+        target_dir,
+        repo,
+        remote_is_empty,
+        hydrate_from_checkpoint,
+        cred_env,
+        cancel,
+    )
+    .await?;
+
+    rollback.disarm();
+    Ok((effective_url, used_ssh_fallback))
+}
+
 /// Materializes all `repo_checkouts` into `workspace_dir`, configures repo-local
 /// git author identity, and hydrates uncommitted working-tree state from
 /// `refs/vesper/checkpoints/<branch>` on `origin` when `hydrate_from_checkpoint` is `true`.
@@ -1848,84 +2020,20 @@ pub async fn prepare_repo_checkouts(
             }
             validate_remote_url(clone_url)?;
 
-            // Use `git init` + `git remote add origin` + `git fetch --depth=50 origin`
-            // + `git checkout -f` so checkouts into non-empty directories (e.g.
-            // `target_dir == "."` already holding `.vesper-run` or rules files)
-            // succeed cleanly without `git clone` failing on non-empty target!
-            let init_out = run_git(&target_dir, cred_env, &[], &["init"], Some(cancel)).await?;
-            if !init_out.success {
-                return Err(NodeError::Protocol(
-                    init_out.error_detail("git init failed"),
-                ));
-            }
-
-            let add_remote = run_git(
+            let (resolved_url, fell_back) = initialize_repo_checkout(
                 &target_dir,
+                &git_marker,
+                repo,
+                clone_url,
+                hydrate_from_checkpoint,
                 cred_env,
-                &[],
-                &["remote", "add", "origin", clone_url],
-                Some(cancel),
+                cancel,
             )
             .await?;
-            if !add_remote.success {
-                return Err(NodeError::Protocol(
-                    add_remote.error_detail("git remote add origin failed"),
-                ));
-            }
-            record_pinned_checkout(&target_dir, clone_url, Vec::new(), false);
-
-            let mut fetch_out = run_git(
-                &target_dir,
-                cred_env,
-                &[],
-                &["fetch", "--depth=50", "origin"],
-                Some(cancel),
-            )
-            .await?;
-            let has_explicit_ssh = cred_env
-                .get("GIT_SSH_COMMAND")
-                .is_some_and(|v| !v.trim().is_empty());
-            if !fetch_out.success
-                && !has_explicit_ssh
-                && has_github_token(cred_env)
-                && let Some(https_fallback) = github_ssh_to_https(clone_url)
-            {
-                tracing::warn!(
-                    ssh_url = %clone_url,
-                    https_url = %https_fallback,
-                    "host SSH fetch failed; falling back to GitHub HTTPS token"
-                );
-                let set_fallback = run_git(
-                    &target_dir,
-                    cred_env,
-                    &[],
-                    &["remote", "set-url", "origin", &https_fallback],
-                    Some(cancel),
-                )
-                .await?;
-                if set_fallback.success {
-                    effective_url = https_fallback;
-                    used_ssh_fallback = true;
-                    record_pinned_checkout(&target_dir, &effective_url, Vec::new(), true);
-                    fetch_out = run_git(
-                        &target_dir,
-                        cred_env,
-                        &[],
-                        &["fetch", "--depth=50", "origin"],
-                        Some(cancel),
-                    )
-                    .await?;
-                }
-            }
-            if !fetch_out.success {
-                return Err(NodeError::Protocol(
-                    fetch_out.error_detail("git fetch --depth=50 origin failed"),
-                ));
-            }
+            effective_url = resolved_url;
+            used_ssh_fallback = fell_back;
+            record_pinned_checkout(&target_dir, &effective_url, Vec::new(), used_ssh_fallback);
             fetched_fresh = true;
-
-            checkout_initial_ref(&target_dir, repo, hydrate_from_checkpoint, cred_env, cancel)
-                .await?;
         } else {
             // An existing checkout was written by an earlier turn's agent:
             // check and scrub it before running any git in it.
@@ -3280,6 +3388,198 @@ mod hardening_tests {
         assert_eq!(resolve_link_target("a/b", "../c").as_deref(), Some("c"));
         assert_eq!(resolve_link_target("a/b", "../../c"), None);
         assert_eq!(resolve_link_target("a", "/etc/passwd"), None);
+    }
+
+    #[tokio::test]
+    async fn prepare_repo_checkouts_initializes_empty_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let empty_bare = tmp.path().join("empty.git");
+        git(
+            tmp.path(),
+            &["init", "-q", "--bare", empty_bare.to_str().unwrap()],
+        );
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let repos = vec![
+            RepoCheckoutSpec {
+                repo_id: "empty-plain".into(),
+                name: "empty-plain".into(),
+                clone_url: empty_bare.to_str().unwrap().to_owned(),
+                target_dir: "empty-plain".into(),
+                default_branch: None,
+                checkout_ref: None,
+                checkpoint_branch: None,
+                writable: true,
+            },
+            RepoCheckoutSpec {
+                repo_id: "empty-main".into(),
+                name: "empty-main".into(),
+                clone_url: empty_bare.to_str().unwrap().to_owned(),
+                target_dir: "empty-main".into(),
+                default_branch: Some("main".into()),
+                checkout_ref: None,
+                checkpoint_branch: None,
+                writable: true,
+            },
+        ];
+
+        let cancel = CancellationToken::new();
+        let env = BTreeMap::new();
+        prepare_repo_checkouts(
+            &ws,
+            &repos,
+            false,
+            None,
+            &env,
+            "Tester",
+            "tester@example.com",
+            &cancel,
+        )
+        .await
+        .expect("empty remote should initialize cleanly");
+
+        let plain_dir = ws.join("empty-plain");
+        assert!(plain_dir.join(".git").is_dir());
+        assert_eq!(
+            git(&plain_dir, &["remote", "get-url", "origin"]),
+            empty_bare.to_str().unwrap()
+        );
+        assert_eq!(
+            git(&plain_dir, &["config", "--local", "user.name"]),
+            "Tester"
+        );
+
+        let main_dir = ws.join("empty-main");
+        assert!(main_dir.join(".git").is_dir());
+        assert_eq!(git(&main_dir, &["symbolic-ref", "--short", "HEAD"]), "main");
+
+        // A subsequent turn on the same workspace succeeds without re-initializing.
+        prepare_repo_checkouts(
+            &ws,
+            &repos,
+            false,
+            None,
+            &env,
+            "Tester",
+            "tester@example.com",
+            &cancel,
+        )
+        .await
+        .expect("subsequent turn on initialized empty remote should succeed");
+    }
+
+    #[tokio::test]
+    async fn prepare_repo_checkouts_cleans_up_git_dir_after_failed_fetch_and_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing_remote = tmp.path().join("later.git");
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(ws.join(".vesper-run")).unwrap();
+        std::fs::write(ws.join(".vesper-run/keep.txt"), "keep\n").unwrap();
+
+        let repos = vec![RepoCheckoutSpec {
+            repo_id: "later".into(),
+            name: "later".into(),
+            clone_url: missing_remote.to_str().unwrap().to_owned(),
+            target_dir: ".".into(),
+            default_branch: Some("main".into()),
+            checkout_ref: None,
+            checkpoint_branch: None,
+            writable: true,
+        }];
+
+        let cancel = CancellationToken::new();
+        let env = BTreeMap::new();
+        let err = prepare_repo_checkouts(
+            &ws,
+            &repos,
+            false,
+            None,
+            &env,
+            "Tester",
+            "tester@example.com",
+            &cancel,
+        )
+        .await
+        .expect_err("unreachable remote should fail");
+        assert!(
+            err.to_string()
+                .contains("git fetch --depth=50 origin failed"),
+            "{err}"
+        );
+
+        // Failed initial fetch must remove `.git`, preserve pre-existing workspace
+        // files (like `.vesper-run`), and avoid leaving a stale pinned checkout.
+        assert!(
+            !ws.join(".git").exists(),
+            "half-initialized .git directory should be removed on failed fetch"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws.join(".vesper-run/keep.txt")).unwrap(),
+            "keep\n"
+        );
+        assert!(pinned_checkout(&ws).is_none());
+
+        // Once the remote is reachable, a retry populates the checkout instead of
+        // silently skipping fetch due to a leftover `.git`.
+        let seed_root = tmp.path().join("seed-root");
+        std::fs::create_dir_all(&seed_root).unwrap();
+        let (bare, _seed) = remote_and_clone(&seed_root);
+        std::fs::rename(&bare, &missing_remote).unwrap();
+
+        prepare_repo_checkouts(
+            &ws,
+            &repos,
+            false,
+            None,
+            &env,
+            "Tester",
+            "tester@example.com",
+            &cancel,
+        )
+        .await
+        .expect("retry after remote becomes reachable should succeed");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("README.md")).unwrap(),
+            "seed\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_repo_checkouts_cleans_up_git_dir_when_initial_checkout_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bare, _seed) = remote_and_clone(tmp.path());
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let repos = vec![RepoCheckoutSpec {
+            repo_id: "bad-ref".into(),
+            name: "bad-ref".into(),
+            clone_url: bare.to_str().unwrap().to_owned(),
+            target_dir: "repo".into(),
+            default_branch: None,
+            checkout_ref: Some("nonexistent-branch".into()),
+            checkpoint_branch: None,
+            writable: true,
+        }];
+
+        let err = prepare_repo_checkouts(
+            &ws,
+            &repos,
+            false,
+            None,
+            &BTreeMap::new(),
+            "Tester",
+            "tester@example.com",
+            &CancellationToken::new(),
+        )
+        .await
+        .expect_err("nonexistent checkout_ref should fail");
+        assert!(err.to_string().contains("nonexistent-branch"), "{err}");
+        assert!(
+            !ws.join("repo/.git").exists(),
+            "failed initial checkout should remove half-initialized .git"
+        );
     }
 
     #[test]
