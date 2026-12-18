@@ -300,6 +300,7 @@ impl Harness for Codex {
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::FilePath,
             reports_context_tokens: false,
+            loads_workspace_rules: true,
         }
     }
 

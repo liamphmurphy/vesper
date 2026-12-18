@@ -374,3 +374,41 @@ fn typed_event_body_covers_plan_and_activity_shapes() {
     assert_eq!(ev.payload["tool"], Value::from("Read"));
     assert!(matches!(ev.as_body(), Some(EventBody::ToolCall(_))));
 }
+
+#[test]
+fn resumed_antigravity_turn_does_not_reinject_vesper_rules_into_prompt() {
+    let ws = sample_workspace();
+    let h = for_name(HARNESS_ANTIGRAVITY).unwrap();
+    let mut turn = sample_turn(HARNESS_ANTIGRAVITY, &[]);
+    turn.session_id = "conv-existing".into();
+    turn.prompt = "Why is flake.nix needed?".into();
+    turn.system_append = format!(
+        "{}\n# Vesper chat\nHuge instructions\n{}",
+        vesper_harness::instructions::SECTION_START,
+        vesper_harness::instructions::SECTION_END
+    );
+
+    let inv = h.invocation(&ws, &turn).unwrap();
+    let p_idx = inv
+        .argv
+        .iter()
+        .position(|a| a == "-p")
+        .expect("-p flag present");
+    assert_eq!(
+        inv.argv[p_idx + 1],
+        "Why is flake.nix needed?",
+        "resumed Antigravity turns must not re-prepend generated Vesper instructions into the prompt"
+    );
+}
+
+#[test]
+fn loads_workspace_rules_matches_harness_contracts() {
+    for name in HARNESSES {
+        let caps = for_name(name).unwrap().capabilities();
+        let expected = matches!(name, HARNESS_ANTIGRAVITY | HARNESS_CODEX);
+        assert_eq!(
+            caps.loads_workspace_rules, expected,
+            "{name}: unexpected loads_workspace_rules"
+        );
+    }
+}

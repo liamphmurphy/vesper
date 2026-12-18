@@ -212,6 +212,10 @@ pub struct HarnessCapabilities {
     pub steer_mode: SteerMode,
     pub images: ImageInputSupport,
     pub reports_context_tokens: bool,
+    /// The harness automatically loads workspace instruction files (e.g.
+    /// `AGENTS.md` or `.agents/rules/vesper-*.md`), so the turn compiler does
+    /// not need to duplicate `instructions_markdown` into `system_append`.
+    pub loads_workspace_rules: bool,
 }
 
 /// What the runner executes.

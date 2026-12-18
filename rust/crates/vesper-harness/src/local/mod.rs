@@ -161,6 +161,7 @@ impl Harness for LocalHarness {
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::None,
             reports_context_tokens: false,
+            loads_workspace_rules: false,
         }
     }
 

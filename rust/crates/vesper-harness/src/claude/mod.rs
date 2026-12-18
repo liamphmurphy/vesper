@@ -343,6 +343,7 @@ impl Harness for ClaudeCode {
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::InlineBytes,
             reports_context_tokens: true,
+            loads_workspace_rules: false,
         }
     }
 

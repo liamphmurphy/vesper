@@ -348,9 +348,16 @@ fn image_note(images: &[&str]) -> String {
 
 /// The turn's prompt: per-turn instructions first, then the reference-image
 /// note unless the turn has no tools to open them with.
+///
+/// Resumed turns never re-prepend a generated Vesper instruction block
+/// (`SECTION_START`): Antigravity already loads `.agents/rules/vesper-*.md`
+/// into `<user_rules>`, and repeating it inside `<USER_REQUEST>` permanently
+/// leaks 15–20k tokens into conversation history on every turn.
 fn prompt_text(t: &Turn, no_tools: bool) -> String {
     let mut prompt = t.prompt.clone();
-    if !t.system_append.is_empty() {
+    let skip_system_append = !t.session_id.is_empty()
+        && t.system_append.contains(crate::instructions::SECTION_START);
+    if !t.system_append.is_empty() && !skip_system_append {
         prompt = if prompt.is_empty() {
             t.system_append.clone()
         } else {
@@ -449,6 +456,7 @@ impl Harness for Antigravity {
             steer_mode: SteerMode::ExternalClaim,
             images: ImageInputSupport::Both,
             reports_context_tokens: true,
+            loads_workspace_rules: true,
         }
     }
 
