@@ -256,6 +256,191 @@ fn push_bundle_script_keeps_workflow_changes_off_branches() {
     assert!(leaked.is_empty(), "{leaked}");
 }
 
+#[test]
+fn push_bundle_script_ignores_merged_main_workflow_changes_but_catches_evil_merges() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let remote = dir.join("remote.git");
+    git(dir, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    let seed = dir.join("seed");
+    git(
+        dir,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            seed.to_str().unwrap(),
+        ],
+    );
+    std::fs::create_dir_all(seed.join(".github/workflows")).unwrap();
+    std::fs::write(seed.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+    std::fs::write(seed.join("README.md"), "hello\n").unwrap();
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "-qm", "initial"]);
+    git(&seed, &["branch", "-M", "main"]);
+    git(&seed, &["push", "-q", "origin", "main"]);
+    git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+    // Clone work before main receives a workflow update.
+    let work = dir.join("work");
+    git(
+        dir,
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            work.to_str().unwrap(),
+        ],
+    );
+    let base_sha = git(&work, &["rev-parse", "HEAD"]);
+    git(&work, &["checkout", "-q", "-b", "feat/clean-merge"]);
+    std::fs::write(work.join("README.md"), "feature change\n").unwrap();
+    git(&work, &["add", "README.md"]);
+    git(&work, &["commit", "-qm", "update readme"]);
+
+    // Main advances with a workflow edit (e.g. an already-merged PR).
+    std::fs::write(
+        seed.join(".github/workflows/release.yml"),
+        "name: Release\n",
+    )
+    .unwrap();
+    git(&seed, &["add", ".github/workflows/release.yml"]);
+    git(&seed, &["commit", "-qm", "update release workflow on main"]);
+    git(&seed, &["push", "-q", "origin", "main"]);
+
+    let w = work.to_str().unwrap();
+    let r = remote.to_str().unwrap();
+
+    // 1. Clean merge of origin/main must NOT falsely flag WORKFLOWS_MARKER.
+    git(&work, &["fetch", "-q", "origin"]);
+    git(&work, &["merge", "-q", "--no-edit", "origin/main"]);
+    let (out, ok) = run_sh(
+        dir,
+        &bundle_script(
+            w,
+            "refs/heads/feat/clean-merge",
+            ".vesper-run/push/clean-merge.bundle",
+        ),
+    );
+    assert!(ok && out.contains(BUNDLE_MARKER), "{out}");
+    let clean_dest = format!("{}clean-merge", *STAGING_PREFIX);
+    let (out, ok) = run_sh(
+        dir,
+        &push_bundle_script(
+            ".vesper-run/push/clean-merge.bundle",
+            dir.join("stage-clean-merge.git").to_str().unwrap(),
+            r,
+            &clean_dest,
+            true,
+            true,
+        ),
+    );
+    assert!(ok, "{out}");
+    assert!(
+        !out.contains(WORKFLOWS_MARKER),
+        "clean merge of origin/main falsely triggered workflows_modified: {out}"
+    );
+    let (out, ok) = run_sh(
+        dir,
+        &push_checkpoint_bundle_script(
+            ".vesper-run/push/clean-merge.bundle",
+            dir.join("stage-clean-branch.git").to_str().unwrap(),
+            r,
+            &format!("{LEGACY_CHECKPOINT_PREFIX}chat/clean-merge"),
+            true,
+        ),
+    );
+    assert!(
+        ok,
+        "clean merge should not be refused on branch push: {out}"
+    );
+
+    // 2. Evil merge editing .github/workflows/ci.yml inside the merge commit IS caught.
+    git(
+        &work,
+        &["checkout", "-q", "-b", "feat/evil-merge", &base_sha],
+    );
+    std::fs::write(work.join("README.md"), "evil prep\n").unwrap();
+    git(&work, &["add", "README.md"]);
+    git(&work, &["commit", "-qm", "prep"]);
+    git(
+        &work,
+        &["merge", "-q", "--no-commit", "--no-ff", "origin/main"],
+    );
+    std::fs::write(
+        work.join(".github/workflows/ci.yml"),
+        "name: CI\n# sneaked into merge\n",
+    )
+    .unwrap();
+    git(&work, &["add", ".github/workflows/ci.yml"]);
+    git(&work, &["commit", "-qm", "evil merge"]);
+    let (out, ok) = run_sh(
+        dir,
+        &bundle_script(
+            w,
+            "refs/heads/feat/evil-merge",
+            ".vesper-run/push/evil-merge.bundle",
+        ),
+    );
+    assert!(ok && out.contains(BUNDLE_MARKER), "{out}");
+    let evil_dest = format!("{}evil-merge", *STAGING_PREFIX);
+    let (out, ok) = run_sh(
+        dir,
+        &push_bundle_script(
+            ".vesper-run/push/evil-merge.bundle",
+            dir.join("stage-evil-merge.git").to_str().unwrap(),
+            r,
+            &evil_dest,
+            true,
+            true,
+        ),
+    );
+    assert!(ok && out.contains(WORKFLOWS_MARKER), "{out}");
+    let (out, ok) = run_sh(
+        dir,
+        &push_checkpoint_bundle_script(
+            ".vesper-run/push/evil-merge.bundle",
+            dir.join("stage-evil-branch.git").to_str().unwrap(),
+            r,
+            &format!("{LEGACY_CHECKPOINT_PREFIX}chat/evil-merge"),
+            true,
+        ),
+    );
+    assert!(!ok && out.contains(".github/workflows/"), "{out}");
+
+    // 3. Direct branch workflow edit followed by a clean merge of origin/main IS caught.
+    git(
+        &work,
+        &["checkout", "-q", "-b", "feat/wf-then-merge", &base_sha],
+    );
+    std::fs::write(work.join(".github/workflows/extra.yml"), "name: Extra\n").unwrap();
+    git(&work, &["add", ".github/workflows/extra.yml"]);
+    git(&work, &["commit", "-qm", "add extra workflow"]);
+    git(&work, &["merge", "-q", "--no-edit", "origin/main"]);
+    let (out, ok) = run_sh(
+        dir,
+        &bundle_script(
+            w,
+            "refs/heads/feat/wf-then-merge",
+            ".vesper-run/push/wf-then-merge.bundle",
+        ),
+    );
+    assert!(ok && out.contains(BUNDLE_MARKER), "{out}");
+    let wfm_dest = format!("{}wf-then-merge", *STAGING_PREFIX);
+    let (out, ok) = run_sh(
+        dir,
+        &push_bundle_script(
+            ".vesper-run/push/wf-then-merge.bundle",
+            dir.join("stage-wfm.git").to_str().unwrap(),
+            r,
+            &wfm_dest,
+            true,
+            true,
+        ),
+    );
+    assert!(ok && out.contains(WORKFLOWS_MARKER), "{out}");
+}
+
 // Every push script refuses commits that add or modify a credential file at
 // any depth (here behind a symlinked `.claude` and in a backup copy), even
 // for a hidden checkpoint ref, and names the path without its content.

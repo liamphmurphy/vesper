@@ -180,14 +180,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image:
-          - vesper
-          - vesper-runner
         include:
-          - platform: linux/amd64
+          - image: vesper
+            platform: linux/amd64
             arch_slug: amd64
             os: ubuntu-24.04
-          - platform: linux/arm64
+          - image: vesper
+            platform: linux/arm64
+            arch_slug: arm64
+            os: ubuntu-24.04-arm
+          - image: vesper-runner
+            platform: linux/amd64
+            arch_slug: amd64
+            os: ubuntu-24.04
+          - image: vesper-runner
+            platform: linux/arm64
             arch_slug: arm64
             os: ubuntu-24.04-arm
     steps:
@@ -257,7 +264,7 @@ jobs:
       - uses: docker/setup-buildx-action@v4
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@v4
+        uses: sigstore/cosign-installer@v4.1.4
 
       - uses: actions/download-artifact@v8
         with:
@@ -535,7 +542,7 @@ jobs:
         uses: azure/setup-helm@v4
 
       - name: Install Cosign for OCI Helm chart signing
-        uses: sigstore/cosign-installer@v4
+        uses: sigstore/cosign-installer@v4.1.4
 
       - name: Package, push, and Cosign-sign OCI Helm charts
         shell: bash

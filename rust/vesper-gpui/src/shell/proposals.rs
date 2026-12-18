@@ -532,6 +532,18 @@ impl Workspace {
         let (title, confirm) = if t.kind == Kind::Push {
             match a {
                 Decision::Approve => ("Push this commit once?".to_owned(), "Push once"),
+                Decision::OverridePush
+                    if inspector::gate_inconclusive(&t.data()["gate_report"]) =>
+                {
+                    (
+                        "Proceed without local gate checks?".to_owned(),
+                        "Proceed once",
+                    )
+                }
+                Decision::OverridePush => (
+                    "Override failed gates and push once?".to_owned(),
+                    "Override & push once",
+                ),
                 Decision::AlwaysPush => (
                     format!("Always allow pushes to {}?", field(t.data(), "repository")),
                     "Allow for this repository",

@@ -74,7 +74,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
-      # rust/.cargo/config.toml links Linux targets with mold.
+      # .cargo/config.toml links Linux targets with mold.
       - uses: rui314/setup-mold@v1
       - uses: Swatinem/rust-cache@v2
         with:
@@ -173,7 +173,7 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: aarch64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
-      # Host build scripts link with mold (rust/.cargo/config.toml).
+      # Host build scripts link with mold (.cargo/config.toml).
       - uses: rui314/setup-mold@v1
         if: needs.changes.outputs.docs_only != 'true' && steps.ffi-cache.outputs.cache-hit != 'true'
       - uses: Swatinem/rust-cache@v2
@@ -252,6 +252,7 @@ jobs:
         with:
           workspaces: rust/vesper-gpui
           key: mac-gpui
+          cache-on-failure: true
       - name: Record Swift and Xcode versions
         if: needs.changes.outputs.docs_only != 'true'
         run: |

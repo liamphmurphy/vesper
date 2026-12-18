@@ -160,6 +160,7 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Decision {
     Approve,
+    OverridePush,
     AlwaysPush,
     Reject,
     Scope(&'static str),
@@ -355,16 +356,16 @@ impl Ticket {
                 }
             }
             Push if v["state"] == "pending" => {
-                let decision = match action {
-                    Approve if inspector::push_allowed(v) => "push",
-                    AlwaysPush if push::can_remember(v) => "always",
-                    Reject => "deny",
+                let body = match action {
+                    Approve if inspector::push_allowed(v) => json!({"decision": "push"}),
+                    OverridePush if inspector::push_overridable(v) => {
+                        json!({"decision": "push", "override_gates": true})
+                    }
+                    AlwaysPush if push::can_remember(v) => json!({"decision": "always"}),
+                    Reject => json!({"decision": "deny"}),
                     _ => return None,
                 };
-                (
-                    format!("push-requests/{id}"),
-                    Some(json!({"decision":decision})),
-                )
+                (format!("push-requests/{id}"), Some(body))
             }
             Goal if positive && v["chat_id"] == chat && v["status"] == "pending" => {
                 let draft = &v["draft_contract"];

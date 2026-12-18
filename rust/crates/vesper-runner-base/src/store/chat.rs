@@ -431,12 +431,12 @@ pub async fn append_chat_message<'e>(
   INSERT INTO chat_messages (session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, persona_id)
   SELECT $1, next.seq, $2, $3, $4, $5, $6, $7,
          $8, $9, $10, $11
-  FROM next RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts
+  FROM next RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id
 ), touch AS (
   UPDATE chat_sessions SET last_message_at = (SELECT created_at FROM ins), updated_at = now()
   WHERE id = $1
 )
-SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM ins"#,
+SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id FROM ins"#,
     )
     .bind(p.session_id)
     .bind(&p.role)
@@ -489,7 +489,7 @@ pub async fn list_chat_messages<'e>(
     limit: i32,
 ) -> sqlx::Result<Vec<ChatMessage>> {
     sqlx::query_as(
-        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE session_id = $1 AND seq > $2 ORDER BY seq LIMIT $3"#,
+        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id FROM chat_messages WHERE session_id = $1 AND seq > $2 ORDER BY seq LIMIT $3"#,
     )
     .bind(session_id)
     .bind(seq)
@@ -818,7 +818,7 @@ pub async fn page_chat_messages<'e>(
     p: &PageChatMessagesParams,
 ) -> sqlx::Result<Vec<ChatMessage>> {
     sqlx::query_as(
-        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages
+        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id FROM chat_messages
 WHERE session_id = $1
   AND ($2::bigint IS NULL OR seq > $2::bigint)
   AND ($3::bigint IS NULL OR seq < $3::bigint)
@@ -840,7 +840,7 @@ pub async fn chat_message_for_turn<'e>(
     run_turn_id: Option<Uuid>,
 ) -> sqlx::Result<Option<ChatMessage>> {
     sqlx::query_as(
-        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE run_turn_id = $1 AND role = 'user'"#,
+        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id FROM chat_messages WHERE run_turn_id = $1 AND role = 'user'"#,
     )
     .bind(run_turn_id)
     .fetch_optional(db)
@@ -1532,7 +1532,7 @@ pub async fn get_chat_message<'e>(
     id: Uuid,
 ) -> sqlx::Result<Option<ChatMessage>> {
     sqlx::query_as(
-        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE id = $1"#,
+        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id FROM chat_messages WHERE id = $1"#,
     )
     .bind(id)
     .fetch_optional(db)
@@ -1575,7 +1575,7 @@ pub async fn previous_chat_user_message<'e>(
     seq: i64,
 ) -> sqlx::Result<Option<ChatMessage>> {
     sqlx::query_as(
-        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE session_id = $1 AND role = 'user' AND seq < $2
+        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id FROM chat_messages WHERE session_id = $1 AND role = 'user' AND seq < $2
 ORDER BY seq DESC LIMIT 1"#,
     )
     .bind(session_id)
@@ -1686,7 +1686,7 @@ pub async fn last_chat_user_message<'e>(
     session_id: Uuid,
 ) -> sqlx::Result<Option<ChatMessage>> {
     sqlx::query_as(
-        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE session_id = $1 AND role = 'user' ORDER BY seq DESC LIMIT 1"#,
+        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id FROM chat_messages WHERE session_id = $1 AND role = 'user' ORDER BY seq DESC LIMIT 1"#,
     )
     .bind(session_id)
     .fetch_optional(db)
@@ -1732,7 +1732,7 @@ pub async fn set_chat_message_checklist_state<'e>(
         r#"UPDATE chat_messages
 SET checklist_state = $3
 WHERE id = $1 AND session_id = $2
-RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts"#,
+RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id"#,
     )
     .bind(id)
     .bind(session_id)
@@ -1753,7 +1753,7 @@ pub async fn set_chat_message_bookmark<'e>(
 SET bookmarked = $3,
     bookmarked_at = CASE WHEN $3 THEN now() ELSE NULL END
 WHERE id = $1 AND session_id = $2
-RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts"#,
+RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id"#,
     )
     .bind(id)
     .bind(session_id)
@@ -2397,7 +2397,7 @@ pub async fn get_chat_message_by_id<'e>(
     session_id: Uuid,
 ) -> sqlx::Result<Option<ChatMessage>> {
     sqlx::query_as(
-        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE id = $1 AND session_id = $2"#,
+        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id FROM chat_messages WHERE id = $1 AND session_id = $2"#,
     )
     .bind(id)
     .bind(session_id)
@@ -2412,7 +2412,7 @@ pub async fn list_chat_messages_up_to_seq<'e>(
     seq: i64,
 ) -> sqlx::Result<Vec<ChatMessage>> {
     sqlx::query_as(
-        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts FROM chat_messages WHERE session_id = $1 AND seq <= $2 ORDER BY seq ASC"#,
+        r#"SELECT id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id FROM chat_messages WHERE session_id = $1 AND seq <= $2 ORDER BY seq ASC"#,
     )
     .bind(session_id)
     .bind(seq)
@@ -2447,7 +2447,7 @@ pub async fn copy_chat_message_for_fork<'e>(
   session_id, seq, role, body_md, harness, model, context_refs, citations, code_changes, persona_id, git_branch, git_commit_sha
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts"#,
+RETURNING id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id"#,
     )
     .bind(p.session_id)
     .bind(p.seq)
@@ -2485,7 +2485,7 @@ pub async fn set_chat_message_git_ref<'e>(
 #[path = "chat_tests.rs"]
 mod tests;
 
-const CHAT_MESSAGE_COLUMNS: &str = "id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts";
+const CHAT_MESSAGE_COLUMNS: &str = "id, session_id, seq, role, body_md, harness, model, run_id, run_turn_id, context_refs, citations, usage, created_at, code_changes, persona_id, git_branch, git_commit_sha, checklist_state, bookmarked, bookmarked_at, suggested_prompts, delivery_id";
 
 /// `DesignFeedbackBetween` (`designs.sql`): the review feedback notices
 /// (system messages that carry a canvas ref) posted after one user message

@@ -204,7 +204,10 @@ struct VesperVZTests {
 
     @Test("VesperVZServer handles full lifecycle, dial_vsock SCM_RIGHTS, and inbound vsock_accept events")
     func serverLifecycleAndEvents() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vesper-vz-test-\(UUID().uuidString)")
+        // macOS sockaddr_un.sun_path is capped at 103 bytes; FileManager.temporaryDirectory
+        // under /var/folders/... plus a full UUID exceeds that limit on GitHub Actions runners.
+        let dir = URL(fileURLWithPath: "/tmp", isDirectory: true)
+            .appendingPathComponent("vz-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let sockPath = dir.appendingPathComponent("vz.sock").path

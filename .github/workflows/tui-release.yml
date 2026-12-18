@@ -36,6 +36,9 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           targets: ${{ matrix.target }}
+      # .cargo/config.toml links Linux targets with mold.
+      - uses: rui314/setup-mold@v1
+        if: runner.os == 'Linux'
       - name: Build vesper-tui release binary
         run: cargo build --manifest-path rust/Cargo.toml -p vesper-tui --release --target ${{ matrix.target }}
       - name: Package tarball

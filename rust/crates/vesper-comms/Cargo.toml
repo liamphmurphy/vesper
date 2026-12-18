@@ -12,7 +12,6 @@ workspace = true
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
-calcard.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 futures-util.workspace = true
@@ -39,8 +38,6 @@ uuid.workspace = true
 vesper-core.workspace = true
 vesper-db.workspace = true
 vesper-harness.workspace = true
-vesper-proto.workspace = true
-vesper-realtime.workspace = true
 webpki-roots.workspace = true
 vesper-search.workspace = true
 
