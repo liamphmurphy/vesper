@@ -145,6 +145,42 @@ assert_grep 'needs: \[smoke, build-digest\]' "${WORKFLOW_YML}" "release-containe
 assert_no_grep 'scope=oci-vesper-(amd64|arm64|\$\{\{ matrix\.arch_slug \}\})' "${WORKFLOW_YML}" "release-containers.yml uses consistent oci-*-linux-<arch> GHA cache scopes"
 pass "release-containers.yml CI/release invariants verified"
 
+# Digest artifact upload names must not collide across matrix image download patterns
+mapfile -t upload_digest_templates < <(sed -nE 's/^[[:space:]]*name:[[:space:]]*(digests-.*[^[:space:]])[[:space:]]*$/\1/p' "${WORKFLOW_YML}")
+[[ "${#upload_digest_templates[@]}" -eq 2 ]] \
+  || fail "expected 2 upload digest artifact templates in ${WORKFLOW_YML}, got ${#upload_digest_templates[@]}"
+
+download_digest_pattern="$(sed -nE 's/^[[:space:]]*pattern:[[:space:]]*(digests-.*[^[:space:]])[[:space:]]*$/\1/p' "${WORKFLOW_YML}")"
+[[ -n "${download_digest_pattern}" && "$(wc -l <<< "${download_digest_pattern}")" -eq 1 ]] \
+  || fail "expected 1 download digest artifact pattern in ${WORKFLOW_YML}, got: ${download_digest_pattern}"
+
+uploaded_artifacts=()
+for tmpl in "${upload_digest_templates[@]}"; do
+  for arch in amd64 arm64; do
+    uploaded_artifacts+=("${tmpl//\$\{\{ matrix.arch_slug \}\}/${arch}}")
+  done
+done
+
+seen_artifacts=" "
+for image in vesper vesper-runner; do
+  img_pattern="${download_digest_pattern//\$\{\{ matrix.image \}\}/${image}}"
+  matched=()
+  for artifact in "${uploaded_artifacts[@]}"; do
+    # shellcheck disable=SC2053
+    if [[ "${artifact}" == ${img_pattern} ]]; then
+      [[ "${seen_artifacts}" != *" ${artifact} "* ]] \
+        || fail "artifact '${artifact}' matched multiple image download patterns"
+      seen_artifacts+="${artifact} "
+      matched+=("${artifact}")
+    fi
+  done
+  [[ "${#matched[@]}" -eq 2 ]] \
+    || fail "digest download pattern '${img_pattern}' for image '${image}' must match exactly 2 arch artifacts, matched ${#matched[@]}: ${matched[*]:-none}"
+  [[ "${matched[*]}" == *amd64* && "${matched[*]}" == *arm64* ]] \
+    || fail "digest download pattern '${img_pattern}' for image '${image}' must match both amd64 and arm64, got: ${matched[*]}"
+done
+pass "release-containers.yml digest artifact upload names and download glob patterns do not collide across images"
+
 # ---------------------------------------------------------------------------
 # 2. Entrypoint Unit Tests (isolated temp dir, mock VESPER_BIN, file:// URLs)
 # ---------------------------------------------------------------------------
