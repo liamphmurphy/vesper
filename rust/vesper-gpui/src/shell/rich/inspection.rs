@@ -100,7 +100,11 @@ pub(super) fn render(
     }
     let index = s.cursor.unwrap_or(n - 1).min(n - 1);
     let location = |i: usize| ((10. + 620. * (i as f32 + 0.5) / n as f32) / 640.).clamp(0., 1.);
-    let h = if s.large { 342. } else { 168. };
+    let h = if s.large {
+        (s.fullscreen_height - 215.).max(260.)
+    } else {
+        168.
+    };
     let mut ticks = div()
         .flex()
         .flex_col()

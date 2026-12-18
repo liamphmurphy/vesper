@@ -15,6 +15,14 @@ use crate::api::{
     RepositorySummary, SpaceSummary,
 };
 use crate::approvals::{ApprovalAction, ApprovalModal, extract_actionable_modal};
+pub use vesper_client_chat::chat::composer_modes::CcChatSendMode as SendMode;
+pub const RUNNING_MODES: [SendMode; 4] = [
+    SendMode::Queue,
+    SendMode::Steer,
+    SendMode::Aside,
+    SendMode::Interrupt,
+];
+
 use crate::composer::{Composer, ComposerAction, ComposerMode};
 use crate::mouse::{ClickTarget, HitMap, ScrollZone};
 use crate::picker::{PaletteCommand, PickerAction, PickerItem, PickerKind, PickerState};
@@ -77,6 +85,12 @@ pub enum AppEffect {
         chat_id: String,
         body_md: String,
     },
+    MidTurn {
+        chat_id: String,
+        harness: Option<String>,
+        mode: SendMode,
+        text: String,
+    },
     CancelRun {
         run_id: String,
     },
@@ -127,6 +141,7 @@ pub struct App {
     pub transcript_scroll: usize,
     pub follow_bottom: bool,
     pub composer: Composer,
+    pub send_mode: SendMode,
     pub picker: Option<PickerState>,
     pub status_notice: Option<String>,
     pub last_user_message: Option<String>,
@@ -166,6 +181,7 @@ impl App {
             transcript_scroll: 0,
             follow_bottom: true,
             composer: Composer::new(),
+            send_mode: SendMode::Queue,
             picker: None,
             status_notice: None,
             last_user_message: None,
@@ -263,6 +279,11 @@ impl App {
     }
 
     pub fn set_active_chat(&mut self, chat: ChatSummary, messages: Vec<ChatMessageItem>) {
+        if self.active_run_id != chat.active_run_id
+            || self.active_chat.as_ref().map(|c| &c.id) != Some(&chat.id)
+        {
+            self.send_mode = SendMode::Queue;
+        }
         self.active_run_id = chat.active_run_id.clone();
         self.active_space_id = chat
             .space_id
@@ -304,6 +325,7 @@ impl App {
                     self.live_text = Some(turn.raw_text);
                 }
                 if delta.done {
+                    self.send_mode = SendMode::Queue;
                     effects.push(AppEffect::NotifyBell("Vesper turn complete".to_string()));
                     effects.push(AppEffect::LoadChat {
                         chat_id: delta.chat_id,
@@ -646,6 +668,19 @@ impl App {
     }
 
     fn send_user_message(&mut self, body_md: String) -> Vec<AppEffect> {
+        if self.active_run_id.is_some()
+            && let Some(chat) = &self.active_chat
+        {
+            let mode = std::mem::replace(&mut self.send_mode, SendMode::Queue);
+            if mode != SendMode::Interrupt {
+                return vec![AppEffect::MidTurn {
+                    chat_id: chat.id.clone(),
+                    harness: chat.harness.clone(),
+                    mode,
+                    text: body_md,
+                }];
+            }
+        }
         self.last_user_message = Some(body_md.clone());
         self.follow_bottom = true;
         if let Some(chat) = &self.active_chat {
@@ -910,6 +945,17 @@ impl App {
                 self.focus = Focus::Composer;
                 Vec::new()
             }
+            ClickTarget::ComposerMode(mode) => {
+                if self.active_run_id.is_some() {
+                    self.send_mode = mode;
+                    self.focus = Focus::Composer;
+                }
+                Vec::new()
+            }
+            ClickTarget::ComposerStop => self
+                .active_run_id
+                .clone()
+                .map_or_else(Vec::new, |run_id| vec![AppEffect::CancelRun { run_id }]),
             ClickTarget::ComposerSend => match self.composer.submit_now() {
                 ComposerAction::Submit(body) => self.send_user_message(body),
                 _ => {
@@ -982,6 +1028,15 @@ impl App {
                 self.approval_modal = None;
                 self.focus = Focus::Shortcuts;
             }
+            return Vec::new();
+        }
+
+        if self.focus == Focus::Composer
+            && self.active_run_id.is_some()
+            && key.modifiers.is_empty()
+            && let KeyCode::F(n @ 5..=8) = key.code
+        {
+            self.send_mode = RUNNING_MODES[(n - 5) as usize];
             return Vec::new();
         }
 

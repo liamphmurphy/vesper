@@ -202,7 +202,23 @@ impl RenderOnce for View {
                 Some(entity)
             })
             .unwrap_or_else(|| window.use_state(cx, |_, _| controls::State::default()));
-        let s = state.read(cx).clone();
+        let mut s = state.read(cx).clone();
+        let visual = matches!(
+            &card.content,
+            Ok(Chart(..)
+                | Diagram(_)
+                | Gallery(_)
+                | Illustration(_)
+                | DataTable(_)
+                | Table(_)
+                | Annotate(_))
+        );
+        let viewer = viewer::Viewer::new(window, cx);
+        if visual {
+            s.large = viewer.full;
+            s.fullscreen_height = f32::from(viewer.size.height);
+        }
+        let compact = viewer.size.width < px(900.);
         let header = || {
             let chart = if let Ok(Chart(v, _)) = &card.content {
                 Some(v)
@@ -223,8 +239,8 @@ impl RenderOnce for View {
                     div()
                         .min_w_0()
                         .debug_selector(|| "result-title".into())
-                        .when(has_data, |v| v.w_full().flex_none())
-                        .when(!has_data, |v| v.flex_1().truncate())
+                        .when(has_data && compact, |v| v.w_full().flex_none())
+                        .when(!has_data || !compact, |v| v.flex_1().truncate())
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(
                             chart
@@ -248,23 +264,17 @@ impl RenderOnce for View {
                         )
                         .debug_selector(|| "result-mode".into()),
                     )
-                    .when(s.expanded != Some(true), |h| {
-                        h.child(
-                            controls::chip(
-                                "expand-chart",
-                                if s.large { "Fit" } else { "Enlarge" },
-                                false,
-                                &state,
-                                |s| s.large = !s.large,
-                            )
-                            .debug_selector(|| "result-resize".into()),
-                        )
-                    })
                 })
-                .child(controls::chip("source", "Source", s.source, &state, |s| {
-                    s.source = !s.source
-                }))
-                .child(copy("copy-source", "Copy source", card.source.clone()));
+                .child(controls::chip(
+                    "source",
+                    if s.source { "Preview" } else { "Source" },
+                    s.source,
+                    &state,
+                    |s| s.source = !s.source,
+                ))
+                .when(!visual, |h| {
+                    h.child(copy("copy-source", "Copy source", card.source.clone()))
+                });
             if let Ok(Chart(_, Some(graph))) = &card.content
                 && !s.source
                 && s.expanded != Some(true)
@@ -329,6 +339,28 @@ impl RenderOnce for View {
                         }),
                 );
             }
+            if visual {
+                let button = viewer.button();
+                let button = if has_data && s.expanded != Some(true) && !s.source {
+                    button.debug_selector(|| "result-resize".into())
+                } else {
+                    button
+                };
+                let src = card.source.clone();
+                header = header.child(div().flex().items_center().gap_1().child(button).child(
+                    viewer::more().dropdown_menu_with_anchor(
+                        Anchor::TopRight,
+                        move |menu, _, _| {
+                            let src = src.clone();
+                            menu.item(PopupMenuItem::new("Copy source").on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(src.clone()))
+                                },
+                            ))
+                        },
+                    ),
+                ));
+            }
             header
         };
         let content = match &card.content {
@@ -380,7 +412,8 @@ impl RenderOnce for View {
             frame::base(width, matches!(content, Products(_)))
                 .group("rich-card")
                 .child(measure)
-        } else if s.source {
+                .when(visual, |b| b.child(header()))
+        } else if s.source && !visual {
             return panel()
                 .child(header())
                 .child(nested(controls::fenced(&card.source, None)));
@@ -458,12 +491,19 @@ impl RenderOnce for View {
             Workflow(v) => actions::workflow(base, v, reply, window, cx),
             Research(v) => actions::research(base, v, &state, &s, reply, cx),
         };
-        if s.source {
+        let result = if s.source {
             panel()
                 .child(header())
                 .child(nested(controls::fenced(&card.source, None)))
         } else {
-            view.when(redesigned, |d| d.child(frame::tools(&state, &card.source)))
+            view.when(redesigned && !visual, |d| {
+                d.child(frame::tools(&state, &card.source))
+            })
+        };
+        if visual {
+            viewer.wrap(result, cx)
+        } else {
+            result
         }
     }
 }

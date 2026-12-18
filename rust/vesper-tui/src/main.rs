@@ -441,6 +441,28 @@ async fn event_loop(
                         app.status_notice = Some(format!("Update chat failed: {err}"));
                     }
                 }
+                AppEffect::MidTurn {
+                    chat_id,
+                    harness,
+                    mode,
+                    text,
+                } => {
+                    match vesper_tui::api::send_mid_turn(
+                        &api,
+                        &chat_id,
+                        harness.as_deref(),
+                        mode,
+                        &text,
+                    )
+                    .await
+                    {
+                        Ok(receipt) => app.status_notice = Some(receipt.into()),
+                        Err(err) => {
+                            app.composer.set_text(&text);
+                            app.status_notice = Some(format!("{err} · Draft kept"))
+                        }
+                    }
+                }
                 AppEffect::SendMessage { chat_id, body_md } => {
                     match api.post_message(&chat_id, &body_md).await {
                         Ok(run_id) => {
@@ -448,6 +470,9 @@ async fn event_loop(
                             app.status_notice = None;
                         }
                         Err(err) => {
+                            if app.composer.is_empty() {
+                                app.composer.set_text(&body_md);
+                            }
                             app.status_notice = Some(format!("Send failed: {err}"));
                         }
                     }
@@ -457,6 +482,7 @@ async fn event_loop(
                         app.status_notice = Some(format!("Cancel failed: {err}"));
                     } else {
                         app.active_run_id = None;
+                        app.send_mode = vesper_tui::app::SendMode::Queue;
                         app.status_notice = Some("Cancelled active turn".to_string());
                     }
                 }

@@ -217,13 +217,13 @@ pub(in crate::shell) fn comparison(before: Arc<Image>, after: Arc<Image>) -> imp
 impl RenderOnce for Comparison {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui_component::slider::{Slider, SliderEvent, SliderState};
-        let mode = w.use_keyed_state("compare-mode", cx, |_, _| (false, false, 0.5f32));
+        let mode = w.use_keyed_state("compare-mode", cx, |_, _| (false, 0.5f32));
         let slider = w.use_keyed_state("compare-percent", cx, |_, cx| {
             let slider = cx.entity();
             mode.update(cx, |_, cx| {
                 cx.subscribe(&slider, |state, _, e: &SliderEvent, cx| {
                     if let SliderEvent::Change(v) = e {
-                        state.2 = v.start();
+                        state.1 = v.start();
                         cx.notify()
                     }
                 })
@@ -235,24 +235,48 @@ impl RenderOnce for Comparison {
                 .step(0.01)
                 .default_value(0.5)
         });
-        let (wipe, large, fraction) = *mode.read(cx);
-        let h = if large { 560. } else { 250. };
-        let mut header = row().flex_wrap();
-        for (i, name) in [
-            if wipe { "Side by side" } else { "Wipe" },
-            if large { "Fit" } else { "Enlarge" },
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let state = mode.clone();
-            header = header.child(Button::new(name).small().label(name).on_click(
-                move |_, w, cx| {
-                    state.update(cx, |s, _| if i == 0 { s.0 = !s.0 } else { s.1 = !s.1 });
-                    w.refresh()
+        let viewer = viewer::Viewer::new(w, cx);
+        let (wipe, fraction) = *mode.read(cx);
+        let h = if viewer.full {
+            (f32::from(viewer.size.height) - 155.).max(180.)
+        } else {
+            250.
+        };
+        let action = mode.clone();
+        let reset = mode.clone();
+        let reset_slider = slider.clone();
+        use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+        let header = row()
+            .flex_wrap()
+            .child(viewer::heading(
+                "Comparison",
+                "Two images",
+                gpui_kit_assets::IconName::Columns2,
+            ))
+            .child(
+                Button::new("compare-toggle")
+                    .small()
+                    .label(if wipe { "Split" } else { "Wipe" })
+                    .on_click(move |_, w, cx| {
+                        action.update(cx, |s, _| s.0 = !s.0);
+                        w.refresh()
+                    }),
+            )
+            .child(viewer.button())
+            .child(viewer::more().dropdown_menu_with_anchor(
+                Anchor::TopRight,
+                move |menu, _, _| {
+                    let slider = reset_slider.clone();
+                    let mode = reset.clone();
+                    menu.item(
+                        PopupMenuItem::new("Center divider").on_click(move |_, w, cx| {
+                            slider.update(cx, |s, cx| s.set_value(0.5, w, cx));
+                            mode.update(cx, |s, _| s.1 = 0.5);
+                            w.refresh()
+                        }),
+                    )
                 },
             ));
-        }
         let mut d = section().child(header);
         if wipe {
             let fraction = fraction.clamp(0.001, 1.);
@@ -267,7 +291,7 @@ impl RenderOnce for Comparison {
                         let value = (fraction + change).clamp(0., 1.);
                         target.update(cx, |s, cx| s.set_value(value, w, cx));
                         state.update(cx, |s, cx| {
-                            s.2 = value;
+                            s.1 = value;
                             cx.notify()
                         });
                         w.refresh()
@@ -306,7 +330,7 @@ impl RenderOnce for Comparison {
                     .child(div().flex_1().min_w_0().child(hig::preview(self.1, h))),
             )
         }
-        d
+        viewer.wrap(d, cx)
     }
 }
 pub(super) fn pictures(

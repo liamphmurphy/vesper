@@ -449,11 +449,20 @@ fn plot_header_wraps_and_modes_retain_the_adjusted_plot(cx: &mut TestAppContext)
     click(&mut ui, "plot-increase-0");
     click(&mut ui, "inspect-mark");
     click(&mut ui, "result-resize");
+    assert_eq!(
+        ui.debug_bounds("card-overlay").unwrap().size,
+        size(px(390.), px(840.))
+    );
     let pin = ui.debug_bounds("pinned-mark").unwrap();
     click(&mut ui, "result-mode");
     assert!(ui.debug_bounds("inspect-mark").is_none());
     click(&mut ui, "result-mode");
     assert!(ui.debug_bounds("inspect-mark").unwrap().size.height > height);
     assert_eq!(ui.debug_bounds("pinned-mark").unwrap(), pin);
+    assert!(ui.debug_bounds("plot-parameter-0-3").is_some());
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("card-overlay").is_none());
+    assert_eq!(ui.debug_bounds("inspect-mark").unwrap().size.height, height);
     assert!(ui.debug_bounds("plot-parameter-0-3").is_some());
 }

@@ -85,6 +85,26 @@ impl Workspace {
         let Some(path) = attachment_path(file) else {
             return div().child(name);
         };
+        if (file["content_type"] == "application/pdf"
+            || name.to_ascii_lowercase().ends_with(".pdf"))
+            && let Some(client) = self.client.clone()
+            && let Some(id) = file["id"].as_str()
+        {
+            return div().child(div().id(SharedString::from(path.clone())).child(
+                viewer::files::Files {
+                    entries: vec![(
+                        name,
+                        viewer::files::File::Pdf(
+                            client,
+                            id.to_string(),
+                            path.starts_with("/api/v1/library/"),
+                        ),
+                    )],
+                    inline: Some(div()),
+                    remove: vec![],
+                },
+            ));
+        }
         self.preview_card(name, path, inspector, cx)
     }
 
@@ -113,11 +133,36 @@ impl Workspace {
             .map(|(_, s)| s);
         let expanded = matches!(state, Some(State::Image(_) | State::Text(_)));
         let key = SharedString::from(format!("preview-{inspector}-{path}"));
+        let original = path
+            .strip_prefix("/api/v1/chat-attachments/")
+            .map(|rest| (rest, false))
+            .or_else(|| {
+                path.strip_prefix("/api/v1/library/")
+                    .map(|rest| (rest, true))
+            })
+            .and_then(|(rest, library)| {
+                Some(viewer::files::File::Original(
+                    self.client.clone()?,
+                    rest.strip_suffix("/content")?.into(),
+                    library,
+                ))
+            });
+        let loaded = match state {
+            Some(State::Image(data)) => Some(viewer::files::File::Image(data.clone())),
+            Some(State::Text(text)) => Some(viewer::files::File::Text(text.clone())),
+            _ => None,
+        };
+        let title = name.clone();
+        let scope = key.clone();
         panel = panel.child(
             Button::new(key)
                 .small()
                 .ghost()
-                .label(name)
+                .label(if expanded {
+                    "Hide preview".to_string()
+                } else {
+                    name
+                })
                 .tooltip(if expanded {
                     "Hide preview"
                 } else {
@@ -133,7 +178,7 @@ impl Workspace {
                     }
                 })),
         );
-        match state {
+        let inline = match state {
             Some(State::Loading) => panel.child("Loading…"),
             Some(State::Failed(e)) => panel.child(*e),
             Some(State::Image(data)) => panel.child(crate::shell::style::preview(
@@ -142,6 +187,17 @@ impl Workspace {
             )),
             Some(State::Text(s)) => panel.child(div().text_color(rgb(TEXT)).child(s.clone())),
             None => panel,
+        };
+        if let Some(file) = loaded {
+            div()
+                .w_full()
+                .child(div().id(scope).child(viewer::files::Files {
+                    entries: vec![(title, original.unwrap_or(file))],
+                    remove: vec![],
+                    inline: Some(inline),
+                }))
+        } else {
+            inline
         }
     }
 }

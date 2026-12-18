@@ -3,7 +3,7 @@ name: vesper
 description: Umbrella Helm chart for Vesper Control Plane and Zero-DB Execution Plane on Kubernetes
 type: application
 version: 0.1.0
-appVersion: "0.8.0"
+appVersion: "latest"
 kubeVersion: ">=1.26.0-0"
 home: https://github.com/liamphmurphy/vesper
 keywords:

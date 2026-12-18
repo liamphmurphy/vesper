@@ -103,6 +103,7 @@ pub(super) enum Work {
     DocumentUpload(String, PathBuf, Sender<Result<Value>>),
     Mockup(String, String, Option<String>, Sender<Result<Value>>),
     LibraryUpload(PathBuf, Option<&'static str>, Sender<Result<Value>>),
+    AttachmentBytes(String, Sender<Result<Vec<u8>>>),
     LibraryBytes(String, Sender<Result<Vec<u8>>>),
     #[cfg(target_os = "macos")]
     ChatMedia {
@@ -358,6 +359,25 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                                 None => Err("Invalid chat media reference"),
                             };
                             let _ = reply.send(result).await;
+                        }
+                        Work::AttachmentBytes(id, tx) => {
+                            let result = if !id.is_empty()
+                                && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                            {
+                                let base = app.http().base_url().trim_end_matches('/');
+                                timeout(
+                                    Duration::from_secs(60),
+                                    download_asset(
+                                        &app,
+                                        format!("{base}/api/v1/chat-attachments/{id}/content"),
+                                    ),
+                                )
+                                .await
+                                .unwrap_or(Err("Download timed out"))
+                            } else {
+                                Err("Invalid attachment identifier")
+                            };
+                            let _ = tx.send(result).await;
                         }
                         Work::LibraryBytes(id, tx) => {
                             let result =

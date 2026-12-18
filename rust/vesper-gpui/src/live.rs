@@ -288,7 +288,9 @@ pub(crate) fn documents_fixture_result(
                     let out = (handle.borrow_mut())(method, &path, body.unwrap_or_default());
                     let _ = reply.try_send(out);
                 }
-                Work::AssetBytes(id, reply) | Work::LibraryBytes(id, reply) => {
+                Work::AttachmentBytes(id, reply)
+                | Work::AssetBytes(id, reply)
+                | Work::LibraryBytes(id, reply) => {
                     let _ = reply.try_send(Ok(bytes(&id)));
                 }
                 Work::Artwork(_, _, _, reply) => {
@@ -430,6 +432,11 @@ impl Client {
         });
         rx
     }
+    pub fn attachment_bytes(&self, id: String) -> Receiver<Result<Vec<u8>>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.0.try_send(Work::AttachmentBytes(id, tx));
+        rx
+    }
     pub fn library_bytes(&self, id: String) -> Receiver<Result<Vec<u8>>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.0.try_send(Work::LibraryBytes(id, tx));
@@ -482,10 +489,14 @@ async fn conversation(
     events: &Sender<Update>,
 ) -> Result<()> {
     let mut status = app.subscribe_chat();
-    if let Some(chat) = id.as_deref()
-        && let Err(e) = restore(app, chat, events).await
-    {
-        events.send(Update::Failed(e)).await.ok();
+    let mut active = None;
+    if let Some(chat) = id.as_deref() {
+        match restore(app, chat, events).await {
+            Ok(stream) => active = stream,
+            Err(e) => {
+                events.send(Update::Failed(e)).await.ok();
+            }
+        }
     }
     let mut online = false;
     let mut connected_once = false;
@@ -506,32 +517,54 @@ async fn conversation(
                 break;
             }
         }
-        let command = tokio::select! {
-            _ = events.closed() => break,
-            change = hints.recv(), if id.is_some() => {
-                let stale=match change {
-                    Ok(SseEvent::Server(e)) => e.event_type=="reset" || (
-                        e.event_type.starts_with("chat.") && e.chat_delta.is_none()
-                        && (e.ids.is_empty() || e.ids.iter().any(|key|Some(key)==id.as_ref()))
-                    ),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    _ => false,
-                };
-                if stale && refresh_at.is_none(){
-                    refresh_at=Some(tokio::time::Instant::now()+Duration::from_millis(250));
+        // Only observation can be preempted. Never drop an in-flight upload,
+        // message POST or receipt check when another intent arrives.
+        let observing = active.is_some();
+        let command = if let (Some(chat), Some(stream)) = (id.as_deref(), active.take()) {
+            match observe_until_command(app, chat, stream, events, &commands).await {
+                Ok(Some(next)) => next,
+                Ok(None) => {
+                    hints = app.subscribe_sse();
+                    continue;
                 }
-                continue;
+                Err(_) if events.is_closed() || commands.is_closed() => break,
+                Err(error) => {
+                    events.send(Update::Failed(error)).await.ok();
+                    hints = app.subscribe_sse();
+                    continue;
+                }
             }
-            _ = tokio::time::sleep_until(refresh_at.unwrap_or_else(tokio::time::Instant::now)), if refresh_at.is_some() && online => {
-                refresh_at=None;
-                if events.send(Update::Invalidated).await.is_err(){break;}
-                continue;
+        } else {
+            tokio::select! {
+                _ = events.closed() => break,
+                change = hints.recv(), if id.is_some() => {
+                    let stale=match change {
+                        Ok(SseEvent::Server(e)) => e.event_type=="reset" || (
+                            e.event_type.starts_with("chat.") && e.chat_delta.is_none()
+                            && (e.ids.is_empty() || e.ids.iter().any(|key|Some(key)==id.as_ref()))
+                        ),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        _ => false,
+                    };
+                    if stale && refresh_at.is_none(){
+                        refresh_at=Some(tokio::time::Instant::now()+Duration::from_millis(250));
+                    }
+                    continue;
+                }
+                _ = tokio::time::sleep_until(refresh_at.unwrap_or_else(tokio::time::Instant::now)), if refresh_at.is_some() && online => {
+                    refresh_at=None;
+                    if events.send(Update::Invalidated).await.is_err(){break;}
+                    continue;
+                }
+                change = status.changed() => {if change.is_err(){break;} continue;}
+                command = commands.recv() => {let Ok(command)=command else {break;}; command}
             }
-            change = status.changed() => {if change.is_err(){break;} continue;}
-            command = commands.recv() => {let Ok(command)=command else {break;}; command}
         };
-        if !online {
+        if app.chat().snapshot().connection != RuntimeConnectionState::Connected {
+            if observing {
+                active = Some(app.subscribe_sse());
+            }
             events
                 .send(Update::Failed("Disconnected · draft retained"))
                 .await
@@ -546,14 +579,31 @@ async fn conversation(
         if events.send(Update::Connection(online)).await.is_err() {
             break;
         }
-        if let Err(error) = result {
-            events.send(Update::Failed(error)).await.ok();
+        match result {
+            Ok(stream) => active = stream,
+            Err(error) => {
+                events.send(Update::Failed(error)).await.ok();
+                // A rejected interrupt must leave the original turn observable.
+                if observing && let Some(chat) = id.as_deref() {
+                    match restore(app, chat, events).await {
+                        Ok(stream) => active = stream,
+                        Err(error) => {
+                            events.send(Update::Failed(error)).await.ok();
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())
 }
 
-async fn restore(app: &VesperAppRuntime, chat: &str, events: &Sender<Update>) -> Result<()> {
+type Observation = Option<tokio::sync::broadcast::Receiver<SseEvent>>;
+async fn restore(
+    app: &VesperAppRuntime,
+    chat: &str,
+    events: &Sender<Update>,
+) -> Result<Observation> {
     let stream = app.subscribe_sse();
     let summary = timeout(Duration::from_secs(12), app.api().get_chat(chat))
         .await
@@ -568,13 +618,9 @@ async fn restore(app: &VesperAppRuntime, chat: &str, events: &Sender<Update>) ->
     let proposal = pending(app, chat).await.unwrap_or_default();
     events.send(Update::Settled(messages, proposal)).await.ok();
     if active_run.is_some() {
-        // Initial restore can stay here for the entire turn, before the
-        // conversation loop gets its first chance to report connectivity.
-        let online = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
-        events.send(Update::Connection(online)).await.ok();
-        observe(app, chat, stream, events).await?;
+        return Ok(Some(stream));
     }
-    Ok(())
+    Ok(None)
 }
 
 async fn run(
@@ -582,7 +628,7 @@ async fn run(
     id: &mut Option<String>,
     command: Intent,
     events: &Sender<Update>,
-) -> Result<()> {
+) -> Result<Observation> {
     if let Intent::Send {
         text,
         options,
@@ -719,7 +765,22 @@ async fn run(
             .await?;
         }
     }
-    observe(app, chat, stream, events).await
+    Ok(Some(stream))
+}
+
+async fn observe_until_command(
+    app: &VesperAppRuntime,
+    chat: &str,
+    stream: tokio::sync::broadcast::Receiver<SseEvent>,
+    events: &Sender<Update>,
+    commands: &Receiver<Intent>,
+) -> Result<Option<Intent>> {
+    tokio::select! {
+        biased;
+        _ = events.closed()=>Err("Session closed"),
+        next=commands.recv()=>next.map(Some).map_err(|_|"Session closed"),
+        result=observe(app,chat,stream,events)=>result.map(|_|None),
+    }
 }
 
 async fn observe(

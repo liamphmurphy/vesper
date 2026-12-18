@@ -305,7 +305,9 @@ fn streaming_deltas_tool_activity_cancel_and_testbackend_snapshots() {
         assert!(screen.contains("Activity:"));
         assert!(screen.contains("Building `vesper-tui` now."));
         assert!(screen.contains("Input: Standard"));
-        assert!(screen.contains("Send ↵"));
+        assert!(screen.contains("Queue ↵"));
+        assert!(screen.contains("F8 Interrupt"));
+        assert!(screen.contains("Judy · neon"));
         assert!(screen.contains("? All Keys"));
     }
 
@@ -781,4 +783,34 @@ fn atelier_command_palette_alt_jump_and_inline_choices_click() {
             body_md: "Atelier".to_string(),
         }]
     );
+}
+
+#[test]
+fn running_modes_select_before_submit_and_keep_stop_separate() {
+    use vesper_tui::app::{RUNNING_MODES, SendMode};
+    let mut app = App::new("demo", "localhost");
+    let chat: ChatSummary = serde_json::from_value(
+        serde_json::json!({"id":"chat","active_run_id":"run","model":"sample"}),
+    )
+    .unwrap();
+    app.set_active_chat(chat, vec![]);
+    app.focus = Focus::Composer;
+    for (n, mode) in RUNNING_MODES.into_iter().enumerate() {
+        app.composer.set_text("follow up");
+        assert!(app.handle_key(key(KeyCode::F(5 + n as u8))).is_empty());
+        assert_eq!(app.composer.text(), "follow up");
+        let actions = app.handle_key(key(KeyCode::Enter));
+        if mode == SendMode::Interrupt {
+            assert!(matches!(&actions[..], [AppEffect::SendMessage { .. }]))
+        } else {
+            assert!(matches!(&actions[..],[AppEffect::MidTurn{mode:m,..}] if *m==mode))
+        }
+        assert_eq!(app.send_mode, SendMode::Queue);
+    }
+    app.composer.set_text("next");
+    assert!(matches!(
+        app.handle_key(ctrl('c')).as_slice(),
+        [AppEffect::CancelRun { .. }]
+    ));
+    assert_eq!(app.composer.text(), "next");
 }

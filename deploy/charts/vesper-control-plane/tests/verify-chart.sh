@@ -264,7 +264,7 @@ printf '==> Verifying Chart.yaml metadata\n'
 assert_contains "Chart.yaml" "apiVersion: v2" "Chart apiVersion v2"
 assert_contains "Chart.yaml" "name: vesper-control-plane" "Chart name vesper-control-plane"
 assert_contains "Chart.yaml" "version: 0.1.0" "Chart version 0.1.0"
-assert_contains "Chart.yaml" 'appVersion: "0.8.0"' "Chart appVersion 0.8.0"
+assert_contains "Chart.yaml" 'appVersion: "latest"' "Chart appVersion latest"
 assert_contains "Chart.yaml" "type: application" "Chart type application"
 
 printf '==> Verifying fail-fast helpers (_helpers.tpl) & Rust config parity\n'

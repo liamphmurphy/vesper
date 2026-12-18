@@ -9194,6 +9194,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "vesper-app-core",
+ "vesper-client-chat",
  "vesper-client-markdown",
  "vesper-client-rich-blocks",
  "vesper-client-store",
