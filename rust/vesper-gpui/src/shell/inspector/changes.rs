@@ -59,18 +59,25 @@ pub(super) fn numbered(patch: &str) -> impl Iterator<Item = (Option<usize>, &str
 
 pub(in crate::shell) fn push_allowed(req: &Value) -> bool {
     let gate = &req["gate_report"];
+    let status = field(gate, "status");
     // Gates the person asked to skip never auto-ship, so the server waits for
     // approval here whatever `require_override` says. A failed secrets scan
     // still reports `failed` and stays blocked.
-    let skipped_on_request = gate["gates_skipped"] == true && field(gate, "status") == "skipped";
-    // A workflow change needs a one-time human decision even on green
-    // checks. require_override applies to a failure, never a passed check.
-    let workflow_passed = gate["workflows_modified"] == true && gate["status"] == "passed";
+    let skipped_on_request = gate["gates_skipped"] == true && status == "skipped";
+    // Workflow or `.vesper/gates.yaml` changes need a one-time human decision
+    // even on green checks or when the gate preset is `off` (where staging
+    // emits `status: "skipped"` with zero checks and the default
+    // `require_override: true`). A failed check still reports `failed`.
+    let review_required_clean = (gate["workflows_modified"] == true
+        || gate["config_modified"] == true)
+        && (status == "passed" || (status == "skipped" && field(gate, "preset") == "off"));
     field(req, "state") == "pending"
         && valid(field(req, "id"))
         && (gate.is_null()
-            || (matches!(field(gate, "status"), "passed" | "skipped")
-                && (gate["require_override"] == false || skipped_on_request || workflow_passed)
+            || (matches!(status, "passed" | "skipped")
+                && (gate["require_override"] == false
+                    || skipped_on_request
+                    || review_required_clean)
                 && (field(gate, "head_sha").is_empty()
                     || field(gate, "head_sha") == field(req, "head_sha"))))
 }
