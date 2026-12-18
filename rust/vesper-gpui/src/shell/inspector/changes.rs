@@ -75,6 +75,44 @@ pub(in crate::shell) fn push_allowed(req: &Value) -> bool {
                     || field(gate, "head_sha") == field(req, "head_sha"))))
 }
 
+/// Whether a pending push with a failed or inconclusive gate report on the
+/// current commit can be approved once via an explicit human gate override.
+pub(in crate::shell) fn push_overridable(req: &Value) -> bool {
+    let gate = &req["gate_report"];
+    field(req, "state") == "pending"
+        && valid(field(req, "id"))
+        && field(gate, "status") == "failed"
+        && (field(gate, "head_sha").is_empty() || field(gate, "head_sha") == field(req, "head_sha"))
+}
+
+/// Mirrors `PRGateConfigDisplay.isInconclusiveEnvironmentReport`: true when a
+/// gate report ended failed only because environment/probe checks errored.
+pub(in crate::shell) fn gate_inconclusive(gate: &Value) -> bool {
+    if field(gate, "verdict").eq_ignore_ascii_case("inconclusive") {
+        return true;
+    }
+    let checks = list(gate, "checks");
+    let err_count = gate["error_count"].as_u64().unwrap_or_else(|| {
+        checks
+            .iter()
+            .filter(|c| field(c, "outcome").eq_ignore_ascii_case("error"))
+            .count() as u64
+    });
+    let code_fail_count = checks
+        .iter()
+        .filter(|c| {
+            field(c, "status") == "failed" && !field(c, "outcome").eq_ignore_ascii_case("error")
+        })
+        .count();
+    err_count > 0 && (gate["failed_count"].as_u64().unwrap_or(0) == 0 || code_fail_count == 0)
+}
+
+pub(in crate::shell) fn secrets_failed(gate: &Value) -> bool {
+    list(gate, "checks")
+        .iter()
+        .any(|c| field(c, "id") == "no_secrets_and_patterns" && field(c, "status") == "failed")
+}
+
 impl Review {
     pub(super) fn changes(&self, doc: &Document, still: bool, cx: &mut Context<Workspace>) -> Div {
         let repos = list(self.get("code-review"), "repositories");
@@ -535,6 +573,13 @@ impl Review {
                 .child(section("Approval scope"))
                 .child(muted("Push once applies only to this branch and commit."))
                 .children(doc.repo_grant_button(q, true, cx));
+        } else if push_overridable(q) {
+            let note = if gate_inconclusive(gate) {
+                "Local gate checks were inconclusive. Proceed once applies only to this branch and commit; repository-wide approval is unavailable."
+            } else {
+                "Quality gates failed. Overriding applies only to this branch and commit; repository-wide approval is unavailable."
+            };
+            v = v.child(section("Approval scope")).child(muted(note));
         } else {
             v = v.child(muted(
                 "Push unavailable. Check the gate report and refresh.",

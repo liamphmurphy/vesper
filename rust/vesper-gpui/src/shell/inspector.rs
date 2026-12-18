@@ -8,7 +8,7 @@ use std::rc::Rc;
 use vesper_transport::Method;
 mod canvases;
 mod changes;
-pub(super) use changes::push_allowed;
+pub(super) use changes::{gate_inconclusive, push_allowed, push_overridable, secrets_failed};
 mod overview;
 mod panels;
 mod threads;
