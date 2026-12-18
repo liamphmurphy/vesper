@@ -41,7 +41,8 @@ pub(crate) const RECORDING_COLUMNS: &str = "\
     transcript_text, segments_json, summary_md, action_items_json, \
     knowledge_page_path, calendar_event_id, started_at, ended_at, \
     notes_md, copilot_context_json, attendees_json, diarization_status, \
-    speaker_map_json, auto_detected, created_at, updated_at";
+    speaker_map_json, auto_detected, created_at, updated_at, \
+    exported_page_id, exported_version_id";
 
 /// Manages meeting recordings, their audio blobs, transcripts, and Knowledge
 /// exports.

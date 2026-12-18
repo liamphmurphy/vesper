@@ -26,7 +26,7 @@ pub(crate) const EVENT_COLUMNS: &str = "id, workspace_id, user_id, source_id, ex
     status, attendees_json, recurrence_rule, created_at, updated_at";
 
 pub(crate) const REMINDER_COLUMNS: &str = "id, workspace_id, user_id, source_id, external_id, list_name, \
-    title, notes, due_at, priority, completed, completed_at, created_at, updated_at";
+    title, notes, due_at, priority, completed, completed_at, created_at, updated_at, meeting_ref";
 
 impl Service {
     pub async fn event_by_id(
