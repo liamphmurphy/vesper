@@ -11,6 +11,8 @@ struct VirtualMachineSettingsSheet: View {
     }
 
     let mode: Mode
+    private let installOnly: Bool
+    private let close: (() -> Void)?
     /// Returns an error message to keep the sheet open, or nil to close it.
     let onSave: (IvMachineConfig) -> String?
 
@@ -23,8 +25,10 @@ struct VirtualMachineSettingsSheet: View {
     private let existingDisk: UInt32?
     private let running: Bool
 
-    init(mode: Mode, onSave: @escaping (IvMachineConfig) -> String?) {
+    init(mode: Mode, installOnly: Bool = false, close: (() -> Void)? = nil, onSave: @escaping (IvMachineConfig) -> String?) {
         self.mode = mode
+        self.installOnly = installOnly
+        self.close = close
         self.onSave = onSave
         switch mode {
         case .create:
@@ -60,12 +64,33 @@ struct VirtualMachineSettingsSheet: View {
         ivValidateConfig(cfg: draft, limits: limits, existingDiskGib: existingDisk)
     }
 
+    private func finish() {
+        if let close { close() } else { dismiss() }
+    }
+
+    static func readyToInstall(_ draft: IvMachineConfig) -> Bool {
+        guard let path = draft.installerPath, draft.installerAttached else { return false }
+        return ivInspectInstaller(path: path).arch != .x8664
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(isCreate ? "New Virtual Machine" : "\(draft.name) Settings")
-                .font(.system(size: 16, weight: .semibold))
-                .padding([.horizontal, .top], 20)
-                .padding(.bottom, 8)
+            Group {
+                if installOnly {
+                    HStack(spacing: 12) {
+                        Image(systemName: "laptopcomputer").font(.title)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Install from ISO").font(.system(size: 16, weight: .semibold))
+                            Text("On this Mac · Apple silicon").foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    Text(isCreate ? "New Virtual Machine" : "\(draft.name) Settings")
+                        .font(.system(size: 16, weight: .semibold))
+                }
+            }
+            .padding([.horizontal, .top], 20)
+            .padding(.bottom, 8)
             if running {
                 Text("The VM is running. Hardware, display and device changes apply at the next start; input and port-forward changes apply now.")
                     .font(.system(size: 11))
@@ -73,13 +98,29 @@ struct VirtualMachineSettingsSheet: View {
                     .padding(.horizontal, 20)
             }
             Form {
-                generalSection
-                installerSection
-                hardwareSection
-                displaySection
-                inputSection
-                sharingSection
-                networkSection
+                if installOnly {
+                    installerSection
+                    Section {
+                        TextField("Name", text: $draft.name)
+                        sizing
+                    }
+                    DisclosureGroup("Advanced settings") {
+                        guestPicker
+                        audioSettings
+                        deviceSettings
+                    }
+                } else {
+                    Section("General") {
+                        TextField("Name", text: $draft.name)
+                        guestPicker
+                    }
+                    installerSection
+                    Section("Hardware") {
+                        sizing
+                        audioSettings
+                    }
+                    deviceSettings
+                }
             }
             .formStyle(.grouped)
 
@@ -101,48 +142,53 @@ struct VirtualMachineSettingsSheet: View {
 
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { finish() }
                     .keyboardShortcut(.cancelAction)
                 Button(isCreate ? "Create and Start" : "Save") {
                     if let error = onSave(draft) {
                         saveError = error
                     } else {
-                        dismiss()
+                        finish()
                     }
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-                .disabled(issues.contains(where: \.blocking))
+                .disabled(issues.contains(where: \.blocking) || (installOnly && !Self.readyToInstall(draft)))
             }
             .padding(20)
         }
-        .frame(width: 560, height: 720)
+        .frame(width: installOnly ? 500 : 560, height: installOnly ? 550 : 720)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    @ViewBuilder private var deviceSettings: some View {
+        displaySection
+        inputSection
+        sharingSection
+        networkSection
     }
 
     // MARK: - Sections
 
-    private var generalSection: some View {
-        Section("General") {
-            TextField("Name", text: $draft.name)
-            Picker("Guest OS", selection: $draft.guestOs) {
-                Text("Linux").tag(IvGuestOs.linux)
-                Text("Windows").tag(IvGuestOs.windows)
-                Text("Other").tag(IvGuestOs.other)
-            }
-            .disabled(!isCreate)
+    private var guestPicker: some View {
+        Picker("Guest OS", selection: $draft.guestOs) {
+            Text("Linux").tag(IvGuestOs.linux)
+            Text("Windows").tag(IvGuestOs.windows)
+            Text("Other").tag(IvGuestOs.other)
         }
+        .disabled(!isCreate)
     }
 
     private var installerSection: some View {
         Section {
             HStack {
-                Text(draft.installerPath.map { ($0 as NSString).lastPathComponent } ?? "None")
+                Text(draft.installerPath.map { ($0 as NSString).lastPathComponent } ?? (installOnly ? "Choose an ARM64 installer" : "None"))
                     .foregroundStyle(draft.installerPath == nil ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(draft.installerPath ?? "")
                 Spacer()
-                Button("Choose…") { chooseInstaller() }
+                Button(installOnly ? "Choose ISO…" : "Choose…") { chooseInstaller() }
                 if draft.installerPath != nil {
                     Button("Clear") {
                         draft.installerPath = nil
@@ -150,8 +196,10 @@ struct VirtualMachineSettingsSheet: View {
                     }
                 }
             }
-            Toggle("Attach at next start", isOn: $draft.installerAttached)
-                .disabled(draft.installerPath == nil)
+            if !installOnly {
+                Toggle("Attach at next start", isOn: $draft.installerAttached)
+                    .disabled(draft.installerPath == nil)
+            }
             if let path = draft.installerPath {
                 let info = ivInspectInstaller(path: path)
                 LabeledContent("Detected", value: "\(osName(info.guestOs)) · \(archName(info.arch))")
@@ -159,25 +207,30 @@ struct VirtualMachineSettingsSheet: View {
         } header: {
             Text("Installer image")
         } footer: {
-            Text("Attached as a USB drive. The VM boots it while the disk is empty; eject it from the console once the OS is installed.")
+            if installOnly {
+                Text("The disk grows as you use it. Eject the ISO from the console after installation.")
+            } else {
+                Text("Attached as a USB drive. The VM boots it while the disk is empty; eject it from the console once the OS is installed.")
+            }
         }
     }
 
-    private var hardwareSection: some View {
-        Section("Hardware") {
-            Stepper(value: cpuBinding, in: Int(max(limits.minCpuCount, 1))...Int(max(min(limits.maxCpuCount, limits.hostCpuCount), 1))) {
-                LabeledContent("CPU cores", value: "\(draft.cpuCount) of \(limits.hostCpuCount)")
-            }
-            Stepper(value: memoryGbBinding, in: 1...maxMemoryGb) {
-                LabeledContent("Memory", value: formatMemory(draft.memoryMib))
-            }
-            Stepper(value: diskBinding, in: Int(existingDisk ?? 8)...4096, step: 8) {
-                LabeledContent("Disk", value: "\(draft.diskGib) GB")
-            }
-            .disabled(running)
-            Toggle("Sound output", isOn: $draft.audioOutput)
-            Toggle("Microphone input", isOn: $draft.microphoneInput)
+    @ViewBuilder private var sizing: some View {
+        Stepper(value: cpuBinding, in: Int(max(limits.minCpuCount, 1))...Int(max(min(limits.maxCpuCount, limits.hostCpuCount), 1))) {
+            LabeledContent("CPU cores", value: "\(draft.cpuCount) of \(limits.hostCpuCount)")
         }
+        Stepper(value: memoryGbBinding, in: 1...maxMemoryGb) {
+            LabeledContent("Memory", value: formatMemory(draft.memoryMib))
+        }
+        Stepper(value: diskBinding, in: Int(existingDisk ?? 8)...4096, step: 8) {
+            LabeledContent("Disk", value: "\(draft.diskGib) GB")
+        }
+        .disabled(running)
+    }
+
+    @ViewBuilder private var audioSettings: some View {
+        Toggle("Sound output", isOn: $draft.audioOutput)
+        Toggle("Microphone input", isOn: $draft.microphoneInput)
     }
 
     private var displaySection: some View {
@@ -304,6 +357,7 @@ struct VirtualMachineSettingsSheet: View {
 
     private func chooseInstaller() {
         guard let path = chooseInstallerImage() else { return }
+        let previousName = draft.installerPath.map { ivInspectInstaller(path: $0).suggestedName }
         draft.installerPath = path
         draft.installerAttached = true
         guard isCreate else { return }
@@ -320,7 +374,7 @@ struct VirtualMachineSettingsSheet: View {
             ),
             limits: limits
         )
-        if draft.name.trimmingCharacters(in: .whitespaces).isEmpty || draft.name == "Virtual Machine" {
+        if draft.name.trimmingCharacters(in: .whitespaces).isEmpty || draft.name == "Virtual Machine" || draft.name == previousName {
             draft.name = fresh.name
         }
         if draft.guestOs != info.guestOs {

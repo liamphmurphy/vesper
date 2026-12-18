@@ -63,7 +63,8 @@ final class VirtualMachineSession: NSObject {
     }
 
     /// Path of the machine state saved by Suspend; the next start resumes from it.
-    var suspendedStatePath: String { paths.bundleDir + "/suspended.vzvmsave" }
+    static func suspendedPath(in paths: IvBundlePaths) -> String { paths.bundleDir + "/suspended.vzvmsave" }
+    var suspendedStatePath: String { Self.suspendedPath(in: paths) }
     var isSuspended: Bool { FileManager.default.fileExists(atPath: suspendedStatePath) }
 
     /// Replaces the stored config (from the settings sheet). Hardware changes

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 80 80">
+<defs>
+<linearGradient id="sleeve" x1="0" y1="0" x2=".6" y2="1">
+<stop stop-color="#f3edff"/>
+<stop offset="1" stop-color="#ae9bfc"/>
+</linearGradient>
+<linearGradient id="cd" x1="0" y1="0" x2=".95" y2="1">
+<stop stop-color="#a493f4"/>
+<stop offset=".22" stop-color="#edf3ff"/>
+<stop offset=".4" stop-color="#b0dcff"/>
+<stop offset=".62" stop-color="#9581de"/>
+<stop offset=".83" stop-color="#ebc6ff"/>
+<stop offset="1" stop-color="#7779e4"/>
+</linearGradient>
+</defs>
+<g transform="rotate(-8 32 38)">
+<path d="M14 6H41L57 22V63Q57 68 51 68H14Q8 68 8 62V12Q8 6 14 6Z" fill="url(#sleeve)" stroke="#e7dfff"/>
+<path d="M41 6v12q0 4 4 4h12" fill="#8c79d8"/>
+<text x="14" y="29" fill="#554391" font-family="system-ui" font-size="13" font-weight="800">ISO</text>
+<path d="M15 37h14m-14 6h9" stroke="#8b78ce" stroke-width="2.4" stroke-linecap="round"/>
+</g>
+<circle cx="50" cy="49" r="26" fill="#625096"/>
+<circle cx="50" cy="47" r="26" fill="url(#cd)" stroke="#f1eaff"/>
+<path d="M50 47 36 25Q41 22 46 22ZM50 47l14 22q-5 3-10 3ZM50 47 26 56Q24 53 24 50ZM50 47 74 38Q76 42 76 44Z" fill="white" opacity=".58"/>
+<circle cx="50" cy="47" r="22.5" fill="none" stroke="#fcf6ff" opacity=".48"/>
+<circle cx="50" cy="47" r="9.5" fill="#9683df" stroke="#eeeaff"/>
+<circle cx="50" cy="47" r="5.5" fill="#31295e" stroke="#f6edff" stroke-width="1.4"/>
+</svg>

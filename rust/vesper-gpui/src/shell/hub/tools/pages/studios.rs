@@ -476,7 +476,7 @@ impl Workspace {
     pub(super) fn new_desktop(&mut self, w: &mut Window, cx: &mut Cx) {
         let f = vec![
             item("Name", ""),
-            item("Mode · desktop or terminal", "desktop"),
+            item("Open as", "desktop"),
             item("CPUs", "2"),
             item("Memory · MB", "4096"),
             item("Nix packages · comma separated", ""),
@@ -484,7 +484,7 @@ impl Workspace {
         self.form("New Linux desktop", "Create", f, w, cx, |s, f, w, cx| {
             let data = json!({
             "name":required(&f["Name"])?,"os":"linux",
-            "default_mode":f["Mode · desktop or terminal"],
+            "default_mode":f["Open as"],
             "cpus":number(&f["CPUs"],1,64)?,
             "memory_mb":number(&f["Memory · MB"],512,131072)?,
             "width":1440,"height":900,"scale_x100":100,
@@ -495,45 +495,12 @@ impl Workspace {
             Ok(())
         })
     }
-    pub(super) fn desktops_page(&self, cx: &Cx) -> Div {
+    pub(super) fn desktops_page(&self, width: f32, cx: &Cx) -> Div {
         let id = self.selected(Desktops);
-        let cap = &self.hub.data("Desktops")["capabilities"];
-        let mut d = stack().gap_3();
         if id.is_empty() {
-            return d
-                .child(
-                    row()
-                        .child(self.page_heading(Desktops, cx))
-                        .when(crate::shell::host::managed(), |r| {
-                            r.child(link(
-                                "virtual-machines",
-                                "Virtual Machines…",
-                                cx,
-                                |_, _, cx| crate::shell::host::send("virtual-machines", cx),
-                            ))
-                        })
-                        .child(
-                            link("new", "+ Desktop", cx, Self::new_desktop)
-                                .disabled(cap["available"] != true),
-                        ),
-                )
-                .child(muted(
-                    "Work with persistent Linux desktops and checkpoints.",
-                ))
-                .child(
-                    card().child(
-                        row()
-                            .child(status(if cap["available"] == true {
-                                "Runner online"
-                            } else {
-                                "Runner offline"
-                            }))
-                            .child(muted(string(cap, "note"))),
-                    ),
-                )
-                .child(self.page_tabs(Desktops, &["All", "Running", "Linux", "macOS"], cx))
-                .child(self.index_cards(Desktops, cx));
+            return self.machine_list(width, cx);
         }
+        let mut d = stack().gap_3();
         let v = self.hub.data("Desktop");
         if v["id"] != id {
             return d.child(muted("Loading desktop…"));

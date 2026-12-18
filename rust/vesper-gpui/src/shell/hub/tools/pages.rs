@@ -3,6 +3,7 @@
 use super::*;
 mod agenda;
 mod console;
+mod desktops;
 pub(in crate::shell) mod documents;
 mod learning;
 mod recorder;
@@ -316,7 +317,7 @@ impl Workspace {
         if p == Evals && !same {
             state.eval_case = None;
         }
-        if !matches!(p, Learn | Evals | Scheduled) || !same && p != Scheduled {
+        if p != Desktops && (!matches!(p, Learn | Evals | Scheduled) || !same && p != Scheduled) {
             state.section.remove(&p);
         }
         state.feedback = None;
@@ -524,9 +525,6 @@ impl Workspace {
             (Canvases, _) => valid(field(v, "id")),
             (Scheduled, 1) => v["enabled"] == true,
             (Scheduled, 2) => v["enabled"] != true,
-            (Desktops, 1) => v["state"] == "running" || v["status"] == "running",
-            (Desktops, 2) => v["os"] == "linux",
-            (Desktops, 3) => v["os"] == "macos",
             _ => true,
         }
     }
@@ -535,7 +533,7 @@ impl Workspace {
         if let Some(name) = match p {
             Evals => Some("Evaluation suites"),
             Recorder => Some("Recordings"),
-            Desktops => Some("Fleet"),
+            Desktops => Some("Desktops"),
             Http => Some("Workspace"),
             Scheduled => Some("Tasks"),
             _ => None,
@@ -677,11 +675,23 @@ impl Workspace {
         }
         if p == Desktops {
             nav = nav.child(
-                link("add-guest", "+ New desktop…", cx, Self::new_desktop).disabled(
+                link("add-guest", "+ New Linux desktop…", cx, Self::new_desktop).disabled(
                     self.hub.data("Desktops")["capabilities"]["available"] != true
                         || self.hub.tools.form.is_some(),
                 ),
             );
+        }
+        if p == Desktops && crate::shell::host::managed() {
+            nav = nav
+                .child(
+                    link("add-local-vm", "Install from ISO…", cx, |s, _, cx| {
+                        s.machine_command("vm-install", cx)
+                    })
+                    .disabled(self.desktop.local_machines["available"] != true),
+                )
+                .child(link("manage-vms", "Manage local VMs…", cx, |s, _, cx| {
+                    s.machine_command("virtual-machines", cx)
+                }));
         }
         if p == Desktops && !self.selected(p).is_empty() {
             let v = self.hub.data("Desktop");
@@ -972,7 +982,7 @@ impl Workspace {
             Evals => self.evals_page(cx),
             Recorder => self.record_page(cx),
             Http => self.http_page(cx),
-            Desktops => self.desktops_page(cx),
+            Desktops => self.desktops_page(width, cx),
             Sheets => self.spreadsheets_page(width, cx),
             _ => self.document_page(p, width, cx),
         };
@@ -1086,7 +1096,14 @@ impl Workspace {
                 json!({"events":[{"id":"one","title":"Design review","start_at":"2026-12-16T17:30:00Z","end_at":"2026-12-16T18:30:00Z","location":"Studio"},{"id":"two","title":"Weekly planning","start_at":"2026-12-16T19:00:00Z","end_at":"2026-12-16T20:00:00Z"}]})
             }
             Desktops => {
-                json!({"capabilities":{"available":true,"note":"Linux desktops available"},"desktops":[{"id":"one","name":"Design studio","os":"linux","state":"running"},{"id":"two","name":"Build machine","os":"linux","state":"stopped"}]})
+                self.desktop.local_machines = json!({"available":true,"machines":[
+                    {"id":"local1","name":"Ubuntu 24.04","distribution":"Ubuntu","os":"Linux","state":"Running","cpus":4,"memory_mb":8192},
+                    {"id":"local2","name":"Fedora Workstation","distribution":"Fedora","os":"Linux","state":"Suspended","cpus":4,"memory_mb":8192}
+                ]});
+                json!({"capabilities":{"available":true,"note":"Linux desktops available"},"desktops":[
+                    {"id":"one","name":"Design studio","os":"linux","state":"running","cpus":2,"memory_mb":4096},
+                    {"id":"two","name":"Build machine","os":"linux","state":"stopped","default_mode":"terminal","cpus":4,"memory_mb":8192}
+                ]})
             }
             Recorder => {
                 json!({"recordings":[{"id":"one","title":"Weekly team sync","status":"ready","summary":"Review the latest milestones and choose the next release date."}]})
