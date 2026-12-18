@@ -419,4 +419,113 @@ mod tests {
         src_db.close().await;
         dst_db.close().await;
     }
+
+    #[tokio::test]
+    async fn db_import_dir_streams_from_disk_and_rejects_corrupt_table() {
+        let src_db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("testdb src: {e}"),
+        };
+        let dst_db = vesper_db::testdb::new().await.expect("testdb dst");
+
+        let ws_id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO workspaces (id, name, slug) VALUES ($1, 'Stream WS', 'stream-ws')",
+        )
+        .bind(ws_id)
+        .execute(&src_db.pool)
+        .await
+        .expect("insert ws");
+
+        let src_blobs_dir = tempfile::tempdir().expect("src blobs dir");
+        let dst_blobs_dir = tempfile::tempdir().expect("dst blobs dir");
+        let src_blobs = blob::Store::with_dir(src_blobs_dir.path(), vec!["uploads".into()]);
+        src_blobs.ensure_buckets().await.expect("ensure src bucket");
+        let big_blob = vec![b'z'; 150 * 1024];
+        src_blobs
+            .put(
+                "uploads",
+                "big.bin",
+                Cursor::new(big_blob.as_slice()),
+                big_blob.len() as u64,
+                "application/octet-stream",
+            )
+            .await
+            .expect("put big blob");
+
+        let exporter = Exporter {
+            pool: src_db.pool.clone(),
+            blobs: src_blobs,
+            app_version: "test-1.0".into(),
+            secrets_key: "test-secret-key".into(),
+            known_buckets: vec!["uploads".into()],
+        };
+        let mut zip_bytes = Vec::new();
+        exporter.export(&mut zip_bytes).await.expect("export");
+
+        let staging = tempfile::tempdir().expect("staging dir");
+        zip::ZipArchive::new(Cursor::new(zip_bytes.as_slice()))
+            .expect("open zip")
+            .extract(staging.path())
+            .expect("extract zip");
+
+        // 1. Streaming directory import round-trips tables and multi-chunk blobs.
+        let importer = Importer {
+            pool: dst_db.pool.clone(),
+            blobs: blob::Store::with_dir(dst_blobs_dir.path(), vec!["uploads".into()]),
+            secrets_key: "test-secret-key".into(),
+            replace: false,
+            drop_secrets: false,
+        };
+        importer
+            .import_dir(staging.path())
+            .await
+            .expect("import_dir");
+
+        let ws_name: String = sqlx::query_scalar("SELECT name FROM workspaces WHERE id = $1")
+            .bind(ws_id)
+            .fetch_one(&dst_db.pool)
+            .await
+            .expect("verify ws");
+        assert_eq!(ws_name, "Stream WS");
+
+        let mut obj = importer
+            .blobs
+            .get("uploads", "big.bin")
+            .await
+            .expect("get big blob");
+        let mut got_blob = Vec::new();
+        obj.body
+            .read_to_end(&mut got_blob)
+            .await
+            .expect("read big blob");
+        assert_eq!(got_blob, big_blob);
+
+        // 2. Corrupting a staged CSV file fails checksum verification and leaves target untouched.
+        let ws_csv = staging.path().join("db").join("workspaces.csv");
+        std::fs::write(&ws_csv, b"corrupt").expect("corrupt csv");
+        let importer_replace = Importer {
+            pool: dst_db.pool.clone(),
+            blobs: blob::Store::with_dir(dst_blobs_dir.path(), vec!["uploads".into()]),
+            secrets_key: "test-secret-key".into(),
+            replace: true,
+            drop_secrets: false,
+        };
+        let err = importer_replace
+            .import_dir(staging.path())
+            .await
+            .expect_err("corrupt csv should fail");
+        assert!(err.to_string().contains("checksum mismatch"), "{err}");
+
+        let still_there: String = sqlx::query_scalar("SELECT name FROM workspaces WHERE id = $1")
+            .bind(ws_id)
+            .fetch_one(&dst_db.pool)
+            .await
+            .expect("rollback kept original row");
+        assert_eq!(still_there, "Stream WS");
+
+        src_db.close().await;
+        dst_db.close().await;
+    }
 }
