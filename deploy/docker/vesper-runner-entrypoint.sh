@@ -90,30 +90,32 @@ fi
 # 3. Optional remote runner node enrollment bootstrap
 # ---------------------------------------------------------------------------
 NODE_KEY_PATH="${DATA_DIR}/node.key"
-ENROLL_TOKEN="${RUNNER_ENROLL_TOKEN:-}"
-if [[ -z "${ENROLL_TOKEN}" && -n "${RUNNER_ENROLL_TOKEN_FILE:-}" ]]; then
-  if [[ ! -r "${RUNNER_ENROLL_TOKEN_FILE}" ]]; then
-    echo "ERROR: RUNNER_ENROLL_TOKEN_FILE (${RUNNER_ENROLL_TOKEN_FILE}) does not exist or is not readable." >&2
-    exit 1
+if [[ ! -f "${NODE_KEY_PATH}" ]]; then
+  ENROLL_TOKEN="${RUNNER_ENROLL_TOKEN:-}"
+  if [[ -z "${ENROLL_TOKEN}" && -n "${RUNNER_ENROLL_TOKEN_FILE:-}" ]]; then
+    if [[ ! -r "${RUNNER_ENROLL_TOKEN_FILE}" ]]; then
+      echo "ERROR: RUNNER_ENROLL_TOKEN_FILE (${RUNNER_ENROLL_TOKEN_FILE}) does not exist or is not readable." >&2
+      exit 1
+    fi
+    ENROLL_TOKEN="$(tr -d '\r\n' < "${RUNNER_ENROLL_TOKEN_FILE}")"
+    if [[ -z "${ENROLL_TOKEN}" ]]; then
+      echo "ERROR: RUNNER_ENROLL_TOKEN_FILE (${RUNNER_ENROLL_TOKEN_FILE}) is empty." >&2
+      exit 1
+    fi
   fi
-  ENROLL_TOKEN="$(tr -d '\r\n' < "${RUNNER_ENROLL_TOKEN_FILE}")"
-  if [[ -z "${ENROLL_TOKEN}" ]]; then
-    echo "ERROR: RUNNER_ENROLL_TOKEN_FILE (${RUNNER_ENROLL_TOKEN_FILE}) is empty." >&2
-    exit 1
-  fi
-fi
 
-if [[ -n "${RUNNER_SERVER_URL:-}" && -n "${ENROLL_TOKEN}" && ! -f "${NODE_KEY_PATH}" ]]; then
-  mkdir -p "${DATA_DIR}"
-  # Pass the one-time enrollment token strictly via environment variable so it
-  # is never exposed in CLI argv (/proc/<pid>/cmdline).
-  RUNNER_ENROLL_TOKEN="${ENROLL_TOKEN}" \
-  RUNNER_DATA_DIR="${DATA_DIR}" \
-    "${VESPER_BIN}" runner enroll \
-      --server-url "${RUNNER_SERVER_URL}" \
-      --data-dir "${DATA_DIR}"
+  if [[ -n "${RUNNER_SERVER_URL:-}" && -n "${ENROLL_TOKEN}" ]]; then
+    mkdir -p "${DATA_DIR}"
+    # Pass the one-time enrollment token strictly via environment variable so it
+    # is never exposed in CLI argv (/proc/<pid>/cmdline).
+    RUNNER_ENROLL_TOKEN="${ENROLL_TOKEN}" \
+    RUNNER_DATA_DIR="${DATA_DIR}" \
+      "${VESPER_BIN}" runner enroll \
+        --server-url "${RUNNER_SERVER_URL}" \
+        --data-dir "${DATA_DIR}"
+  fi
+  unset ENROLL_TOKEN
 fi
-unset ENROLL_TOKEN
 if [[ -f "${NODE_KEY_PATH}" ]]; then
   unset RUNNER_ENROLL_TOKEN RUNNER_ENROLL_TOKEN_FILE
 fi

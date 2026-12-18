@@ -69,17 +69,23 @@ Name of the ServiceAccount to use.
 {{- end }}
 
 {{/*
-Resolved RUNNER_BACKEND value from runner.profile ("kvm" -> "microvm", "bwrap" -> "bwrap").
-A standalone `vesper runner` refuses RUNNER_BACKEND=microvm (microVM turns run through
-`vesper app`), so "bwrap" is the supported profile.
+Resolved RUNNER_BACKEND value from runner.profile:
+  - "bwrap" -> "bwrap"
+  - "host"  -> "host"
+  - "fake"  -> "fake"
+  - "kvm"   -> "microvm" (standalone `vesper runner` cannot run microVMs yet)
 */}}
 {{- define "vesper-runner.backend" -}}
 {{- if eq .Values.runner.profile "kvm" -}}
 microvm
 {{- else if eq .Values.runner.profile "bwrap" -}}
 bwrap
+{{- else if eq .Values.runner.profile "host" -}}
+host
+{{- else if eq .Values.runner.profile "fake" -}}
+fake
 {{- else -}}
-{{- fail (printf "vesper-runner: unsupported runner.profile %q (expected 'kvm' or 'bwrap')" .Values.runner.profile) -}}
+{{- fail (printf "vesper-runner: unsupported runner.profile %q (expected 'bwrap', 'host', 'fake', or 'kvm')" .Values.runner.profile) -}}
 {{- end -}}
 {{- end }}
 
@@ -90,8 +96,8 @@ Fail-fast Zero-DB / Zero-Blob / Zero-Secret Plane 2 isolation guards.
 {{- if lt (int .Values.replicaCount) 1 -}}
 {{- fail "vesper-runner: replicaCount must be >= 1" -}}
 {{- end -}}
-{{- if not (has .Values.runner.profile (list "kvm" "bwrap")) -}}
-{{- fail "vesper-runner: runner.profile must be 'kvm' or 'bwrap'" -}}
+{{- if not (has .Values.runner.profile (list "bwrap" "host" "fake" "kvm")) -}}
+{{- fail "vesper-runner: runner.profile must be 'bwrap', 'host', 'fake', or 'kvm'" -}}
 {{- end -}}
 {{- if empty .Values.controlPlane.serverUrl -}}
 {{- fail "vesper-runner: controlPlane.serverUrl must be set to the Control Plane origin" -}}

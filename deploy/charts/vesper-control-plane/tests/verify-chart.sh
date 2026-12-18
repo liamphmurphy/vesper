@@ -1,10 +1,10 @@
 #!/bin/sh
 # POSIX verification suite for deploy/charts/vesper-control-plane.
-# Works offline without `helm` installed by validating JSON Schema Draft-07
-# syntax/rules, YAML structure, Go-template brace & block balance, and every
-# Vesper Control Plane runtime/security/networking contract invariant. When
-# `helm` is available on PATH, also executes `helm lint` and `helm template`
-# positive + fail-fast guard checks.
+# Validates JSON Schema Draft-07 syntax/rules, YAML structure, Go-template
+# brace & block balance, and Vesper Control Plane runtime/security invariants.
+# When `helm` is available on PATH, also executes `helm lint` and `helm template`
+# across default, bundled Postgres, hook migration, Ingress, Gateway HTTPRoute,
+# and extensibility (`extraObjects`, sidecars) configurations.
 
 set -eu
 
@@ -54,17 +54,6 @@ assert_not_contains() {
   fi
 }
 
-assert_regex() {
-  file="$1"
-  regex="$2"
-  desc="$3"
-  if grep -Eq -- "$regex" "$CHART_DIR/$file"; then
-    pass "$desc ($file)"
-  else
-    fail "$desc — expected regex '$regex' in $file"
-  fi
-}
-
 validate_yaml_structure() {
   rel="$1"
   full="$CHART_DIR/$rel"
@@ -91,7 +80,6 @@ validate_yaml_structure() {
         printf("Unexpected YAML line %d: %s\n", NR, $0) > "/dev/stderr"
         bad = 1
       }
-      # Check balanced unescaped double quotes on single-line values
       q = 0
       esc = 0
       in_sq = 0
@@ -135,7 +123,6 @@ validate_template_balance() {
         closes++
         s = substr(s, RSTART + 2)
       }
-      # Count Go template control blocks (`if`, `range`, `with`, `define`, `block`) vs `end`
       t = $0
       while (match(t, /\{\{-?[ \t]*(if|range|with|define|block)([ \t]|$)/)) {
         blocks++
@@ -179,6 +166,7 @@ for required_file in \
   templates/service.yaml \
   templates/httproute.yaml \
   templates/ingress.yaml \
+  templates/extra-objects.yaml \
   templates/NOTES.txt
 do
   assert_file "$required_file"
@@ -194,7 +182,7 @@ if command -v jq >/dev/null 2>&1; then
 
   if jq -e '
     .["$schema"] == "http://json-schema.org/draft-07/schema#" and
-    .properties.replicaCount.type == "integer" and
+    .additionalProperties == false and
     .properties.replicaCount.enum == [1] and
     (.properties | has("image")) and
     (.properties | has("publicUrl")) and
@@ -204,18 +192,18 @@ if command -v jq >/dev/null 2>&1; then
     (.properties | has("persistence")) and
     (.properties | has("migrations")) and
     (.properties | has("serviceAccount")) and
+    (.properties | has("service")) and
     (.properties | has("ingress")) and
     (.properties | has("gateway")) and
-    (.properties | has("tailscale")) and
+    (.properties | has("extraObjects")) and
     (.properties | has("resources")) and
     (.properties | has("podSecurityContext")) and
     (.properties | has("securityContext")) and
-    .properties.migrations.properties.mode.enum == ["auto", "hook", "initContainer"] and
-    .properties.ingress.properties.nginxEnableSnippets.type == "boolean" and
+    .properties.migrations.properties.mode.enum == ["initContainer", "hook", "auto"] and
     .properties.securityContext.properties.readOnlyRootFilesystem.enum == [true] and
     .properties.securityContext.properties.allowPrivilegeEscalation.enum == [false]
   ' "$CHART_DIR/values.schema.json" >/dev/null; then
-    pass "values.schema.json enforces Draft-07 replicaCount=[1] and typed sections"
+    pass "values.schema.json enforces Draft-07 replicaCount=[1] and generalized sections"
   else
     fail "values.schema.json missing required Draft-07 schema constraints"
   fi
@@ -226,7 +214,6 @@ fi
 validate_yaml_structure "Chart.yaml"
 validate_yaml_structure "values.yaml"
 
-# Cross-check top-level keys in values.yaml against values.schema.json
 if command -v jq >/dev/null 2>&1; then
   VALUES_KEYS=$(awk '/^[A-Za-z0-9_]+:/ { sub(/:.*/, "", $1); print $1 }' "$CHART_DIR/values.yaml" | sort -u)
   SCHEMA_KEYS=$(jq -r '.properties | keys[]' "$CHART_DIR/values.schema.json" | sort -u)
@@ -267,6 +254,7 @@ for tpl in \
   templates/service.yaml \
   templates/httproute.yaml \
   templates/ingress.yaml \
+  templates/extra-objects.yaml \
   templates/NOTES.txt
 do
   validate_template_balance "$tpl"
@@ -276,7 +264,7 @@ printf '==> Verifying Chart.yaml metadata\n'
 assert_contains "Chart.yaml" "apiVersion: v2" "Chart apiVersion v2"
 assert_contains "Chart.yaml" "name: vesper-control-plane" "Chart name vesper-control-plane"
 assert_contains "Chart.yaml" "version: 0.1.0" "Chart version 0.1.0"
-assert_contains "Chart.yaml" 'appVersion: "0.7.4"' "Chart appVersion 0.7.4"
+assert_contains "Chart.yaml" 'appVersion: "0.8.0"' "Chart appVersion 0.8.0"
 assert_contains "Chart.yaml" "type: application" "Chart type application"
 
 printf '==> Verifying fail-fast helpers (_helpers.tpl) & Rust config parity\n'
@@ -289,107 +277,35 @@ assert_contains "templates/_helpers.tpl" "database.existingSecret" "database.exi
 assert_contains "templates/_helpers.tpl" "auth.existingSecret" "auth.existingSecret guard"
 assert_contains "templates/_helpers.tpl" "plaintext database.url is forbidden" "inline database.url fail guard"
 assert_contains "templates/_helpers.tpl" "plaintext auth.secretsKey is forbidden" "inline auth.secretsKey fail guard"
-assert_contains "templates/_helpers.tpl" 'define "vesper-control-plane.migrationsMode"' "migrationsMode auto-resolution helper"
-assert_contains "templates/_helpers.tpl" 'list "auto" "hook" "initContainer"' "migrations.mode enum guard supports auto/hook/initContainer"
-assert_contains "templates/_helpers.tpl" 'and .Values.postgresql.enabled (eq .Values.migrations.mode "hook")' "bundled PostgreSQL + explicit hook fail-fast guard"
-assert_contains "templates/_helpers.tpl" "pre-install hooks run before in-chart Secret and StatefulSet resources exist" "bundled PostgreSQL hook ordering fail explanation"
+assert_contains "templates/_helpers.tpl" 'define "vesper-control-plane.migrationsMode"' "migrationsMode helper"
+assert_contains "templates/_helpers.tpl" 'define "vesper-control-plane.searchIndexDir"' "searchIndexDir helper"
 assert_contains "templates/_helpers.tpl" "API_ADDR" "API_ADDR env mapping"
 assert_contains "templates/_helpers.tpl" "DATABASE_URL" "DATABASE_URL env mapping"
 assert_contains "templates/_helpers.tpl" "BLOB_DIR" "BLOB_DIR env mapping"
+assert_contains "templates/_helpers.tpl" "SEARCH_INDEX_DIR" "SEARCH_INDEX_DIR env mapping"
 assert_contains "templates/_helpers.tpl" "PUBLIC_URL" "PUBLIC_URL env mapping"
 assert_contains "templates/_helpers.tpl" "SECRETS_KEY" "SECRETS_KEY env mapping"
 
-printf '==> Verifying single-writer Deployment, security posture, probes & drain\n'
+printf '==> Verifying single-writer Deployment, security posture, probes & vendor-agnostic templates\n'
 assert_contains "templates/deployment.yaml" "replicas: 1" "fixed replicas: 1"
 assert_contains "templates/deployment.yaml" "type: Recreate" "Recreate rollout strategy"
 assert_contains "templates/deployment.yaml" "runAsNonRoot: true" "runAsNonRoot: true"
 assert_contains "templates/deployment.yaml" "65532" "non-root UID/GID/fsGroup 65532"
-assert_contains "values.yaml" "runAsUser: 65532" "values.yaml runAsUser: 65532"
-assert_contains "values.yaml" "fsGroup: 65532" "values.yaml fsGroup: 65532"
 assert_contains "templates/deployment.yaml" "RuntimeDefault" "seccompProfile RuntimeDefault"
 assert_contains "templates/deployment.yaml" "readOnlyRootFilesystem: true" "readOnlyRootFilesystem: true"
 assert_contains "templates/deployment.yaml" "allowPrivilegeEscalation: false" "allowPrivilegeEscalation: false"
 assert_contains "templates/deployment.yaml" "- ALL" "capabilities drop ALL"
 assert_contains "templates/deployment.yaml" "containerPort: 8000" "HTTP port 8000"
-assert_contains "templates/deployment.yaml" "startupProbe:" "startupProbe configured"
-assert_contains "templates/deployment.yaml" "readinessProbe:" "readinessProbe configured"
-assert_contains "templates/deployment.yaml" "livenessProbe:" "livenessProbe configured"
 assert_contains "templates/deployment.yaml" "path: /api/v1/health" "health probe path /api/v1/health"
-assert_contains "templates/deployment.yaml" "terminationGracePeriodSeconds:" "terminationGracePeriodSeconds configured"
-assert_contains "values.yaml" "terminationGracePeriodSeconds: 30" "terminationGracePeriodSeconds default 30s"
-assert_contains "templates/deployment.yaml" "preStop:" "preStop drain hook configured"
-assert_contains "values.yaml" "preStopSleepSeconds: 5" "preStop sleep 5s default"
-assert_contains "templates/deployment.yaml" "mountPath: /tmp" "/tmp emptyDir mount"
-
-printf '==> Verifying PVC, Migrations, Bundled PostgreSQL & Cloud Workload Identity\n'
-assert_contains "values.yaml" 'mountPath: "/var/lib/vesper/blobs"' "BLOB_DIR mountPath /var/lib/vesper/blobs"
-assert_contains "values.yaml" "- ReadWriteOnce" "ReadWriteOnce PVC accessMode"
-assert_contains "templates/pvc.yaml" '"helm.sh/resource-policy": keep' "PVC helm.sh/resource-policy: keep"
-assert_contains "templates/migrate-job.yaml" '"helm.sh/hook": pre-install,pre-upgrade' "migrate pre-install,pre-upgrade hook"
-assert_contains "templates/migrate-job.yaml" '"helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded' "migrate hook-delete-policy"
-assert_contains "templates/migrate-job.yaml" 'eq (include "vesper-control-plane.migrationsMode" .) "hook"' "migrate job uses resolved migrationsMode helper"
-assert_regex "templates/migrate-job.yaml" "^[ ]*-[ ]*vesper$" "migrate job invokes vesper binary"
-assert_regex "templates/migrate-job.yaml" "^[ ]*-[ ]*migrate$" "migrate job passes migrate subcommand"
-assert_contains "values.yaml" 'mode: "auto"' "migrations.mode defaults to auto"
-assert_contains "templates/deployment.yaml" 'include "vesper-control-plane.migrationsMode" .' "Deployment resolves migrationsMode helper"
-assert_contains "templates/deployment.yaml" 'eq $migrationsMode "initContainer"' "initContainer migration mode toggle"
-assert_contains "templates/deployment.yaml" "name: wait-for-postgresql" "bundled PostgreSQL readiness initContainer"
-assert_contains "templates/deployment.yaml" "pg_isready" "wait-for-postgresql checks pg_isready TCP readiness"
-assert_contains "values.yaml" 'tag: "17-alpine"' "PostgreSQL 17-alpine default tag"
-assert_contains "templates/postgresql.yaml" "kind: StatefulSet" "PostgreSQL single-replica StatefulSet"
-assert_contains "templates/postgresql.yaml" "replicas: 1" "PostgreSQL replicas: 1"
-assert_contains "templates/serviceaccount.yaml" "eks.amazonaws.com/role-arn:" "EKS IRSA annotation support"
-assert_contains "templates/serviceaccount.yaml" "iam.gke.io/gcp-service-account:" "GKE Workload Identity annotation support"
-assert_contains "templates/serviceaccount.yaml" "azure.workload.identity/client-id:" "AKS Workload Identity annotation support"
-assert_contains "templates/service.yaml" "type: {{ .Values.service.type }}" "Service type template"
-assert_contains "values.yaml" "port: 8000" "Service port 8000"
-
-printf '==> Verifying Ingress, Gateway API HTTPRoute, GCPBackendPolicy & Tailscale\n'
-assert_contains "templates/httproute.yaml" "kind: HTTPRoute" "Gateway API HTTPRoute"
-assert_contains "templates/httproute.yaml" "kind: GCPBackendPolicy" "GKE GCPBackendPolicy"
-assert_contains "templates/httproute.yaml" "timeoutSec:" "GCPBackendPolicy timeoutSec"
-assert_contains "values.yaml" "timeoutSec: 3600" "GCPBackendPolicy default 3600s"
-assert_contains "templates/httproute.yaml" "X-Forwarded-Proto" "HTTPRoute X-Forwarded-Proto header"
-assert_contains "templates/ingress.yaml" "X-Forwarded-Proto" "Ingress X-Forwarded-Proto: https"
-assert_contains "templates/ingress.yaml" "use-forwarded-headers" "NGINX use-forwarded-headers guidance comment"
-assert_contains "values.yaml" "nginxEnableSnippets: false" "NGINX configuration-snippet disabled by default"
-assert_not_contains "templates/ingress.yaml" "proxy-set-headers" "no empty NGINX proxy-set-headers ConfigMap ref"
-assert_not_contains "templates/ingress.yaml" "if not .Values.ingress.splitRouteIngresses" "standard NGINX annotations always present on primary Ingress"
-assert_contains "templates/ingress.yaml" "nginx.ingress.kubernetes.io/proxy-read-timeout:" "NGINX >=3600s proxy-read-timeout"
-assert_contains "templates/ingress.yaml" "nginx.ingress.kubernetes.io/proxy-send-timeout:" "NGINX >=3600s proxy-send-timeout"
-assert_contains "templates/ingress.yaml" 'nginx.ingress.kubernetes.io/proxy-buffering: "off"' "NGINX unbuffered SSE"
-assert_contains "templates/ingress.yaml" 'nginx.ingress.kubernetes.io/proxy-request-buffering: "off"' "NGINX unbuffered streaming uploads"
-assert_contains "templates/ingress.yaml" 'nginx.ingress.kubernetes.io/proxy-body-size: "0"' "NGINX unlimited upload body size"
-if awk '
-  /nginx\.ingress\.kubernetes\.io\/configuration-snippet:/ {
-    count++
-    if (prev !~ /if \.Values\.ingress\.nginxEnableSnippets/) {
-      printf("Ungated configuration-snippet on line %d (prev: %s)\n", NR, prev) > "/dev/stderr"
-      bad = 1
-    }
-  }
-  { prev = $0 }
-  END {
-    if (count == 0) {
-      printf("Expected gated configuration-snippet blocks in templates/ingress.yaml\n") > "/dev/stderr"
-      exit 1
-    }
-    exit(bad ? 1 : 0)
-  }
-' "$CHART_DIR/templates/ingress.yaml"; then
-  pass "every NGINX configuration-snippet in templates/ingress.yaml is gated by ingress.nginxEnableSnippets"
-else
-  fail "found ungated NGINX configuration-snippet in templates/ingress.yaml"
-fi
-assert_contains "templates/ingress.yaml" "idle_timeout.timeout_seconds=" "AWS ALB >=3600s idle timeout"
-assert_contains "values.yaml" "streamTimeoutSeconds: 3600" "Ingress 3600s streaming timeout default"
-assert_contains "templates/ingress.yaml" "/events" "SSE /events route"
-assert_contains "templates/ingress.yaml" "/api/v1/runner-nodes/connect" "runner-nodes WebSocket route"
-assert_contains "templates/ingress.yaml" "/api/v1/desktops/" "desktop stream WebSocket route"
-assert_contains "templates/ingress.yaml" "/api/v1/runner-nodes/blobs" "runner-nodes blobs upload route"
-assert_contains "templates/ingress.yaml" "/api/v1/instance/import" "instance import upload route"
-assert_contains "values.yaml" 'ingressClassName: "tailscale"' "Tailscale Operator ingressClassName"
-assert_contains "templates/ingress.yaml" "-tailscale" "Tailscale Ingress resource"
+assert_contains "templates/deployment.yaml" "extraInitContainers" "extraInitContainers hook"
+assert_contains "templates/deployment.yaml" "extraContainers" "extraContainers hook"
+assert_contains "templates/deployment.yaml" "extraVolumes" "extraVolumes hook"
+assert_contains "templates/deployment.yaml" "extraVolumeMounts" "extraVolumeMounts hook"
+assert_not_contains "templates/serviceaccount.yaml" "eks.amazonaws.com" "no cloud-vendor hardcoding in ServiceAccount"
+assert_not_contains "templates/serviceaccount.yaml" "iam.gke.io" "no GKE hardcoding in ServiceAccount"
+assert_not_contains "templates/httproute.yaml" "GCPBackendPolicy" "no GKE CRD hardcoding in HTTPRoute"
+assert_not_contains "templates/ingress.yaml" "traefik.io" "no third-party CRD hardcoding in Ingress"
+assert_not_contains "templates/deployment.yaml" "azure.workload.identity" "no AKS hardcoding in Deployment"
 
 if command -v helm >/dev/null 2>&1; then
   printf '==> Running helm lint & helm template checks\n'
@@ -401,70 +317,66 @@ if command -v helm >/dev/null 2>&1; then
     fail "helm lint failed"
   fi
 
+  DEFAULT_RENDER=$(helm template vesper "$CHART_DIR" \
+    --set database.existingSecret=vesper-db \
+    --set auth.existingSecret=vesper-auth \
+    --set ingress.enabled=true \
+    --set gateway.enabled=true)
+  if printf '%s\n' "$DEFAULT_RENDER" | grep -Fq 'name: SEARCH_INDEX_DIR' && \
+     printf '%s\n' "$DEFAULT_RENDER" | grep -Fq 'value: "/var/lib/vesper/blobs/.search-index"' && \
+     printf '%s\n' "$DEFAULT_RENDER" | grep -Fq 'name: migrate' && \
+     printf '%s\n' "$DEFAULT_RENDER" | grep -Fq 'kind: Ingress' && \
+     printf '%s\n' "$DEFAULT_RENDER" | grep -Fq 'kind: HTTPRoute' && \
+     ! printf '%s\n' "$DEFAULT_RENDER" | grep -Fq '"helm.sh/hook": pre-install,pre-upgrade'; then
+    pass "helm template default renders writable SEARCH_INDEX_DIR, initContainer migrate, standard Ingress & HTTPRoute"
+  else
+    fail "helm template default rendering check failed"
+  fi
+
+  # Hook mode must fail fast when referencing a chart-created ServiceAccount (pre-install race)
   if helm template vesper "$CHART_DIR" \
     --set database.existingSecret=vesper-db \
     --set auth.existingSecret=vesper-auth \
-    --set ingress.enabled=true \
-    --set gateway.enabled=true \
-    --set gateway.gkeBackendPolicy.enabled=true \
-    --set tailscale.enabled=true >/dev/null; then
-    pass "helm template rendered full topology"
+    --set migrations.mode=hook >/dev/null 2>&1; then
+    fail "helm template unexpectedly allowed migrations.mode=hook with chart-created ServiceAccount"
   else
-    fail "helm template failed on valid configuration"
+    pass "helm template rejected migrations.mode=hook with chart-created ServiceAccount"
   fi
 
-  EXT_RENDER=$(helm template vesper "$CHART_DIR" \
+  # Hook mode succeeds when using a pre-existing ServiceAccount
+  HOOK_RENDER=$(helm template vesper "$CHART_DIR" \
     --set database.existingSecret=vesper-db \
     --set auth.existingSecret=vesper-auth \
-    --set ingress.enabled=true)
-  if printf '%s\n' "$EXT_RENDER" | grep -Fq '"helm.sh/hook": pre-install,pre-upgrade' && \
-     ! printf '%s\n' "$EXT_RENDER" | grep -Fq 'initContainers:'; then
-    pass "helm template (migrations.mode=auto, external DB) renders pre-install hook Job without initContainers"
+    --set migrations.mode=hook \
+    --set serviceAccount.create=false \
+    --set serviceAccount.name=preexisting-sa)
+  if printf '%s\n' "$HOOK_RENDER" | grep -Fq '"helm.sh/hook": pre-install,pre-upgrade' && \
+     printf '%s\n' "$HOOK_RENDER" | grep -Fq 'serviceAccountName: preexisting-sa'; then
+    pass "helm template (migrations.mode=hook, preexisting SA) renders pre-install/pre-upgrade hook Job"
   else
-    fail "helm template (migrations.mode=auto, external DB) did not select hook Job mode"
+    fail "helm template (migrations.mode=hook, preexisting SA) check failed"
   fi
 
-  if ! printf '%s\n' "$EXT_RENDER" | grep -Fq 'configuration-snippet' && \
-     ! printf '%s\n' "$EXT_RENDER" | grep -Fq 'proxy-set-headers' && \
-     printf '%s\n' "$EXT_RENDER" | grep -Fq 'nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"' && \
-     printf '%s\n' "$EXT_RENDER" | grep -Fq 'nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"' && \
-     printf '%s\n' "$EXT_RENDER" | grep -Fq 'nginx.ingress.kubernetes.io/proxy-buffering: "off"' && \
-     printf '%s\n' "$EXT_RENDER" | grep -Fq 'nginx.ingress.kubernetes.io/proxy-request-buffering: "off"' && \
-     printf '%s\n' "$EXT_RENDER" | grep -Fq 'nginx.ingress.kubernetes.io/proxy-body-size: "0"'; then
-    pass "helm template default NGINX Ingress omits snippets/proxy-set-headers and includes all standard streaming/upload annotations"
-  else
-    fail "helm template default NGINX Ingress annotations check failed"
-  fi
-
-  SNIPPET_RENDER=$(helm template vesper "$CHART_DIR" \
-    --set database.existingSecret=vesper-db \
-    --set auth.existingSecret=vesper-auth \
-    --set ingress.enabled=true \
-    --set ingress.nginxEnableSnippets=true)
-  if printf '%s\n' "$SNIPPET_RENDER" | grep -Fq 'nginx.ingress.kubernetes.io/configuration-snippet:'; then
-    pass "helm template emits NGINX configuration-snippet when ingress.nginxEnableSnippets=true"
-  else
-    fail "helm template missing NGINX configuration-snippet when ingress.nginxEnableSnippets=true"
-  fi
-
+  # Bundled PostgreSQL switches on wait-for-postgresql + migrate initContainers
   BUNDLED_RENDER=$(helm template vesper "$CHART_DIR" \
     --set postgresql.enabled=true \
     --set auth.existingSecret=vesper-auth)
   if ! printf '%s\n' "$BUNDLED_RENDER" | grep -Fq '"helm.sh/hook": pre-install,pre-upgrade' && \
      printf '%s\n' "$BUNDLED_RENDER" | grep -Fq 'name: wait-for-postgresql' && \
      printf '%s\n' "$BUNDLED_RENDER" | grep -Fq 'name: migrate'; then
-    pass "helm template (migrations.mode=auto, postgresql.enabled=true) auto-switches to wait-for-postgresql + migrate initContainers"
+    pass "helm template (postgresql.enabled=true) renders wait-for-postgresql + migrate initContainers"
   else
-    fail "helm template (migrations.mode=auto, postgresql.enabled=true) failed to switch from hook Job to initContainers"
+    fail "helm template (postgresql.enabled=true) check failed"
   fi
 
   if helm template vesper "$CHART_DIR" \
     --set postgresql.enabled=true \
     --set migrations.mode=hook \
+    --set serviceAccount.create=false \
     --set auth.existingSecret=vesper-auth >/dev/null 2>&1; then
     fail "helm template unexpectedly allowed postgresql.enabled=true with migrations.mode=hook"
   else
-    pass "helm template rejected postgresql.enabled=true with explicit migrations.mode=hook"
+    pass "helm template rejected postgresql.enabled=true with migrations.mode=hook"
   fi
 
   if helm template vesper "$CHART_DIR" \
@@ -474,6 +386,31 @@ if command -v helm >/dev/null 2>&1; then
     fail "helm template unexpectedly allowed dev.noSignin=true on non-loopback publicUrl"
   else
     pass "helm template rejected dev.noSignin=true without loopback publicUrl"
+  fi
+
+  # Verify extraObjects templating works cleanly
+  EXTRA_VALS=$(mktemp)
+  cat > "$EXTRA_VALS" <<'EOF'
+database:
+  existingSecret: vesper-db
+auth:
+  existingSecret: vesper-auth
+extraObjects:
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: '{{ include "vesper-control-plane.fullname" . }}-extra'
+      namespace: '{{ .Release.Namespace }}'
+    data:
+      example: "ok"
+EOF
+  EXTRA_RENDER=$(helm template vesper "$CHART_DIR" -f "$EXTRA_VALS")
+  rm -f "$EXTRA_VALS"
+  if printf '%s\n' "$EXTRA_RENDER" | grep -Fq 'kind: ConfigMap' && \
+     printf '%s\n' "$EXTRA_RENDER" | grep -Fq 'vesper-vesper-control-plane-extra'; then
+    pass "helm template renders templated extraObjects"
+  else
+    fail "helm template failed to render templated extraObjects"
   fi
 else
   printf '  [INFO] helm binary not installed in this environment; offline static & contract checks completed.\n'

@@ -252,4 +252,42 @@ mod tests {
         // Hostless URL without a Unix socket `?host=/...` param still fails.
         assert!(parse_url("postgres://vesper@/vesper?sslmode=disable").is_err());
     }
+
+    #[tokio::test]
+    async fn tls_sslmode_require_negotiates_tls_instead_of_missing_feature() {
+        use sqlx::Connection as _;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        // Fake Postgres listener that rejects SSLRequest with `N` so we verify
+        // sqlx actually enters the TLS handshake path (rather than failing with
+        // "TLS feature not compiled in").
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind ephemeral listener");
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 8];
+                let _ = sock.read_exact(&mut buf).await;
+                let _ = sock.write_all(b"N").await;
+            }
+        });
+
+        let url = format!("postgres://vesper:vesper@127.0.0.1:{port}/vesper?sslmode=require");
+        let (opts, _) = parse_url(&url).expect("parse sslmode=require url");
+        assert!(matches!(
+            opts.get_ssl_mode(),
+            sqlx::postgres::PgSslMode::Require
+        ));
+
+        let err = sqlx::postgres::PgConnection::connect_with(&opts)
+            .await
+            .expect_err("server replied N to SSLRequest");
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("without TLS") && !msg.contains("not enabled"),
+            "sqlx must be built with TLS support, got: {msg}"
+        );
+        let _ = server.await;
+    }
 }

@@ -69,6 +69,17 @@ Name of the ServiceAccount to use.
 {{- end }}
 
 {{/*
+Name of the ServiceAccount for the migration hook Job.
+*/}}
+{{- define "vesper-control-plane.migrateServiceAccountName" -}}
+{{- if .Values.migrations.serviceAccountName }}
+{{- .Values.migrations.serviceAccountName }}
+{{- else }}
+{{- include "vesper-control-plane.serviceAccountName" . }}
+{{- end }}
+{{- end }}
+
+{{/*
 Name of the ReadWriteOnce PVC backing BLOB_DIR.
 */}}
 {{- define "vesper-control-plane.blobClaimName" -}}
@@ -76,6 +87,19 @@ Name of the ReadWriteOnce PVC backing BLOB_DIR.
 {{- .Values.persistence.existingClaim }}
 {{- else }}
 {{- printf "%s-blobs" (include "vesper-control-plane.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+{{- end }}
+
+{{/*
+Resolved writable path for SEARCH_INDEX_DIR.
+Defaults inside `persistence.mountPath` (dot-prefixed so `blob::Store::list_buckets`
+skips it) so `vesper serve` persists its search index under `readOnlyRootFilesystem: true`.
+*/}}
+{{- define "vesper-control-plane.searchIndexDir" -}}
+{{- if .Values.config.searchIndexDir }}
+{{- .Values.config.searchIndexDir }}
+{{- else }}
+{{- printf "%s/.search-index" (trimSuffix "/" .Values.persistence.mountPath) }}
 {{- end }}
 {{- end }}
 
@@ -115,17 +139,14 @@ Resolved Secret name and key for DATABASE_URL.
 
 {{/*
 Effective schema migrations execution mode:
-- "auto" resolves to "initContainer" when postgresql.enabled=true (so in-chart
-  Secret, Service, PVC, and StatefulSet exist before migrations run) and to
-  "hook" when postgresql.enabled=false (external managed Postgres).
+- "initContainer" (and legacy alias "auto") runs `vesper migrate` as a
+  Deployment initContainer before `vesper serve`, after chart-managed
+  ServiceAccount/Secrets/PVCs/sidecars are created.
+- "hook" runs `vesper migrate` as a `pre-install,pre-upgrade` Helm hook Job.
 */}}
 {{- define "vesper-control-plane.migrationsMode" -}}
 {{- if eq .Values.migrations.mode "auto" -}}
-{{- if .Values.postgresql.enabled -}}
 initContainer
-{{- else -}}
-hook
-{{- end -}}
 {{- else -}}
 {{- .Values.migrations.mode -}}
 {{- end -}}
@@ -159,16 +180,21 @@ Fail-fast chart contract guards matching Vesper's Rust runtime invariants.
 {{- end -}}
 {{- end -}}
 {{- if and (empty .Values.database.existingSecret) (not .Values.postgresql.enabled) -}}
-{{- fail "vesper-control-plane: either database.existingSecret (managed Postgres) or postgresql.enabled=true (bundled homelab/kind Postgres) must be configured" -}}
+{{- fail "vesper-control-plane: either database.existingSecret (external Postgres) or postgresql.enabled=true (bundled Postgres) must be configured" -}}
 {{- end -}}
 {{- if and .Values.auth.requireSecretsKey (empty .Values.auth.existingSecret) -}}
 {{- fail "vesper-control-plane: auth.existingSecret must be set when auth.requireSecretsKey=true (32-byte base64 SECRETS_KEY)" -}}
 {{- end -}}
 {{- if not (has .Values.migrations.mode (list "auto" "hook" "initContainer")) -}}
-{{- fail "vesper-control-plane: migrations.mode must be 'auto', 'hook', or 'initContainer'" -}}
+{{- fail "vesper-control-plane: migrations.mode must be 'initContainer', 'hook', or 'auto'" -}}
 {{- end -}}
-{{- if and .Values.postgresql.enabled (eq .Values.migrations.mode "hook") -}}
-{{- fail "vesper-control-plane: migrations.mode='hook' cannot be used with postgresql.enabled=true because Helm pre-install hooks run before in-chart Secret and StatefulSet resources exist; use migrations.mode='auto' or 'initContainer'" -}}
+{{- if and .Values.migrations.enabled (eq .Values.migrations.mode "hook") -}}
+{{- if .Values.postgresql.enabled -}}
+{{- fail "vesper-control-plane: migrations.mode='hook' cannot be used with postgresql.enabled=true because Helm pre-install hooks run before in-chart Secret and StatefulSet resources exist; use migrations.mode='initContainer'" -}}
+{{- end -}}
+{{- if and .Values.serviceAccount.create (empty .Values.migrations.serviceAccountName) -}}
+{{- fail "vesper-control-plane: migrations.mode='hook' cannot reference a chart-created ServiceAccount on fresh install because Helm pre-install hooks run before ServiceAccounts are created; use migrations.mode='initContainer', set serviceAccount.create=false, or provide a pre-existing migrations.serviceAccountName" -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -199,6 +225,8 @@ Matches `Config::from_lookup` in `rust/crates/vesper-core/src/config.rs`.
 {{- end }}
 - name: BLOB_DIR
   value: {{ .Values.persistence.mountPath | quote }}
+- name: SEARCH_INDEX_DIR
+  value: {{ include "vesper-control-plane.searchIndexDir" . | quote }}
 - name: BLOB_BUCKETS
   value: {{ .Values.config.blobBuckets | default "artifacts,run-logs" | quote }}
 - name: BLOB_ARTIFACT_BUCKET
