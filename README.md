@@ -1,216 +1,126 @@
 <div align="center">
-  <img src="assets/logo.svg" width="88" height="88" alt="Vesper logo" />
+  <img src="assets/logo.svg" width="80" height="80" alt="" />
   <h1>Vesper</h1>
-  <p><strong>A native macOS frontier-model chat and workbench where your memory, personas, knowledge, and apps stay yours—no matter which harness runs underneath.</strong></p>
-  <p>Talk with Claude, GPT, and Gemini models through their labs' own harnesses—<strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Antigravity</strong>—inside a native Apple Silicon Mac app built with Rust, GPUI, and native Apple services. Switch harness mid-conversation, co-edit documents, decks, and designs with a persona beside you, or build persistent React + SQLite Custom Apps that live in your workspace.</p>
+  <p><strong>A native desktop workspace for AI chat, notes, apps, and code.</strong></p>
   <p>
-    <a href="#why-vesper">Why Vesper</a> ·
-    <a href="#switch-harness-keep-everything">Switch harness</a> ·
-    <a href="#a-flagship-chat-experience">Chat</a> ·
-    <a href="#built-as-a-native-mac-app">Native Mac app</a> ·
-    <a href="#apps-with-a-persona-beside-you">Apps</a> ·
-    <a href="#build-custom-apps">Custom Apps</a> ·
-    <a href="#dev-workspace">Dev workspace</a> ·
-    <a href="#hand-work-to-personas">Work</a> ·
     <a href="#get-started">Get started</a> ·
-    <a href="docs/guide.md">Documentation</a>
+    <a href="#chat">Chat</a> ·
+    <a href="#knowledge-and-apps">Knowledge</a> ·
+    <a href="#custom-apps">Custom Apps</a> ·
+    <a href="#coding-and-review">Coding</a> ·
+    <a href="#goals-and-workflows">Automation</a> ·
+    <a href="#development">Development</a>
   </p>
-  <p><strong>Native macOS app (Apple Silicon)</strong> &nbsp; / &nbsp; Claude Code · Codex · Antigravity &nbsp; / &nbsp; Embedded Postgres &amp; microVMs &nbsp; / &nbsp; No lock-in</p>
 </div>
 
-> [!NOTE]
-> **Desktop support** — The production app runs on Apple Silicon with macOS 26+. The [Linux Wayland preview](docs/dev/linux-desktop.md) shares the GPUI interface and builds from source.
+Vesper lets you switch between **Claude Code**, **Codex**, **Antigravity**, and **local models** in the same chat. Your personas, memory, notes, and apps stay in your workspace when you change models.
 
-![Vesper native macOS app showing a chat with Iris in Payments Platform: a Claude Code reply, a mid-conversation switch to Codex, a Codex reply with a Go regression test, and the Code diff inspector open on the right](docs/images/hero.png)
+The desktop is built in **Rust with GPUI**. The Mac app bundles its own server, database, and agent runner. Open **Home** to start a chat, pick up a project, or see which decisions are waiting for you.
 
-## Why Vesper
+![Home with a chat composer, two requests for review, today's calendar, and a link back to the Release health chat](docs/images/hero.png)
 
-The best frontier models do their best work inside their labs' own agent harnesses, while the best chat products lock your memory, instructions, documents, and tools inside one vendor's cloud. Switch models and you start from scratch.
-
-Vesper decouples the two. It runs **Claude Code**, **Codex**, and **Antigravity** headless inside hardware-isolated **Apple Virtualization microVMs** as interchangeable engines—with no Docker Desktop or external server needed—and keeps everything that makes the workbench *yours* in your local embedded Postgres database:
-
-| Stays yours | |
-| :--- | :--- |
-| **Memory** | What your personas learn about you, what each one remembers about itself, and project-scoped memory for spaces. Browse, filter, edit, import, and export all of it in native **Settings → Memory**. |
-| **Personas (voice + work)** | One definition covers both how a persona talks in chat and how it executes work—its voice, animated character, tools, model, ordered fallback chain across harnesses, subagent tiers, skills, scopes, and repository access. |
-| **Knowledge & Context** | Your personal notes, Markdown documents, presentation **Decks**, vector **Designs**, shared agent wiki, **Library**, and attached repositories. Every persona reads the same context, whatever model answers. |
-| **Custom Apps** | Persistent, sandboxed React + TypeScript + SQLite apps hosted at `/apps/<slug>`, complete with `@vesper/bridge`, bundled MCP servers, permission controls, and version history. |
-| **Workflows & schedules** | Visual node-graph workflows, automated pass/fail check gates, human approvals, and scheduled runs that don't care which lab executes a step. |
-
-The harness becomes a choice you make per turn—or leave on **Auto**—not a walled garden you move into.
-
-## Switch harness, keep everything
-
-![Native macOS Chat showing a mid-conversation switch from Claude Code to Codex alongside the Activity inspector with active harness, model, effort, and usage details](docs/images/switch-harness.png)
-
-Pick any model from **Claude Code**, **Codex**, or **Antigravity** right from the native composer (or `/model`), along with its reasoning effort, or turn on **Auto** routing so Vesper picks the right tier per turn and only escalates within a live segment to keep the prompt cache warm.
-
-Changing model within a harness keeps the live session. Changing harness hands the conversation to the new engine with your persona, memory, and attached context intact, and you can monitor live session and weekly allowances for every connected harness from the composer's animated harness badge and the **Activity** inspector.
-
-When a persona runs tickets or workflows in the background, you can give it an ordered list of fallback targets across harnesses: if one provider hits a quota or rate limit, the run fails over to the next target on the same checkout and plan.
-
-## A flagship chat experience
-
-![Native macOS Chat with Iris answering why refunds are failing using a folded step strip, a native Swift Chart bar chart, and a table of linked tickets](docs/images/chat.png)
-
-Vesper's native GPUI chat is built for both everyday thinking and deep engineering pairing:
-
-| | |
-| :--- | :--- |
-| **Rich replies & inline apps** | Native charts, Mermaid and theme-aware SVG diagrams, step-through visual explainers (`svg-steps`), LaTeX math, numbered source citations, YouTube and web preview cards, and sandboxed HTML/JS `app` blocks that run live inside the reply. |
-| **Animated personas & activity scenes** | Native animated persona characters and tool-specific SVG activity scenes play while the persona works, then fold into a compact step strip above the finished reply so you can inspect every lookup, decision note, and reasoning trace. |
-| **Queue, Steer, Aside & Interrupt** | While a persona is working, choose between four composer modes: queue a **Follow-up**, **Steer** the in-flight turn, ask an **Aside** against a snapshot of the live turn without interrupting it, or **Interrupt** immediately. Branch any message into an anchored **Thread** (`T`) or request a targeted edit (`E`). |
-| **Subagents with model tiers** | Personas can spawn parallel read-only explorers or scoped helpers with configurable model tiers (`fast`, `standard`, `deep`) and concurrency limits. |
-| **Code inspector & diff review** | A coding persona works on an isolated branch in any GitHub repository your credential can reach, starts sandboxed services, and requests a push (`request_push`). Review the diff with line-by-line comments in the **Code** inspector and approve the push and pull request right on the card. |
-| **Live playgrounds** | Ask a persona to run what it built and Vesper starts a multi-process **Playground** inside a microVM—complete with Postgres services, route proxying, and an interactive OpenAPI explorer—that opens beside the chat. |
-| **Canvases & Designs** | Co-edit Markdown drafts and multi-frame vector mockups side by side in the inspector. Highlight any passage or element to leave a comment, or apply a persona's suggested edits with one click. |
-| **Group chats (`@`)** | Bring multiple personas into one conversation with `@`; personas can also `@` each other when you want a design review, a code audit, and a PM perspective in the same room. |
-| **Images, video, audio & music** | Configurable media providers let personas generate images (maintaining reference likenesses for you and themselves), render H.264 videos with live filmstrip previews, and synthesize audio and music tracks—all saved to your **Library**. |
-| **Spaces & temporary chats** | Group chats, repositories, pages, and tickets into **Spaces** with their own instructions and memory, or open a **Temporary chat** that neither reads nor writes memory and expires after 24 hours. |
-
-## Built as a native Mac app
-
-`Vesper.app` is a first-class native macOS application in [`macos/`](macos/README.md), built around [GPUI](rust/vesper-gpui/README.md) for Apple Silicon.
-
-- **Desktop navigation** — Open a tab with ⌘T, ⌘-click a chat or use ⌘Return on a Knowledge link. Use ⌘K for global search and ⌘, for Settings.
-- **System integration** — The VesperHost helper provides the menu bar, notifications, global shortcuts, local server management, encrypted backups, pairing and updates. See the [migration notes](docs/dev/native-mac-app.md) for verification limits.
-- **Self-contained local runtime**: bundles Postgres 17, local file storage, and an **Apple Virtualization** microVM runner—no Docker Desktop, external database, or cloud sync required. Coding personas build and test Swift/Xcode projects natively via `mac` in a network-off host `sandbox-exec` sandbox.
-
-## Apps with a persona beside you
-
-![Native macOS Knowledge app showing the compact file explorer on the left, a Markdown runbook with properties in the center, and Iris's two pending diff suggestions in the right Review inspector](docs/images/knowledge.png)
-
-Every built-in app shares the same native workbench shell and right inspector rail. Your persona sees the page, slide, or frame you're looking at, and its edits land as reviewable suggestions rather than silent overwrites:
-
-- **Knowledge** unifies your personal notes and documents, presentation **Decks**, vector **Designs**, and the shared **Agent knowledge** wiki in one Zettelkasten store:
-  - **Documents**: native Markdown editor with native tables, `[[wiki-links]]`, properties, tags, backlinks, unlinked-mention suggestions, daily notes, quick capture (`⌥⇧Space`), an interactive **Graph view**, **PDF export**, and **Obsidian vault import** with a dry-run preview and one-click undo. Per page, choose whether personas **Suggest**, edit **Direct** (reviewed afterwards), or stay **Paused**.
-  - **Decks**: slide presentations with themes, layouts, speaker notes, and a presenter view, co-authored with your personas and exportable to PDF or your Library.
-  - **Designs**: multi-frame vector flows, wireframes, and system diagrams. A persona's edits across a turn are staged in a private draft and published at turn end as one clean net-diff suggestion you review frame by frame.
-- **Library** collects every generated image, rendered video, audio/music track, saved link, file, and PDF (viewed natively with PDFKit and Quick Look) across your workspace, with reference portraits for keeping persona and user likenesses consistent.
-- **Mission Control** (`/mission`, `⌘0`) provides a cross-space cockpit showing every running agent and workflow alongside a keyboard-driven decision queue for Inbox items, PR pushes, Knowledge reviews, and Mail Butler events.
-- **PR Review Workbench** (`/prs`) brings multi-repo pull request queues, unified diff review with inline comments, 4-angle AI pre-reviews, CI log inspection, and gated GitHub review submission into Vesper.
-- **Mail, Calendar & Map & Places** pair synced multi-account mail triage, EventKit/CalDAV calendar + reminders + Focus integration, and a native MapKit itinerary & saved-places workbench with persona proposals.
-- **Meeting Co-Pilot & Recorder** (`/recorder`) records desktop and microphone audio with on-device speaker diarization, private scratchpads, live context hints, and one-click commitment/Knowledge export.
-- **Browser Co-Pilot, Sheets, Learn, Reports & HTTP Client** add a native tab-managed browser with persona observation/action tools, formula-evaluated spreadsheets bound to Knowledge Bases, guided learning modules, token/cost analytics, and an API request workbench (`/http`).
-- **iPhone Companion** (`ios/`) pairs over LAN or Tailscale to triage *Needs You* approvals, chat and steer turns, capture notes/photos, and browse Knowledge and Spaces on the go.
-
-## Build Custom Apps
-
-![Native macOS Vesper window running the Cashflow & Ledger Custom App at /apps/finance with SQLite budget cards and transactions on the left and the docked inspector on the right](docs/images/custom-apps.png)
-
-When a one-off inline `app` block in chat isn't enough, you—or any persona in chat—can build a persistent **Custom App** hosted at `/apps/<slug>` and pinned directly in your **Apps** menu:
-
-- **React + TypeScript + SQLite out of the box**: start from a **Blank**, **Tracker**, or **Ledger** template, or ask a persona in chat to scaffold an app from scratch (`create_custom_app`, `update_custom_app`). Vesper compiles `app.tsx` and `styles.css` on the fly with `esbuild`, syncs Vesper's live appearance palette variables into the sandbox, and provisions a dedicated **SQLite** database (`schema.sql`) for the app.
-- **`@vesper/bridge` SDK**: inside `app.tsx`, query the app's SQLite database (`sql`, `useBridgeQuery`), call Vesper REST APIs (`api`), invoke workspace MCP connectors (`mcp`), register native left-sidebar views (`setNav`, `onNavSelect`), subscribe to live workspace SSE events (`onEvent`), or hand a prompt with live app state to the docked persona (`askDock`).
-- **Bundled MCP servers (`@vesper/server`)**: add a `server.ts` entrypoint (`defineServer`, `sql`, `secretFetch`, `fetch`, `api`) and Vesper runs it in a stripped Node `--permission` sandbox. The tools your app defines are automatically exposed as an MCP server (`app_<slug>`) to your personas in chats, workflows, and the app UI itself.
-- **Workbench inspector, permissions & versions**: every Custom App opens inside Vesper with a companion inspector containing **Chat** (talk to a persona that can inspect files, run `custom_app_sql`, and ship new versions), **Code** (edit files and compile in place), and **Permissions** (set `vesper.api:read`, `vesper.api:write`, outbound HTTPS, workspace secrets, and MCP connectors to **Allow**, **Ask**, or **Deny**, scope SQL access to **All chats** or **This app only**, and restore any numbered release from **Version history**).
-
-## Desktops
-
-Open Desktops to manage server desktops, attach a display or terminal, or open the Mac VM console. The [desktop comparison](rust/vesper-gpui/PARITY.md) lists the guest interactions that need testing on real machines.
-
-## Workflows and scheduled tasks
-
-![Native macOS Workflow editor showing the Weekly research brief node graph with a chat trigger, draft step, fact-check step, human approval gate, and wiki and chat outputs](docs/images/workflows.png)
-
-Build a visual graph of steps on the native workflow canvas (with one-click **Auto-layout** and per-step configuration), or ask a persona to propose workflow changes. Steps can enrich a prompt, run a persona, generate images, enforce an automated pass/fail **check** (re-running earlier steps on failure), or pause at a **human gate** before delivering results to **Knowledge**, **Library**, a **ticket**, or **chat**.
-
-![Native macOS Scheduled tasks screen listing automated prompts and workflows with their personas, cadence, and active toggles](docs/images/scheduled.png)
-
-Run prompts and workflows daily, weekly, monthly, or on a cron schedule, with results delivered to your **Needs you** queue. **Connectors** bring in external MCP servers (including one-click OAuth presets) and **Secrets** store API credentials that personas and Custom Apps can call without ever exposing raw tokens in a prompt.
-
-## Personas, memory, and autonomous work
-
-### Memory, personas, and settings you control
-
-![Native macOS Settings window open to the Memory pane, showing the grouped Settings sidebar alongside saved personal and persona memories](docs/images/settings.png)
-
-Every persona tells you in chat when it saves or updates a memory. Open the native **Settings** window (`⌘,`) to manage **Personal** (You, Appearance, Memory), **Personas**, **Integrations** (Credentials & API Secrets, Connectors, Repositories), **Workspace** (Runners, Dev Workspace, Spaces), and **Mac App** preferences in one place. Browse everything remembered about you and each persona—filter by scope or type, edit or delete any entry, or import and export the full store. Memory is private to you, and secrets are refused automatically.
-
-### Hand work to personas
-
-![Native macOS Kanban board for Payments Platform with Backlog, Ready, In progress, and In review columns, priorities, epics, and assigned personas](docs/images/board.png)
-
-When a job is bigger than a single chat turn, ask your persona to plan tickets or an epic with acceptance criteria and dependency blockers. Press **Start** on the dispatch card in chat and the assigned persona works the ticket inside its own hardware-isolated microVM:
-
-- Live progress appears above the composer and in the unified **Work** area (`Tickets` list & Kanban `Board`, `Epics`, and `Runs` with Thread, Trace, Graph, and Files views).
-- Questions, tool approvals, and proposed ticket edits surface in **Needs you**, the menu bar extra, and macOS Notification Center alerts so you can respond from anywhere.
-- When all acceptance criteria pass, the persona opens a pull request and proposes reusable engineering lessons to your shared `Patterns/` knowledge base.
+*Screenshots show the shared GPUI desktop captured on Linux with sample data. Model names and performance figures are illustrative. Mac window controls and shortcuts differ.*
 
 ## Get started
 
-**Requirements:** An **Apple Silicon Mac** (M-series) running **macOS 26 or newer**. For Linux, see the [Wayland build and installation guide](docs/dev/linux-desktop.md).
+The Mac release requires **Apple Silicon and macOS 26 or later**. You can run it without Docker Desktop or a separate database server.
 
-### Install from a release DMG
+1. Download `Vesper-arm64.dmg` from [GitHub Releases](https://github.com/liamphmurphy/Vesper/releases), open it, and drag **Vesper** into **Applications**.
+2. Open Vesper while online. The first launch downloads the Linux image used to run agents in isolated virtual machines.
+3. In **Connect a model**, choose a provider, verify your sign-in or credential, and select a persona for your first chat. To use a local provider such as Ollama or MLX, open **Settings → Local & Offline Models**.
 
-1. Download `Vesper-arm64.dmg` from [GitHub Releases](https://github.com/liamphmurphy/Vesper/releases) and drag **Vesper.app** into `/Applications`.
-2. Launch **Vesper.app**. Official releases are Developer ID signed and notarized (supporting verified in-place updates from **Vesper → Check for Updates…**). If you install a locally built ad-hoc DMG, clear quarantine once with `xattr -cr /Applications/Vesper.app`.
-3. On first boot Vesper downloads the Linux microVM rootfs image (`agent-base.erofs`), starts its embedded Postgres, signs itself in locally, and opens the Assistant's **Welcome Wizard** to connect **Claude Code**, **Codex**, **Antigravity**, or local **Ollama / MLX** models and draft your first persona. (`Settings → Run setup again` restarts the wizard at any time.)
+### Other clients
 
-To connect providers with API keys or subscription sign-ins later, open **Settings → Credentials & API Secrets** (`harness:anthropic` for Claude Code, `harness:openai` for Codex, `harness:google` for Antigravity) or follow the **[setup guide](docs/guide.md#running-agents)**.
+- **[Linux desktop](docs/dev/linux-desktop.md)** is a Wayland preview. Build it from source to connect to a server or run a local workspace.
+- **[iPhone companion](ios/README.md)** pairs with your Mac for chat, approvals, and quick capture.
+- **[Terminal client](rust/vesper-tui/)** runs on macOS and Linux. From the repository root, run `cargo install --path rust/vesper-tui`, then `vesper-tui login --url <server-url>` and `vesper-tui`.
 
-### Build from source
+## Chat
 
-Building `Vesper.app` locally requires Xcode 16+ / Swift 6, Rust, Node 24+, Docker (only when the guest kernel or rootfs needs rebuilding), and Nix (for the embedded Postgres 17 bundle):
+A **persona** is an assistant you configure with instructions, a default model, and tool permissions. A **Space** groups related chats, repositories, and project instructions. For example, give a release reviewer access to the project repository and ask it to compare the latest build with your launch checklist.
+
+![A Space chat comparing seven days of cold launch times with a 1.5 second target, with controls to inspect the data or export the chart](docs/images/chat.png)
+
+- **Choose a model** in the composer or leave it on **Auto**. The picker shows the reasoning options each model supports. Type `@` to bring in a persona or attach context, and `/` to find commands and skills.
+- **Follow the work** in the live log. Queue a follow-up, steer the current turn when supported, ask an aside, or interrupt. Expand the summary above a finished reply to inspect its steps.
+- **Return to a result** from the chat outline or pin it to the Space overview. Replies can include charts with inspectable data, diagrams, code diffs, citations, and interactive previews.
+
+<details>
+<summary>See the model picker and a live subagent run</summary>
+
+![Model picker showing choices from several providers and the reasoning effort for the selected model](docs/images/switch-harness.png)
+
+A persona can send explorers to read code and helpers to make changes or run tests. Expand **Agents** to see what each one is doing and which tasks are queued.
+
+![Expanded activity log with four subagents, their tasks, model tiers, and progress](docs/images/subagents.png)
+
+</details>
+
+## Knowledge and apps
+
+Turn a chat result into a **Knowledge** page that you can edit and link to later. Write Markdown beside a live preview, follow backlinks, compare versions, and set how personas can work on each page. Allow direct edits, require suggestions, or pause edits altogether.
+
+![Knowledge in split view with Markdown on the left and a rendered launch checklist, benchmark table, and linked notes on the right](docs/images/knowledge.png)
+
+Open a second tab with **⌘T** or split the workspace with **⌘D** on Mac. Use **⌘K** to search across the workspace.
+
+- **Slides, Designs, Sheets, and Canvas** let you work on a presentation, a mockup, a spreadsheet, or a draft alongside a conversation.
+- **Library** collects files, saved links, and generated media. Open a PDF, highlight a passage, or return to the chat that produced a file.
+- **Mission Control** gathers requests that need your attention, including proposed Knowledge edits and GitHub pushes. Open it with **⌘0** on Mac.
+
+## Custom Apps
+
+A chart in a reply answers a question about today’s build. A **Custom App** can save each new result and update the chart over time. Try asking a persona to build one in chat.
+
+> Build a release tracker with one row per build. Save the platform, date, and cold launch time. Plot the last seven days and flag anything over 1.5 seconds.
+
+On Mac, open the app from **Home**. Use the inspector to start a related chat, browse source files, inspect tools, and set individual permissions to **Allow**, **Ask**, or **Deny**.
+
+Custom Apps can use React and TypeScript with a private SQLite database. The [starter templates](rust/crates/vesper-customapps/src/customapps/starters.rs) show how to query it and ask a persona for help through `@vesper/bridge`. An app can also expose tools through the Model Context Protocol (MCP) and scope them to its own chats.
+
+## Coding and review
+
+Attach a GitHub repository to a chat and ask a coding persona to reproduce a bug, make a change on a branch, and run the relevant tests. Open **Branch** beside the conversation to inspect the diff while the work is in progress.
+
+![A roadmap review in chat with the Branch panel showing a Rust diff for global search](docs/images/branch.png)
+
+Configure pull request checks for a Space or persona. When a push needs approval, review the proposed branch and changes before publishing. For an existing pull request, **PR Workbench** brings the diff, checks, review threads, and merge controls together.
+
+## Goals and workflows
+
+Set a **Goal** when you want a persona to work across multiple turns toward a measurable result. Review the success criteria and budget before you start. Follow progress in the chat inspector and see how an independent verifier assesses the work.
+
+Use a **Workflow** when you want to repeat the same steps. In this example, a persona reviews changes, a person approves or rejects the result, and the final step posts a summary to chat. Publish a version to run on demand or on a schedule.
+
+![Release readiness workflow connecting a request, read-only review, human approval, and chat output](docs/images/workflows.png)
+
+## Where your work runs
+
+The Mac app uses a Swift helper, **VesperHost**, for Apple services and to supervise the local Rust server. The server stores workspace data in PostgreSQL 17 and local files under `~/Library/Application Support/vesper-desktop` by default. The default Mac runner uses [Apple Virtualization microVMs](docs/dev/microvm-architecture.md).
+
+Choosing a cloud model sends your prompt and relevant context to its provider. You can restrict a Space or persona to **local models**. If no local model is available, those requests pause. Use **Settings → Memory** to review saved memories and **Settings → Connectors & Plugins** to manage integrations.
+
+For a self-hosted setup, `vesper serve` manages workspace state and `vesper runner` connects over Node Link to execute turns. See the [bare metal and NixOS guide](docs/deploy/bare-metal-nixos.md) or [Kubernetes and Helm guide](docs/deploy/kubernetes.md).
+
+## Development
+
+To try the desktop on an Apple Silicon Mac without installing it, use Xcode 26 and rustup. The repository [pins the Rust toolchain](rust-toolchain.toml).
 
 ```sh
 git clone https://github.com/liamphmurphy/Vesper.git
 cd Vesper
-make mac-app    # auto-rebuild stale VM images, build/sign Vesper.app, install to /Applications
-make test-mac   # run Swift and GPUI tests
+cargo run --locked --manifest-path rust/vesper-gpui/Cargo.toml
 ```
 
-Use `VESPER_CODESIGN_IDENTITY` with a local self-signed certificate so Keychain and macOS privacy grants survive rebuilds ([`macos/README.md`](macos/README.md)). Releases are built and published from version tags via [`.github/workflows/mac-release.yml`](.github/workflows/mac-release.yml) ([updates](docs/dev/mac-updates.md)).
+The [standalone GPUI build](rust/vesper-gpui/README.md) starts with sample data and can connect to an existing server. Its profile is separate from the installed Mac app.
 
-Developing Vesper's Rust server headless? `make dev` starts a local Postgres (`make dev-infra`) and the Rust API (`rust/`, with `migrations/`), and you can connect the [standalone GPUI build](rust/vesper-gpui/README.md) to it. Run `make test-rust` and `make lint-rust` to test and lint the Rust workspace. See **[Develop](docs/guide.md#develop)**.
+For the full Mac bundle, install Nix for PostgreSQL and have Docker available to build missing or stale guest images. **`make mac-app` installs or replaces `/Applications/Vesper.app`.** See [Mac builds and signing](macos/README.md) and [upgrade and recovery](docs/dev/native-mac-app.md) before replacing an existing installation.
 
-### Terminal client (`vesper-tui`)
+| Task | Command from the repository root |
+| --- | --- |
+| Start the development API, replacing any listener on port 8000 by default | `make dev` |
+| Test the Mac helper and GPUI desktop | `make test-mac` |
+| Test the Rust workspace | `make test-rust` |
+| Check harness compatibility and desktop conventions | `make lint-vendor-agnostic lint-gpui` |
 
-`vesper-tui` is a standalone Rust terminal client for macOS and Linux (`tmux` / SSH / NixOS) that connects to a local or Tailscale Vesper server with the borderless Atelier UI, full mouse click and scroll-wheel support, collapsible Spaces/Chats sidebar, inline interactive push/choice/workflow approvals, engineering rich blocks (`diff`, `run`, `changeset`, `logs`), a Plan/Run Trace drawer, and a multiline composer (Standard by default, opt-in Vim mode, `Ctrl-G` opens `$EDITOR`).
-
-**Install (separate from the `.dmg`):**
-
-```sh
-# Nix flake (macOS & Linux)
-nix run github:liamphmurphy/Vesper#vesper-tui
-
-# From source via Cargo
-cargo install --path rust/vesper-tui
-```
-
-Prebuilt release tarballs (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) are also published to [GitHub Releases](https://github.com/liamphmurphy/Vesper/releases) via [`.github/workflows/tui-release.yml`](.github/workflows/tui-release.yml).
-
-**Sign in & run:**
-
-```sh
-# Single browser-link sign-in wizard (local or remote Tailscale)
-vesper-tui login --url https://<your-host>:8443
-
-# Or redeem a companion pairing code / use a local no-auth dev server
-vesper-tui login --url https://<your-host>:8443 --code <pairing-code>
-vesper-tui --url http://127.0.0.1:8000 --no-auth
-
-# Launch with your saved default profile (~/.config/vesper-tui/config.toml)
-vesper-tui
-```
-
-**Mouse & Keybindings:** Click any sidebar chat, Space filter pill, header control, inline approval button, composer chip, or bottom keycap, and scroll any pane with the mouse wheel. Keyboard: `Ctrl-K` unified Command Palette (`Tab` switches Chats/Actions/Personas/Harnesses/Repos) · `/` Actions palette (empty composer) · `Ctrl-N` new chat · `Alt+1–9` jump to sidebar chat · `Ctrl-L` toggle sidebar · `Ctrl-P` persona · `Ctrl-H` harness · `Ctrl-O` repo · `Ctrl-A` approvals & prompts (`a`/`r`/`d` inline) · `Ctrl-B` Plan/Trace drawer (`Tab` switches tabs) · `Ctrl-T` toggle activity feed · `Ctrl-G` `$EDITOR` · `y` copy reply via OSC 52 · `F1` / `?` all shortcuts · `Ctrl-C` cancel turn (twice to quit).
-
-### Current scope
-
-Vesper is currently a single-user **native Apple Silicon macOS application**. All local data lives in `~/Library/Application Support/vesper-desktop`, the embedded server binds exclusively to `127.0.0.1`, and agent runs execute inside hardware-isolated Apple Virtualization microVMs with no host mounts by default. Only run repositories you trust, and read the **[guide](docs/guide.md)** for full operational details.
-
-## Explore further
-
-Contributors and coding agents share the [repository instructions](AGENTS.md),
-[harness compatibility standard](docs/dev/harness-compatibility.md) and
-[desktop design standard](rust/vesper-gpui/DESIGN.md). Run
-`make lint-vendor-agnostic lint-gpui` to check your changes locally.
-
-- **[Running and developing](docs/guide.md)**: setup, harnesses, chat tools, Knowledge, Custom Apps, workflows, and development commands.
-- **[macOS app](macos/README.md)**: building, signing, and running the native app; [architecture and contracts](docs/dev/native-mac-app.md); [native macOS features](docs/dev/mac-native-features.md).
-- **[MicroVM architecture](docs/dev/microvm-architecture.md)**: Apple Virtualization isolation, sandboxing, and memory lifecycle.
-- **[Example skills](examples/skills/)**: starter playbooks for your personas.
-- **[Desktop Human Interface Guidelines](docs/design-system/hig.html)** — Open the offline guide from Help or the command palette. See the [design standard](rust/vesper-gpui/DESIGN.md) for implementation and review.
-
-Have an idea or found something that could work better? [Open an issue](https://github.com/liamphmurphy/Vesper/issues).
+See the [contributor instructions](AGENTS.md), [harness compatibility standard](docs/dev/harness-compatibility.md), and [desktop design standard](rust/vesper-gpui/DESIGN.md). [Report an issue](https://github.com/liamphmurphy/Vesper/issues) if something doesn’t work as expected.
