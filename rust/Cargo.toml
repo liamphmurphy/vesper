@@ -140,7 +140,6 @@ async-stream = "0.3"
 axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.23"
 bytes = "1"
-calcard = "0.3"
 candle-core = "0.11"
 candle-nn = "0.11"
 candle-transformers = "0.11"
