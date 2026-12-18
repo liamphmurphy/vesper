@@ -132,7 +132,7 @@ pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
                 host.windows.retain(|w| !w.is_closed());
                 if matches!(
                     event["action"].as_str(),
-                    Some("refresh-settings" | "app-notice")
+                    Some("refresh-settings" | "app-notice" | "vm-inventory")
                 ) {
                     for window in &host.windows {
                         let _ = window.try_send(event.clone());
@@ -205,6 +205,20 @@ pub(super) fn request_close(command: &str, cx: &mut App) -> bool {
             .as_mut()
             .is_some_and(|pipe| writeln!(pipe, "{command}").is_ok())
 }
+#[cfg(all(test, feature = "snapshots"))]
+pub(in crate::shell) struct MachineCommands(pub std::cell::RefCell<Vec<String>>);
+#[cfg(all(test, feature = "snapshots"))]
+impl Global for MachineCommands {}
+
+pub(in crate::shell) fn machine_request(command: &str, cx: &mut Context<Workspace>) -> bool {
+    #[cfg(all(test, feature = "snapshots"))]
+    if let Some(record) = cx.try_global::<MachineCommands>() {
+        record.0.borrow_mut().push(command.to_owned());
+        return true;
+    }
+    request_close(command, cx)
+}
+
 pub(in crate::shell) fn settings_request(request: Value, cx: &mut App) -> bool {
     request_close(&request.to_string(), cx)
 }
@@ -292,6 +306,7 @@ impl Workspace {
                         match action {
                             #[cfg(target_os="macos")]
                             "app-notice"=>ws.notice_reply(&event),
+                            "vm-inventory" => ws.desktop.local_machines = event,
                             "files"=>{
                                 if let Ok(paths)=serde_json::from_value::<Vec<std::path::PathBuf>>(event["paths"].clone()){
                                     ws.desktop.pending_files.extend(paths);

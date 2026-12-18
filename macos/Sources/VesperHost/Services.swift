@@ -13,6 +13,8 @@ final class Services {
     var temporaryFiles: [URL] = []
     var toolsWindow: NSWindow?
     var vmWindow: NSWindow?
+    var installerWindow: NSWindow?
+    var observingMachines = false
     lazy var importer = ImportBackupFlow(aux: self)
     lazy var capture = QuickCaptureController(aux: self)
     lazy var screenshot = ScreenshotToChat(aux: self)

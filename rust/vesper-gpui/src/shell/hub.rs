@@ -368,6 +368,9 @@ impl Workspace {
         if let Some(i) = self.pages.iter().position(|p| p.route == Some(r)) {
             return i;
         }
+        if r == Route::Page(Destination::Desktops) {
+            self.init_desktop_search(w, cx);
+        }
         let mut doc = Document::new(Page::chat(r.name()), false, w, cx);
         doc.route = Some(r);
         if r == Route::Home {
@@ -421,6 +424,9 @@ impl Workspace {
         }
     }
     pub(super) fn refresh_hub(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.route() == Some(Route::Page(Destination::Desktops)) && host::managed() {
+            self.machine_command("vm-list", cx);
+        }
         if self.client.is_none() {
             return;
         }

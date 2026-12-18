@@ -44,8 +44,8 @@ struct VirtualMachinesSection: View {
                         entry: entry,
                         session: library.existingSession(for: entry.id),
                         diskUsage: library.diskUsageBytes(entry),
-                        onOpen: { open(entry) },
-                        onStart: { start(entry) },
+                        onOpen: { library.open(entry) },
+                        onStart: { library.open(entry, start: true) },
                         onSettings: { editing = entry },
                         onDelete: { confirmDelete = entry }
                     )
@@ -58,14 +58,9 @@ struct VirtualMachinesSection: View {
         .onAppear { if !library.loaded { library.reload() } }
         .sheet(isPresented: $showNew) {
             VirtualMachineSettingsSheet(mode: .create) { draft in
-                do {
-                    let entry = try library.create(draft)
-                    errorMessage = nil
-                    open(entry, start: true)
-                    return nil
-                } catch {
-                    return error.localizedDescription
-                }
+                let error = library.createAndStart(draft)
+                if error == nil { errorMessage = nil }
+                return error
             }
         }
         .sheet(item: $editing) { entry in
@@ -120,15 +115,22 @@ struct VirtualMachinesSection: View {
             .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.35), lineWidth: 1))
     }
+}
 
-    private func open(_ entry: VirtualMachineLibrary.Entry, start: Bool = false) {
-        guard let session = library.session(for: entry.id) else { return }
-        VirtualMachineConsoleWindows.shared.open(session, library: library)
-        if start, session.machine == nil { Task { await session.start() } }
+extension VirtualMachineLibrary {
+    func createAndStart(_ draft: IvMachineConfig) -> String? {
+        do {
+            open(try create(draft), start: true)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
-    private func start(_ entry: VirtualMachineLibrary.Entry) {
-        open(entry, start: true)
+    func open(_ entry: VirtualMachineLibrary.Entry, start: Bool = false) {
+        guard let session = self.session(for: entry.id) else { return }
+        VirtualMachineConsoleWindows.shared.open(session, library: self)
+        if start, session.machine == nil { Task { await session.start() } }
     }
 }
 
