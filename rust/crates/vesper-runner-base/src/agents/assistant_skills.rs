@@ -15,8 +15,10 @@ use vesper_harness::agentdef::Skill;
 
 use super::assistant::{
     ASSISTANT_AUDIO_SECTION, ASSISTANT_CANVAS_SECTION, ASSISTANT_CUSTOM_APPS_SECTION,
-    ASSISTANT_PDF_SECTION, ASSISTANT_PERSONA_CHARACTER_SECTION, ASSISTANT_PLAYGROUND_SECTION,
-    ASSISTANT_SVG_SECTION, ASSISTANT_VIDEO_SECTION, ASSISTANT_WORKFLOW_BUILD_SECTION,
+    ASSISTANT_KNOWLEDGE_DETAIL_SECTION, ASSISTANT_PDF_SECTION,
+    ASSISTANT_PERSONA_CHARACTER_SECTION, ASSISTANT_PLAYGROUND_SECTION, ASSISTANT_SVG_SECTION,
+    ASSISTANT_VIDEO_SECTION, ASSISTANT_VISUAL_BLOCKS_SECTION, ASSISTANT_WORKFLOW_BUILD_SECTION,
+    ASSISTANT_WORKSPACE_TOOLS_SECTION,
 };
 
 /// Specifies every rich reply block (run, estimate, statblock, …). The
@@ -113,6 +115,30 @@ pub static SKILL_PERSONA_CHARACTER: LazyLock<Skill> = LazyLock::new(|| {
     )
 });
 
+pub static SKILL_VISUAL_BLOCKS: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-visual-blocks",
+        "Read before writing a chart, map, stats, diff, compare, timeline, tree, compare-images, graph, plot, datatable, code-group, kv, json-tree, http, tabs, details, gallery, or product fenced block: exact JSON fields and rules.",
+        ASSISTANT_VISUAL_BLOCKS_SECTION,
+    )
+});
+
+pub static SKILL_KNOWLEDGE: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-knowledge",
+        "Read before using Knowledge Bases (list_bases, query_base, create_base, update_base_properties), move_page/move_folder/delete_page/file_capture, page versions/reviews/controls, attach_file, suggest_links, or Obsidian import_vault.",
+        ASSISTANT_KNOWLEDGE_DETAIL_SECTION,
+    )
+});
+
+pub static SKILL_WORKSPACE_TOOLS: LazyLock<Skill> = LazyLock::new(|| {
+    assistant_skill(
+        "vesper-workspace-tools",
+        "Read before using Browser Co-Pilot, Deep Reader/FSRS flashcards, Native Sheets, Calendar/Reminders/Places, Meeting Recordings, Mail Client, Agent Eval Lab, Event Triggers, GitHub PR Review Workbench, War Room/Decision Ledger, CodeGraph/Database Studio, or Skill Curator tools.",
+        ASSISTANT_WORKSPACE_TOOLS_SECTION,
+    )
+});
+
 /// The playbooks a chat gets as skills: `coding` is whether it may write
 /// and run code, `workflows` whether its persona may build workflows, `svg`
 /// whether it may draw SVG images.
@@ -120,9 +146,12 @@ pub fn assistant_skills(coding: bool, workflows: bool, svg: bool) -> Vec<Skill> 
     let mut out: Vec<Skill> = [
         &SKILL_CANVASES,
         &SKILL_CUSTOM_APPS,
+        &SKILL_KNOWLEDGE,
         &SKILL_PDFS,
         &SKILL_PERSONA_CHARACTER,
         &SKILL_RICH_BLOCKS,
+        &SKILL_VISUAL_BLOCKS,
+        &SKILL_WORKSPACE_TOOLS,
     ]
     .into_iter()
     .map(|s| (**s).clone())
@@ -249,13 +278,16 @@ mod tests {
             [
                 "vesper-canvases",
                 "vesper-custom-apps",
+                "vesper-knowledge",
                 "vesper-pdfs",
                 "vesper-persona-character",
-                "vesper-rich-blocks"
+                "vesper-rich-blocks",
+                "vesper-visual-blocks",
+                "vesper-workspace-tools",
             ]
         );
         assert_eq!(
-            names(true, true, true)[5..],
+            names(true, true, true)[8..],
             [
                 "vesper-videos",
                 "vesper-audio",

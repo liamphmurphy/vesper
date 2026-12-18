@@ -51,15 +51,16 @@ const MAX_TAGS: usize = 12;
 const MAX_TAG: usize = 40;
 pub(crate) const MAX_REASON: usize = 300;
 
-/// Caps the always-loaded index: enough to recognise what's remembered, small
-/// enough to load every turn.
-pub const INDEX_SIZE: usize = 50;
+/// Caps the always-loaded index: enough to recognise what's remembered (with
+/// Space entries prioritized first) while keeping the base chat prompt compact;
+/// Auto-RAG and `search_memory` cover the long tail.
+pub const INDEX_SIZE: usize = 20;
 
 /// Caps how many project entries occupy the always-loaded index when
 /// non-project entries also exist, so project churn cannot evict personal
 /// facts, preferences, or life context. Unused slots in either bucket spill
 /// over to the other up to [`INDEX_SIZE`].
-pub const INDEX_PROJECT_CAP: usize = 15;
+pub const INDEX_PROJECT_CAP: usize = 8;
 
 /// Near-duplicate thresholds (`pg_trgm` similarity, 0–1).
 const DUP_TITLE: f64 = 0.6;
@@ -816,7 +817,7 @@ impl Service {
                  SELECT ranked.id FROM (
                    SELECT m2.id, row_number() OVER (
                      PARTITION BY (m2.type = 'project')
-                     ORDER BY m2.updated_at DESC, m2.id DESC
+                     ORDER BY (m2.space_id IS NOT NULL) DESC, m2.updated_at DESC, m2.id DESC
                    ) AS rn
                    FROM memories m2
                    WHERE m2.workspace_id = $1 AND m2.user_id = $2
@@ -940,6 +941,13 @@ fn compare_memories_newest_first(a: &Memory, b: &Memory) -> Ordering {
         .then_with(|| b.id.as_bytes().cmp(a.id.as_bytes()))
 }
 
+fn compare_memories_for_index(a: &Memory, b: &Memory) -> Ordering {
+    b.space_id
+        .is_some()
+        .cmp(&a.space_id.is_some())
+        .then_with(|| compare_memories_newest_first(a, b))
+}
+
 fn select_index_memories(rows: Vec<Memory>) -> Vec<Memory> {
     let mut personal = Vec::new();
     let mut project = Vec::new();
@@ -950,8 +958,8 @@ fn select_index_memories(rows: Vec<Memory>) -> Vec<Memory> {
             personal.push(m);
         }
     }
-    personal.sort_by(compare_memories_newest_first);
-    project.sort_by(compare_memories_newest_first);
+    personal.sort_by(compare_memories_for_index);
+    project.sort_by(compare_memories_for_index);
 
     let personal_quota = INDEX_SIZE - INDEX_PROJECT_CAP;
     let mut take_personal = personal.len().min(personal_quota);
@@ -968,7 +976,7 @@ fn select_index_memories(rows: Vec<Memory>) -> Vec<Memory> {
     let mut selected = Vec::with_capacity(take_personal + take_project);
     selected.extend(personal.into_iter().take(take_personal));
     selected.extend(project.into_iter().take(take_project));
-    selected.sort_by(compare_memories_newest_first);
+    selected.sort_by(compare_memories_for_index);
     selected
 }
 
@@ -1919,5 +1927,51 @@ mod tests {
         assert!(own.memory.space_id.is_none());
 
         db.close().await;
+    }
+
+    #[test]
+    fn select_index_memories_prioritizes_space_entries_over_global_entries() {
+        let now = chrono::Utc::now();
+        let space_id = Uuid::now_v7();
+        let make = |i: i64, space: Option<Uuid>, typ: &str| Memory {
+            id: Uuid::now_v7(),
+            workspace_id: Uuid::nil(),
+            user_id: Uuid::nil(),
+            title: format!("m-{i}"),
+            summary: String::new(),
+            body: String::new(),
+            tags: Vec::new(),
+            r#type: typ.into(),
+            source: String::new(),
+            source_chat_id: None,
+            source_run_id: None,
+            superseded_by: None,
+            created_at: now + chrono::Duration::seconds(i),
+            updated_at: now + chrono::Duration::seconds(i),
+            retired_reason: String::new(),
+            retired_at: None,
+            consolidation_exempt: false,
+            persona_id: None,
+            space_id: space,
+            last_recalled_at: None,
+            recall_count: 0,
+        };
+        let mut rows = Vec::new();
+        // Older space memories (timestamps 0..3)
+        for i in 0..3 {
+            rows.push(make(i, Some(space_id), "preference"));
+        }
+        // Newer global memories (timestamps 10..40) exceeding INDEX_SIZE
+        for i in 10..40 {
+            rows.push(make(i, None, "fact"));
+        }
+        let selected = select_index_memories(rows);
+        assert_eq!(selected.len(), INDEX_SIZE);
+        let space_count = selected.iter().filter(|m| m.space_id.is_some()).count();
+        assert_eq!(space_count, 3, "all space memories must survive index capping");
+        assert!(
+            selected[..3].iter().all(|m| m.space_id.is_some()),
+            "space memories should appear first in the index"
+        );
     }
 }
