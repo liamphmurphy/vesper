@@ -135,6 +135,7 @@ impl Prefs {
             "memory" => &[
                 ("Memory", "memories?limit=100"),
                 ("Recall sources", "search/source-settings"),
+                ("Memory insights", "memories/insights?status=open"),
             ],
             "prompt-templates" => &[("Templates", "prompt-templates"), ("Personas", "personas")],
             "spaces" => &[("Settings spaces", "chat-spaces")],
@@ -176,6 +177,8 @@ impl Prefs {
                 ("Models", "chat-models"),
                 ("Runner environments", "runner/environment"),
                 ("Runner storage", "runner/storage"),
+                ("VM deps", "vm-deps/config"),
+                ("Test environments", "runner/test-environments"),
             ],
             "runners" => &[("Runner", "runner"), ("Models", "chat-models")],
             "power" => &[("Runner", "runner")],
@@ -196,7 +199,12 @@ impl Prefs {
                 keys.push(("Linked memory", format!("memories/{id}")));
             }
             if let Some(id) = &target.runner_run_id {
-                keys.retain(|(key, _)| !matches!(*key, "Runner environments" | "Runner storage"));
+                keys.retain(|(key, _)| {
+                    !matches!(
+                        *key,
+                        "Runner environments" | "Runner storage" | "VM deps" | "Test environments"
+                    )
+                });
                 keys.push(("Run snapshot", format!("runner/environment?run_id={id}")));
             }
         }
@@ -307,6 +315,9 @@ impl Workspace {
     }
     pub(super) fn settings_page(&mut self, page: &str, w: &mut Window, cx: &mut Cx) {
         self.hub.tools.prefs.select(page);
+        if self.hub.tools.prefs.page == "general" {
+            self.ensure_profiles_loaded();
+        }
         self.choose_tool(Route::Settings, w, cx)
     }
     pub(in crate::shell::hub) fn settings_link(&mut self, href: &str, w: &mut Window, cx: &mut Cx) {
@@ -352,6 +363,9 @@ impl Workspace {
                 .update(cx, |input, cx| input.set_value("", w, cx));
         }
         match prefs.page {
+            "general" if href.split(['?', '#']).next() == Some("/settings/server") => {
+                prefs.tabs.insert("general", 1);
+            }
             "memory" if target.memory_focus_id.is_some() => {
                 prefs.tabs.insert("memory", 1);
             }
@@ -368,13 +382,10 @@ impl Workspace {
         }
         prefs.destination = Some(href.to_owned());
         prefs.target = Some(target);
+        if prefs.page == "general" {
+            self.ensure_profiles_loaded();
+        }
         self.choose_tool(Route::Settings, w, cx);
-    }
-    fn pref_editor(&mut self, page: &str, cx: &mut Cx) {
-        self.preferences_request(
-            json!({"editor":page,"destination":self.hub.tools.prefs.destination}),
-            cx,
-        )
     }
     fn matches_setting(&self, name: &str, cx: &App) -> bool {
         name.to_lowercase()

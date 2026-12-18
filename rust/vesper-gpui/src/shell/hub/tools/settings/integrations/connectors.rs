@@ -109,14 +109,61 @@ impl Workspace {
                     s.hub_write(Method::POST, test.clone(), None, w, cx)
                 })
             };
-            let delete = remove(name.into(), path, cx);
+            let delete = remove(name.into(), path.clone(), cx);
             let owner = cx.weak_entity();
             let old = v.clone();
+            let restart_path = format!("{path}/restart");
+            let stop_path = format!("{path}/stop");
+            let logs_path = format!("/api/v1/{path}/logs");
+            let logs_title = format!("{name} · logs");
             let more = more(("connector", i), name).dropdown_menu(move |menu, _, _| {
-                let (owner, old) = (owner.clone(), old.clone());
+                let (o_edit, o_restart, o_stop, o_logs) =
+                    (owner.clone(), owner.clone(), owner.clone(), owner.clone());
+                let (old, restart_path, stop_path, logs_path, logs_title) = (
+                    old.clone(),
+                    restart_path.clone(),
+                    stop_path.clone(),
+                    logs_path.clone(),
+                    logs_title.clone(),
+                );
                 menu.item(PopupMenuItem::new("Edit…").on_click(move |_, w, cx| {
-                    let _ = owner.update(cx, |s, cx| {
+                    let _ = o_edit.update(cx, |s, cx| {
                         s.resource_form("connectors", old.clone(), w, cx)
+                    });
+                }))
+                .item(PopupMenuItem::new("Restart").on_click(move |_, w, cx| {
+                    let _ = o_restart.update(cx, |s, cx| {
+                        s.hub_write(Method::POST, restart_path.clone(), None, w, cx)
+                    });
+                }))
+                .item(PopupMenuItem::new("Stop").on_click(move |_, w, cx| {
+                    let _ = o_stop.update(cx, |s, cx| {
+                        s.hub_write(Method::POST, stop_path.clone(), None, w, cx)
+                    });
+                }))
+                .item(PopupMenuItem::new("View logs…").on_click(move |_, w, cx| {
+                    let _ = o_logs.update(cx, |s, cx| {
+                        let title = logs_title.clone();
+                        s.request(
+                            Method::GET,
+                            logs_path.clone(),
+                            None,
+                            w,
+                            cx,
+                            move |s, res, w, cx| match res {
+                                Ok(v) => {
+                                    let text = v["logs"]
+                                        .as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| {
+                                            serde_json::to_string_pretty(&v)
+                                                .unwrap_or_else(|_| "{}".into())
+                                        });
+                                    s.result_sheet(&title, &text, w, cx);
+                                }
+                                Err(e) => s.hub.notice = Some(e.into()),
+                            },
+                        );
                     });
                 }))
                 .item(delete())

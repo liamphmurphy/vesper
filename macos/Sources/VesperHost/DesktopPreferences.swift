@@ -39,6 +39,34 @@ import VesperCore
                 status["progress"] = min(1.0, Double(received) / Double(total))
                 status["bytes"] = "\(received / 1_000_000) of \(total / 1_000_000) MB"
             }
+            var runnerInfo: [String: Any] = [:]
+            if let profileId = services.contributedRunnerSupervisor.activeProfileId {
+                runnerInfo["profileId"] = profileId
+            }
+            switch services.contributedRunnerSupervisor.status {
+            case .stopped:
+                runnerInfo["state"] = "stopped"
+            case .enrolling:
+                runnerInfo["state"] = "enrolling"
+            case .running(let pid):
+                runnerInfo["state"] = "running"
+                runnerInfo["pid"] = Int(pid)
+            case .pausedOnBattery:
+                runnerInfo["state"] = "paused_on_battery"
+            case .error(let err):
+                runnerInfo["state"] = "error"
+                runnerInfo["error"] = err
+            }
+            status["contributedRunner"] = runnerInfo
+            let bridge = AppleFoundationBridge.shared
+            var foundation: [String: Any] = [
+                "available": bridge.isAvailableOnDevice,
+                "running": bridge.isRunning,
+                "baseUrl": bridge.baseURL,
+            ]
+            if let reason = bridge.availabilityReason { foundation["reason"] = reason }
+            if let err = bridge.lastError, !err.isEmpty { foundation["error"] = err }
+            status["appleFoundation"] = foundation
             native["status"] = status
             native["quickActions"] = QuickActions.isInstalled(in: QuickActions.servicesDirectory())
             native["chat"] = ["suggest": ChatSuggestedPromptsPreference.readEnabled(),
@@ -55,8 +83,22 @@ import VesperCore
     static func handle(_ line: String, store: SettingsStore, services: Services?) {
         guard let request = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return }
         do {
-            if let page = request["editor"] as? String {
-                services?.openSettingsEditor(page, destination: request["destination"] as? String)
+            if let profileReq = request["profile"] as? [String: Any] {
+                let dataDir = services?.directory ?? store.configURL.deletingLastPathComponent()
+                MacServerProfilesController.shared.handleIPC(
+                    profileReq,
+                    dataDirectory: dataDir,
+                    services: services
+                )
+                return
+            }
+            if let migrateReq = request["migrate"] as? [String: Any] {
+                let dataDir = services?.directory ?? store.configURL.deletingLastPathComponent()
+                InstanceMigrateBridge.shared.handleIPC(
+                    migrateReq,
+                    dataDirectory: dataDir,
+                    services: services
+                )
                 return
             }
             if let action = request["system"] as? String, let services {
@@ -190,6 +232,13 @@ extension Services {
             Task {
                 let success = await TouchID.authenticate(reason: "Test Touch ID for Vesper")
                 ImportBackupFlow.alert("Touch ID", success ? "Touch ID worked." : "Touch ID was unavailable or cancelled.")
+            }
+        case "apple-foundation-toggle":
+            let bridge = AppleFoundationBridge.shared
+            if bridge.isRunning {
+                bridge.stop()
+            } else {
+                bridge.start()
             }
         case "services":
             let directory = QuickActions.servicesDirectory()

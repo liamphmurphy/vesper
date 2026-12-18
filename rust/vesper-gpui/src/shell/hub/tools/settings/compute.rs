@@ -22,18 +22,378 @@ impl Workspace {
     fn runner_environment(&self, v: &Value, cx: &Cx) -> Div {
         let snapshots = self.hub.rows("Runner environments", "snapshots");
         let storage = self.hub.rows("Runner storage", "runners");
-        let mut body = pref_body().child(pref_header("Environment & cache").child(link(
-            "refresh-environment",
-            "Refresh",
-            cx,
-            Self::refresh_hub,
-        )));
+        let vm_deps = self.hub.data("VM deps");
+        let test_envs = self.hub.rows("Test environments", "environments");
+        let busy = self.hub.busy;
+        let mut body = pref_body().child(
+            pref_header("Environment & cache").child(
+                row()
+                    .gap_2()
+                    .child(
+                        pref_button(link(
+                            "prune-idle-vm-disks",
+                            "Prune idle VM disks",
+                            cx,
+                            |s, w, cx| {
+                                s.hub_write(
+                                    Method::POST,
+                                    "runner/storage/prune".into(),
+                                    Some(json!({"target": "idle_vm_disks"})),
+                                    w,
+                                    cx,
+                                )
+                            },
+                        ))
+                        .disabled(busy)
+                        .debug_selector(|| "runner-prune-disks".into()),
+                    )
+                    .child(link(
+                        "refresh-environment",
+                        "Refresh",
+                        cx,
+                        Self::refresh_hub,
+                    )),
+            ),
+        );
         if ["Runner environments", "Runner storage"]
             .iter()
             .any(|k| self.hub.pending.contains_key(k))
         {
             return body.child(meta("Checking live runners…"));
         }
+
+        if vm_deps.is_object() {
+            let channel = field(vm_deps, "nixpkgs_channel");
+            let short_rev = field(vm_deps, "short_rev");
+            let flake_ref = field(vm_deps, "flake_ref");
+            let auto_update = vm_deps["auto_update"] == true;
+            let cadence = vm_deps["refresh_interval_days"].as_i64().unwrap_or(14);
+            let prev_short = field(vm_deps, "previous_short_rev");
+            let mut pin_actions = row().flex_wrap().gap_2().child(
+                pref_button(link("nix-check-now", "Check now", cx, |s, w, cx| {
+                    s.hub_write(Method::POST, "vm-deps/pin/refresh".into(), None, w, cx)
+                }))
+                .disabled(busy)
+                .debug_selector(|| "runner-nix-refresh".into()),
+            );
+            if !prev_short.is_empty() {
+                pin_actions = pin_actions.child(
+                    pref_button(link(
+                        "nix-rollback",
+                        format!("Roll back ({prev_short})"),
+                        cx,
+                        |s, w, cx| {
+                            s.hub_write(Method::POST, "vm-deps/pin/rollback".into(), None, w, cx)
+                        },
+                    ))
+                    .disabled(busy),
+                );
+            }
+            let cur_channel = channel.to_owned();
+            let cur_rev = string(vm_deps, "nixpkgs_rev");
+            pin_actions = pin_actions.child(
+                pref_button(link(
+                    "nix-manual-pin",
+                    "Manual pin…",
+                    cx,
+                    move |s, w, cx| {
+                        s.form(
+                            "Manual nixpkgs pin",
+                            "Save pin",
+                            vec![
+                                item("Channel", cur_channel.clone()),
+                                item("Commit SHA", cur_rev.clone()),
+                            ],
+                            w,
+                            cx,
+                            |s, f, w, cx| {
+                                let rev = required(&f["Commit SHA"])?;
+                                if rev.len() < 7 {
+                                    return Err("Enter at least 7 hex characters.".into());
+                                }
+                                s.hub_write(
+                                    Method::PATCH,
+                                    "vm-deps/config".into(),
+                                    Some(json!({
+                                        "nixpkgs_channel": f["Channel"].trim(),
+                                        "nixpkgs_rev": rev,
+                                        "auto_update": false,
+                                    })),
+                                    w,
+                                    cx,
+                                );
+                                Ok(())
+                            },
+                        )
+                    },
+                ))
+                .disabled(busy),
+            );
+
+            let cadence_picker = models::picker(
+                "nix-cadence".into(),
+                "Update cadence".into(),
+                &cadence.to_string(),
+                vec![
+                    ("7".into(), "Weekly (7d)".into()),
+                    ("14".into(), "Bi-weekly (14d)".into()),
+                    ("30".into(), "Monthly (30d)".into()),
+                ],
+                busy || !auto_update,
+                cx,
+                |s, raw, w, cx| {
+                    if let Ok(days) = raw.parse::<i64>() {
+                        s.hub_write(
+                            Method::PATCH,
+                            "vm-deps/config".into(),
+                            Some(json!({"refresh_interval_days": days})),
+                            w,
+                            cx,
+                        );
+                    }
+                },
+            );
+
+            let mut prune_bar = row().flex_wrap().gap_2();
+            for (kind, title) in [
+                ("nix", "Nix store"),
+                ("crates", "Cargo crates"),
+                ("build", "Rust build"),
+                ("git", "Git mirrors"),
+                ("oci", "OCI images"),
+                ("gomod", "Go & npm"),
+                ("all", "All caches"),
+            ] {
+                prune_bar = prune_bar.child(
+                    pref_button(link(
+                        SharedString::from(format!("prune-cache-{kind}")),
+                        format!("Prune {title}"),
+                        cx,
+                        move |s, _, cx| {
+                            s.ask(
+                                format!(
+                                    "Prune {title} cache? Packages will re-download on next use."
+                                ),
+                                Method::POST,
+                                "vm-deps/cache/prune".into(),
+                                Some(json!({"kind": kind})),
+                                cx,
+                            )
+                        },
+                    ))
+                    .disabled(busy),
+                );
+            }
+
+            let nix_card = pref_group()
+                .child(
+                    pref_row()
+                        .child(setting(
+                            &format!(
+                                "Shared Nix cache · {channel}{}",
+                                if short_rev.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" ({short_rev})")
+                                }
+                            ),
+                            flake_ref.to_owned(),
+                        ))
+                        .child(pin_actions),
+                )
+                .child(rule())
+                .child(
+                    pref_row()
+                        .child(setting(
+                            "Auto-update from Hydra",
+                            "Automatically refresh the nixpkgs pin on schedule.",
+                        ))
+                        .child(cadence_picker)
+                        .child(
+                            pref_switch("nix-auto-update", "Auto-update from Hydra", auto_update)
+                                .disabled(busy)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.hub_write(
+                                        Method::PATCH,
+                                        "vm-deps/config".into(),
+                                        Some(json!({"auto_update": !auto_update})),
+                                        w,
+                                        cx,
+                                    )
+                                })),
+                        ),
+                )
+                .child(rule())
+                .child(pref_row().child(prune_bar));
+
+            let toolbox = lines(vm_deps, "approved_toolbox");
+            let mut toolbox_chips = row().flex_wrap().gap_2();
+            for (i, pkg) in toolbox.iter().enumerate() {
+                let pkg_rm = pkg.clone();
+                toolbox_chips = toolbox_chips.child(
+                    pref_button(link(
+                        ("toolbox-rm", i),
+                        format!("{pkg}  ×"),
+                        cx,
+                        move |s, _, cx| {
+                            s.ask(
+                                format!("Remove {pkg_rm} from the workspace approved toolbox?"),
+                                Method::DELETE,
+                                format!("vm-deps/toolbox/{pkg_rm}"),
+                                None,
+                                cx,
+                            )
+                        },
+                    ))
+                    .disabled(busy),
+                );
+            }
+            let toolbox_card = pref_group()
+                .child(
+                    pref_row()
+                        .child(setting(
+                            "Workspace approved toolbox",
+                            "Pinned nixpkgs packages available zero-prompt across coding personas.",
+                        ))
+                        .child(
+                            pref_button(link(
+                                "toolbox-add",
+                                "+ Add & pre-warm…",
+                                cx,
+                                |s, w, cx| {
+                                    s.form(
+                                        "Add toolbox package",
+                                        "Add & pre-warm",
+                                        vec![item("nixpkgs attribute (e.g. jq, ffmpeg)", "")],
+                                        w,
+                                        cx,
+                                        |s, f, w, cx| {
+                                            let pkg = required(
+                                                &f["nixpkgs attribute (e.g. jq, ffmpeg)"],
+                                            )?;
+                                            s.hub_write(
+                                                Method::POST,
+                                                "vm-deps/toolbox".into(),
+                                                Some(json!({"package": pkg, "prewarm": true})),
+                                                w,
+                                                cx,
+                                            );
+                                            Ok(())
+                                        },
+                                    )
+                                },
+                            ))
+                            .disabled(busy)
+                            .debug_selector(|| "runner-toolbox-add".into()),
+                        ),
+                )
+                .child(rule())
+                .child(pref_row().child(if toolbox.is_empty() {
+                    meta("No workspace-wide packages yet.").into_any_element()
+                } else {
+                    toolbox_chips.into_any_element()
+                }));
+
+            body = body.child(nix_card).child(toolbox_card);
+        }
+
+        // Repository Test Environments
+        let mut envs_card = pref_group().child(
+            pref_row()
+                .child(setting(
+                    "Repository test environments",
+                    "Per-repository Nix packages and test recipes cached for microVM runs.",
+                ))
+                .child(
+                    pref_button(link("add-test-env", "+ Add recipe…", cx, |s, w, cx| {
+                        s.form(
+                            "Add test environment recipe",
+                            "Save",
+                            vec![
+                                item("Repository URL or owner/name", ""),
+                                area("Recipe JSON", "{}"),
+                            ],
+                            w,
+                            cx,
+                            |s, f, w, cx| {
+                                let repo = required(&f["Repository URL or owner/name"])?;
+                                let recipe: Value = serde_json::from_str(&f["Recipe JSON"])
+                                    .map_err(|_| "Enter valid JSON for recipe.".to_owned())?;
+                                s.hub_write(
+                                    Method::PUT,
+                                    "runner/test-environments".into(),
+                                    Some(json!({"repo": repo, "recipe": recipe})),
+                                    w,
+                                    cx,
+                                );
+                                Ok(())
+                            },
+                        )
+                    }))
+                    .disabled(busy),
+                ),
+        );
+        for (i, env) in test_envs.iter().enumerate() {
+            let repo = string(env, "repo");
+            let recipe_json =
+                serde_json::to_string_pretty(&env["recipe"]).unwrap_or_else(|_| "{}".into());
+            let edit_repo = repo.clone();
+            let del_repo = repo.clone();
+            envs_card = envs_card.child(rule()).child(
+                pref_row()
+                    .child(setting(&repo, "Saved test environment recipe"))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(pref_button(link(
+                                ("edit-test-env", i),
+                                "Edit…",
+                                cx,
+                                move |s, w, cx| {
+                                    let r = edit_repo.clone();
+                                    s.form(
+                                        format!("Edit recipe · {r}"),
+                                        "Save",
+                                        vec![area("Recipe JSON", recipe_json.clone())],
+                                        w,
+                                        cx,
+                                        move |s, f, w, cx| {
+                                            let recipe: Value =
+                                                serde_json::from_str(&f["Recipe JSON"]).map_err(
+                                                    |_| "Enter valid JSON for recipe.".to_owned(),
+                                                )?;
+                                            s.hub_write(
+                                                Method::PUT,
+                                                "runner/test-environments".into(),
+                                                Some(json!({"repo": r, "recipe": recipe})),
+                                                w,
+                                                cx,
+                                            );
+                                            Ok(())
+                                        },
+                                    )
+                                },
+                            )))
+                            .child(
+                                link(("del-test-env", i), "Remove…", cx, move |s, _, cx| {
+                                    let encoded =
+                                        url::form_urlencoded::byte_serialize(del_repo.as_bytes())
+                                            .collect::<String>();
+                                    s.ask(
+                                        format!("Remove test environment recipe for {del_repo}?"),
+                                        Method::DELETE,
+                                        format!("runner/test-environments?repo={encoded}"),
+                                        None,
+                                        cx,
+                                    )
+                                })
+                                .text_color(rgb(RED)),
+                            ),
+                    ),
+            );
+        }
+        body = body.child(envs_card);
+
         if array(v, "runners").is_empty() {
             return body.child(meta("No online runners reported."));
         }
@@ -314,4 +674,75 @@ fn capacity_respects_physical_and_configured_limits() {
     assert_eq!(slots(&json!({"max_concurrent":8,"slot_limit":6})), 6);
     assert_eq!(slots(&json!({"max_concurrent":2,"slot_limit":6})), 2);
     assert_eq!(slots(&json!({"max_concurrent":2,"slot_limit":null})), 2);
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+mod tests {
+    use super::*;
+
+    fn click(ui: &mut VisualTestContext, name: &'static str) {
+        let bounds = ui
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("Missing {name}"));
+        ui.simulate_click(bounds.center(), Default::default());
+        ui.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn runners_environment_controls_prune_storage_and_refresh_nix_pin(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(Method, String)>::new()));
+        let recorded = calls.clone();
+        let mut view = None;
+        let handle = cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut s = Workspace::new(w, cx);
+                s.client = Some(crate::live::settings_fixture(cx, move |method, path, _| {
+                    recorded.borrow_mut().push((method, path.to_owned()));
+                    match path {
+                        "/api/v1/runner" => {
+                            json!({"online":true,"slots":4,"busy":0,"queued":0,"runners":[]})
+                        }
+                        "/api/v1/vm-deps/config" => json!({
+                            "nixpkgs_channel":"nixos-unstable",
+                            "nixpkgs_rev":"0123456789abcdef0123456789abcdef01234567",
+                            "short_rev":"0123456",
+                            "flake_ref":"github:NixOS/nixpkgs/0123456",
+                            "auto_update":true,
+                            "refresh_interval_days":14,
+                            "approved_toolbox":["jq"]
+                        }),
+                        "/api/v1/runner/test-environments" => json!({"environments":[]}),
+                        _ => json!({}),
+                    }
+                }));
+                s
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let ws = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                s.settings_page("runners", w, cx);
+                s.switch_pref_tab(2, w, cx);
+            })
+        });
+        ui.run_until_parked();
+
+        click(&mut ui, "runner-prune-disks");
+        click(&mut ui, "runner-nix-refresh");
+
+        let seen = calls.borrow();
+        assert!(
+            seen.iter()
+                .any(|(m, p)| *m == Method::POST && p == "/api/v1/runner/storage/prune")
+        );
+        assert!(
+            seen.iter()
+                .any(|(m, p)| *m == Method::POST && p == "/api/v1/vm-deps/pin/refresh")
+        );
+    }
 }

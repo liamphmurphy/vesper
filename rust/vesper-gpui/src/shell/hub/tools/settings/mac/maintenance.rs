@@ -292,32 +292,34 @@ impl Workspace {
                 ));
             }
             3 => {
-                return d.child(section(
-                    "Restore & migrate",
-                    group([
-                        option(
-                            Some(Glyph::Database),
-                            "Restore from a backup",
-                            "Choose an export file to import.",
-                        )
-                        .child(pref_button(service(
-                            "import",
-                            "Import backup…",
-                            cx,
-                        ))),
-                        option(
-                            Some(Glyph::Network),
-                            "Migrate instance",
-                            "Move this local instance to a remote server or resume a migration.",
-                        )
-                        .child(pref_button(link(
-                            "migrate",
-                            "Migrate instance…",
-                            cx,
-                            |s, _, cx| s.preferences_request(json!({"editor":"backups"}), cx),
-                        ))),
-                    ]),
-                ));
+                let open = self.hub.tools.prefs.mac.migrate.open;
+                return d
+                    .child(section(
+                        "Restore & migrate",
+                        group([
+                            option(
+                                Some(Glyph::Database),
+                                "Restore from a backup",
+                                "Choose an export file to import.",
+                            )
+                            .child(pref_button(service("import", "Import backup…", cx))),
+                            option(
+                                Some(Glyph::Network),
+                                "Migrate instance",
+                                "Move this local instance to a remote server or resume a migration.",
+                            )
+                            .child(
+                                pref_button(link(
+                                    "migrate",
+                                    "Migrate instance…",
+                                    cx,
+                                    |s, _, cx| s.open_migrate_inline(cx),
+                                ))
+                                .debug_selector(|| "backups-open-migrate".into()),
+                            ),
+                        ]),
+                    ))
+                    .when(open, |d| d.child(self.instance_migrate_panel(cx)));
             }
             _ => {}
         }

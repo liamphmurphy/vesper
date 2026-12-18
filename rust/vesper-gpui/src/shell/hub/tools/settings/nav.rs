@@ -61,6 +61,12 @@ fn matches(query: &str) -> Vec<Hit> {
         ("shortcuts", "Global shortcuts", "hotkeys keyboard", 0),
         ("security", "Touch ID", "approvals", 0),
         ("notifications", "Quiet hours", "alerts sound", 0),
+        (
+            "general",
+            "Server profiles",
+            "remote server tailscale pairing runner",
+            1,
+        ),
     ] {
         if format!("{caption} {aliases}").to_lowercase().contains(&q) {
             hits.push((key, caption, tab))
@@ -216,63 +222,49 @@ impl Workspace {
         }
     }
     fn pane_action(&self, page: &'static str, cx: &Cx) -> Option<Button> {
-        let title = match page {
-            "you" => {
-                return Some(pref_button(link(
-                    "edit-profile",
-                    "Edit profile…",
+        match page {
+            "you" => Some(pref_button(link(
+                "edit-profile",
+                "Edit profile…",
+                cx,
+                Self::edit_profile,
+            ))),
+            "prompt-templates" | "personas" => Some(
+                link(
+                    "new-resource",
+                    if page == "personas" {
+                        "New persona…"
+                    } else {
+                        "New template…"
+                    },
                     cx,
-                    Self::edit_profile,
-                )));
-            }
-            "prompt-templates" | "personas" => {
-                return Some(
-                    link(
-                        "new-resource",
-                        if page == "personas" {
-                            "New persona…"
-                        } else {
-                            "New template…"
-                        },
-                        cx,
-                        move |s, w, cx| s.resource_form(page, Value::Null, w, cx),
-                    )
+                    move |s, w, cx| s.resource_form(page, Value::Null, w, cx),
+                )
+                .icon(Glyph::Plus)
+                .primary(),
+            ),
+            "spaces" => Some(
+                link("add-space", "New Space…", cx, Self::create_space)
                     .icon(Glyph::Plus)
                     .primary(),
-                );
-            }
-            "spaces" => {
-                return Some(
-                    link("add-space", "New Space…", cx, Self::create_space)
-                        .icon(Glyph::Plus)
-                        .primary(),
-                );
-            }
-            "appearance" => "Customize colors",
-            "memory" => "Manage memory",
-            "secrets" => "Manage credentials",
-            "connectors" => "Manage integrations",
-            "mail" => "Mail preferences",
-            "calendar" => "Calendar sources",
-            "messaging-bridge" => "Bridge preferences",
-            "repositories" => "Repository policies",
-            "workspace" => "Advanced settings",
-            "local-models" => "Model preferences",
-            "runners" => "Manage runners",
-            "sign-in" => return None,
-            _ => return self.mac_action(page, cx),
-        };
-        Some(
-            pref_button(link(
-                "native-pref-editor",
-                format!("{title}    ↗"),
+            ),
+            "appearance" => Some(pref_button(link(
+                "customize-palette-header",
+                "Customize colors",
                 cx,
-                move |s, _, cx| s.pref_editor(page, cx),
-            ))
-            .when(!host::managed(), |b| {
-                b.disabled(true).tooltip("Requires Vesper’s Mac app")
-            }),
-        )
+                |s, w, cx| s.start_custom_palette(w, cx),
+            ))),
+            "memory" => Some(
+                link("new-memory-header", "New memory…", cx, |s, w, cx| {
+                    s.resource_form("memory", Value::Null, w, cx)
+                })
+                .icon(Glyph::Plus)
+                .primary(),
+            ),
+            "secrets" | "connectors" | "mail" | "calendar" | "messaging-bridge"
+            | "repositories" | "workspace" | "local-models" | "runners" | "sign-in" => None,
+            _ => self.mac_action(page, cx),
+        }
     }
     fn caption(&self, page: &str) -> String {
         let runner = self.hub.data("Runner");

@@ -346,56 +346,96 @@ impl Workspace {
                 }));
             }
 
-            let persona_path = format!("/settings/personas?persona={}", field(v, "id"));
             let voice = v["voice"].clone();
             let rev = n(v, "revision");
             let path = base.clone();
             actions = actions.child(link("voice", "Voice…", cx, move |s, w, cx| {
-                    let path = path.clone();
-                    s.form(
-                        "Persona voice",
-                        "Save",
-                        vec![
-                            item("Mode", field(&voice, "mode")),
-                            item("Voice", field(&voice, "name")),
-                            area("Style", field(&voice, "style")),
-                        ],
-                        w,
-                        cx,
-                        move |s, f, w, cx| {
-                            s.hub_write(
-                                Method::PATCH,
-                                path.clone(),
-                                Some(json!({"revision":rev,"voice_mode":f["Mode"],"voice_name":f["Voice"],"voice_style":f["Style"]})),
-                                w,
-                                cx,
-                            );
-                            Ok(())
-                        },
-                    )
-                }));
-            detail = detail.child(
-                actions
-                    .when(host::managed(), |r| {
-                        r.child(link(
-                            "native-persona",
-                            "Persona editor ↗",
+                let path = path.clone();
+                s.form(
+                    "Persona voice",
+                    "Save",
+                    vec![
+                        item("Mode", field(&voice, "mode")),
+                        item("Voice", field(&voice, "name")),
+                        area("Style", field(&voice, "style")),
+                    ],
+                    w,
+                    cx,
+                    move |s, f, w, cx| {
+                        s.hub_write(
+                            Method::PATCH,
+                            path.clone(),
+                            Some(json!({"revision":rev,"voice_mode":f["Mode"],"voice_name":f["Voice"],"voice_style":f["Style"]})),
+                            w,
                             cx,
-                            move |s, _, cx| {
-                                s.preferences_request(
-                                    json!({"editor":"personas","destination":persona_path}),
+                        );
+                        Ok(())
+                    },
+                )
+            }));
+            let nix_path = base.clone();
+            let current_pkgs = lines(v, "nix_packages").join(", ");
+            let current_policy = field(v, "nix_policy").to_owned();
+            actions = actions
+                .child(link(
+                    "persona-nix",
+                    "Sandbox packages…",
+                    cx,
+                    move |s, w, cx| {
+                        let path = nix_path.clone();
+                        s.form(
+                            "MicroVM Nix packages",
+                            "Save",
+                            vec![
+                                item(
+                                    "Policy · allow, ask, or deny",
+                                    if current_policy.is_empty() {
+                                        "ask"
+                                    } else {
+                                        &current_policy
+                                    },
+                                ),
+                                area("Packages · comma separated", current_pkgs.clone()),
+                            ],
+                            w,
+                            cx,
+                            move |s, f, w, cx| {
+                                let policy =
+                                    f["Policy · allow, ask, or deny"].trim().to_lowercase();
+                                if !matches!(policy.as_str(), "allow" | "ask" | "deny") {
+                                    return Err("Use allow, ask, or deny.".into());
+                                }
+                                s.hub_write(
+                                    Method::PATCH,
+                                    path.clone(),
+                                    Some(json!({
+                                        "revision": rev,
+                                        "nix_policy": policy,
+                                        "nix_packages": parts(&f["Packages · comma separated"]),
+                                    })),
+                                    w,
                                     cx,
-                                )
+                                );
+                                Ok(())
                             },
-                        ))
-                    })
-                    .child(remove_button(
-                        0,
-                        format!("{base}?revision={}", n(v, "revision")),
-                        string(v, "name"),
-                        cx,
-                    )),
-            );
+                        )
+                    },
+                ))
+                .child(link(
+                    "persona-media",
+                    "Media providers…",
+                    cx,
+                    |s, w, cx| s.hub_open("/settings?section=workspace#media", w, cx),
+                ))
+                .child(link("persona-memory", "Memories…", cx, |s, w, cx| {
+                    s.settings_page("memory", w, cx)
+                }));
+            detail = detail.child(actions.child(remove_button(
+                0,
+                format!("{base}?revision={}", n(v, "revision")),
+                string(v, "name"),
+                cx,
+            )));
         }
         let policy = crate::shell::spaces::gate_policy(v);
         let current = field(&policy, "preset");
@@ -422,8 +462,50 @@ impl Workspace {
                         s.ask(format!("Replace this persona’s PR checks and limits with the {name} preset? Space rules are unchanged."),Method::PATCH,path.clone(),Some(body.clone()),cx)
                     })));
             }
-
             detail = detail.child(gates);
+
+            let strict = crate::shell::spaces::gate_preset("strict");
+            let off = crate::shell::spaces::gate_preset("off");
+            if let Some(strict_map) = strict.as_object() {
+                let mut gate_keys: Vec<&String> = strict_map
+                    .keys()
+                    .filter(|k| strict[*k] == true && off[*k] == false)
+                    .collect();
+                gate_keys.sort();
+                for key in gate_keys {
+                    let on = policy[key] == true;
+                    let mut next_policy = policy.clone();
+                    next_policy["preset"] = json!("custom");
+                    next_policy[key] = json!(!on);
+                    let path = base.clone();
+                    let body = json!({"revision": v["revision"], "pr_gates": next_policy});
+                    let title = key.replace('_', " ");
+                    detail = detail.child(
+                        row().child(label(title.clone()).flex_1()).child(
+                            pref_switch(
+                                SharedString::from(format!("persona-gate-{key}")),
+                                &title,
+                                on,
+                            )
+                            .disabled(self.hub.busy)
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.ask(
+                                        format!(
+                                            "{} PR check “{title}” for this persona?",
+                                            if on { "Disable" } else { "Enable" }
+                                        ),
+                                        Method::PATCH,
+                                        path.clone(),
+                                        Some(body.clone()),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        ),
+                    );
+                }
+            }
         }
         detail.child(meta("A Space can require additional checks."))
     }

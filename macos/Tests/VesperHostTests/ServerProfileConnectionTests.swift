@@ -324,4 +324,67 @@ struct ServerProfileConnectionTests {
         #expect(!supervisor.isProcessRunning)
         #expect(spawnedHandles[2].terminateCount == 1)
     }
+
+    @Test("MacServerProfilesController IPC saves, toggles runner, selects embedded, and removes profiles")
+    func serverProfilesIPCLifecycle() throws {
+        let dataDir = try makeTempDataDirectory()
+        defer { try? FileManager.default.removeItem(at: dataDir) }
+
+        let controller = MacServerProfilesController(isScratchRunOverride: true)
+        var events: [[String: Any]] = []
+        let emit: @MainActor ([String: Any]) -> Void = { events.append($0) }
+
+        controller.handleIPC(
+            [
+                "op": "save",
+                "setActive": true,
+                "token": "vcd_ipc_secret_token",
+                "profile": [
+                    "id": "remote-ipc",
+                    "name": "IPC Studio",
+                    "kind": "remote_server",
+                    "auth_mode": "bearer",
+                    "url": "https://ipc.tailnet.ts.net",
+                    "tailscale_hosts": ["100.64.0.10"],
+                    "contribute_local_runner": false,
+                    "runner_ac_only": true,
+                ],
+            ],
+            dataDirectory: dataDir,
+            services: nil,
+            emit: emit
+        )
+        let savedEvent = try #require(events.last?["profileEvent"] as? [String: Any])
+        #expect(savedEvent["ok"] as? Bool == true)
+        #expect(savedEvent["restartRequired"] as? Bool == true)
+        #expect(controller.loadBearerToken(for: "remote-ipc", dataDirectory: dataDir) == "vcd_ipc_secret_token")
+
+        controller.handleIPC(
+            ["op": "runner", "id": "remote-ipc", "contribute": true, "acOnly": false],
+            dataDirectory: dataDir,
+            services: nil,
+            emit: emit
+        )
+        let store = controller.store(dataDirectory: dataDir)
+        let updated = try #require(store.profiles.first(where: { $0.id == "remote-ipc" }))
+        #expect(updated.contributeLocalRunner == true)
+        #expect(updated.runnerAcOnly == false)
+
+        controller.handleIPC(
+            ["op": "activate", "id": "embedded-local"],
+            dataDirectory: dataDir,
+            services: nil,
+            emit: emit
+        )
+        #expect(store.activeProfile?.id == "embedded-local")
+
+        controller.handleIPC(
+            ["op": "remove", "id": "remote-ipc"],
+            dataDirectory: dataDir,
+            services: nil,
+            emit: emit
+        )
+        #expect(store.profiles.contains(where: { $0.id == "remote-ipc" }) == false)
+        #expect(controller.loadBearerToken(for: "remote-ipc", dataDirectory: dataDir) == nil)
+    }
 }

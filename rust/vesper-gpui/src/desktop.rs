@@ -103,6 +103,52 @@ mod vault {
             Err(_) => Err("Could not remove the saved sign-in from Keychain."),
         }
     }
+    fn profile_service() -> &'static str {
+        #[cfg(not(test))]
+        if crate::shell::host::managed() {
+            return "com.vesper.desktop.server-profiles";
+        }
+        service()
+    }
+    pub fn save_profile_token(profile_id: &str, token: &str) -> Result<()> {
+        if profile_id.is_empty() || token.is_empty() {
+            return Err(KEY_ERROR);
+        }
+        if let Some(path) = super::profiles::scratch_tokens_path() {
+            return super::profiles::write_scratch_token(&path, profile_id, token)
+                .map_err(|_| KEY_ERROR);
+        }
+        set_generic_password(profile_service(), profile_id, token.as_bytes()).map_err(|_| KEY_ERROR)
+    }
+    pub fn load_profile_token(profile_id: &str) -> Result<Option<String>> {
+        if profile_id.is_empty() {
+            return Ok(None);
+        }
+        if let Some(path) = super::profiles::scratch_tokens_path() {
+            return Ok(super::profiles::read_scratch_token(&path, profile_id));
+        }
+        match generic_password(PasswordOptions::new_generic_password(
+            profile_service(),
+            profile_id,
+        )) {
+            Ok(bytes) => Ok(String::from_utf8(bytes).ok().filter(|s| !s.is_empty())),
+            Err(e) if e.code() == -25300 => Ok(None),
+            Err(_) => Err(KEY_ERROR),
+        }
+    }
+    pub fn delete_profile_token(profile_id: &str) -> Result<()> {
+        if profile_id.is_empty() {
+            return Ok(());
+        }
+        if let Some(path) = super::profiles::scratch_tokens_path() {
+            return super::profiles::remove_scratch_token(&path, profile_id).map_err(|_| KEY_ERROR);
+        }
+        match delete_generic_password(profile_service(), profile_id) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == -25300 => Ok(()),
+            Err(_) => Err("Could not remove the saved server token from Keychain."),
+        }
+    }
     #[cfg(test)]
     #[test]
     #[ignore = "Requires an unlocked macOS Keychain. Uses and removes a unique test service."]
@@ -138,10 +184,11 @@ mod vault {
         assert!(get("workspace-key-v1").unwrap().is_none());
     }
 }
+pub mod profiles;
 #[cfg(target_os = "linux")]
 mod vault;
 
-pub use vault::{forget, remember};
+pub use vault::{delete_profile_token, forget, load_profile_token, remember, save_profile_token};
 
 fn directory() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("VESPER_USER_DATA_DIR").filter(|s| !s.is_empty()) {

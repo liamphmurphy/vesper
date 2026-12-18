@@ -133,7 +133,9 @@ pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
                 if matches!(
                     event["action"].as_str(),
                     Some("refresh-settings" | "app-notice" | "vm-inventory")
-                ) {
+                ) || event.get("profileEvent").is_some()
+                    || event.get("migrateEvent").is_some()
+                {
                     for window in &host.windows {
                         let _ = window.try_send(event.clone());
                     }
@@ -293,6 +295,10 @@ impl Workspace {
                         if let Some(error) = event["preferenceError"].as_str() {
                             ws.preference_error(error.to_owned());
                         }
+                    } else if let Some(profile_event) = event.get("profileEvent") {
+                        ws.handle_profile_event(profile_event, w, cx);
+                    } else if let Some(migrate_event) = event.get("migrateEvent") {
+                        ws.handle_migrate_event(migrate_event, cx);
                     } else if let Some(_prep) = event.get("sandbox_prep") {
                         #[cfg(target_os = "macos")]
                         {

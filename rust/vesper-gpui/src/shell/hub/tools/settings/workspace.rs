@@ -385,6 +385,306 @@ impl Workspace {
                 },
             ));
         }
-        d
+        let mut section = stack().gap_5().child(d);
+        let providers = array(media, "providers");
+        if !providers.is_empty() {
+            let mut list = pref_group();
+            for (i, p) in providers.iter().enumerate() {
+                let id = string(p, "id");
+                if !valid(&id) {
+                    continue;
+                }
+                let name = string(p, "label");
+                let desc = field(p, "description");
+                let coming_soon = p["coming_soon"] == true;
+                let available = p["available"] == true;
+                let enabled = p["enabled"] == true;
+                let caps = lines(p, "capabilities").join(" · ");
+                let hint = if !desc.is_empty() && !caps.is_empty() {
+                    format!("{desc} · {caps}")
+                } else if !desc.is_empty() {
+                    desc.to_owned()
+                } else {
+                    caps
+                };
+                let (state_text, state_color) = if coming_soon {
+                    ("Coming soon", MUTED)
+                } else if !enabled {
+                    ("Disabled", MUTED)
+                } else if available {
+                    ("Available", GREEN)
+                } else {
+                    ("Needs setup", GOLD)
+                };
+
+                let mut actions = row().flex_wrap().gap_2();
+                if !coming_soon {
+                    let check_path = format!("media/providers/{id}/check");
+                    let check_name = name.clone();
+                    actions = actions.child(
+                        pref_button(link(
+                            ("media-check", i),
+                            "Test connection",
+                            cx,
+                            move |s, w, cx| {
+                                let label_name = check_name.clone();
+                                s.request(
+                                    Method::POST,
+                                    format!("/api/v1/{check_path}"),
+                                    None,
+                                    w,
+                                    cx,
+                                    move |s, res, _, _| match res {
+                                        Ok(v) if v["ok"] == true => {
+                                            let msg = field(&v, "message");
+                                            s.hub.notice = Some(if msg.is_empty() {
+                                                format!("{label_name} connection verified.")
+                                            } else {
+                                                msg.to_owned()
+                                            });
+                                        }
+                                        Ok(v) => {
+                                            let msg = field(&v, "message");
+                                            s.hub.notice = Some(if msg.is_empty() {
+                                                format!("{label_name} connection check failed.")
+                                            } else {
+                                                msg.to_owned()
+                                            });
+                                        }
+                                        Err(e) => s.hub.notice = Some(e.into()),
+                                    },
+                                );
+                            },
+                        ))
+                        .disabled(!available || self.saving_setting("Media providers"))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("media-provider-check-{id}")
+                        }),
+                    );
+
+                    let provider_val = p.clone();
+                    let cfg_id = id.clone();
+                    let cfg_name = name.clone();
+                    actions = actions.child(
+                        pref_button(link(
+                            ("media-config", i),
+                            "Configure…",
+                            cx,
+                            move |s, w, cx| {
+                                let pv = provider_val.clone();
+                                let pid = cfg_id.clone();
+                                let fields_spec = array(&pv, "fields").to_vec();
+                                let secret_key = fields_spec
+                                    .iter()
+                                    .find(|f| field(f, "kind") == "secret")
+                                    .map(|f| string(f, "key"));
+                                let mut initial_settings =
+                                    pv["settings"].as_object().cloned().unwrap_or_default();
+                                for f in &fields_spec {
+                                    let fkey = field(f, "key");
+                                    if !fkey.is_empty()
+                                        && field(f, "kind") != "secret"
+                                        && !initial_settings.contains_key(fkey)
+                                    {
+                                        initial_settings
+                                            .insert(fkey.to_owned(), json!(field(f, "default")));
+                                    }
+                                }
+                                let settings_json =
+                                    serde_json::to_string_pretty(&Value::Object(initial_settings))
+                                        .unwrap_or_else(|_| "{}".into());
+                                let mut form_fields = vec![
+                                    item(
+                                        "Enabled · yes or no",
+                                        if pv["enabled"] == true { "yes" } else { "no" },
+                                    ),
+                                    area("Settings JSON", settings_json),
+                                ];
+                                if secret_key.is_some() {
+                                    form_fields.push(Field(
+                                        "API key / secret · leave blank to keep",
+                                        String::new(),
+                                        0,
+                                    ));
+                                }
+                                s.form(
+                                    format!("Configure {cfg_name}"),
+                                    "Save",
+                                    form_fields,
+                                    w,
+                                    cx,
+                                    move |s, vals, w, cx| {
+                                        let en = match vals["Enabled · yes or no"]
+                                            .trim()
+                                            .to_lowercase()
+                                            .as_str()
+                                        {
+                                            "yes" => true,
+                                            "no" => false,
+                                            _ => return Err("Enter yes or no.".into()),
+                                        };
+                                        let parsed: Value = serde_json::from_str(
+                                            &vals["Settings JSON"],
+                                        )
+                                        .map_err(|_| {
+                                            "Enter valid JSON for provider settings.".to_owned()
+                                        })?;
+                                        let Some(settings_obj) = parsed.as_object() else {
+                                            return Err(
+                                                "Provider settings must be a JSON object.".into()
+                                            );
+                                        };
+                                        let mut secrets = serde_json::Map::new();
+                                        if let Some(skey) = &secret_key
+                                            && let Some(val) =
+                                                vals.get("API key / secret · leave blank to keep")
+                                            && !val.trim().is_empty()
+                                        {
+                                            secrets.insert(skey.clone(), json!(val.trim()));
+                                        }
+                                        s.hub_write(
+                                            Method::PUT,
+                                            format!("media/providers/{pid}"),
+                                            Some(json!({
+                                                "enabled": en,
+                                                "settings": settings_obj,
+                                                "secrets": secrets,
+                                            })),
+                                            w,
+                                            cx,
+                                        );
+                                        Ok(())
+                                    },
+                                );
+                            },
+                        ))
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("media-provider-configure-{id}")
+                        }),
+                    );
+
+                    if let Some(secrets_set) = p["secrets_set"].as_object() {
+                        for (skey, set) in secrets_set {
+                            if set == &json!(true) {
+                                let clear_path =
+                                    format!("media/providers/{id}/secret?field={skey}");
+                                let clear_name = name.clone();
+                                let clear_key = skey.clone();
+                                actions = actions.child(
+                                    link(
+                                        (SharedString::from(format!("media-clear-{id}-{skey}")), i),
+                                        "Clear key…",
+                                        cx,
+                                        move |s, _, cx| {
+                                            s.ask(
+                                                format!(
+                                                    "Remove saved {clear_key} for {clear_name}?"
+                                                ),
+                                                Method::DELETE,
+                                                clear_path.clone(),
+                                                None,
+                                                cx,
+                                            )
+                                        },
+                                    )
+                                    .text_color(rgb(RED)),
+                                );
+                            }
+                        }
+                    }
+                }
+
+                list = list.when(i > 0, |g| g.child(rule())).child(
+                    pref_row()
+                        .min_h(px(68.))
+                        .child(setting(&name, hint))
+                        .child(pref_status(state_text, state_color))
+                        .child(actions),
+                );
+            }
+            section = section.child(
+                stack()
+                    .gap_3()
+                    .child(pref_header("Provider configuration"))
+                    .child(list),
+            );
+        }
+        section
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+mod tests {
+    use super::*;
+
+    fn click(ui: &mut VisualTestContext, name: &'static str) {
+        let bounds = ui
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("Missing {name}"));
+        ui.simulate_click(bounds.center(), Default::default());
+        ui.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn media_provider_cards_test_connection_and_open_inline_config_form(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(Method, String)>::new()));
+        let recorded = calls.clone();
+        let mut view = None;
+        let handle = cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut s = Workspace::new(w, cx);
+                s.client = Some(crate::live::settings_fixture(cx, move |method, path, _| {
+                    recorded.borrow_mut().push((method, path.to_owned()));
+                    match path {
+                        "/api/v1/media/providers" => json!({
+                            "providers": [{
+                                "id": "studio",
+                                "label": "Studio Media",
+                                "description": "Local voice and music",
+                                "enabled": true,
+                                "available": true,
+                                "capabilities": ["tts", "music"],
+                                "settings": {"voice_model": "v1"},
+                                "fields": [
+                                    {"key": "voice_model", "label": "Model", "kind": "text"},
+                                    {"key": "api_key", "label": "API Key", "kind": "secret"}
+                                ]
+                            }],
+                            "defaults": {"tts": "studio"}
+                        }),
+                        "/api/v1/media/providers/studio/check" => {
+                            json!({"ok": true, "message": "Studio Media reachable."})
+                        }
+                        _ => json!({}),
+                    }
+                }));
+                s
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let ws = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                s.hub_open("/settings?section=workspace#media", w, cx);
+            })
+        });
+        ui.run_until_parked();
+
+        click(&mut ui, "media-provider-check-studio");
+        assert!(
+            calls
+                .borrow()
+                .iter()
+                .any(|(m, p)| *m == Method::POST && p == "/api/v1/media/providers/studio/check")
+        );
+
+        click(&mut ui, "media-provider-configure-studio");
+        ui.read(|cx| assert!(ws.read(cx).hub.tools.form.is_some()));
     }
 }

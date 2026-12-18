@@ -59,14 +59,40 @@ struct DesktopPreferencesTests {
         ])
     }
 
-    @Test func focusedDestinationsKeepTheirPayload() {
-        let navigation = SettingsNavigation()
-        navigation.navigate("/settings/runner?run_id=sample-run")
-        #expect(navigation.selection == .runners)
-        #expect(navigation.runnerRunId == "sample-run")
-        navigation.navigate("/settings?section=workspace#media")
-        #expect(navigation.selection == .workspace)
-        #expect(navigation.anchor == "media")
-        #expect(navigation.runnerRunId == nil)
+    @Test func focusedDestinationsKeepTheirPayload() throws {
+        let runnerDest = try #require(SettingsRouteResolver.resolve("/settings/runner?run_id=sample-run"))
+        if case .pane(let pane, _, _, _, _, _, _, let runnerRunId) = runnerDest {
+            #expect(pane == .runners)
+            #expect(runnerRunId == "sample-run")
+        } else {
+            Issue.record("Expected runner pane destination")
+        }
+
+        let mediaDest = try #require(SettingsRouteResolver.resolve("/settings?section=workspace#media"))
+        if case .pane(let pane, _, _, _, _, _, let anchor, let runnerRunId) = mediaDest {
+            #expect(pane == .workspace)
+            #expect(anchor == "media")
+            #expect(runnerRunId == nil)
+        } else {
+            Issue.record("Expected workspace media destination")
+        }
+    }
+
+    @Test func instanceMigrateBridgeValidatesURLsAndReportsStatusOverIPC() throws {
+        #expect(InstanceMigrateBridge.normalizedRemoteURL("https://vesper.tailnet.ts.net/")?.absoluteString == "https://vesper.tailnet.ts.net")
+        #expect(InstanceMigrateBridge.normalizedRemoteURL("http://127.0.0.1:8080")?.absoluteString == "http://127.0.0.1:8080")
+        #expect(InstanceMigrateBridge.normalizedRemoteURL("http://example.com") == nil)
+        #expect(InstanceMigrateBridge.normalizedRemoteURL("https://user:pass@example.com") == nil)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        var events: [[String: Any]] = []
+        let bridge = InstanceMigrateBridge()
+        bridge.handleIPC(["op": "status"], dataDirectory: dir, services: nil) { events.append($0) }
+        let ev = try #require(events.last?["migrateEvent"] as? [String: Any])
+        #expect(ev["stage"] as? String == "idle")
+        #expect(ev["hasCheckpoint"] as? Bool == false)
     }
 }
