@@ -424,8 +424,8 @@ if command -v helm >/dev/null 2>&1; then
     fail "helm template (migrations.mode=auto, external DB) did not select hook Job mode"
   fi
 
-  if ! printf '%s\n' "$EXT_RENDER" | grep -Fq 'configuration-snippet' && \
-     ! printf '%s\n' "$EXT_RENDER" | grep -Fq 'proxy-set-headers' && \
+  if ! printf '%s\n' "$EXT_RENDER" | grep -Eq '^[[:space:]]*nginx\.ingress\.kubernetes\.io/configuration-snippet:' && \
+     ! printf '%s\n' "$EXT_RENDER" | grep -Eq '^[[:space:]]*nginx\.ingress\.kubernetes\.io/proxy-set-headers:' && \
      printf '%s\n' "$EXT_RENDER" | grep -Fq 'nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"' && \
      printf '%s\n' "$EXT_RENDER" | grep -Fq 'nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"' && \
      printf '%s\n' "$EXT_RENDER" | grep -Fq 'nginx.ingress.kubernetes.io/proxy-buffering: "off"' && \

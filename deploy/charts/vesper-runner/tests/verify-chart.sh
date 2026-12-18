@@ -343,7 +343,7 @@ if command -v helm >/dev/null 2>&1; then
      ! printf '%s\n' "$KVM_RENDER" | grep -Fq 'DATABASE_URL' && \
      ! printf '%s\n' "$KVM_RENDER" | grep -Fq 'BLOB_DIR' && \
      ! printf '%s\n' "$KVM_RENDER" | grep -Fq 'SECRETS_KEY' && \
-     ! printf '%s\n' "$KVM_RENDER" | grep -Fq 'kind: Service'; then
+     ! printf '%s\n' "$KVM_RENDER" | grep -Eq '^kind:[[:space:]]*Service[[:space:]]*$'; then
     pass "helm template (profile=kvm) renders microvm + KVM device plugin with zero DB/Blob/Secret env vars and zero Service"
   else
     fail "helm template (profile=kvm) check failed"
