@@ -39,6 +39,71 @@ fn source_repo() -> tempfile::TempDir {
 }
 
 #[test]
+fn ssh_setup_quotes_paths_with_spaces_for_openssh() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ssh_dir = tmp.path().join("Application Support/vesper/ssh");
+    let script = format!("{}\nprintf '%s' \"$GIT_SSH_COMMAND\"\n", ssh_setup());
+    let out = Command::new("sh")
+        .args(["-eu", "-c", &script])
+        .env(SSH_DIR_ENV, &ssh_dir)
+        .env(SSH_KEY_ENV, "mock-openssh-key-fixture")
+        .output()
+        .expect("run ssh_setup");
+    assert!(
+        out.status.success(),
+        "ssh_setup failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let ssh_cmd = String::from_utf8(out.stdout).expect("utf8 GIT_SSH_COMMAND");
+    assert!(ssh_dir.join("known_hosts").is_file());
+    assert!(ssh_dir.join("id").is_file());
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback ssh banner");
+    let port = listener.local_addr().expect("local addr").port();
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(b"SSH-2.0-OpenSSH_9.0\r\n");
+            let _ = stream.flush();
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf);
+        }
+    });
+
+    let full_cmd =
+        format!("{ssh_cmd} -F /dev/null -v -p {port} -o GlobalKnownHostsFile=none 127.0.0.1");
+    let probe = Command::new("sh")
+        .args(["-c", &full_cmd])
+        .output()
+        .expect("invoke sh -c GIT_SSH_COMMAND");
+    // Unblock `accept()` if `ssh` exited before connecting.
+    let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+    let _ = server.join();
+
+    let stderr = String::from_utf8_lossy(&probe.stderr);
+    assert!(
+        stderr.contains("Authenticating to 127.0.0.1"),
+        "expected ssh to reach host-key loading for GIT_SSH_COMMAND={ssh_cmd:?}:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Warning: Identity file"),
+        "OpenSSH split identity file path via GIT_SSH_COMMAND={ssh_cmd:?}:\n{stderr}"
+    );
+    let failed_user_kh: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("load_hostkeys: fopen"))
+        .collect();
+    assert!(
+        failed_user_kh.is_empty(),
+        "OpenSSH failed to open UserKnownHostsFile under {} via GIT_SSH_COMMAND={ssh_cmd:?}:\n{}",
+        ssh_dir.display(),
+        failed_user_kh.join("\n")
+    );
+}
+
+#[test]
 fn branch_name_is_handle_key_and_slug() {
     assert_eq!(
         branch_name("ada", "PAY-12", "Fix the  Login Bug!"),

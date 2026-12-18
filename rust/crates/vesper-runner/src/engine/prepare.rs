@@ -113,11 +113,14 @@ mkdir -p "$sshdir"
 chmod 700 "$sshdir"
 cat > "$sshdir/known_hosts" <<'VESPER_KNOWN_HOSTS'
 {GITHUB_HOST_KEYS}VESPER_KNOWN_HOSTS
-sshopts="-o UserKnownHostsFile=$sshdir/known_hosts -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256 -o BatchMode=yes"
+_vesper_shq() {{ printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }}
+_vesper_sshq() {{ printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g')"; }}
+sshopts="-o $(_vesper_shq "UserKnownHostsFile=$(_vesper_sshq "$sshdir/known_hosts")") -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256 -o BatchMode=yes"
 if [ -n "${{{SSH_KEY_ENV}:-}}" ]; then
   (umask 077; printf '%s\n' "${SSH_KEY_ENV}" > "$sshdir/id")
-  sshopts="$sshopts -i $sshdir/id -o IdentitiesOnly=yes"
+  sshopts="$sshopts -i $(_vesper_shq "$sshdir/id") -o IdentitiesOnly=yes"
 fi
+unset -f _vesper_shq _vesper_sshq
 export GIT_SSH_COMMAND="ssh $sshopts"
 "#
     )

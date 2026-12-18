@@ -199,6 +199,89 @@ fn zeroizing_credential_guard_enforces_permissions_and_zeroes_bytes_on_drop() {
 }
 
 #[test]
+fn credential_guard_git_ssh_command_handles_spaces_in_scratch_path() {
+    use std::io::Write as _;
+    use std::net::TcpListener;
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // Mirrors macOS `~/Library/Application Support/vesper-desktop/host-node/scratch`.
+    let scratch_root = tmp
+        .path()
+        .join("Application Support/vesper-desktop/scratch");
+    let bundle = PreparedCredentialBundle {
+        ssh_private_key: Some("mock-openssh-key-fixture\n".to_string()),
+        known_hosts: Some(
+            "127.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+                .to_string(),
+        ),
+        ..Default::default()
+    };
+
+    let guard = ZeroizingCredentialGuard::materialize_for_workspace(
+        &scratch_root,
+        None,
+        &BTreeMap::new(),
+        bundle,
+    )
+    .expect("materialize credentials under path with spaces");
+    let ssh_cmd = guard
+        .env()
+        .get("GIT_SSH_COMMAND")
+        .expect("GIT_SSH_COMMAND set")
+        .clone();
+    let kh_path = guard
+        .known_hosts_path()
+        .expect("known_hosts path")
+        .to_path_buf();
+
+    // OpenSSH splits `UserKnownHostsFile` on whitespace unless the path is
+    // double-quoted inside the `-o` argument. Prove at the real `ssh` boundary
+    // using an offline localhost banner listener (no network).
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback ssh banner");
+    let port = listener.local_addr().expect("local addr").port();
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(b"SSH-2.0-OpenSSH_9.0\r\n");
+            let _ = stream.flush();
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf);
+        }
+    });
+
+    let full_cmd = format!(
+        "{ssh_cmd} -F /dev/null -v -p {port} -o BatchMode=yes -o GlobalKnownHostsFile=none 127.0.0.1"
+    );
+    let out = Command::new("sh")
+        .args(["-c", &full_cmd])
+        .output()
+        .expect("invoke sh -c GIT_SSH_COMMAND");
+    // Unblock `accept()` if `ssh` exited before connecting.
+    let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+    let _ = server.join();
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Authenticating to 127.0.0.1"),
+        "expected ssh to reach host-key loading for GIT_SSH_COMMAND={ssh_cmd:?}:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Warning: Identity file"),
+        "OpenSSH split identity file path via GIT_SSH_COMMAND={ssh_cmd:?}:\n{stderr}"
+    );
+    let failed_user_kh: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("load_hostkeys: fopen"))
+        .collect();
+    assert!(
+        failed_user_kh.is_empty(),
+        "OpenSSH failed to open UserKnownHostsFile {} via GIT_SSH_COMMAND={ssh_cmd:?}:\n{}",
+        kh_path.display(),
+        failed_user_kh.join("\n")
+    );
+}
+
+#[test]
 fn zeroizing_credential_guard_rejects_path_traversal() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut files = BTreeMap::new();
