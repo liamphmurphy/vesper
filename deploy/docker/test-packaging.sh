@@ -143,6 +143,12 @@ assert_grep '--read-only' "${WORKFLOW_YML}" "release-containers.yml smoke-tests 
 assert_grep '/api/v1/health' "${WORKFLOW_YML}" "release-containers.yml probes /api/v1/health"
 assert_grep 'needs: \[smoke, build-digest\]' "${WORKFLOW_YML}" "release-containers.yml gates publish-manifests on both smoke and build-digest"
 assert_no_grep 'scope=oci-vesper-(amd64|arm64|\$\{\{ matrix\.arch_slug \}\})' "${WORKFLOW_YML}" "release-containers.yml uses consistent oci-*-linux-<arch> GHA cache scopes"
+assert_grep "VESPER_ALLOW_INSECURE_ENROLL" "${WORKFLOW_YML}" "release-containers.yml kind E2E opts into cleartext in-cluster enrollment"
+assert_grep "--set-string 'runner\.extraEnv\[0\]\.value=1'" "${WORKFLOW_YML}" "release-containers.yml passes VESPER_ALLOW_INSECURE_ENROLL value as string"
+assert_grep 'select\(\.state == "active" and \.connected == true\)' "${WORKFLOW_YML}" "release-containers.yml kind E2E verifies both enrolled state and live WebSocket connection"
+publish_charts_block="$(awk '/^  publish-charts:/ { p=1 } p { print }' "${WORKFLOW_YML}")"
+grep -Fq 'uses: docker/login-action@v4' <<< "${publish_charts_block}" \
+  || fail "publish-charts must log into ghcr.io via docker/login-action before cosign sign"
 pass "release-containers.yml CI/release invariants verified"
 
 # Digest artifact upload names must not collide across matrix image download patterns
