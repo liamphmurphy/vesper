@@ -14,9 +14,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, oneshot};
-use vesper_proto::runner_node::{
-    ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TunnelProtocol,
-};
+use vesper_node_proto::{ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen, TunnelProtocol};
 
 /// Maximum serialized JSON byte size accepted for a [`TunnelDataHeader`].
 pub const MAX_TUNNEL_HEADER_BYTES: usize = 64 * 1024;

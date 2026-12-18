@@ -16,14 +16,14 @@ use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::sync::mpsc;
 use uuid::Uuid;
-use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunEventPush};
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, DEFAULT_NODE_LEASE_TTL_SECS,
     MAX_EXTRA_REPORTED_LEASES, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats,
     NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RunningLease, ServerFrame,
     TurnEventItem,
 };
-use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
+use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
+use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunEventPush};
 
 use crate::hub::Hub;
 
@@ -1885,7 +1885,7 @@ fn format_rfc3339_micros(dt: DateTime<Utc>) -> String {
 mod tests {
     use super::*;
     use futures_util::StreamExt;
-    use vesper_proto::runner_node::{TunnelOpen, TunnelProtocol};
+    use vesper_node_proto::{TunnelOpen, TunnelProtocol};
 
     fn sample_reg(node_id: &str, ws_id: Uuid) -> NodeRegistration {
         NodeRegistration {
@@ -2738,7 +2738,7 @@ mod tests {
 
     #[tokio::test]
     async fn blob_read_scope_follows_leases_and_uploads() {
-        use vesper_proto::runner_node::AttachmentDigest;
+        use vesper_node_proto::AttachmentDigest;
 
         let coord = NodeLeaseCoordinator::new();
         let ws_id = Uuid::now_v7();

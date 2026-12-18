@@ -21,11 +21,11 @@ use vesper_harness::core::{
     Event, EventBody, ImageAttachment, Turn as HarnessTurn, Workspace as HarnessWorkspace,
 };
 use vesper_harness::registry;
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     ISOLATION_CONTAINED, ISOLATION_HOST, PreparedCredentialBundle, PreparedTurnSpec, RulesFileSpec,
     TurnJobKind, TurnJobRequest, TurnJobResult, normalize_isolation,
 };
-use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
+use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
 
 use crate::blobs::NodeCasBlobClient;
 use crate::credentials::{
@@ -2433,7 +2433,7 @@ fn should_use_host_ssh(
 #[cfg(test)]
 mod host_ssh_tests {
     use super::*;
-    use vesper_proto::runner_node::ISOLATION_MICROVM;
+    use vesper_node_proto::ISOLATION_MICROVM;
 
     #[test]
     fn host_ssh_only_enables_for_unsandboxed_host_isolation() {

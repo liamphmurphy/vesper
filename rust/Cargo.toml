@@ -24,6 +24,7 @@ members = [
     # Backend server crates and binaries.
     "crates/vesper-design",
     "crates/vesper-proto",
+    "crates/vesper-node-proto",
     "crates/vesper-core",
     "crates/vesper-db",
     "crates/vesper-realtime",
@@ -108,6 +109,7 @@ vesper-app-core = { path = "vesper-app-core" }
 vesper-codegraph = { path = "vesper-codegraph" }
 vesper-design = { path = "crates/vesper-design" }
 vesper-proto = { path = "crates/vesper-proto" }
+vesper-node-proto = { path = "crates/vesper-node-proto" }
 vesper-core = { path = "crates/vesper-core" }
 vesper-db = { path = "crates/vesper-db" }
 vesper-realtime = { path = "crates/vesper-realtime" }

@@ -28,7 +28,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_util::sync::CancellationToken;
 use url::Url;
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, ISOLATION_MICROVM,
     NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats, NodeJobEvent, NodeJobRequest,
     NodeJobResult, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
@@ -36,7 +36,7 @@ use vesper_proto::runner_node::{
     TurnEventItem, TurnJobEvent, TurnJobKind, TurnJobRequest, TurnJobResult, WorkloadAction,
     WorkloadSpec, WorkloadState, isolation_class, normalize_isolation,
 };
-use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
+use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
 
 use crate::enroll::{default_node_backends, detect_hostname, validate_node_token};
 use crate::error::NodeError;
@@ -694,7 +694,7 @@ struct ActiveNodeJobHandle {
 }
 
 enum InternalMsg {
-    Embedded(vesper_proto::runner_node::EmbeddedTurnRequest),
+    Embedded(vesper_node_proto::EmbeddedTurnRequest),
     TurnEvent {
         turn_id: String,
         lease_id: String,
@@ -725,7 +725,7 @@ tokio::task_local! {
 }
 
 /// Send only on the link that assigned this turn or job.
-pub fn request_embedded_service(request: vesper_proto::runner_node::EmbeddedTurnRequest) -> bool {
+pub fn request_embedded_service(request: vesper_node_proto::EmbeddedTurnRequest) -> bool {
     TURN_LINK
         .try_with(|tx| tx.send(InternalMsg::Embedded(request)).is_ok())
         .unwrap_or(false)
@@ -2340,7 +2340,7 @@ mod tunnel_tests {
             tunnel_id: "t1".into(),
             workload_id: workload_id.map(ToOwned::to_owned),
             run_id: None,
-            protocol: vesper_proto::runner_node::TunnelProtocol::Tcp,
+            protocol: vesper_node_proto::TunnelProtocol::Tcp,
             target_host: "127.0.0.1".into(),
             target_port: port,
             path: None,
@@ -2351,7 +2351,7 @@ mod tunnel_tests {
         WorkloadSpec {
             workload_id: id.into(),
             workspace_id: "ws".into(),
-            kind: vesper_proto::runner_node::WorkloadKind::DesktopVm,
+            kind: vesper_node_proto::WorkloadKind::DesktopVm,
             run_id: None,
             config: serde_json::json!({}),
             env: BTreeMap::new(),

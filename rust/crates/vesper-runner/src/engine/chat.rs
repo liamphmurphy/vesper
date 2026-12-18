@@ -514,7 +514,7 @@ impl Runner {
 /// The `lifecycle` event states a node reports a coding turn's changes and
 /// pushed work branches with, stored with its events before it ends so
 /// [`settle_node_chat_turn`] puts them on the reply and the chat.
-pub use vesper_proto::runner_node::{TURN_CODE_CHANGES_STATE, TURN_REPOSITORY_BRANCHES_STATE};
+pub use vesper_node_proto::{TURN_CODE_CHANGES_STATE, TURN_REPOSITORY_BRANCHES_STATE};
 
 /// How a Node Link node reported a chat turn's end, for
 /// [`settle_node_chat_turn`].

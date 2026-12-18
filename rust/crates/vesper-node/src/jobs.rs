@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     NodeJobEvent, NodeJobKind, NodeJobRequest, NodeJobResult, WorkloadAction, WorkloadSpec,
     WorkloadState,
 };

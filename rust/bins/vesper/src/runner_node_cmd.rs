@@ -17,7 +17,7 @@ use vesper_node::{
     NodeCasBlobConfig, NodeError, NodeLinkClient, NodeLinkConfig, NodeSandboxMode,
     ProcessTurnExecutor, ProcessTurnExecutorConfig, TurnExecutor, detect_hostname,
 };
-use vesper_proto::runner_node::{ISOLATION_HOST, ISOLATION_MICROVM};
+use vesper_node_proto::{ISOLATION_HOST, ISOLATION_MICROVM};
 
 use crate::commands::Shutdown;
 

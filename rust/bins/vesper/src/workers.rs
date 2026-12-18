@@ -23,7 +23,7 @@ use vesper_core::error::AppError;
 use vesper_core::secrets::SecretBox;
 use vesper_dev::githubpr::{self, ApprovalSyncer, DbSecrets, PrSyncer, Revealer};
 use vesper_harness::agentdef::{HARNESS_LOCAL, HARNESSES, Mode, Resolved};
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     NodePowerState, RepoCheckoutSpec, RunnerPolicyMode, ServerFrame, TurnJobKind, TurnJobRequest,
 };
 use vesper_realtime::node_jobs::NodeJobDispatcher;
@@ -4887,9 +4887,7 @@ mod tests {
         use vesper_core::auth::hash_password;
         use vesper_core::config::BlobConfig;
         use vesper_db::testdb;
-        use vesper_proto::runner_node::{
-            NodeAdminState, NodeDiskStats, NodePowerState, ServerFrame,
-        };
+        use vesper_node_proto::{NodeAdminState, NodeDiskStats, NodePowerState, ServerFrame};
         use vesper_realtime::node_lease::NodeRegistration;
 
         let db = match testdb::new().await {
@@ -5017,7 +5015,7 @@ mod tests {
         use vesper_core::auth::hash_password;
         use vesper_core::config::BlobConfig;
         use vesper_db::testdb;
-        use vesper_proto::runner_node::{NodeAdminState, NodeDiskStats};
+        use vesper_node_proto::{NodeAdminState, NodeDiskStats};
         use vesper_realtime::node_lease::NodeRegistration;
 
         let db = match testdb::new().await {
@@ -5142,7 +5140,7 @@ mod tests {
         use vesper_core::auth::hash_password;
         use vesper_core::config::BlobConfig;
         use vesper_db::testdb;
-        use vesper_proto::runner_node::{NodeAdminState, NodeDiskStats};
+        use vesper_node_proto::{NodeAdminState, NodeDiskStats};
         use vesper_realtime::node_lease::NodeRegistration;
 
         let db = match testdb::new().await {
@@ -5334,7 +5332,7 @@ mod tests {
         use vesper_core::auth::hash_password;
         use vesper_core::config::BlobConfig;
         use vesper_db::testdb;
-        use vesper_proto::runner_node::{
+        use vesper_node_proto::{
             NodeAdminState, NodeDiskStats, NodePowerState, ServerFrame, TurnJobKind,
         };
         use vesper_realtime::node_lease::NodeRegistration;

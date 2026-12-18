@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 use tokio_util::io::ReaderStream;
 use url::Url;
 use uuid::Uuid;
-use vesper_proto::runner_node::AttachmentDigest;
+use vesper_node_proto::AttachmentDigest;
 
 use crate::credentials::validate_safe_relative_path;
 use crate::error::NodeError;

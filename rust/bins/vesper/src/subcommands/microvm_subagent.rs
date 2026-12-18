@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use vesper_harness::agentdef::Resolved;
 use vesper_node::SubagentJobPayload;
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     PreparedTurnSpec, RunnerTurnEvent, TurnJobKind, TurnJobRequest, TurnJobResult,
 };
 use vesper_runner::engine::execution::Ctx;
@@ -54,7 +54,7 @@ pub(super) fn process_name(job_id: &str) -> String {
 /// merged when it ran isolated.
 fn result_json(
     final_text: &str,
-    usage: &vesper_proto::runner_node::RunnerTurnUsage,
+    usage: &vesper_node_proto::RunnerTurnUsage,
     tool_calls: i64,
     synth: Option<&SubagentSynthResult>,
 ) -> serde_json::Value {
@@ -255,7 +255,7 @@ impl MicroVmNodeTurnExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vesper_proto::runner_node::RunnerTurnUsage;
+    use vesper_node_proto::RunnerTurnUsage;
 
     #[test]
     fn golden_spine_microvm_helper_runs_without_parent_rule_files() {

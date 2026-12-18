@@ -51,7 +51,7 @@ use vesper_node::{
     NodeError, NodeSandboxMode, ProcessTurnExecutor, ProcessTurnExecutorConfig,
     TurnExecutionContext, TurnExecutor, TurnSettlement,
 };
-use vesper_proto::runner_node::PreparedTurnSpec;
+use vesper_node_proto::PreparedTurnSpec;
 use vesper_realtime::hub::Hub;
 use vesper_runner::runs::chat::{ChatInput, ChatMessageInput};
 use vesper_runner::store::subagent_jobs::{CreateSubagentJobParams, create_subagent_job};
@@ -749,7 +749,7 @@ impl TurnExecutor for RecordingTurnExecutor {
             specs.lock().expect("lock specs").push(ctx.spec);
             Ok(TurnSettlement {
                 final_text: format!("recorded turn {seq}"),
-                usage: vesper_proto::runner_node::RunnerTurnUsage {
+                usage: vesper_node_proto::RunnerTurnUsage {
                     context_tokens: i64::from(seq) * context_per_turn,
                     ..Default::default()
                 },

@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 use vesper_http::AppState;
-use vesper_proto::runner_node::{WorkloadAction, WorkloadKind, WorkloadState};
+use vesper_node_proto::{WorkloadAction, WorkloadKind, WorkloadState};
 use vesper_realtime::{node_lease::NodeLeaseCoordinator, node_workloads::NodeWorkloadTracker};
 use vesper_runner::store::playgrounds;
 use vesper_runner::{

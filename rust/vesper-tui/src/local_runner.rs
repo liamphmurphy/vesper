@@ -18,7 +18,7 @@ use vesper_node::{
     BoxTurnFuture, NodeError, NodeLinkClient, NodeLinkConfig, NodeSandboxMode, ProcessTurnExecutor,
     ProcessTurnExecutorConfig, TurnExecutionContext, TurnExecutor,
 };
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     RunnerPolicyDecision, RunnerPolicyMode, RunnerTurnEvent, TurnJobRequest, TurnJobResult,
 };
 use vesper_transport::{Profile, enroll_local_tui_node};

@@ -26,12 +26,12 @@ use vesper_db::runner_nodes::{
     record_node_session_heartbeat, redeem_enrollment_token, revoke_runner_node,
     set_node_admin_state, set_node_power_policy,
 };
-use vesper_proto::error::ErrorCode;
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     ClientFrame, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodePowerState,
     RUNNER_NODE_ENROLL_PATH, RUNNER_NODE_WS_PATH, RunnerTurnEvent, RunningLease, ServerFrame,
     TurnJobEvent, TurnJobKind, TurnJobResult,
 };
+use vesper_proto::error::ErrorCode;
 use vesper_realtime::companion::{authenticate_device_token, is_owner_device_platform};
 use vesper_realtime::node_lease::{
     AcceptedNodeLease, AdoptableLease, CompleteNodeTurnInput, CompletedNodeTurn,
@@ -1437,7 +1437,7 @@ async fn handle_node_text_frame(
 
             let report_cap = usize::try_from(slot_limit)
                 .unwrap_or(usize::MAX)
-                .saturating_add(vesper_proto::runner_node::MAX_EXTRA_REPORTED_LEASES);
+                .saturating_add(vesper_node_proto::MAX_EXTRA_REPORTED_LEASES);
             let running_turn_ids: Vec<String> =
                 running_turn_ids.into_iter().take(report_cap).collect();
             let mut running_leases = cap_reported_leases(&running_leases, slot_limit);
@@ -1939,7 +1939,7 @@ async fn turn_job_owner_run(
 }
 
 /// The last context size a batch of turn events reported, if any.
-fn latest_context_tokens(items: &[vesper_proto::runner_node::TurnEventItem]) -> Option<i64> {
+fn latest_context_tokens(items: &[vesper_node_proto::TurnEventItem]) -> Option<i64> {
     items.iter().rev().find_map(|item| match &item.event {
         RunnerTurnEvent::Usage { usage } if usage.context_tokens > 0 => Some(usage.context_tokens),
         _ => None,
@@ -1953,7 +1953,7 @@ async fn persist_turn_run_events(
     pool: &PgPool,
     run_id: &str,
     turn_id: &str,
-    items: &[vesper_proto::runner_node::TurnEventItem],
+    items: &[vesper_node_proto::TurnEventItem],
 ) -> sqlx::Result<()> {
     // The context meter follows the turn as it works, as the legacy
     // runner's mid-turn context writes did: only the batch's latest size.
@@ -2003,8 +2003,7 @@ async fn persist_turn_run_events(
 }
 
 fn is_turn_timing(payload: &Value) -> bool {
-    payload.get("state").and_then(Value::as_str)
-        == Some(vesper_proto::runner_node::TURN_TIMING_STATE)
+    payload.get("state").and_then(Value::as_str) == Some(vesper_node_proto::TURN_TIMING_STATE)
 }
 
 /// Completes a node's `turn_timing` event with what only the control plane
@@ -3194,11 +3193,11 @@ mod tests {
     use tower::ServiceExt as _;
     use vesper_core::blob;
     use vesper_db::testdb::{self, TestDb};
-    use vesper_proto::runner_node::{
+    use vesper_node_proto::{
         NodeDiskStats, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
         TurnEventItem,
     };
-    use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
+    use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
     use vesper_realtime::companion::mint_device_token;
     use vesper_realtime::hub::Hub;
     use vesper_runner::agents::store::{CreateAgentParams, create_agent};
@@ -3801,7 +3800,7 @@ mod tests {
 
     #[tokio::test]
     async fn reverse_tunnel_http_proxy_battery_eviction_and_turn_job_settlement() {
-        use vesper_proto::runner_node::{TunnelClose, TunnelDataHeader};
+        use vesper_node_proto::{TunnelClose, TunnelDataHeader};
         use vesper_realtime::node_tunnel::TunnelDataHeaderExt as _;
 
         let Some(env) = setup_test_app(true).await else {

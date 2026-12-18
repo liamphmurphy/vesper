@@ -6,7 +6,7 @@ use serde_json::json;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use url::Url;
 use vesper_client_api::client::{ApiAuthMethod, api_auth_header};
-use vesper_proto::runner_node::RUNNER_NODE_ENROLL_PATH;
+use vesper_node_proto::RUNNER_NODE_ENROLL_PATH;
 
 use crate::config::Profile;
 use crate::error::{Result, TransportError};

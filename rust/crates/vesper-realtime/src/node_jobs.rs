@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     NodeAdminState, NodeJobCancel, NodeJobEvent, NodeJobInput, NodeJobKind, NodeJobRequest,
     NodeJobResult, ServerFrame,
 };
@@ -443,7 +443,7 @@ impl NodeJobDispatcher {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use vesper_proto::runner_node::{NodeDiskStats, NodePowerState};
+    use vesper_node_proto::{NodeDiskStats, NodePowerState};
 
     use crate::node_lease::NodeRegistration;
 

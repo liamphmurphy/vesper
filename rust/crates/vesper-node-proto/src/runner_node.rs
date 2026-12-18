@@ -3,9 +3,9 @@
 //! outbound WebSocket `WS /api/v1/runner-nodes/ws`).
 //!
 //! Pure Layer-0 `serde` types only — no `uuid`, `chrono`, `tokio`, `sqlx`, or
-//! FFI dependencies so `vesper-client`, `vesper-transport`, `vesper-realtime`,
-//! `vesper-http`, `vesper-runner`, and `vesper-tui` share a single compiled
-//! protocol contract.
+//! FFI dependencies so `vesper-transport`, `vesper-realtime`, `vesper-http`,
+//! `vesper-runner`, `vesper-node`, and `vesper-tui` share a single compiled
+//! protocol contract without coupling `vesper-client` / `VesperClientFFI`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -1539,7 +1539,7 @@ pub const IMAGE_BYTES: usize = 20 << 20;
 /// `state` of the lifecycle `RunEvent` a node sends after a coding turn with
 /// the turn's code changes. Payload:
 /// `{"state": "turn_code_changes", "changes": [CodeChange, ...]}` (see
-/// [`crate::codechanges::CodeChange`]); sent only when there are changes.
+/// `vesper_proto::codechanges::CodeChange`); sent only when there are changes.
 pub const TURN_CODE_CHANGES_STATE: &str = "turn_code_changes";
 
 /// `state` of the lifecycle `RunEvent` a node sends after a coding turn with

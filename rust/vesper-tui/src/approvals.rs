@@ -26,7 +26,7 @@ pub enum ApprovalAction {
     },
     ResolveLocalTool {
         request_id: String,
-        decision: vesper_proto::runner_node::RunnerPolicyDecision,
+        decision: vesper_node_proto::RunnerPolicyDecision,
     },
 }
 
@@ -226,16 +226,16 @@ impl ApprovalModal {
                 KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('a') => {
                     ApprovalAction::ResolveLocalTool {
                         request_id: request_id.clone(),
-                        decision: vesper_proto::runner_node::RunnerPolicyDecision::AllowOnce,
+                        decision: vesper_node_proto::RunnerPolicyDecision::AllowOnce,
                     }
                 }
                 KeyCode::Char('s') => ApprovalAction::ResolveLocalTool {
                     request_id: request_id.clone(),
-                    decision: vesper_proto::runner_node::RunnerPolicyDecision::AllowSession,
+                    decision: vesper_node_proto::RunnerPolicyDecision::AllowSession,
                 },
                 KeyCode::Char('n') | KeyCode::Char('r') => ApprovalAction::ResolveLocalTool {
                     request_id: request_id.clone(),
-                    decision: vesper_proto::runner_node::RunnerPolicyDecision::Deny {
+                    decision: vesper_node_proto::RunnerPolicyDecision::Deny {
                         reason: Some("denied in TUI".to_owned()),
                     },
                 },

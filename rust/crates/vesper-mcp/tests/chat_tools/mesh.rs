@@ -1,7 +1,5 @@
 use super::{Arc, Harness, json};
-use vesper_proto::runner_node::{
-    NodeAdminState, NodeJobKind, NodeJobResult, NodePowerState, ServerFrame,
-};
+use vesper_node_proto::{NodeAdminState, NodeJobKind, NodeJobResult, NodePowerState, ServerFrame};
 use vesper_realtime::node_jobs::NodeJobDispatcher;
 use vesper_realtime::node_lease::{NodeLeaseCoordinator, NodeRegistration};
 

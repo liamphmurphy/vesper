@@ -1,6 +1,6 @@
 //! Generated images a Node Link node staged for a chat turn. The node uploads
 //! each outbox image to a lease-scoped slot beside the turn's transcript
-//! (`vesper_proto::runner_node::image_slot_key`); settlement promotes them to
+//! (`vesper_node_proto::image_slot_key`); settlement promotes them to
 //! chat attachments only after checking that each one really is an image and
 //! that its owner's generated-image quota has room. The caller checks the
 //! frozen run allows image generation before calling [`collect`].
@@ -9,7 +9,7 @@ use sqlx::PgPool;
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 use vesper_core::blob::{BlobError, Store};
-use vesper_proto::runner_node::{IMAGE_BYTES, IMAGE_SLOTS, image_slot_key};
+use vesper_node_proto::{IMAGE_BYTES, IMAGE_SLOTS, image_slot_key};
 
 use super::chat::GeneratedImage;
 use crate::runs::attachments::{

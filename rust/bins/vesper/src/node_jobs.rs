@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use uuid::Uuid;
 use vesper_node::{BoxNodeFuture, NodeJobContext, NodeJobHandler, NodeJobRegistry};
-use vesper_proto::runner_node::{NodeJobKind, NodeJobRequest, NodeJobResult};
+use vesper_node_proto::{NodeJobKind, NodeJobRequest, NodeJobResult};
 use vesper_runner::engine::microvm_backend::MicroVm;
 use vesper_runner::engine::microvm_utility::LoginSpec;
 use vesper_runner::engine::signin::{build_antigravity_auth_bundle, is_antigravity_login_file};

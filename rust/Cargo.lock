@@ -8076,7 +8076,7 @@ dependencies = [
  "vesper-knowledge",
  "vesper-mcp",
  "vesper-node",
- "vesper-proto",
+ "vesper-node-proto",
  "vesper-realtime",
  "vesper-runner",
  "vesper-search",
@@ -8614,6 +8614,7 @@ dependencies = [
  "vesper-harness",
  "vesper-http-base",
  "vesper-knowledge",
+ "vesper-node-proto",
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
@@ -8651,6 +8652,7 @@ dependencies = [
  "vesper-http-base",
  "vesper-http-comms",
  "vesper-knowledge",
+ "vesper-node-proto",
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
@@ -8679,6 +8681,7 @@ dependencies = [
  "vesper-http-base",
  "vesper-http-comms",
  "vesper-knowledge",
+ "vesper-node-proto",
  "vesper-proto",
  "vesper-runner",
  "vesper-search",
@@ -8712,6 +8715,7 @@ dependencies = [
  "vesper-http-base",
  "vesper-http-runs",
  "vesper-knowledge",
+ "vesper-node-proto",
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
@@ -8745,6 +8749,7 @@ dependencies = [
  "vesper-http-base",
  "vesper-http-dev",
  "vesper-knowledge",
+ "vesper-node-proto",
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
@@ -8844,6 +8849,7 @@ dependencies = [
  "vesper-guest-proto",
  "vesper-harness",
  "vesper-knowledge",
+ "vesper-node-proto",
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner",
@@ -8907,7 +8913,16 @@ dependencies = [
  "url",
  "uuid",
  "vesper-harness",
+ "vesper-node-proto",
  "vesper-proto",
+]
+
+[[package]]
+name = "vesper-node-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -8943,6 +8958,7 @@ dependencies = [
  "uuid",
  "vesper-core",
  "vesper-db",
+ "vesper-node-proto",
  "vesper-proto",
 ]
 
@@ -8987,6 +9003,7 @@ dependencies = [
  "vesper-guest-proto",
  "vesper-harness",
  "vesper-microvm",
+ "vesper-node-proto",
  "vesper-proto",
  "vesper-realtime",
  "vesper-runner-base",
@@ -9023,7 +9040,7 @@ dependencies = [
  "vesper-core",
  "vesper-db",
  "vesper-harness",
- "vesper-proto",
+ "vesper-node-proto",
  "vesper-realtime",
  "vesper-search",
 ]
@@ -9113,7 +9130,7 @@ dependencies = [
  "url",
  "vesper-client-api",
  "vesper-client-store",
- "vesper-proto",
+ "vesper-node-proto",
 ]
 
 [[package]]
@@ -9136,7 +9153,7 @@ dependencies = [
  "vesper-client-store",
  "vesper-harness",
  "vesper-node",
- "vesper-proto",
+ "vesper-node-proto",
  "vesper-transport",
 ]
 

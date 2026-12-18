@@ -9,7 +9,7 @@ use tokio::fs;
 use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
 use vesper_harness::agentdef::HARNESSES;
-use vesper_proto::runner_node::{
+use vesper_node_proto::{
     NodeAdminState, NodeDiskStats, NodePowerState, RUNNER_NODE_ENROLL_PATH, RUNNER_TOKEN_PREFIX,
 };
 

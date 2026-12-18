@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use vesper_node::{BoxNodeFuture, NodeJobContext, NodeJobHandler, NodeJobRegistry, NodeLinkConfig};
-use vesper_proto::runner_node::{NodeJobKind, NodeJobRequest, NodeJobResult};
+use vesper_node_proto::{NodeJobKind, NodeJobRequest, NodeJobResult};
 use vesper_runner::localmodel::{
     ChatCompletionRequest, ChatMessage, Client, locality::mesh_inference_model,
 };

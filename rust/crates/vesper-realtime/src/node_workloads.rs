@@ -11,9 +11,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::oneshot;
 use uuid::Uuid;
-use vesper_proto::runner_node::{
-    ServerFrame, WorkloadAction, WorkloadKind, WorkloadSpec, WorkloadState,
-};
+use vesper_node_proto::{ServerFrame, WorkloadAction, WorkloadKind, WorkloadSpec, WorkloadState};
 
 use crate::node_lease::{NodeLeaseCoordinator, NodeLeaseError};
 
@@ -380,7 +378,7 @@ impl NodeWorkloadTracker {
         payload: serde_json::Value,
         wait: WaitPolicy,
     ) -> Result<TrackedWorkload, NodeWorkloadError> {
-        use vesper_proto::runner_node::NodeAdminState;
+        use vesper_node_proto::NodeAdminState;
         let prefix = match kind {
             WorkloadKind::Playground => "playground",
             WorkloadKind::DevSession => "dev",
@@ -679,7 +677,7 @@ mod tests {
     // ---- request/reply correlation, scope lifecycle and pruning ----
 
     use std::sync::Arc;
-    use vesper_proto::runner_node::{NodeAdminState, NodeDiskStats, NodePowerState};
+    use vesper_node_proto::{NodeAdminState, NodeDiskStats, NodePowerState};
 
     use crate::node_lease::{NodeConnectionHandle, NodeRegistration};
 

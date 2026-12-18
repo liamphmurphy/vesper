@@ -927,7 +927,7 @@ impl MicroVmNodeTurnExecutor {
     /// legacy runner's `ensure_chat_nix_packages` did. Failures are reported
     /// as lifecycle events and never fail the turn.
     async fn ensure_nix_packages(&self, ctx: &vesper_node::TurnExecutionContext) {
-        use vesper_proto::runner_node::RunnerTurnEvent;
+        use vesper_node_proto::RunnerTurnEvent;
         use vesper_runner::engine::vm_deps::missing_nix_packages;
         use vesper_runner::vmdeps::{MAX_REQUEST_PACKAGES, default_workspace_config};
 
@@ -1090,7 +1090,7 @@ impl MicroVmNodeTurnExecutor {
             use vesper_harness::core::{
                 ImageAttachment, Turn as HarnessTurn, Workspace as HarnessWorkspace,
             };
-            use vesper_proto::runner_node::RunnerTurnEvent;
+            use vesper_node_proto::RunnerTurnEvent;
             use vesper_runner::engine::backend::ExecSpec;
             use vesper_runner::engine::prepare::{SSH_KEY_ENV, chat_repo_setup_script};
 
@@ -1627,7 +1627,7 @@ impl MicroVmNodeTurnExecutor {
                     let _ = ctx.event_tx.send(RunnerTurnEvent::RunEvent {
                         event_type: "lifecycle".to_string(),
                         payload: serde_json::json!({
-                            "state": vesper_proto::runner_node::TURN_CODE_CHANGES_STATE,
+                            "state": vesper_node_proto::TURN_CODE_CHANGES_STATE,
                             "changes": list,
                         }),
                     });
@@ -1663,12 +1663,12 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
 
     fn execute_turn_job<'a>(
         &'a self,
-        req: vesper_proto::runner_node::TurnJobRequest,
+        req: vesper_node_proto::TurnJobRequest,
         cancel: CancellationToken,
-        event_tx: tokio::sync::mpsc::UnboundedSender<vesper_proto::runner_node::RunnerTurnEvent>,
-    ) -> Pin<Box<dyn Future<Output = vesper_proto::runner_node::TurnJobResult> + Send + 'a>> {
+        event_tx: tokio::sync::mpsc::UnboundedSender<vesper_node_proto::RunnerTurnEvent>,
+    ) -> Pin<Box<dyn Future<Output = vesper_node_proto::TurnJobResult> + Send + 'a>> {
         Box::pin(async move {
-            use vesper_proto::runner_node::{TurnJobKind, TurnJobResult};
+            use vesper_node_proto::{TurnJobKind, TurnJobResult};
             if cancel.is_cancelled() {
                 return TurnJobResult {
                     job_id: req.job_id,

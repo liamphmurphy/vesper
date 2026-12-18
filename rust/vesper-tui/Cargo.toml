@@ -29,5 +29,5 @@ vesper-client-rich-blocks.workspace = true
 vesper-client-store.workspace = true
 vesper-harness.workspace = true
 vesper-node = { path = "../crates/vesper-node" }
-vesper-proto.workspace = true
+vesper-node-proto.workspace = true
 vesper-transport = { path = "../vesper-transport" }

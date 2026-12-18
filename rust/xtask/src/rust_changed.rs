@@ -1289,4 +1289,35 @@ mod tests {
         );
         assert_eq!(child_env(Some(" "), Some("")), (None, "2".to_string()));
     }
+
+    #[test]
+    fn vesper_node_proto_changes_do_not_affect_vesper_client() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("repo root");
+        let meta = cargo_metadata(root).expect("cargo metadata");
+        let ws = Workspace::from_metadata(&meta, root).expect("workspace");
+        let p = plan_mode(
+            Mode::Test,
+            &strs(&["rust/crates/vesper-node-proto/src/runner_node.rs"]),
+            &ws,
+            &BTreeMap::new(),
+            false,
+            true,
+            &BTreeSet::new(),
+        );
+        assert!(p.full_reason.is_none(), "{p:?}");
+        assert_eq!(p.direct, set(&["vesper-node-proto"]));
+        assert!(
+            !p.affected.contains("vesper-client"),
+            "vesper-client must stay decoupled from vesper-node-proto: {:?}",
+            p.affected
+        );
+        assert!(
+            !p.affected.contains("vesper-client-store"),
+            "vesper-client-store must stay decoupled from vesper-node-proto: {:?}",
+            p.affected
+        );
+    }
 }
