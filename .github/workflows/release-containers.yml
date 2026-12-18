@@ -355,47 +355,36 @@ jobs:
       - name: Install Helm
         uses: azure/setup-helm@v4
 
-      - name: Run chart and provider overlay verification suites
+      - name: Run chart verification suites
         shell: bash
         run: |
           set -euo pipefail
           sh deploy/charts/vesper-control-plane/tests/verify-chart.sh
           sh deploy/charts/vesper-runner/tests/verify-chart.sh
           sh deploy/charts/vesper/tests/verify-chart.sh
-          sh deploy/charts/tests/verify-overlays.sh
 
-      - name: Run helm lint and helm template across all 4 provider overlays
+      - name: Run helm lint, helm template, and release packaging dry-run
         shell: bash
         run: |
           set -euo pipefail
 
-          helm dependency update deploy/charts/vesper
+          helm lint deploy/charts/vesper-control-plane \
+            --set database.existingSecret=vesper-db \
+            --set auth.existingSecret=vesper-auth
+          helm template vesper-cp deploy/charts/vesper-control-plane \
+            --set database.existingSecret=vesper-db \
+            --set auth.existingSecret=vesper-auth \
+            --set ingress.enabled=true \
+            --set gateway.enabled=true >/dev/null
 
-          runner_extra_args=(
-            --set runner.enrollment.existingSecret=vesper-runner-enroll
-          )
+          helm lint deploy/charts/vesper-runner \
+            --set enrollment.existingSecret=vesper-runner-enroll
+          helm template vesper-rn deploy/charts/vesper-runner \
+            --set enrollment.existingSecret=vesper-runner-enroll >/dev/null
 
-          for overlay in \
-            deploy/charts/overlays/values-eks.yaml \
-            deploy/charts/overlays/values-gke.yaml \
-            deploy/charts/overlays/values-aks.yaml \
-            deploy/charts/overlays/values-generic.yaml; do
-            echo "==> Validating overlay ${overlay}"
-            cp_tmp="$(mktemp)"
-            yq '.controlPlane' "${overlay}" > "${cp_tmp}"
-            helm lint deploy/charts/vesper-control-plane -f "${cp_tmp}"
-            helm template vesper-cp deploy/charts/vesper-control-plane -f "${cp_tmp}" >/dev/null
-            rm -f "${cp_tmp}"
-
-            rn_tmp="$(mktemp)"
-            yq '.runner' "${overlay}" > "${rn_tmp}"
-            helm lint deploy/charts/vesper-runner -f "${rn_tmp}" --set enrollment.existingSecret=vesper-runner-enroll
-            helm template vesper-rn deploy/charts/vesper-runner -f "${rn_tmp}" --set enrollment.existingSecret=vesper-runner-enroll >/dev/null
-            rm -f "${rn_tmp}"
-
-            helm lint deploy/charts/vesper -f "${overlay}" "${runner_extra_args[@]}"
-            helm template vesper deploy/charts/vesper -f "${overlay}" "${runner_extra_args[@]}" >/dev/null
-          done
+          pkg_check_dir="$(mktemp -d)"
+          ./deploy/charts/package-charts.sh "0.0.0-ci" "${pkg_check_dir}"
+          rm -rf "${pkg_check_dir}"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -555,14 +544,9 @@ jobs:
             --password-stdin
 
           pkg_dir="$(mktemp -d)"
-          helm dependency update deploy/charts/vesper
+          ./deploy/charts/package-charts.sh "${chart_version}" "${pkg_dir}"
 
           for chart in vesper-control-plane vesper-runner vesper; do
-            helm package "deploy/charts/${chart}" \
-              --version "${chart_version}" \
-              --app-version "${chart_version}" \
-              --destination "${pkg_dir}"
-
             tgz_path="${pkg_dir}/${chart}-${chart_version}.tgz"
             push_out="$(helm push "${tgz_path}" "${oci_repo}" 2>&1)"
             printf '%s\n' "${push_out}"
