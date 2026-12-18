@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
+#[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -46,6 +47,7 @@ pub use crate::executor::{
 use crate::jobs::{NodeConfigHandler, NodeJobContext, NodeJobRegistry, WorkloadHandler};
 
 /// Parses Linux `/sys/class/power_supply` directory entries into [`NodePowerState`].
+#[cfg(any(target_os = "linux", test))]
 #[must_use]
 pub(crate) fn probe_sysfs_power_supply(power_supply_dir: &Path) -> NodePowerState {
     let Ok(entries) = std::fs::read_dir(power_supply_dir) else {

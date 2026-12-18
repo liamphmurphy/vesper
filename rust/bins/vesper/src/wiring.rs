@@ -31,8 +31,7 @@ use vesper_runner::engine::pr_gates::{
 };
 use vesper_runner::engine::push_staging::{
     BUNDLE_MARKER, GitHubPullRequest, PushGitHub, STAGED_MARKER, STAGING_PREFIX, WORKFLOWS_MARKER,
-    bundle_path, bundle_script, last_line, marker_value, push_bundle_script, push_error_detail,
-    stage_dir,
+    bundle_path, bundle_script, last_line, marker_value, push_error_detail, stage_dir,
 };
 use vesper_runner::engine::runner_lifecycle::{RunCtx, Runner, redact};
 use vesper_runner::prgates::config::RepoConfig as RunnerRepoConfig;
@@ -568,23 +567,19 @@ async fn push_branch_objects_inner(
         let host_bare = tmp.path().join("draft.git");
         run_host_push_bundle(ctx, &host_bundle, &host_bare, https, staging, token, true).await
     } else {
-        let (o, e) = r
-            .run_script_output(
-                ctx,
-                c.run.id,
-                "vesper-draft-push",
-                &push_bundle_script(
-                    guest_bundle,
-                    temp_bare,
-                    https,
-                    staging,
-                    true,
-                    r.isolates_git(),
-                ),
-                &env,
-            )
-            .await;
-        (redact(&o, &env), e.map(|e| redact(&e.to_string(), &env)))
+        r.run_workspace_bundle_push(
+            ctx,
+            c.run.id,
+            "vesper-draft-push",
+            guest_bundle,
+            temp_bare,
+            https,
+            staging,
+            true,
+            false,
+            token,
+        )
+        .await
     };
     if let Some(err) = err {
         return fail(format!(

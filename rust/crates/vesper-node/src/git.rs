@@ -206,7 +206,7 @@ fn validate_git_ref_arg(label: &str, value: &str) -> Result<(), NodeError> {
 const GIT_SAFETY_CONFIG: &[&str] = &[
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
-    "core.sshCommand=ssh",
+    "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=10",
     "core.pager=cat",
     "core.askPass=",
     "core.editor=true",
@@ -755,6 +755,9 @@ async fn harden_repo(repo_dir: &Path, root: &Path) -> Result<RepoGitPaths, NodeE
 struct PinnedCheckout {
     origin_url: String,
     trusted_commits: Vec<String>,
+    /// Set when a host-mode SSH clone fell back to GitHub HTTPS so later turns
+    /// keep HTTPS instead of flipping `origin` back to an unusable SSH remote.
+    ssh_fallback: bool,
 }
 
 static PINNED_CHECKOUTS: LazyLock<Mutex<HashMap<PathBuf, PinnedCheckout>>> =
@@ -779,23 +782,148 @@ fn pinned_checkout(dir: &Path) -> Option<PinnedCheckout> {
 pub fn pin_checkout_origin(dir: &Path, origin_url: &str) -> Result<(), NodeError> {
     validate_remote_url(origin_url)?;
     let trusted = pinned_checkout(dir)
-        .filter(|p| p.origin_url == origin_url.trim())
+        .filter(|p| same_github_repo_or_url(&p.origin_url, origin_url.trim()))
         .map(|p| p.trusted_commits)
         .unwrap_or_default();
-    record_pinned_checkout(dir, origin_url.trim(), trusted);
+    record_pinned_checkout(dir, origin_url.trim(), trusted, false);
     Ok(())
 }
 
-fn record_pinned_checkout(dir: &Path, origin_url: &str, trusted_commits: Vec<String>) {
+fn record_pinned_checkout(
+    dir: &Path,
+    origin_url: &str,
+    trusted_commits: Vec<String>,
+    ssh_fallback: bool,
+) {
     if let Ok(mut m) = PINNED_CHECKOUTS.lock() {
         m.insert(
             pin_key(dir),
             PinnedCheckout {
                 origin_url: origin_url.to_string(),
                 trusted_commits,
+                ssh_fallback,
             },
         );
     }
+}
+
+fn parse_github_owner_repo(rest: &str) -> Option<(&str, &str)> {
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let (owner, repo) = rest.split_once('/')?;
+    if owner.is_empty()
+        || repo.is_empty()
+        || repo.contains('/')
+        || owner.starts_with('-')
+        || repo.starts_with('-')
+        || owner == "."
+        || owner == ".."
+        || repo == "."
+        || repo == ".."
+    {
+        return None;
+    }
+    let valid = |s: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    if !valid(owner) || !valid(repo) {
+        return None;
+    }
+    Some((owner, repo))
+}
+
+/// Rewrites a `https://github.com/<owner>/<repo>[.git]` URL to its SSH form
+/// (`git@github.com:<owner>/<repo>.git`). Returns `None` for non-GitHub URLs,
+/// already-SSH URLs, or URLs with extra path segments or unsafe characters.
+#[must_use]
+pub fn github_https_to_ssh(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let prefix_len = "https://github.com/".len();
+    let head = trimmed.get(..prefix_len)?;
+    if !head.eq_ignore_ascii_case("https://github.com/") {
+        return None;
+    }
+    let rest = trimmed.get(prefix_len..)?;
+    let (owner, repo) = parse_github_owner_repo(rest)?;
+    Some(format!("git@github.com:{owner}/{repo}.git"))
+}
+
+/// Rewrites a `git@github.com:<owner>/<repo>[.git]` URL to its HTTPS form
+/// (`https://github.com/<owner>/<repo>.git`). Used for graceful fallback when
+/// host SSH is unreachable or unauthorized and a GitHub HTTPS token is available.
+#[must_use]
+pub fn github_ssh_to_https(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let prefix_len = "git@github.com:".len();
+    let head = trimmed.get(..prefix_len)?;
+    if !head.eq_ignore_ascii_case("git@github.com:") {
+        return None;
+    }
+    let rest = trimmed.get(prefix_len..)?;
+    let (owner, repo) = parse_github_owner_repo(rest)?;
+    Some(format!("https://github.com/{owner}/{repo}.git"))
+}
+
+fn same_github_repo_or_url(a: &str, b: &str) -> bool {
+    a == b
+        || github_https_to_ssh(a).is_some_and(|s| s.eq_ignore_ascii_case(b))
+        || github_https_to_ssh(b).is_some_and(|s| s.eq_ignore_ascii_case(a))
+}
+
+/// Whether the host environment has local SSH configuration (a turn-supplied
+/// `GIT_SSH_COMMAND`, a live `SSH_AUTH_SOCK`, or `~/.ssh/config` / standard
+/// OpenSSH private keys under `home`).
+#[must_use]
+pub fn host_ssh_configured(
+    cred_env: &BTreeMap<String, String>,
+    home: Option<&Path>,
+    ssh_auth_sock: Option<&OsStr>,
+) -> bool {
+    if cred_env
+        .get("GIT_SSH_COMMAND")
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return true;
+    }
+    if ssh_auth_sock.is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    let Some(home) = home else {
+        return false;
+    };
+    let ssh_dir = home.join(".ssh");
+    const CANDIDATES: &[&str] = &[
+        "config",
+        "id_ed25519",
+        "id_rsa",
+        "id_ecdsa",
+        "id_ed25519_sk",
+        "id_ecdsa_sk",
+    ];
+    CANDIDATES.iter().any(|name| ssh_dir.join(name).exists())
+}
+
+/// Rewrites GitHub HTTPS checkout URLs to SSH when running in host mode with
+/// local SSH configured, leaving non-GitHub, local, and non-host checkouts intact.
+#[must_use]
+pub fn resolve_host_repo_checkouts(
+    repos: &[RepoCheckoutSpec],
+    prefer_ssh: bool,
+) -> Vec<RepoCheckoutSpec> {
+    if !prefer_ssh {
+        return repos.to_vec();
+    }
+    repos
+        .iter()
+        .map(|repo| {
+            let mut cloned = repo.clone();
+            if let Some(ssh) = github_https_to_ssh(&repo.clone_url) {
+                cloned.clone_url = ssh;
+            }
+            cloned
+        })
+        .collect()
 }
 
 /// Accepts only `https://`, `ssh://` and scp-like `[user@]host:path` remotes
@@ -1697,6 +1825,40 @@ async fn hydrate_repo_checkpoint(
     Ok(())
 }
 
+/// Runs `git fetch --depth=50 origin` and probes `ls-remote --heads --tags` on
+/// failure to distinguish a genuinely empty remote (which makes shallow fetch
+/// exit 1 with no output) from a real fetch error, without falling back to an
+/// unbounded full fetch on non-empty remotes.
+async fn fetch_initial_origin(
+    target_dir: &Path,
+    cred_env: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> Result<Result<bool, GitCmdOutput>, NodeError> {
+    let fetch_out = run_git(
+        target_dir,
+        cred_env,
+        &[],
+        &["fetch", "--depth=50", "origin"],
+        Some(cancel),
+    )
+    .await?;
+    if fetch_out.success {
+        return Ok(Ok(false));
+    }
+    let ls_out = run_git(
+        target_dir,
+        cred_env,
+        &[],
+        &["ls-remote", "--heads", "--tags", "origin"],
+        Some(cancel),
+    )
+    .await?;
+    if ls_out.success && ls_out.stdout_trimmed().is_empty() {
+        return Ok(Ok(true));
+    }
+    Ok(Err(fetch_out))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn initialize_repo_checkout(
     target_dir: &Path,
@@ -1706,7 +1868,7 @@ async fn initialize_repo_checkout(
     hydrate_from_checkpoint: bool,
     cred_env: &BTreeMap<String, String>,
     cancel: &CancellationToken,
-) -> Result<(), NodeError> {
+) -> Result<(String, bool), NodeError> {
     // Arm rollback before `git init` so any error or cancellation removes the
     // half-initialized `.git` directory instead of letting the next turn treat
     // `target_dir` as already cloned and silently skip the initial fetch.
@@ -1737,36 +1899,44 @@ async fn initialize_repo_checkout(
         ));
     }
 
-    let fetch_out = run_git(
-        target_dir,
-        cred_env,
-        &[],
-        &["fetch", "--depth=50", "origin"],
-        Some(cancel),
-    )
-    .await?;
-    let mut remote_is_empty = false;
-    if !fetch_out.success {
-        // Git exits 1 with empty output when shallow-fetching a remote with no
-        // branches or tags. Probe with `ls-remote --heads --tags` before failing
-        // so genuinely empty repos initialize cleanly without falling back to an
-        // unbounded full fetch on non-empty remotes.
-        let ls_out = run_git(
+    let mut effective_url = clone_url.to_string();
+    let mut used_ssh_fallback = false;
+    let mut fetch_result = fetch_initial_origin(target_dir, cred_env, cancel).await?;
+    let has_explicit_ssh = cred_env
+        .get("GIT_SSH_COMMAND")
+        .is_some_and(|v| !v.trim().is_empty());
+    if fetch_result.is_err()
+        && !has_explicit_ssh
+        && has_github_token(cred_env)
+        && let Some(https_fallback) = github_ssh_to_https(clone_url)
+    {
+        tracing::warn!(
+            ssh_url = %clone_url,
+            https_url = %https_fallback,
+            "host SSH fetch failed; falling back to GitHub HTTPS token"
+        );
+        let set_fallback = run_git(
             target_dir,
             cred_env,
             &[],
-            &["ls-remote", "--heads", "--tags", "origin"],
+            &["remote", "set-url", "origin", &https_fallback],
             Some(cancel),
         )
         .await?;
-        if ls_out.success && ls_out.stdout_trimmed().is_empty() {
-            remote_is_empty = true;
-        } else {
+        if set_fallback.success {
+            effective_url = https_fallback;
+            used_ssh_fallback = true;
+            fetch_result = fetch_initial_origin(target_dir, cred_env, cancel).await?;
+        }
+    }
+    let remote_is_empty = match fetch_result {
+        Ok(empty) => empty,
+        Err(fetch_out) => {
             return Err(NodeError::Protocol(
                 fetch_out.error_detail("git fetch --depth=50 origin failed"),
             ));
         }
-    }
+    };
 
     checkout_initial_ref(
         target_dir,
@@ -1779,7 +1949,7 @@ async fn initialize_repo_checkout(
     .await?;
 
     rollback.disarm();
-    Ok(())
+    Ok((effective_url, used_ssh_fallback))
 }
 
 /// Materializes all `repo_checkouts` into `workspace_dir`, configures repo-local
@@ -1835,6 +2005,8 @@ pub async fn prepare_repo_checkouts(
         canonical_within(&target_dir, &workspace_canon, "checkout directory")?;
 
         let clone_url = repo.clone_url.trim();
+        let mut effective_url = clone_url.to_string();
+        let mut used_ssh_fallback = false;
         let git_marker = target_dir.join(".git");
         let has_git = fs::symlink_metadata(&git_marker).await.is_ok();
         let mut fetched_fresh = false;
@@ -1848,7 +2020,7 @@ pub async fn prepare_repo_checkouts(
             }
             validate_remote_url(clone_url)?;
 
-            initialize_repo_checkout(
+            let (resolved_url, fell_back) = initialize_repo_checkout(
                 &target_dir,
                 &git_marker,
                 repo,
@@ -1858,7 +2030,9 @@ pub async fn prepare_repo_checkouts(
                 cancel,
             )
             .await?;
-            record_pinned_checkout(&target_dir, clone_url, Vec::new());
+            effective_url = resolved_url;
+            used_ssh_fallback = fell_back;
+            record_pinned_checkout(&target_dir, &effective_url, Vec::new(), used_ssh_fallback);
             fetched_fresh = true;
         } else {
             // An existing checkout was written by an earlier turn's agent:
@@ -1866,11 +2040,21 @@ pub async fn prepare_repo_checkouts(
             harden_repo(&target_dir, &target_dir).await?;
             if !clone_url.is_empty() {
                 validate_remote_url(clone_url)?;
-                let trusted = pinned_checkout(&target_dir)
-                    .filter(|p| p.origin_url == clone_url)
-                    .map(|p| p.trusted_commits)
-                    .unwrap_or_default();
-                record_pinned_checkout(&target_dir, clone_url, trusted);
+                let existing_pin = pinned_checkout(&target_dir);
+                if let Some(pin) = existing_pin.as_ref()
+                    && pin.ssh_fallback
+                    && github_ssh_to_https(clone_url)
+                        .is_some_and(|h| h.eq_ignore_ascii_case(&pin.origin_url))
+                {
+                    effective_url = pin.origin_url.clone();
+                    used_ssh_fallback = true;
+                } else {
+                    let trusted = existing_pin
+                        .filter(|p| same_github_repo_or_url(&p.origin_url, clone_url))
+                        .map(|p| p.trusted_commits)
+                        .unwrap_or_default();
+                    record_pinned_checkout(&target_dir, clone_url, trusted, false);
+                }
             }
             enforce_origin_url(&target_dir, cred_env).await?;
         }
@@ -1956,7 +2140,7 @@ pub async fn prepare_repo_checkouts(
                 trusted.push(out.stdout_trimmed());
             }
             trusted.retain(|s| !s.is_empty());
-            record_pinned_checkout(&target_dir, clone_url, trusted);
+            record_pinned_checkout(&target_dir, &effective_url, trusted, used_ssh_fallback);
         }
     }
 
@@ -3036,7 +3220,7 @@ mod hardening_tests {
         let cancel = CancellationToken::new();
         let env = BTreeMap::new();
         let bare_url = bare.to_str().unwrap().to_string();
-        record_pinned_checkout(&checkout, &bare_url, Vec::new());
+        record_pinned_checkout(&checkout, &bare_url, Vec::new(), false);
         let decoy = tmp.path().join("decoy.git");
         git(
             tmp.path(),
@@ -3396,5 +3580,198 @@ mod hardening_tests {
             !ws.join("repo/.git").exists(),
             "failed initial checkout should remove half-initialized .git"
         );
+    }
+
+    #[test]
+    fn github_https_and_ssh_url_rewriting() {
+        assert_eq!(
+            github_https_to_ssh("https://github.com/liamphmurphy/vesper.git").as_deref(),
+            Some("git@github.com:liamphmurphy/vesper.git")
+        );
+        assert_eq!(
+            github_https_to_ssh("HTTPS://GitHub.com/Acme/App/").as_deref(),
+            Some("git@github.com:Acme/App.git")
+        );
+        assert_eq!(
+            github_https_to_ssh("git@github.com:liamphmurphy/vesper.git"),
+            None
+        );
+        assert_eq!(github_https_to_ssh("https://gitlab.com/acme/app.git"), None);
+        assert_eq!(
+            github_https_to_ssh("https://github.com/acme/app/extra"),
+            None
+        );
+        assert_eq!(github_https_to_ssh("https://github.com/-bad/app"), None);
+        assert_eq!(github_https_to_ssh("https://github.com/acme/.."), None);
+
+        assert_eq!(
+            github_ssh_to_https("git@github.com:liamphmurphy/vesper.git").as_deref(),
+            Some("https://github.com/liamphmurphy/vesper.git")
+        );
+        assert_eq!(
+            github_ssh_to_https("git@github.com:Acme/App").as_deref(),
+            Some("https://github.com/Acme/App.git")
+        );
+        assert_eq!(github_ssh_to_https("https://github.com/acme/app.git"), None);
+    }
+
+    #[test]
+    fn host_ssh_configured_checks_env_agent_and_ssh_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let empty_env = BTreeMap::new();
+        assert!(!host_ssh_configured(&empty_env, Some(tmp.path()), None));
+        assert!(host_ssh_configured(
+            &empty_env,
+            Some(tmp.path()),
+            Some(OsStr::new("/tmp/agent.sock"))
+        ));
+
+        let with_cmd = BTreeMap::from([("GIT_SSH_COMMAND".into(), "ssh -i /tmp/k".into())]);
+        assert!(host_ssh_configured(&with_cmd, Some(tmp.path()), None));
+
+        std::fs::create_dir_all(tmp.path().join(".ssh")).expect("mkdir .ssh");
+        assert!(!host_ssh_configured(&empty_env, Some(tmp.path()), None));
+
+        std::fs::write(tmp.path().join(".ssh/id_ed25519"), "fake").expect("write key");
+        assert!(host_ssh_configured(&empty_env, Some(tmp.path()), None));
+    }
+
+    #[test]
+    fn resolve_host_repo_checkouts_rewrites_only_github_https_when_enabled() {
+        let repos = vec![
+            RepoCheckoutSpec {
+                name: "vesper".into(),
+                clone_url: "https://github.com/liamphmurphy/vesper.git".into(),
+                ..Default::default()
+            },
+            RepoCheckoutSpec {
+                name: "other".into(),
+                clone_url: "https://gitlab.com/acme/other.git".into(),
+                ..Default::default()
+            },
+            RepoCheckoutSpec {
+                name: "already-ssh".into(),
+                clone_url: "git@github.com:acme/already.git".into(),
+                ..Default::default()
+            },
+        ];
+
+        let unchanged = resolve_host_repo_checkouts(&repos, false);
+        assert_eq!(
+            unchanged[0].clone_url,
+            "https://github.com/liamphmurphy/vesper.git"
+        );
+
+        let rewritten = resolve_host_repo_checkouts(&repos, true);
+        assert_eq!(
+            rewritten[0].clone_url,
+            "git@github.com:liamphmurphy/vesper.git"
+        );
+        assert_eq!(rewritten[1].clone_url, "https://gitlab.com/acme/other.git");
+        assert_eq!(rewritten[2].clone_url, "git@github.com:acme/already.git");
+    }
+
+    #[tokio::test]
+    async fn existing_https_checkout_upgrades_origin_to_ssh_on_host_turn() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (bare, checkout) = remote_and_clone(tmp.path());
+        let bare_url = bare.to_str().unwrap();
+
+        // Simulate an existing checkout whose origin was previously pinned to HTTPS.
+        git(
+            &checkout,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/liamphmurphy/vesper.git",
+            ],
+        );
+        record_pinned_checkout(
+            &checkout,
+            "https://github.com/liamphmurphy/vesper.git",
+            vec!["deadbeef".into()],
+            false,
+        );
+
+        let ssh_spec = RepoCheckoutSpec {
+            name: "vesper".into(),
+            clone_url: "git@github.com:liamphmurphy/vesper.git".into(),
+            target_dir: ".".into(),
+            ..Default::default()
+        };
+        let cancel = CancellationToken::new();
+        prepare_repo_checkouts(
+            &checkout,
+            &[ssh_spec],
+            false,
+            None,
+            &BTreeMap::new(),
+            "Tester",
+            "tester@example.com",
+            &cancel,
+        )
+        .await
+        .expect("upgrade existing checkout origin to ssh");
+
+        assert_eq!(
+            git(&checkout, &["remote", "get-url", "origin"]),
+            "git@github.com:liamphmurphy/vesper.git"
+        );
+        // Trusted commits carry across the HTTPS -> SSH upgrade of the same repo.
+        let pin = pinned_checkout(&checkout).expect("pinned");
+        assert_eq!(pin.origin_url, "git@github.com:liamphmurphy/vesper.git");
+        assert_eq!(pin.trusted_commits, vec!["deadbeef".to_string()]);
+        let _ = bare_url;
+    }
+
+    #[tokio::test]
+    async fn existing_checkout_preserves_https_after_ssh_fallback() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (_bare, checkout) = remote_and_clone(tmp.path());
+
+        git(
+            &checkout,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/liamphmurphy/vesper.git",
+            ],
+        );
+        record_pinned_checkout(
+            &checkout,
+            "https://github.com/liamphmurphy/vesper.git",
+            vec!["cafebabe".into()],
+            true,
+        );
+
+        let ssh_spec = RepoCheckoutSpec {
+            name: "vesper".into(),
+            clone_url: "git@github.com:liamphmurphy/vesper.git".into(),
+            target_dir: ".".into(),
+            ..Default::default()
+        };
+        let cancel = CancellationToken::new();
+        prepare_repo_checkouts(
+            &checkout,
+            &[ssh_spec],
+            false,
+            None,
+            &BTreeMap::new(),
+            "Tester",
+            "tester@example.com",
+            &cancel,
+        )
+        .await
+        .expect("preserve https fallback origin");
+
+        assert_eq!(
+            git(&checkout, &["remote", "get-url", "origin"]),
+            "https://github.com/liamphmurphy/vesper.git"
+        );
+        let pin = pinned_checkout(&checkout).expect("pinned");
+        assert!(pin.ssh_fallback);
+        assert_eq!(pin.origin_url, "https://github.com/liamphmurphy/vesper.git");
     }
 }
