@@ -135,6 +135,7 @@ impl Prefs {
             "memory" => &[
                 ("Memory", "memories?limit=100"),
                 ("Recall sources", "search/source-settings"),
+                ("Memory insights", "memories/insights?status=open"),
             ],
             "prompt-templates" => &[("Templates", "prompt-templates"), ("Personas", "personas")],
             "spaces" => &[("Settings spaces", "chat-spaces")],

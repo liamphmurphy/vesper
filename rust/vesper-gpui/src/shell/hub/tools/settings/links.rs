@@ -49,6 +49,7 @@ fn search_links_keep_the_requested_persona_and_memory(cx: &mut TestAppContext) {
                 json!({"id":"older","title":"Outside the first page","summary":"Test"})
             }
             "/api/v1/chat-models" | "/api/v1/search/source-settings" => json!([]),
+            "/api/v1/memories/insights?status=open" => json!({"insights":[]}),
             _ => panic!("Unexpected {path}"),
         }
     });

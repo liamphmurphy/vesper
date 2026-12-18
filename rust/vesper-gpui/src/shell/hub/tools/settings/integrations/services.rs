@@ -92,7 +92,9 @@ impl Workspace {
             let caldav = v["kind"] == "caldav";
             let sync = format!("{path}/sync");
             let failed = !field(v, "last_error").is_empty();
-            let delete = remove(name.into(), path, cx);
+            let delete = remove(name.into(), path.clone(), cx);
+            let toggle_path = path;
+            let source_enabled = v["enabled"] != false;
             let old = v.clone();
             let owner = cx.weak_entity();
             let menu = more(("calendar", i), name).dropdown_menu(move |mut menu, _, _| {
@@ -104,6 +106,25 @@ impl Workspace {
                         },
                     ));
                 }
+                let (owner_toggle, toggle_path) = (owner.clone(), toggle_path.clone());
+                menu = menu.item(
+                    PopupMenuItem::new(if source_enabled {
+                        "Pause source"
+                    } else {
+                        "Enable source"
+                    })
+                    .on_click(move |_, w, cx| {
+                        let _ = owner_toggle.update(cx, |s, cx| {
+                            s.hub_write(
+                                Method::PATCH,
+                                toggle_path.clone(),
+                                Some(json!({"enabled": !source_enabled})),
+                                w,
+                                cx,
+                            )
+                        });
+                    }),
+                );
                 menu.item(delete())
             });
             let status = if v["enabled"] == false {
@@ -291,6 +312,23 @@ impl Workspace {
                     } else {
                         pref_status("Disabled", MUTED)
                     })
+                    .child(
+                        pref_button(link(
+                            "bridge-test-alert",
+                            "Send test alert",
+                            cx,
+                            |s, w, cx| {
+                                s.hub_write(
+                                    Method::POST,
+                                    "messaging-bridge/test".into(),
+                                    None,
+                                    w,
+                                    cx,
+                                )
+                            },
+                        ))
+                        .disabled(!enabled || self.saving_setting("Bridge")),
+                    )
                     .child(pref_button(availability)),
             )
             .child(

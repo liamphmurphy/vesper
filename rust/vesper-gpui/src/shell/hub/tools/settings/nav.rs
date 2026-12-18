@@ -262,17 +262,20 @@ impl Workspace {
                     |s, w, cx| s.start_custom_palette(w, cx),
                 )));
             }
-            "memory" => "Manage memory",
-            "secrets" => "Manage credentials",
-            "connectors" => "Manage integrations",
-            "mail" => "Mail preferences",
-            "calendar" => "Calendar sources",
-            "messaging-bridge" => "Bridge preferences",
-            "repositories" => "Repository policies",
+            "memory" => {
+                return Some(
+                    link("new-memory-header", "New memory…", cx, |s, w, cx| {
+                        s.resource_form("memory", Value::Null, w, cx)
+                    })
+                    .icon(Glyph::Plus)
+                    .primary(),
+                );
+            }
+            "secrets" | "connectors" | "mail" | "calendar" | "messaging-bridge"
+            | "repositories" | "sign-in" => return None,
             "workspace" => "Advanced settings",
             "local-models" => "Model preferences",
             "runners" => "Manage runners",
-            "sign-in" => return None,
             _ => return self.mac_action(page, cx),
         };
         Some(

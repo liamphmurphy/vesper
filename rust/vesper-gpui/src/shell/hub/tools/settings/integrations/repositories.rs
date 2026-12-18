@@ -290,6 +290,78 @@ impl Workspace {
                         "The default branch is {branch}. GitHub branch protections still apply."
                     )
                 };
+                let repo_url = url.to_owned();
+                let current_policy = policy.cloned();
+                let edit_gates = link(
+                    "edit-repo-gates",
+                    "Edit gate rules…",
+                    cx,
+                    move |s, w, cx| {
+                        let repo_url = repo_url.clone();
+                        let current_policy = current_policy.clone();
+                        let existing_cfg = current_policy
+                            .as_ref()
+                            .and_then(|p| p.get("gate_config"))
+                            .filter(|v| v.is_object())
+                            .and_then(|v| serde_json::to_string_pretty(v).ok())
+                            .unwrap_or_else(|| "{}".into());
+                        let host_sandbox = current_policy
+                            .as_ref()
+                            .is_some_and(|p| p["allow_host_mac_sandbox"] == true);
+                        s.form(
+                            format!("Gate rules · {}", display_repo(&repo_url)),
+                            "Save",
+                            vec![
+                                area("Gate config JSON", existing_cfg),
+                                item(
+                                    "Allow host Mac sandbox · yes or no",
+                                    if host_sandbox { "yes" } else { "no" },
+                                ),
+                            ],
+                            w,
+                            cx,
+                            move |s, f, w, cx| {
+                                let cfg: Value = serde_json::from_str(&f["Gate config JSON"])
+                                    .map_err(|_| "Enter valid JSON for gate config.".to_owned())?;
+                                if !cfg.is_object() {
+                                    return Err("Gate config must be a JSON object.".into());
+                                }
+                                let allow_host = match f["Allow host Mac sandbox · yes or no"]
+                                    .trim()
+                                    .to_lowercase()
+                                    .as_str()
+                                {
+                                    "yes" => true,
+                                    "no" => false,
+                                    _ => return Err("Enter yes or no.".into()),
+                                };
+                                let auto_push = current_policy
+                                    .as_ref()
+                                    .is_some_and(|p| p["auto_push"] == true);
+                                let storage = current_policy
+                                    .as_ref()
+                                    .and_then(|p| p["gate_storage"].as_str())
+                                    .filter(|s| matches!(*s, "unset" | "repo" | "vesper"))
+                                    .unwrap_or("vesper");
+                                s.hub_write(
+                                    Method::PUT,
+                                    "repository-push-policies".into(),
+                                    Some(json!({
+                                        "repository": repo_url,
+                                        "auto_push": auto_push,
+                                        "gate_storage": storage,
+                                        "gate_config": cfg,
+                                        "allow_host_mac_sandbox": allow_host,
+                                    })),
+                                    w,
+                                    cx,
+                                );
+                                Ok(())
+                            },
+                        )
+                    },
+                )
+                .text_color(rgb(BLUE));
                 detail_panel = Some(
                     stack().gap_2().child(pref_header(name)).child(
                         pref_group()
@@ -300,7 +372,7 @@ impl Workspace {
                                         "Push permission applies to every branch",
                                         hint,
                                     ))
-                                    .child(editor("repositories", "Review policy   ↗", cx)),
+                                    .child(pref_button(edit_gates)),
                             )
                             .child(meta(protections).pl(px(50.)).pb_4()),
                     ),

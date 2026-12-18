@@ -58,17 +58,6 @@ fn stamp(raw: &str) -> String {
     local.strftime(format).to_string()
 }
 
-fn editor(page: &'static str, title: &'static str, cx: &Cx) -> Button {
-    link(
-        SharedString::from(format!("open-editor-{page}")),
-        title,
-        cx,
-        move |s, _, cx| s.pref_editor(page, cx),
-    )
-    .text_color(rgb(BLUE))
-    .disabled(!crate::shell::host::managed())
-}
-
 fn more(id: impl Into<ElementId>, name: &str) -> Button {
     button(id, "")
         .icon(Glyph::Ellipsis)

@@ -215,11 +215,13 @@ impl Workspace {
                     } else {
                         "All Spaces".into()
                     };
-                    let delete = remove(
-                        string(v, "name"),
-                        format!("api-secrets/{}", field(v, "id")),
-                        cx,
-                    );
+                    let id = string(v, "id");
+                    let name = string(v, "name");
+                    let delete = remove(name.clone(), format!("api-secrets/{id}"), cx);
+                    let owner = cx.weak_entity();
+                    let edit_v = v.clone();
+                    let logs_id = id.clone();
+                    let logs_name = name.clone();
                     group = group.child(
                         list_row(i, 60.)
                             .child(
@@ -228,7 +230,7 @@ impl Workspace {
                                     .min_w(rems(8.))
                                     .child(hig::icon(Glyph::Lock, MUTED, 16.))
                                     .child(
-                                        label(string(v, "name"))
+                                        label(name.clone())
                                             .font_family("Menlo")
                                             .text_size(rems(0.8125))
                                             .truncate(),
@@ -240,7 +242,7 @@ impl Workspace {
                                     .flex_1()
                                     .min_w(rems(8.)),
                             )
-                            .when(v["kind"] == "oauth" && valid(field(v, "id")), |row| {
+                            .when(v["kind"] == "oauth" && valid(&id), |row| {
                                 let signed_in = !field(&v["oauth"], "signed_in_at").is_empty();
                                 row.child(
                                     sign_in_button(i, v, OAuth::Secret, signed_in, cx)
@@ -248,8 +250,132 @@ impl Workspace {
                                 )
                             })
                             .child(
-                                more(("api-secret", i), field(v, "name"))
-                                    .dropdown_menu(move |menu, _, _| menu.item(delete())),
+                                more(("api-secret", i), field(v, "name")).dropdown_menu(
+                                    move |menu, _, _| {
+                                        let (owner_edit, owner_logs) =
+                                            (owner.clone(), owner.clone());
+                                        let edit_v = edit_v.clone();
+                                        let logs_id = logs_id.clone();
+                                        let logs_name = logs_name.clone();
+                                        menu.item(PopupMenuItem::new("Edit…").on_click(
+                                            move |_, w, cx| {
+                                                let _ = owner_edit.update(cx, |s, cx| {
+                                                    let path = format!(
+                                                        "api-secrets/{}",
+                                                        field(&edit_v, "id")
+                                                    );
+                                                    s.form(
+                                                        format!(
+                                                            "Edit {}",
+                                                            field(&edit_v, "name")
+                                                        ),
+                                                        "Save",
+                                                        vec![
+                                                            item(
+                                                                "Allowed hosts · comma separated",
+                                                                lines(&edit_v, "allowed_hosts")
+                                                                    .join(", "),
+                                                            ),
+                                                            Field(
+                                                                "New value · leave blank to keep",
+                                                                String::new(),
+                                                                0,
+                                                            ),
+                                                            item(
+                                                                "Read policy · allow, ask, or deny",
+                                                                if field(&edit_v, "read_policy")
+                                                                    .is_empty()
+                                                                {
+                                                                    "ask"
+                                                                } else {
+                                                                    field(&edit_v, "read_policy")
+                                                                },
+                                                            ),
+                                                            item(
+                                                                "Write policy · allow, ask, or deny",
+                                                                if field(&edit_v, "write_policy")
+                                                                    .is_empty()
+                                                                {
+                                                                    "ask"
+                                                                } else {
+                                                                    field(&edit_v, "write_policy")
+                                                                },
+                                                            ),
+                                                        ],
+                                                        w,
+                                                        cx,
+                                                        move |s, f, w, cx| {
+                                                            let hosts = parts(
+                                                                &f["Allowed hosts · comma separated"],
+                                                            );
+                                                            if hosts.is_empty() {
+                                                                return Err(
+                                                                    "Enter at least one allowed host."
+                                                                        .into(),
+                                                                );
+                                                            }
+                                                            let mut body = json!({
+                                                                "allowed_hosts": hosts,
+                                                                "read_policy": f["Read policy · allow, ask, or deny"].trim(),
+                                                                "write_policy": f["Write policy · allow, ask, or deny"].trim(),
+                                                            });
+                                                            let val = f["New value · leave blank to keep"].trim();
+                                                            if !val.is_empty() {
+                                                                body["value"] = json!(val);
+                                                            }
+                                                            s.hub_write(
+                                                                Method::PATCH,
+                                                                path.clone(),
+                                                                Some(body),
+                                                                w,
+                                                                cx,
+                                                            );
+                                                            Ok(())
+                                                        },
+                                                    );
+                                                });
+                                            },
+                                        ))
+                                        .item(
+                                            PopupMenuItem::new("Call logs…").on_click(
+                                                move |_, w, cx| {
+                                                    let _ = owner_logs.update(cx, |s, cx| {
+                                                        let title = format!(
+                                                            "{logs_name} · recent calls"
+                                                        );
+                                                        s.request(
+                                                            Method::GET,
+                                                            format!(
+                                                                "/api/v1/api-secrets/{logs_id}/calls"
+                                                            ),
+                                                            None,
+                                                            w,
+                                                            cx,
+                                                            move |s, res, w, cx| match res {
+                                                                Ok(v) => {
+                                                                    let text =
+                                                                        serde_json::to_string_pretty(
+                                                                            &v,
+                                                                        )
+                                                                        .unwrap_or_else(|_| {
+                                                                            "{}".into()
+                                                                        });
+                                                                    s.result_sheet(
+                                                                        &title, &text, w, cx,
+                                                                    );
+                                                                }
+                                                                Err(e) => {
+                                                                    s.hub.notice = Some(e.into())
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                },
+                                            ),
+                                        )
+                                        .item(delete())
+                                    },
+                                ),
                             ),
                     );
                 }
@@ -295,39 +421,95 @@ impl Workspace {
         ));
         let rules = self.hub.rows("Rules", "rules");
         if self.pref_tab() == 1 {
+            let add_rule = link("add-mail-rule", "+  New rule…", cx, |s, w, cx| {
+                s.form(
+                    "New mail triage rule",
+                    "Create rule",
+                    vec![
+                        item("Name", ""),
+                        item("Match field · from, subject, or to", "subject"),
+                        item("Match value", ""),
+                        item("Action · keep, move, archive, or delete", "move"),
+                        item("Target folder · for move", ""),
+                    ],
+                    w,
+                    cx,
+                    |s, f, w, cx| {
+                        let match_field =
+                            required(&f["Match field · from, subject, or to"])?.to_lowercase();
+                        let match_value = required(&f["Match value"])?;
+                        let action =
+                            required(&f["Action · keep, move, archive, or delete"])?.to_lowercase();
+                        let target_folder = f["Target folder · for move"].trim().to_owned();
+                        if action == "move" && target_folder.is_empty() {
+                            return Err("Enter a target folder for move rules.".into());
+                        }
+                        s.hub_write(
+                            Method::POST,
+                            "mail/rules".into(),
+                            Some(json!({
+                                "name": f["Name"].trim(),
+                                "match_field": match_field,
+                                "match_value": match_value,
+                                "action": action,
+                                "target_folder": target_folder,
+                                "enabled": true,
+                            })),
+                            w,
+                            cx,
+                        );
+                        Ok(())
+                    },
+                )
+            });
             let mut group = pref_group();
             for (i, v) in rules.iter().enumerate() {
+                let id = string(v, "id");
                 let action = if v["action"] == "move" {
                     format!("Move to {}", field(v, "target_folder"))
                 } else {
-                    "Keep".into()
+                    string(v, "action")
                 };
                 let title = if field(v, "name").is_empty() {
                     field(v, "match_value")
                 } else {
                     field(v, "name")
                 };
-                group = group.child(
-                    list_row(i, 65.)
-                        .child(setting(
-                            title,
-                            format!(
-                                "{}   ·   {}   ·   {action}",
-                                field(v, "match_field"),
-                                field(v, "match_value")
-                            ),
-                        ))
-                        .child(if v["enabled"] == true {
-                            pref_status("Active", GREEN)
-                        } else {
-                            pref_status("Paused", MUTED)
-                        }),
-                );
+                let rule_title = title.to_owned();
+                let mut row_el = list_row(i, 65.)
+                    .child(setting(
+                        title,
+                        format!(
+                            "{}   ·   {}   ·   {action}",
+                            field(v, "match_field"),
+                            field(v, "match_value")
+                        ),
+                    ))
+                    .child(if v["enabled"] == true {
+                        pref_status("Active", GREEN)
+                    } else {
+                        pref_status("Paused", MUTED)
+                    });
+                if valid(&id) {
+                    row_el = row_el.child(
+                        link(("delete-mail-rule", i), "Remove…", cx, move |s, _, cx| {
+                            s.ask(
+                                format!("Remove triage rule “{rule_title}”?"),
+                                Method::DELETE,
+                                format!("mail/rules/{id}"),
+                                None,
+                                cx,
+                            )
+                        })
+                        .text_color(rgb(RED)),
+                    );
+                }
+                group = group.child(row_el);
             }
             if rules.is_empty() {
                 group = group.child(pref_row().child(meta("No triage rules.")))
             }
-            return d.child(pref_header("Triage rules")).child(group);
+            return d.child(heading("Triage rules", add_rule)).child(group);
         }
         if self.pref_tab() == 0 || mailboxes.is_empty() {
             let configure = link("mail-setup", "+  Configure mailbox…", cx, |s, w, cx| {
@@ -486,15 +668,51 @@ impl Workspace {
         }
         if self.pref_tab() == 2 {
             let old = a.clone();
+            let rm_id = string(a, "id");
+            let rm_email = string(a, "email");
             group = group.child(
                 list_row(1, 65.)
                     .child(setting("Mailbox settings", string(a, "imap_host")))
-                    .child(pref_button(link(
-                        "mail-edit",
-                        "Edit mailbox…",
-                        cx,
-                        move |s, w, cx| s.configure_mailbox(old.clone(), w, cx),
-                    ))),
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(pref_button(link(
+                                "mail-sync-contacts",
+                                "Sync contacts",
+                                cx,
+                                |s, w, cx| {
+                                    s.hub_write(
+                                        Method::POST,
+                                        "mail/contacts/sync".into(),
+                                        None,
+                                        w,
+                                        cx,
+                                    )
+                                },
+                            )))
+                            .child(pref_button(link(
+                                "mail-edit",
+                                "Edit mailbox…",
+                                cx,
+                                move |s, w, cx| s.configure_mailbox(old.clone(), w, cx),
+                            )))
+                            .when(valid(&rm_id), |r| {
+                                r.child(
+                                    link("mail-remove", "Remove…", cx, move |s, _, cx| {
+                                        s.ask(
+                                            format!(
+                                                "Remove mailbox {rm_email}? Local rules remain."
+                                            ),
+                                            Method::DELETE,
+                                            format!("mail/accounts/{rm_id}"),
+                                            None,
+                                            cx,
+                                        )
+                                    })
+                                    .text_color(rgb(RED)),
+                                )
+                            }),
+                    ),
             );
         }
         d.child(delivery.child(group))
