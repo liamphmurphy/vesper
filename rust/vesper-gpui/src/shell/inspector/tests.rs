@@ -83,6 +83,47 @@ fn review_pushes_when_the_person_skipped_the_gates() {
 }
 
 #[test]
+fn off_preset_workflow_and_config_changes_allow_one_time_push() {
+    for flag in ["workflows_modified", "config_modified"] {
+        let mut req = json!({
+            "id": "push-1",
+            "state": "pending",
+            "head_sha": "a",
+            "gate_report": {
+                "preset": "off",
+                "status": "skipped",
+                "verdict": "skipped",
+                "total_count": 0,
+                "require_override": true,
+                flag: true
+            }
+        });
+        assert!(
+            push_allowed(&req),
+            "off preset with {flag} should allow one-time push"
+        );
+        // Non-off presets with an unrequested skip must still stay blocked.
+        req["gate_report"]["preset"] = json!("standard");
+        assert!(
+            !push_allowed(&req),
+            "non-off preset with unrequested skip must stay blocked"
+        );
+        // Green checks on a non-off preset still allow one-time approval.
+        req["gate_report"]["status"] = json!("passed");
+        assert!(
+            push_allowed(&req),
+            "passed checks with {flag} should allow one-time push"
+        );
+        // A failed check (e.g. gate-storage violation) stays blocked from normal push.
+        req["gate_report"]["status"] = json!("failed");
+        assert!(
+            !push_allowed(&req),
+            "failed check with {flag} must not allow normal push"
+        );
+    }
+}
+
+#[test]
 fn failed_and_inconclusive_gates_require_explicit_override_on_current_commit() {
     let mut req = json!({
         "id": "push-1",
