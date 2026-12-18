@@ -514,6 +514,12 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     link_cfg.isolation = mode.isolation.to_string();
 
     let mut registry = vesper_node::NodeJobRegistry::new();
+    registry.register(
+        vesper_proto::runner_node::NodeJobKind::ReadWorkspaceFile,
+        Arc::new(vesper_node::ProcessReadWorkspaceFileHandler::new(
+            args.data_dir.join("workspaces"),
+        )),
+    );
     mesh::configure(&mut link_cfg, &mut registry)?;
     let client = NodeLinkClient::new(link_cfg, executor)
         .context("build NodeLinkClient")?
@@ -850,12 +856,22 @@ pub async fn spawn_local_loopback_node(
     let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir).with_sandbox_mode(sandbox_mode);
     let executor: Arc<dyn TurnExecutor> =
         Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
-    spawn_loopback_node_link_with_executor(
+    let mut job_registry = vesper_node::NodeJobRegistry::new();
+    job_registry.register(
+        vesper_proto::runner_node::NodeJobKind::ReadWorkspaceFile,
+        Arc::new(vesper_node::ProcessReadWorkspaceFileHandler::new(
+            data_dir.join("workspaces"),
+        )),
+    );
+    spawn_loopback_node_link_full(
         &base_url,
         node_token,
         LOOPBACK_APP_NODE_ID,
         slot_limit,
         executor,
+        job_registry,
+        None,
+        None,
     )
     .await
 }
@@ -978,12 +994,22 @@ pub async fn spawn_local_host_node(
         Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))),
         extra_env,
     );
-    spawn_loopback_node_link_with_executor(
+    let mut job_registry = vesper_node::NodeJobRegistry::new();
+    job_registry.register(
+        vesper_proto::runner_node::NodeJobKind::ReadWorkspaceFile,
+        Arc::new(vesper_node::ProcessReadWorkspaceFileHandler::new(
+            data_dir.join("workspaces"),
+        )),
+    );
+    spawn_loopback_node_link_full(
         &base_url,
         node_token,
         LOOPBACK_HOST_NODE_ID,
         slot_limit,
         executor,
+        job_registry,
+        None,
+        None,
     )
     .await
 }

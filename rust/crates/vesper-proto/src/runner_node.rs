@@ -650,6 +650,7 @@ pub enum NodeJobKind {
     WorkspaceCleanup,
     ChatImage,
     Inference,
+    ReadWorkspaceFile,
 }
 
 impl NodeJobKind {
@@ -668,8 +669,67 @@ impl NodeJobKind {
             Self::WorkspaceCleanup => "job:workspace_cleanup",
             Self::ChatImage => "job:chat_image",
             Self::Inference => "job:inference",
+            Self::ReadWorkspaceFile => "job:read_workspace_file",
         }
     }
+}
+
+/// Hard upper bound (25 MiB) for [`NodeJobKind::ReadWorkspaceFile`] reads,
+/// matching the Library/Knowledge file upload cap.
+pub const MAX_WORKSPACE_FILE_READ_BYTES: usize = 25 * 1024 * 1024;
+
+/// Allowed subdirectories under `.vesper-run/` for [`NodeJobKind::ReadWorkspaceFile`].
+/// Everything else under `.vesper-run/` (such as `mcp.json`, `agy-config.json`,
+/// policy scripts, auth tokens, and SSH material) is strictly refused.
+const ALLOWED_VESPER_RUN_READ_DIRS: [&str; 6] = [
+    "scratch",
+    "outbox",
+    "videos",
+    "audio",
+    "playground",
+    "attachments",
+];
+
+/// Validates and normalizes a workspace-relative file path for
+/// [`NodeJobKind::ReadWorkspaceFile`] (used by MCP `source_path` uploads).
+///
+/// Rejects empty paths, absolute paths, backslashes, NUL bytes, `.` / `..`
+/// traversal components, `.git/**`, and sensitive `.vesper-run/**` files.
+pub fn validate_workspace_read_path(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("source_path must not be empty");
+    }
+    if trimmed.contains('\0') {
+        return Err("source_path must not contain NUL bytes");
+    }
+    if trimmed.contains('\\') {
+        return Err("source_path must use forward slashes");
+    }
+    if trimmed.starts_with('/') {
+        return Err("source_path must be relative to the workspace root");
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err("source_path must not contain empty, '.' or '..' segments");
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        return Err("source_path must not be empty");
+    }
+    if parts[0] == ".git" {
+        return Err("reading files inside .git is not permitted");
+    }
+    if parts[0] == ".vesper-run" {
+        if parts.len() < 3 || !ALLOWED_VESPER_RUN_READ_DIRS.contains(&parts[1]) {
+            return Err(
+                "reading internal files inside .vesper-run is not permitted; place files in the workspace or .vesper-run/scratch/",
+            );
+        }
+    }
+    Ok(parts.join("/"))
 }
 
 /// Request from Plane 1 asking a capable compute node to execute a non-turn host job.
@@ -1631,5 +1691,63 @@ mod lease_protocol_tests {
             assert!(!dbg.contains("supersecret"), "leaked secret: {dbg}");
         }
         assert!(format!("{job:?}").contains("GITHUB_TOKEN"));
+    }
+
+    #[test]
+    fn validate_workspace_read_path_allows_safe_paths_and_rejects_escapes_or_secrets() {
+        for (input, expected) in [
+            ("diagram.svg", "diagram.svg"),
+            ("docs/ui/checkout.html", "docs/ui/checkout.html"),
+            (
+                ".vesper-run/scratch/patch.json",
+                ".vesper-run/scratch/patch.json",
+            ),
+            (
+                ".vesper-run/outbox/render.png",
+                ".vesper-run/outbox/render.png",
+            ),
+            (
+                ".vesper-run/attachments/turn-1/a.pdf",
+                ".vesper-run/attachments/turn-1/a.pdf",
+            ),
+            ("  out/report.csv  ", "out/report.csv"),
+        ] {
+            assert_eq!(
+                validate_workspace_read_path(input).unwrap(),
+                expected,
+                "expected valid path for {input:?}"
+            );
+        }
+
+        for bad in [
+            "",
+            "   ",
+            "/etc/passwd",
+            "../secret.txt",
+            "a/../../secret.txt",
+            "./a.txt",
+            "a//b.txt",
+            "a\\b.txt",
+            "bad\0name.txt",
+            ".git/config",
+            ".git/HEAD",
+            ".vesper-run",
+            ".vesper-run/mcp.json",
+            ".vesper-run/agy-config.json",
+            ".vesper-run/t1-agy-config.json",
+            ".vesper-run/ssh/id_ed25519",
+            ".vesper-run/auth/claude.json",
+            ".vesper-run/agents-section.md",
+            ".vesper-run/scratch",
+        ] {
+            assert!(
+                validate_workspace_read_path(bad).is_err(),
+                "must reject unsafe path {bad:?}"
+            );
+        }
+        assert_eq!(
+            NodeJobKind::ReadWorkspaceFile.capability(),
+            "job:read_workspace_file"
+        );
     }
 }

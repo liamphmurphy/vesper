@@ -58,7 +58,14 @@ pub fn build_microvm_job_registry(mv: Arc<MicroVm>) -> NodeJobRegistry {
         NodeJobKind::WorkspaceCleanup,
         Arc::new(WorkspaceCleanupJobHandler(Arc::clone(&mv))),
     );
-    reg.register(NodeJobKind::ChatImage, Arc::new(ChatImageJobHandler(mv)));
+    reg.register(
+        NodeJobKind::ChatImage,
+        Arc::new(ChatImageJobHandler(Arc::clone(&mv))),
+    );
+    reg.register(
+        NodeJobKind::ReadWorkspaceFile,
+        Arc::new(ReadWorkspaceFileJobHandler(mv)),
+    );
     reg
 }
 
@@ -519,6 +526,70 @@ impl NodeJobHandler for ChatImageJobHandler {
                 format!(
                     "node chat image execution for engine '{engine}' requires a configured harness container"
                 ),
+            )
+        })
+    }
+}
+
+struct ReadWorkspaceFileJobHandler(Arc<MicroVm>);
+
+impl NodeJobHandler for ReadWorkspaceFileJobHandler {
+    fn handle(&self, ctx: NodeJobContext, req: NodeJobRequest) -> BoxNodeFuture<NodeJobResult> {
+        let mv = Arc::clone(&self.0);
+        Box::pin(async move {
+            use base64::Engine as _;
+            use vesper_proto::runner_node::{
+                MAX_WORKSPACE_FILE_READ_BYTES, validate_workspace_read_path,
+            };
+            use vesper_runner::engine::backend::Backend as _;
+
+            let Some(run_id) = req.payload.get("run_id").and_then(|v| v.as_str()) else {
+                return err_result(&req, "read_workspace_file missing run_id");
+            };
+            if Uuid::parse_str(run_id).is_err() {
+                return err_result(&req, "read_workspace_file invalid run_id");
+            }
+            let Some(raw_path) = req.payload.get("path").and_then(|v| v.as_str()) else {
+                return err_result(&req, "read_workspace_file missing path");
+            };
+            let rel = match validate_workspace_read_path(raw_path) {
+                Ok(p) => p,
+                Err(msg) => return err_result(&req, msg),
+            };
+            let requested_max = req
+                .payload
+                .get("max_bytes")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|&n| n > 0)
+                .unwrap_or(MAX_WORKSPACE_FILE_READ_BYTES);
+            let max_bytes = requested_max.min(MAX_WORKSPACE_FILE_READ_BYTES);
+            let (reader, _size) = match mv
+                .open_workspace_file(&ctx.cancel, run_id, &rel, max_bytes as u64)
+                .await
+            {
+                Ok(v) => v,
+                Err(err) => return err_result(&req, err.to_string()),
+            };
+            let mut buf = Vec::new();
+            let mut limited = reader.take(max_bytes as u64 + 1);
+            if let Err(err) = limited.read_to_end(&mut buf).await {
+                return err_result(&req, err.to_string());
+            }
+            if buf.len() > max_bytes {
+                return err_result(
+                    &req,
+                    format!("workspace file exceeds the {max_bytes} byte limit"),
+                );
+            }
+            let size_bytes = buf.len();
+            let data_base64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+            ok_result(
+                &req,
+                json!({
+                    "data_base64": data_base64,
+                    "size_bytes": size_bytes,
+                }),
             )
         })
     }

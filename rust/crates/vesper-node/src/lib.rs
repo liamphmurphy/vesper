@@ -40,7 +40,7 @@ pub use git::{
 };
 pub use jobs::{
     BoxNodeFuture, NodeConfigHandler, NodeJobContext, NodeJobHandler, NodeJobRegistry,
-    WorkloadHandler, WorkloadStatusOutcome,
+    ProcessReadWorkspaceFileHandler, WorkloadHandler, WorkloadStatusOutcome,
 };
 pub use link::{
     BoxTurnFuture, NodeLinkClient, NodeLinkConfig, ProcessTurnExecutor, ProcessTurnExecutorConfig,
