@@ -70,40 +70,95 @@ actor VMRegistry {
 final class VesperVZServer: @unchecked Sendable {
     private let socketPath: String
     private let listenFD: Int32
+    private let stopPipeRead: Int32
+    private let stopPipeWrite: Int32
     private let factory: any VMFactory
     private let registry = VMRegistry()
     private let stateLock = NSLock()
     private var stopped = false
+    private var activeClientFDs: Set<Int32> = []
 
     init(socketPath: String, factory: any VMFactory) throws {
         self.socketPath = socketPath
         self.factory = factory
-        self.listenFD = try UnixSocketFD.listenUnix(at: socketPath)
+        var fds: [Int32] = [-1, -1]
+        guard Darwin.pipe(&fds) == 0 else {
+            throw VesperVZError.syscallFailed("pipe", errno)
+        }
+        UnixSocketFD.setCloExec(fds[0])
+        UnixSocketFD.setCloExec(fds[1])
+        self.stopPipeRead = fds[0]
+        self.stopPipeWrite = fds[1]
+        do {
+            self.listenFD = try UnixSocketFD.listenUnix(at: socketPath)
+        } catch {
+            _ = Darwin.close(fds[0])
+            _ = Darwin.close(fds[1])
+            throw error
+        }
     }
 
-    /// Accepts client connections until `stop()` closes the listening socket.
+    deinit {
+        _ = Darwin.close(stopPipeRead)
+        _ = Darwin.close(stopPipeWrite)
+    }
+
+    /// Accepts client connections until `stop()` signals shutdown.
     func run() async {
         await withTaskGroup(of: Void.self) { group in
             while true {
                 let clientFD: Int32 = await withCheckedContinuation { cont in
-                    DispatchQueue.global(qos: .userInitiated).async { [listenFD] in
+                    DispatchQueue.global(qos: .userInitiated).async { [listenFD, stopPipeRead] in
                         while true {
-                            let fd = Darwin.accept(listenFD, nil, nil)
-                            if fd >= 0 {
-                                UnixSocketFD.setCloExec(fd)
-                                UnixSocketFD.setNoSigPipe(fd)
-                                cont.resume(returning: fd)
+                            var pfds = [
+                                pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0),
+                                pollfd(fd: stopPipeRead, events: Int16(POLLIN), revents: 0),
+                            ]
+                            let rc = Darwin.poll(&pfds, nfds_t(pfds.count), -1)
+                            if rc < 0 {
+                                if errno == EINTR {
+                                    continue
+                                }
+                                cont.resume(returning: -1)
                                 return
                             }
-                            if errno == EINTR {
-                                continue
+                            if (pfds[1].revents & Int16(POLLIN | POLLHUP | POLLNVAL)) != 0 {
+                                cont.resume(returning: -1)
+                                return
                             }
-                            cont.resume(returning: -1)
-                            return
+                            if (pfds[0].revents & Int16(POLLIN)) != 0 {
+                                let fd = Darwin.accept(listenFD, nil, nil)
+                                if fd >= 0 {
+                                    UnixSocketFD.setCloExec(fd)
+                                    UnixSocketFD.setNoSigPipe(fd)
+                                    cont.resume(returning: fd)
+                                    return
+                                }
+                                if errno == EINTR || errno == EAGAIN {
+                                    continue
+                                }
+                                cont.resume(returning: -1)
+                                return
+                            }
+                            if (pfds[0].revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                                cont.resume(returning: -1)
+                                return
+                            }
                         }
                     }
                 }
                 if clientFD < 0 {
+                    break
+                }
+                let accepted: Bool = stateLock.withLock {
+                    if stopped {
+                        return false
+                    }
+                    activeClientFDs.insert(clientFD)
+                    return true
+                }
+                if !accepted {
+                    _ = Darwin.close(clientFD)
                     break
                 }
                 group.addTask { [self] in
@@ -114,18 +169,20 @@ final class VesperVZServer: @unchecked Sendable {
         }
     }
 
-    /// Stops accepting new connections, stops all running VMs, and removes the socket file.
+    /// Stops accepting new connections, closes active clients, stops all running VMs, and removes the socket file.
     func stop() async {
-        let shouldStop: Bool = {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            if stopped { return false }
+        let clientFDsToShutdown: [Int32]? = stateLock.withLock {
+            if stopped { return nil }
             stopped = true
-            return true
-        }()
-        guard shouldStop else { return }
+            return Array(activeClientFDs)
+        }
+        guard let clientFDsToShutdown else { return }
 
-        _ = Darwin.shutdown(listenFD, SHUT_RDWR)
+        var byte: UInt8 = 1
+        _ = Darwin.write(stopPipeWrite, &byte, 1)
+        for fd in clientFDsToShutdown {
+            _ = Darwin.shutdown(fd, SHUT_RDWR)
+        }
         _ = Darwin.close(listenFD)
         _ = Darwin.unlink(socketPath)
 
@@ -140,6 +197,7 @@ final class VesperVZServer: @unchecked Sendable {
         var ownedVmIds: [String] = []
         defer {
             writer.markClosed()
+            stateLock.withLock { _ = activeClientFDs.remove(sock) }
             _ = Darwin.close(sock)
         }
 

@@ -778,3 +778,152 @@ fn push_stays_with_its_message_and_refresh_expires_both_decision_surfaces() {
     assert!(!cards.push_failed());
     assert!(cards.anchors.is_empty() && cards.expired_pushes.is_empty());
 }
+
+#[test]
+fn failed_gates_support_one_time_override_without_repository_grant() {
+    let mut request = json!({
+        "id": "p",
+        "state": "pending",
+        "chat_id": "c",
+        "repository": "example/desktop",
+        "branch": "fix/gates",
+        "base_branch": "main",
+        "head_sha": "abc",
+        "title": "Fix gate override",
+        "commits": [{}],
+        "files": [{}],
+        "gate_report": {
+            "status": "failed",
+            "verdict": "failed",
+            "require_override": true,
+            "failed_count": 1,
+            "head_sha": "abc",
+            "checks": [
+                {"id": "no_secrets_and_patterns", "name": "No secrets", "status": "failed", "outcome": "fail"}
+            ]
+        }
+    });
+    let t = ticket(Push, request.clone());
+    assert!(t.post("c", Approve, "").is_none());
+    assert!(t.post("c", AlwaysPush, "").is_none());
+    assert_eq!(
+        t.post("c", OverridePush, ""),
+        Some((
+            "/api/v1/push-requests/p".into(),
+            Some(json!({"decision": "push", "override_gates": true}))
+        ))
+    );
+    let prompt = push::review(&request, "override").unwrap();
+    for part in [
+        "This push only",
+        "Overrides failed PR quality gates",
+        "Secrets scan failed",
+        "Failed checks: No secrets",
+    ] {
+        assert!(prompt.contains(part), "{prompt}");
+    }
+    assert!(push::review(&request, "push").is_none());
+    assert!(push::review(&request, "always").is_none());
+
+    // Stale gate report on a different commit cannot be overridden.
+    request["gate_report"]["head_sha"] = json!("old");
+    assert!(
+        ticket(Push, request.clone())
+            .post("c", OverridePush, "")
+            .is_none()
+    );
+
+    let mut cards = Cards::default();
+    request["state"] = json!("pushed");
+    request["decided_at"] = json!("2026-12-17T00:00:00Z");
+    cards.push_choices.insert("p".into(), OverridePush);
+    assert!(
+        cards
+            .push_receipt(&request)
+            .unwrap()
+            .contains("Once (gates overridden)")
+    );
+    assert_eq!(
+        cards.decision_summary(&request).unwrap().0,
+        "Allowed once (override)"
+    );
+}
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn inconclusive_and_failed_gates_override_once_via_confirmation(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    for (gate_report, confirm_label) in [
+        (
+            json!({
+                "status": "failed",
+                "verdict": "inconclusive",
+                "require_override": true,
+                "failed_count": 0,
+                "error_count": 2,
+                "checks": [
+                    {"id": "build", "name": "Build & typecheck", "status": "failed", "outcome": "error"},
+                    {"id": "tests", "name": "Tests", "status": "failed", "outcome": "error"}
+                ]
+            }),
+            "Proceed once",
+        ),
+        (
+            json!({
+                "status": "failed",
+                "verdict": "failed",
+                "require_override": true,
+                "failed_count": 1,
+                "error_count": 0,
+                "checks": [
+                    {"id": "lint", "name": "Lint & format", "status": "failed", "outcome": "fail"}
+                ]
+            }),
+            "Override & push once",
+        ),
+    ] {
+        let mut requests = None;
+        let handle = cx.open_window(size(px(900.), px(850.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                let d = &mut ws.pages[0];
+                d.existing = Some("review".into());
+                d.page.messages.clear();
+                d.items.clear();
+                d.meta.clear();
+                d.proposals.push_sample();
+                let request = &mut d.proposals.rows.get_mut(&Push).unwrap()[0];
+                let mut report = gate_report.clone();
+                report["head_sha"] = request["head_sha"].clone();
+                request["gate_report"] = report;
+                let (client, rx) = crate::live::review_fixture(cx, json!({"requests": [request]}));
+                ws.client = Some(client);
+                requests = Some(rx);
+                ws
+            });
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let requests = requests.unwrap();
+        assert!(ui.debug_bounds("Push-Approve").is_none());
+        assert!(ui.debug_bounds("Push-AlwaysPush").is_none());
+        let btn = ui
+            .debug_bounds("Push-OverridePush")
+            .expect("override button missing");
+        ui.simulate_click(btn.center(), Default::default());
+        ui.run_until_parked();
+        assert!(ui.has_pending_prompt());
+        assert!(requests.is_empty());
+        ui.simulate_prompt_answer(confirm_label);
+        ui.run_until_parked();
+        assert_eq!(
+            requests.try_recv().unwrap(),
+            (
+                "/api/v1/push-requests/push-1".into(),
+                json!({"decision": "push", "override_gates": true})
+            )
+        );
+        assert!(requests.is_empty());
+    }
+}

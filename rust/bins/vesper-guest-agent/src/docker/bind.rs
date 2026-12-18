@@ -62,6 +62,7 @@ pub struct Pins {
 }
 
 /// `filepath.Clean` for an absolute string path.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn clean(p: &str) -> String {
     String::from_utf8_lossy(&clean_path(p.as_bytes())).into_owned()
 }

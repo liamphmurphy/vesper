@@ -40,6 +40,7 @@ pub fn errno_text(errno: i32) -> String {
 }
 
 /// The errno of the last failed libc call.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn last_errno() -> i32 {
     std::io::Error::last_os_error()
         .raw_os_error()

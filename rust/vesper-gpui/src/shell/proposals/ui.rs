@@ -79,6 +79,10 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
             Persona => "Approve persona",
             _ => "Approve",
         },
+        OverridePush if inspector::gate_inconclusive(&v["gate_report"]) => {
+            "Proceed without local gate checks"
+        }
+        OverridePush => "Override failed gates and push once",
         AlwaysPush => "Always allow pushes to this repository",
         Reject => match t.kind {
             Vm | Push => "Deny",
@@ -365,8 +369,15 @@ pub(super) fn summary(t: &Ticket) -> String {
 
 fn review_status(t: &Ticket, warn: bool) -> (u32, &'static str) {
     let v = t.data();
-    if warn || (t.kind == Push && !inspector::push_allowed(v)) {
+    if warn {
         return (style::RED, "Blocked");
+    }
+    if t.kind == Push && !inspector::push_allowed(v) {
+        return if inspector::push_overridable(v) {
+            (style::ORANGE, "Needs override")
+        } else {
+            (style::RED, "Blocked")
+        };
     }
     match first(v, &["state", "status"]) {
         "failed" => (style::RED, "Failed"),
@@ -384,7 +395,7 @@ fn review_status(t: &Ticket, warn: bool) -> (u32, &'static str) {
 
 fn actions(t: &Ticket) -> Vec<Decision> {
     match t.kind {
-        Push => vec![Approve, AlwaysPush, Reject],
+        Push => vec![Approve, OverridePush, AlwaysPush, Reject],
         Mining | Video => vec![],
         Audio => vec![Stop],
         Goal if t.data()["draft_contract"].is_null() => goal_actions(t.data()),
@@ -553,6 +564,19 @@ impl Workspace {
             let gate = &v["gate_report"];
             if let Some(reason) = p.expired_push(v) {
                 panel = panel.child(div().text_color(rgb(style::ORANGE)).child(reason));
+            } else if inspector::push_overridable(v) {
+                let (color, message) = if inspector::gate_inconclusive(gate) {
+                    (
+                        style::ORANGE,
+                        "Quality gates inconclusive. Review checks in Push review before proceeding.",
+                    )
+                } else {
+                    (
+                        style::RED,
+                        "Quality gates failed. Review checks in Push review before overriding.",
+                    )
+                };
+                panel = panel.child(div().text_color(rgb(color)).child(message));
             } else if !inspector::push_allowed(v) {
                 panel = panel.child(
                     div()

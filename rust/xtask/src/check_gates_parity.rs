@@ -333,6 +333,8 @@ pub fn run(repo_root: &Path) -> Result<bool> {
         }
     }
 
+    let workflows_checked = check_github_workflows(repo_root, &mut errors)?;
+
     if !errors.is_empty() {
         eprintln!("PR gates / CI parity check FAILED:");
         for err in &errors {
@@ -342,10 +344,11 @@ pub fn run(repo_root: &Path) -> Result<bool> {
     }
 
     println!(
-        "PR gates v2 parity OK: {} checks, {} artifact(s), {} embedded Rust fixture(s) verified.",
+        "PR gates v2 parity OK: {} checks, {} artifact(s), {} embedded Rust fixture(s), {} workflow(s) verified.",
         checks.len(),
         artifact_ids.len(),
-        embedded_files.len()
+        embedded_files.len(),
+        workflows_checked
     );
     Ok(true)
 }
@@ -491,6 +494,235 @@ fn parse_makefile_targets(makefile_path: &Path) -> Result<BTreeSet<String>> {
     Ok(targets)
 }
 
+fn check_github_workflows(repo_root: &Path, errors: &mut Vec<String>) -> Result<usize> {
+    let workflows_dir = repo_root.join(".github/workflows");
+    if !workflows_dir.is_dir() {
+        errors.push("missing .github/workflows directory".to_string());
+        return Ok(0);
+    }
+
+    let linux_uses_mold = repo_linux_uses_mold(repo_root);
+    let mut workflow_files: Vec<std::path::PathBuf> = fs::read_dir(&workflows_dir)
+        .with_context(|| format!("read {}", workflows_dir.display()))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file() && matches!(p.extension().and_then(|e| e.to_str()), Some("yml" | "yaml"))
+        })
+        .collect();
+    workflow_files.sort();
+
+    if workflow_files.is_empty() {
+        errors.push("no workflow YAML files found in .github/workflows".to_string());
+        return Ok(0);
+    }
+
+    let mut checked = 0usize;
+    for wf_path in &workflow_files {
+        let rel = rel_posix(repo_root, wf_path);
+        let raw =
+            fs::read_to_string(wf_path).with_context(|| format!("read {}", wf_path.display()))?;
+        validate_workflow_yaml(&rel, &raw, linux_uses_mold, errors)?;
+        checked += 1;
+    }
+
+    Ok(checked)
+}
+
+fn repo_linux_uses_mold(repo_root: &Path) -> bool {
+    [".cargo/config.toml", "rust/.cargo/config.toml"]
+        .into_iter()
+        .any(|rel| {
+            fs::read_to_string(repo_root.join(rel))
+                .ok()
+                .is_some_and(|s| s.contains("-fuse-ld=mold"))
+        })
+}
+
+fn validate_workflow_yaml(
+    rel_path: &str,
+    raw: &str,
+    linux_uses_mold: bool,
+    errors: &mut Vec<String>,
+) -> Result<()> {
+    let secrets_in_if_re = Regex::new(r"\bsecrets\.[A-Za-z0-9_]+")?;
+    let exact_semver_or_sha_re =
+        Regex::new(r"^(v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?|[0-9a-f]{40})$")?;
+    let host_cargo_re = Regex::new(
+        r"(?m)(?:^|[;&|]\s*|\s)(?:cargo\s+(?:build|test|check|clippy|nextest|run)\b|make\s+(?:lint-macos|lint-vendor-agnostic|lint-gates-parity|lint-rust|test-rust|check-rust-sql|build-rust-bins)\b|scripts/build-rust-apple\.sh\b)",
+    )?;
+
+    let doc: Value = match serde_yaml::from_str(raw) {
+        Ok(v) => v,
+        Err(err) => {
+            errors.push(format!("{rel_path}: invalid YAML: {err}"));
+            return Ok(());
+        }
+    };
+    let Some(root) = doc.as_mapping() else {
+        errors.push(format!("{rel_path}: workflow root must be a YAML mapping"));
+        return Ok(());
+    };
+    let Some(jobs) = root.get("jobs").and_then(Value::as_mapping) else {
+        errors.push(format!("{rel_path}: workflow must define a `jobs` mapping"));
+        return Ok(());
+    };
+    if jobs.is_empty() {
+        errors.push(format!("{rel_path}: workflow `jobs` mapping is empty"));
+        return Ok(());
+    }
+
+    for (job_key, job_val) in jobs {
+        let job_id = value_to_string(job_key);
+        let Some(job_map) = job_val.as_mapping() else {
+            errors.push(format!("{rel_path}: job `{job_id}` must be a mapping"));
+            continue;
+        };
+
+        if let Some(if_expr) = job_map.get("if").map(value_to_string)
+            && secrets_in_if_re.is_match(&if_expr)
+        {
+            errors.push(format!(
+                "{rel_path}: job `{job_id}` references `secrets.*` in `if:` (GitHub Actions rejects `secrets` in `if:` expressions)"
+            ));
+        }
+
+        if let Some(matrix) = job_map
+            .get("strategy")
+            .and_then(Value::as_mapping)
+            .and_then(|s| s.get("matrix"))
+            .and_then(Value::as_mapping)
+        {
+            check_matrix_include_collisions(rel_path, &job_id, matrix, errors);
+        }
+
+        let runs_on_linux = job_runs_on_linux(job_map);
+        let mut installs_mold = false;
+        let mut runs_host_cargo = false;
+
+        if let Some(steps) = job_map.get("steps").and_then(Value::as_sequence) {
+            for (idx, step) in steps.iter().enumerate() {
+                let Some(step_map) = step.as_mapping() else {
+                    continue;
+                };
+                let step_label = step_map
+                    .get("name")
+                    .map(value_to_string)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("step #{}", idx + 1));
+
+                if let Some(if_expr) = step_map.get("if").map(value_to_string)
+                    && secrets_in_if_re.is_match(&if_expr)
+                {
+                    errors.push(format!(
+                        "{rel_path}: job `{job_id}` ({step_label}) references `secrets.*` in `if:` (GitHub Actions rejects `secrets` in `if:` expressions; check the mapped env var inside `run:` instead)"
+                    ));
+                }
+
+                if let Some(uses) = step_map.get("uses").map(value_to_string) {
+                    if uses.starts_with("rui314/setup-mold@") {
+                        installs_mold = true;
+                    }
+                    if let Some(ver) = uses.strip_prefix("sigstore/cosign-installer@")
+                        && !exact_semver_or_sha_re.is_match(ver.trim())
+                    {
+                        errors.push(format!(
+                            "{rel_path}: job `{job_id}` ({step_label}) uses `{uses}` — sigstore/cosign-installer does not publish floating major tags; pin an exact semver tag (e.g. `@v4.1.4`) or commit SHA"
+                        ));
+                    }
+                }
+
+                if let Some(run_script) = step_map.get("run").map(value_to_string)
+                    && host_cargo_re.is_match(&run_script)
+                {
+                    runs_host_cargo = true;
+                }
+            }
+        }
+
+        if linux_uses_mold && runs_on_linux && runs_host_cargo && !installs_mold {
+            errors.push(format!(
+                "{rel_path}: Linux job `{job_id}` runs Cargo/Rust commands without `rui314/setup-mold@v1`, but .cargo/config.toml links Linux targets with `-fuse-ld=mold`"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn job_runs_on_linux(job_map: &serde_yaml::Mapping) -> bool {
+    let contains_ubuntu = |v: &Value| -> bool {
+        fn walk(v: &Value) -> bool {
+            match v {
+                Value::String(s) => s.to_ascii_lowercase().contains("ubuntu"),
+                Value::Sequence(seq) => seq.iter().any(walk),
+                Value::Mapping(map) => map.values().any(walk),
+                _ => false,
+            }
+        }
+        walk(v)
+    };
+
+    if let Some(runs_on) = job_map.get("runs-on") {
+        if contains_ubuntu(runs_on) {
+            return true;
+        }
+        if value_to_string(runs_on).contains("matrix.")
+            && let Some(matrix) = job_map
+                .get("strategy")
+                .and_then(Value::as_mapping)
+                .and_then(|s| s.get("matrix"))
+        {
+            return contains_ubuntu(matrix);
+        }
+    }
+    false
+}
+
+fn check_matrix_include_collisions(
+    rel_path: &str,
+    job_id: &str,
+    matrix: &serde_yaml::Mapping,
+    errors: &mut Vec<String>,
+) {
+    let primary_keys: BTreeSet<String> = matrix
+        .keys()
+        .map(value_to_string)
+        .filter(|k| !k.is_empty() && k != "include" && k != "exclude")
+        .collect();
+    if primary_keys.is_empty() {
+        return;
+    }
+
+    let Some(includes) = matrix.get("include").and_then(Value::as_sequence) else {
+        return;
+    };
+
+    let mut unmatched_keys_seen: BTreeSet<String> = BTreeSet::new();
+    for entry in includes {
+        let Some(entry_map) = entry.as_mapping() else {
+            continue;
+        };
+        let entry_keys: BTreeSet<String> = entry_map
+            .keys()
+            .map(value_to_string)
+            .filter(|k| !k.is_empty())
+            .collect();
+        let matches_primary = entry_keys.iter().any(|k| primary_keys.contains(k));
+        if matches_primary {
+            continue;
+        }
+        for key in &entry_keys {
+            if !unmatched_keys_seen.insert(key.clone()) {
+                errors.push(format!(
+                    "{rel_path}: job `{job_id}` matrix.include has multiple entries omitting primary key(s) {primary_keys:?} that both set `{key}` — in GitHub Actions the later include overwrites the earlier one on every matrix combination"
+                ));
+                return;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,6 +740,93 @@ mod tests {
             Some("check-rust-sql")
         );
         assert_eq!(ci_equivalent("test-rust"), None);
+    }
+
+    #[test]
+    fn workflow_lint_rejects_secrets_in_step_if() {
+        let wf = r#"
+name: broken
+on: push
+jobs:
+  release:
+    runs-on: macos-26
+    steps:
+      - name: Sign
+        if: ${{ secrets.SIGN_KEY != '' }}
+        run: echo sign
+"#;
+        let mut errors = Vec::new();
+        validate_workflow_yaml(".github/workflows/broken.yml", wf, true, &mut errors).unwrap();
+        assert!(
+            errors.iter().any(|e| e.contains("secrets.*")),
+            "expected secrets-in-if error, got {errors:?}"
+        );
+    }
+
+    #[test]
+    fn workflow_lint_rejects_linux_cargo_job_without_mold() {
+        let wf = r#"
+name: probes
+on: push
+jobs:
+  probes:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --manifest-path rust/Cargo.toml -p vesper-harness
+"#;
+        let mut errors = Vec::new();
+        validate_workflow_yaml(".github/workflows/probes.yml", wf, true, &mut errors).unwrap();
+        assert!(
+            errors.iter().any(|e| e.contains("setup-mold")),
+            "expected missing setup-mold error, got {errors:?}"
+        );
+    }
+
+    #[test]
+    fn workflow_lint_rejects_floating_cosign_installer_major_tag() {
+        let wf = r#"
+name: containers
+on: push
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: sigstore/cosign-installer@v4
+"#;
+        let mut errors = Vec::new();
+        validate_workflow_yaml(".github/workflows/containers.yml", wf, true, &mut errors).unwrap();
+        assert!(
+            errors.iter().any(|e| e.contains("cosign-installer")),
+            "expected cosign-installer semver pin error, got {errors:?}"
+        );
+    }
+
+    #[test]
+    fn workflow_lint_rejects_colliding_matrix_include_overwrite() {
+        let wf = r#"
+name: containers
+on: push
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        image: [vesper, vesper-runner]
+        include:
+          - platform: linux/amd64
+            os: ubuntu-24.04
+          - platform: linux/arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - run: echo ok
+"#;
+        let mut errors = Vec::new();
+        validate_workflow_yaml(".github/workflows/containers.yml", wf, true, &mut errors).unwrap();
+        assert!(
+            errors.iter().any(|e| e.contains("overwrites")),
+            "expected matrix.include overwrite error, got {errors:?}"
+        );
     }
 
     #[test]

@@ -1,5 +1,7 @@
 use super::*;
-use changes::{live_files, numbered, push_allowed};
+use changes::{
+    gate_inconclusive, live_files, numbered, push_allowed, push_overridable, secrets_failed,
+};
 use core::prelude::v1::test;
 
 #[test]
@@ -78,6 +80,59 @@ fn review_pushes_when_the_person_skipped_the_gates() {
     req["gate_report"]["status"] = json!("skipped");
     req["head_sha"] = json!("b");
     assert!(!push_allowed(&req));
+}
+
+#[test]
+fn failed_and_inconclusive_gates_require_explicit_override_on_current_commit() {
+    let mut req = json!({
+        "id": "push-1",
+        "state": "pending",
+        "head_sha": "a",
+        "gate_report": {
+            "status": "failed",
+            "verdict": "inconclusive",
+            "require_override": true,
+            "failed_count": 0,
+            "error_count": 2,
+            "head_sha": "a",
+            "checks": [
+                {"id": "build", "name": "Build & typecheck", "status": "failed", "outcome": "error"},
+                {"id": "tests", "name": "Tests", "status": "failed", "outcome": "error"}
+            ]
+        }
+    });
+    assert!(!push_allowed(&req));
+    assert!(push_overridable(&req));
+    assert!(gate_inconclusive(&req["gate_report"]));
+    assert!(!secrets_failed(&req["gate_report"]));
+
+    req["gate_report"] = json!({
+        "status": "failed",
+        "verdict": "failed",
+        "require_override": true,
+        "failed_count": 1,
+        "error_count": 0,
+        "head_sha": "a",
+        "checks": [
+            {"id": "no_secrets_and_patterns", "name": "No secrets", "status": "failed", "outcome": "fail"}
+        ]
+    });
+    assert!(!push_allowed(&req));
+    assert!(push_overridable(&req));
+    assert!(!gate_inconclusive(&req["gate_report"]));
+    assert!(secrets_failed(&req["gate_report"]));
+
+    // Mismatched commit SHA, non-failed statuses, or settled states stay blocked.
+    req["head_sha"] = json!("b");
+    assert!(!push_overridable(&req));
+    req["head_sha"] = json!("a");
+    for status in ["running", "passed", "skipped", "unknown"] {
+        req["gate_report"]["status"] = json!(status);
+        assert!(!push_overridable(&req));
+    }
+    req["gate_report"]["status"] = json!("failed");
+    req["state"] = json!("pushed");
+    assert!(!push_overridable(&req));
 }
 
 #[test]

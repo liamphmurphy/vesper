@@ -38,19 +38,56 @@ const STANDING: &str =
     "Future eligible pushes to this repository won’t ask again until you revoke access.";
 
 pub(super) fn confirmation(v: &Value, meta: &[Value], action: Decision) -> String {
+    let gate = &v["gate_report"];
+    let inconclusive = inspector::gate_inconclusive(gate);
     let scope = match action {
         AlwaysPush => {
             "This also approves the current push. Future eligible pushes to this repository won’t ask again until you revoke access in Settings → Repositories."
         }
         Approve => "This push only. Future requests keep their current policy.",
+        OverridePush if inconclusive => {
+            "This push only. Local gate checks were inconclusive (environment or probe error); CI will still verify the PR. Future requests keep their current policy."
+        }
+        OverridePush => {
+            "This push only. Overrides failed PR quality gates for this commit. Future requests keep their current policy."
+        }
         Reject => "Decline this request without publishing the branch.",
         _ => unreachable!(),
     };
     let mut lines = vec![scope.to_owned()];
+    if action == OverridePush {
+        if inspector::secrets_failed(gate) {
+            lines.push(
+                "Secrets scan failed. Verify no credentials or tokens are in this diff before pushing."
+                    .into(),
+            );
+        }
+        let flagged: Vec<&str> = array(gate, "checks")
+            .iter()
+            .filter(|c| field(c, "status") == "failed")
+            .map(|c| {
+                let name = field(c, "name");
+                if name.is_empty() {
+                    field(c, "id")
+                } else {
+                    name
+                }
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !flagged.is_empty() {
+            let label = if inconclusive {
+                "Inconclusive checks"
+            } else {
+                "Failed checks"
+            };
+            lines.push(format!("{label}: {}", flagged.join(", ")));
+        }
+    }
     if action != Reject {
         lines.push(effect(v));
     }
-    if action != Reject && v["gate_report"]["workflows_modified"] == true {
+    if action != Reject && gate["workflows_modified"] == true {
         lines.push(
             "Changes GitHub Actions workflows. They can run when the branch is pushed.".into(),
         );
@@ -72,6 +109,7 @@ pub(in crate::shell) fn review(v: &Value, choice: &str) -> Option<String> {
     }
     let decision = match choice {
         "push" if inspector::push_allowed(v) => Approve,
+        "override" if inspector::push_overridable(v) => OverridePush,
         "always" if can_remember(v) => AlwaysPush,
         "deny" => Reject,
         _ => return None,
@@ -115,6 +153,8 @@ pub(in crate::shell) fn details(v: &Value, meta: &[Value]) -> Div {
                 format!("Once, or always for this repository. {STANDING}")
             } else if inspector::push_allowed(v) {
                 "This push only".into()
+            } else if inspector::push_overridable(v) {
+                "This push only (gate override)".into()
             } else {
                 "Approval unavailable".into()
             },
@@ -153,6 +193,7 @@ impl Cards {
             }
             Some(AlwaysPush) => ("Repository permission unverified", "repository"),
             Some(Approve) => ("Once", "branch"),
+            Some(OverridePush) => ("Once (gates overridden)", "branch"),
             Some(Reject) => ("Denied", "branch"),
             _ if v["auto"] == true => ("Automatic", "repository"),
             _ => ("Decision", "branch"),
@@ -232,8 +273,11 @@ impl Document {
             rows: vec![q.clone()],
         };
         t.post(&self.proposals.chat, a, "")?;
+        let inconclusive = inspector::gate_inconclusive(&q["gate_report"]);
         let label = match a {
             Approve => "Push once…",
+            OverridePush if inconclusive => "Proceed (CI verifies)…",
+            OverridePush => "Override gates & push…",
             Reject => "Decline…",
             AlwaysPush if rail => "Always allow for this repository…",
             AlwaysPush => "Always for this repo…",
@@ -247,6 +291,10 @@ impl Document {
                 .small()
                 .label(label)
                 .when(a == Approve, |b| b.primary())
+                .when(a == OverridePush && !inconclusive, |b| b.danger())
+                .when(a == OverridePush && inconclusive, |b| {
+                    b.text_color(rgb(style::ORANGE))
+                })
                 .when(rail && a != AlwaysPush, |b| b.flex_1())
                 .when(a == AlwaysPush, |b| b.ghost().text_color(rgb(style::BLUE)))
                 .disabled(self.push_locked(q))
@@ -312,9 +360,9 @@ impl Document {
             );
         }
         let order = if rail {
-            [Reject, Approve]
+            [Reject, Approve, OverridePush]
         } else {
-            [Approve, Reject]
+            [Approve, OverridePush, Reject]
         };
         bar.children(
             order
@@ -387,6 +435,10 @@ impl Cards {
                 "Couldn’t verify future access. Check the repository in Settings.",
             )),
             Approve => Some(("Allowed once", "Only this branch and commit were approved.")),
+            OverridePush => Some((
+                "Allowed once (override)",
+                "Gates were overridden for this branch and commit only.",
+            )),
             _ => None,
         }
     }
