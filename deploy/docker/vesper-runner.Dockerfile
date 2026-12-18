@@ -55,26 +55,31 @@ RUN set -eu; \
       /out/firecracker; \
     rm -rf /tmp/vmm
 
-FROM ${RUST_IMAGE} AS builder
+FROM ${RUST_IMAGE} AS virtiofsd-builder
 
-ARG CARGO_BUILD_JOBS=4
-ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS=
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      cmake \
       curl \
       libcap-ng-dev \
       libseccomp-dev \
+      mold \
       pkg-config \
  && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
 # Build Rust virtiofsd natively against Debian Bookworm (glibc 2.36, libcap-ng0,
 # libseccomp2) from its pinned crates.io release tarball so both linux/amd64 and
 # linux/arm64 link cleanly against debian:bookworm-slim at runtime.
+# Kept in its own stage so source changes in Vesper do not invalidate this layer.
 ARG VIRTIOFSD_VERSION=1.15.0
 ARG VIRTIOFSD_CRATE_SHA256=aeac41b813d490bb11941595b0ba09e49b8884dbe0d47f5df2fd891c8e0ecace
 
-RUN set -eu; \
+RUN --mount=type=cache,id=vesper-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=vesper-virtiofsd-target-${TARGETARCH},target=/tmp/virtiofsd/target,sharing=locked \
+    set -eu; \
     mkdir -p /out /tmp/virtiofsd; \
     curl -fsSL -o /tmp/virtiofsd/virtiofsd.crate \
       "https://static.crates.io/crates/virtiofsd/virtiofsd-${VIRTIOFSD_VERSION}.crate"; \
@@ -84,9 +89,26 @@ RUN set -eu; \
       --manifest-path "/tmp/virtiofsd/virtiofsd-${VIRTIOFSD_VERSION}/Cargo.toml" \
       --target-dir /tmp/virtiofsd/target \
       --release \
-      --locked; \
+      --locked \
+      ${CARGO_BUILD_JOBS:+--jobs "${CARGO_BUILD_JOBS}"}; \
     install -Dm0755 /tmp/virtiofsd/target/release/virtiofsd /out/virtiofsd; \
-    rm -rf /tmp/virtiofsd
+    rm -rf "/tmp/virtiofsd/virtiofsd-${VIRTIOFSD_VERSION}" /tmp/virtiofsd/virtiofsd.crate
+
+# Keep this stage byte-for-byte identical to vesper.Dockerfile's `builder` stage
+# so BuildKit reuses both the stage layers and Cargo target cache mount when
+# both images are built on the same runner.
+FROM ${RUST_IMAGE} AS builder
+
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS=
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      cmake \
+      mold \
+      pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
 WORKDIR /src
 COPY rust-toolchain.toml ./
@@ -106,7 +128,10 @@ COPY rust/vesper-transport ./rust/vesper-transport
 COPY rust/vesper-tui ./rust/vesper-tui
 COPY rust/xtask ./rust/xtask
 
-RUN cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper --locked \
+RUN --mount=type=cache,id=vesper-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=vesper-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=vesper-cargo-target-${TARGETARCH},target=/src/rust/target,sharing=locked \
+    cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper --locked ${CARGO_BUILD_JOBS:+--jobs "${CARGO_BUILD_JOBS}"} \
  && install -Dm0755 rust/target/release/vesper /out/vesper
 
 FROM debian:bookworm-slim AS runtime
@@ -129,7 +154,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=vmm-fetch /out/cloud-hypervisor /usr/local/bin/cloud-hypervisor
 COPY --from=vmm-fetch /out/firecracker /usr/local/bin/firecracker
-COPY --from=builder /out/virtiofsd /usr/libexec/virtiofsd
+COPY --from=virtiofsd-builder /out/virtiofsd /usr/libexec/virtiofsd
 RUN chmod 0755 /usr/local/bin/cloud-hypervisor /usr/local/bin/firecracker /usr/libexec/virtiofsd \
  && ln -sf /usr/libexec/virtiofsd /usr/local/bin/virtiofsd \
  && /usr/local/bin/cloud-hypervisor --version >/dev/null \

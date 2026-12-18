@@ -121,6 +121,18 @@ pass "vesper-runner.Dockerfile Zero-DB/Zero-Secret, Bookworm glibc virtiofsd, an
 assert_no_grep '--token([[:space:]]|=)' "${ENTRYPOINT_SH}" "vesper-runner-entrypoint.sh must never pass enrollment token on CLI argv"
 pass "vesper-runner-entrypoint.sh avoids CLI argv secret exposure"
 
+# Shared builder stage parity & BuildKit Cargo cache mounts across both Dockerfiles
+vesper_builder="$(awk '/^FROM \$\{RUST_IMAGE\} AS builder$/ { p=1 } p { print } /^FROM debian:bookworm-slim AS runtime$/ { exit }' "${VESPER_DOCKERFILE}")"
+runner_builder="$(awk '/^FROM \$\{RUST_IMAGE\} AS builder$/ { p=1 } p { print } /^FROM debian:bookworm-slim AS runtime$/ { exit }' "${RUNNER_DOCKERFILE}")"
+[[ -n "${vesper_builder}" && "${vesper_builder}" == "${runner_builder}" ]] \
+  || fail "vesper.Dockerfile and vesper-runner.Dockerfile builder stages must match byte-for-byte for BuildKit layer/cache reuse"
+for df in "${VESPER_DOCKERFILE}" "${RUNNER_DOCKERFILE}"; do
+  assert_grep 'id=vesper-cargo-registry,target=/usr/local/cargo/registry' "${df}" "${df} mounts shared Cargo registry cache"
+  assert_grep 'id=vesper-cargo-target-\$\{TARGETARCH\},target=/src/rust/target' "${df}" "${df} mounts arch-scoped Cargo target cache"
+  assert_grep 'RUSTFLAGS="-C link-arg=-fuse-ld=mold"' "${df}" "${df} links release builds with mold"
+done
+pass "both Dockerfiles share an identical mold-enabled builder stage and BuildKit Cargo cache mounts"
+
 # Workflow invariants
 assert_grep '"\.dockerignore"' "${WORKFLOW_YML}" "release-containers.yml triggers on .dockerignore changes"
 assert_grep 'linux/amd64' "${WORKFLOW_YML}" "release-containers.yml targets linux/amd64"
@@ -128,6 +140,8 @@ assert_grep 'linux/arm64' "${WORKFLOW_YML}" "release-containers.yml targets linu
 assert_grep 'cosign' "${WORKFLOW_YML}" "release-containers.yml signs published manifests with Cosign"
 assert_grep '--read-only' "${WORKFLOW_YML}" "release-containers.yml smoke-tests read-only root filesystem"
 assert_grep '/api/v1/health' "${WORKFLOW_YML}" "release-containers.yml probes /api/v1/health"
+assert_grep 'needs: \[smoke, build-digest\]' "${WORKFLOW_YML}" "release-containers.yml gates publish-manifests on both smoke and build-digest"
+assert_no_grep 'scope=oci-vesper-(amd64|arm64|\$\{\{ matrix\.arch_slug \}\})' "${WORKFLOW_YML}" "release-containers.yml uses consistent oci-*-linux-<arch> GHA cache scopes"
 pass "release-containers.yml CI/release invariants verified"
 
 # ---------------------------------------------------------------------------

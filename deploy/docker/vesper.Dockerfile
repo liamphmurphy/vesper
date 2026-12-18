@@ -5,13 +5,16 @@
 ARG RUST_IMAGE=rust:1.100.1-bookworm
 FROM ${RUST_IMAGE} AS builder
 
-ARG CARGO_BUILD_JOBS=4
-ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS=
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       cmake \
+      mold \
       pkg-config \
  && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
 WORKDIR /src
 COPY rust-toolchain.toml ./
@@ -31,7 +34,10 @@ COPY rust/vesper-transport ./rust/vesper-transport
 COPY rust/vesper-tui ./rust/vesper-tui
 COPY rust/xtask ./rust/xtask
 
-RUN cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper --locked \
+RUN --mount=type=cache,id=vesper-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=vesper-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=vesper-cargo-target-${TARGETARCH},target=/src/rust/target,sharing=locked \
+    cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper --locked ${CARGO_BUILD_JOBS:+--jobs "${CARGO_BUILD_JOBS}"} \
  && install -Dm0755 rust/target/release/vesper /out/vesper
 
 FROM debian:bookworm-slim AS runtime

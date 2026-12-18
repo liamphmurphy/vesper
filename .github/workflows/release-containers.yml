@@ -67,7 +67,9 @@ jobs:
           platforms: linux/arm64
           load: true
           tags: vesper-runner:smoke
-          cache-from: type=gha,scope=oci-vesper-runner-linux-arm64
+          cache-from: |
+            type=gha,scope=oci-vesper-runner-linux-arm64
+            type=gha,scope=oci-vesper-linux-arm64
           cache-to: type=gha,mode=max,scope=oci-vesper-runner-linux-arm64
 
       - name: Verify non-root UID, Zero-DB runner isolation, migrate, and /api/v1/health
@@ -169,8 +171,8 @@ jobs:
           curl -fsS http://127.0.0.1:18000/api/v1/health
 
   build-digest:
-    name: Build ${{ matrix.image }} (${{ matrix.platform }})
-    needs: [packaging-checks, smoke]
+    name: Build images (${{ matrix.platform }})
+    needs: [packaging-checks]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -181,34 +183,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - image: vesper
-            platform: linux/amd64
+          - platform: linux/amd64
             arch_slug: amd64
             os: ubuntu-24.04
-          - image: vesper
-            platform: linux/arm64
+            write_cache: true
+          - platform: linux/arm64
             arch_slug: arm64
             os: ubuntu-24.04-arm
-          - image: vesper-runner
-            platform: linux/amd64
-            arch_slug: amd64
-            os: ubuntu-24.04
-          - image: vesper-runner
-            platform: linux/arm64
-            arch_slug: arm64
-            os: ubuntu-24.04-arm
+            # `smoke` already writes oci-*-linux-arm64 concurrently on the same ref.
+            write_cache: false
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
 
-      - name: Normalize GHCR repository name
+      - name: Normalize GHCR repository names
         id: repo
         env:
           OWNER: ${{ github.repository_owner }}
-          IMAGE: ${{ matrix.image }}
         run: |
           owner_lc="$(printf '%s' "${OWNER}" | tr '[:upper:]' '[:lower:]')"
-          echo "name=ghcr.io/${owner_lc}/${IMAGE}" >> "${GITHUB_OUTPUT}"
+          echo "vesper=ghcr.io/${owner_lc}/vesper" >> "${GITHUB_OUTPUT}"
+          echo "vesper_runner=ghcr.io/${owner_lc}/vesper-runner" >> "${GITHUB_OUTPUT}"
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -217,36 +212,63 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push ${{ matrix.image }} by digest (${{ matrix.platform }})
-        id: build
+      - name: Build and push vesper by digest (${{ matrix.platform }})
+        id: build-vesper
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: deploy/docker/${{ matrix.image }}.Dockerfile
+          file: deploy/docker/vesper.Dockerfile
           platforms: ${{ matrix.platform }}
           labels: |
             org.opencontainers.image.version=${{ github.ref_name }}
             org.opencontainers.image.revision=${{ github.sha }}
-          outputs: type=image,name=${{ steps.repo.outputs.name }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=oci-${{ matrix.image }}-${{ matrix.arch_slug }}
-          cache-to: type=gha,mode=max,scope=oci-${{ matrix.image }}-${{ matrix.arch_slug }}
+          outputs: type=image,name=${{ steps.repo.outputs.vesper }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=oci-vesper-linux-${{ matrix.arch_slug }}
+          cache-to: ${{ matrix.write_cache && format('type=gha,mode=max,scope=oci-vesper-linux-{0}', matrix.arch_slug) || '' }}
 
-      - name: Export image digest artifact
+      # Runs on the same runner immediately after `vesper` so the identical
+      # `builder` stage and BuildKit Cargo cache mounts are already warm.
+      - name: Build and push vesper-runner by digest (${{ matrix.platform }})
+        id: build-vesper-runner
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/vesper-runner.Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: |
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ steps.repo.outputs.vesper_runner }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: |
+            type=gha,scope=oci-vesper-runner-linux-${{ matrix.arch_slug }}
+            type=gha,scope=oci-vesper-linux-${{ matrix.arch_slug }}
+          cache-to: ${{ matrix.write_cache && format('type=gha,mode=max,scope=oci-vesper-runner-linux-{0}', matrix.arch_slug) || '' }}
+
+      - name: Export image digest artifacts
         run: |
-          mkdir -p /tmp/digests/${{ matrix.image }}
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${{ matrix.image }}/${digest#sha256:}"
+          mkdir -p /tmp/digests/vesper /tmp/digests/vesper-runner
+          vesper_digest="${{ steps.build-vesper.outputs.digest }}"
+          runner_digest="${{ steps.build-vesper-runner.outputs.digest }}"
+          touch "/tmp/digests/vesper/${vesper_digest#sha256:}"
+          touch "/tmp/digests/vesper-runner/${runner_digest#sha256:}"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: digests-${{ matrix.image }}-${{ matrix.arch_slug }}
-          path: /tmp/digests/${{ matrix.image }}/*
+          name: digests-vesper-${{ matrix.arch_slug }}
+          path: /tmp/digests/vesper/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digests-vesper-runner-${{ matrix.arch_slug }}
+          path: /tmp/digests/vesper-runner/*
           if-no-files-found: error
           retention-days: 1
 
   publish-manifests:
     name: Publish & Cosign multi-arch manifests (linux/amd64,linux/arm64)
-    needs: build-digest
+    needs: [smoke, build-digest]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -411,7 +433,9 @@ jobs:
           platforms: linux/arm64
           load: true
           tags: vesper-runner:kind
-          cache-from: type=gha,scope=oci-vesper-runner-linux-arm64
+          cache-from: |
+            type=gha,scope=oci-vesper-runner-linux-arm64
+            type=gha,scope=oci-vesper-linux-arm64
 
       - name: Create kind Kubernetes cluster
         uses: helm/kind-action@v1
