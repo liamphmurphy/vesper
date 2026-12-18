@@ -1299,6 +1299,7 @@ mod tests {
                 completed_at: None,
                 created_at: now,
                 updated_at: now,
+                meeting_ref: None,
             };
             self.reminders.lock().unwrap().push(rem.clone());
             Box::pin(async move { Ok(rem) })
