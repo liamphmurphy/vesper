@@ -138,4 +138,32 @@ struct VirtualMachineLibraryTests {
             _ = try VirtualMachineConfigurationBuilder.make(entry.config, paths: entry.paths, validate: false)
         }
     }
+
+    @Test("ISO setup requires attached compatible media and recovers after replacement")
+    func installerReadiness() {
+        var config = draft()
+        #expect(!VirtualMachineSettingsSheet.readyToInstall(config))
+        config.installerAttached = true
+        config.installerPath = "/tmp/debian-amd64.iso"
+        #expect(!VirtualMachineSettingsSheet.readyToInstall(config))
+        config.installerPath = "/tmp/debian-arm64.iso"
+        #expect(VirtualMachineSettingsSheet.readyToInstall(config))
+    }
+
+    @Test("Local inventory reports cold suspension without opening a session or exposing paths")
+    func inventory() throws {
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = VirtualMachineLibrary(root: root)
+        let entry = try library.create(draft())
+        let path = VirtualMachineSession.suspendedPath(in: entry.paths)
+        try Data().write(to: URL(fileURLWithPath: path))
+        let snapshot = library.desktopInventory()
+        let machines = try #require(snapshot["machines"] as? [[String: Any]])
+        #expect(machines.first?["state"] as? String == "Suspended")
+        #expect(machines.first?["id"] as? String == entry.id)
+        #expect(library.existingSession(for: entry.id) == nil)
+        let data = try JSONSerialization.data(withJSONObject: snapshot)
+        #expect(!String(decoding: data, as: UTF8.self).contains(root.lastPathComponent))
+    }
 }
