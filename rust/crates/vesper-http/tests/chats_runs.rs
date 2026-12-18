@@ -133,7 +133,7 @@ async fn chat_crud_messages_search_and_attachments() {
     let app = f.app();
     let cookie = sign_in(&f).await;
 
-    // Chat models & suggestions respond 200.
+    // Chat models & refresh respond 200.
     let resp = send_json(
         &app,
         Method::GET,
@@ -145,6 +145,18 @@ async fn chat_crud_messages_search_and_attachments() {
     assert_eq!(resp.status(), StatusCode::OK);
     let models = json_body(resp).await;
     assert!(models.is_array());
+
+    let resp = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/chat-models/refresh",
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let refreshed = json_body(resp).await;
+    assert!(refreshed.is_array());
 
     let resp = send_json(
         &app,
