@@ -254,14 +254,14 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: digests-vesper-${{ matrix.arch_slug }}
+          name: digests-vesper--${{ matrix.arch_slug }}
           path: /tmp/digests/vesper/*
           if-no-files-found: error
           retention-days: 1
 
       - uses: actions/upload-artifact@v7
         with:
-          name: digests-vesper-runner-${{ matrix.arch_slug }}
+          name: digests-vesper-runner--${{ matrix.arch_slug }}
           path: /tmp/digests/vesper-runner/*
           if-no-files-found: error
           retention-days: 1
@@ -291,7 +291,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: /tmp/digests/${{ matrix.image }}
-          pattern: digests-${{ matrix.image }}-*
+          pattern: digests-${{ matrix.image }}--*
           merge-multiple: true
 
       - name: Normalize GHCR image reference
