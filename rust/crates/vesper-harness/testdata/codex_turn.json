@@ -126,6 +126,7 @@
       "output_tokens": 3000,
       "cache_reported_input_tokens": 20000,
       "cached_tokens": 12000,
+      "context_tokens": 6666,
       "tool_calls": 3,
       "cost_usd": 0.0415,
       "cost_source": "computed",

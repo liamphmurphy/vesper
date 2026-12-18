@@ -949,28 +949,31 @@ pub fn register(reg: &mut ToolRegistry) {
     // ---- Library Files ----
     reg.register(ToolDef::new(
         "save_file",
-        "Keep a file you made in the person's Library under Files: a script, a zip, a spreadsheet, a CSV. Give its text, or base64 data for a binary, at most 25 MB. Executables and disk images are refused. It is only kept, never run.",
+        "Keep a file you made in the person's Library under Files: a script, a zip, a spreadsheet, a CSV, or an HTML app. Prefer passing source_path (a workspace-relative path) instead of inlining text or base64 data whenever the file exceeds a few KB; at most 25 MB. Executables and disk images are refused. It is only kept, never run.",
         json!({
             "type": "object",
             "properties": {
                 "filename": {
                     "type": "string",
-                    "description": "The file's name with its extension, e.g. render_riff.py or payouts-q3.csv"
+                    "description": "The file's name with its extension, e.g. render_riff.py or payouts-q3.csv (optional when source_path is given — defaults to basename)"
                 },
                 "title": {
                     "type": "string",
                     "description": "What to call it in the Library; the file name when omitted"
                 },
+                "source_path": {
+                    "type": "string",
+                    "description": "Workspace-relative path to read directly instead of inlining text or base64 data (preferred for files over a few KB)"
+                },
                 "text": {
                     "type": "string",
-                    "description": "The file's contents, when it is text (code, CSV, JSON, Markdown)"
+                    "description": "The file's contents, when it is small text (code, CSV, JSON, Markdown)"
                 },
                 "data": {
                     "type": "string",
-                    "description": "Or the file's bytes, base64-encoded, for a binary such as a zip or spreadsheet; at most 25 MB"
+                    "description": "Or the file's bytes, base64-encoded, for a small binary; at most 25 MB"
                 }
-            },
-            "required": ["filename"]
+            }
         }),
         false,
         save_file_tool,
@@ -3209,9 +3212,12 @@ async fn propose_secret_tool(ctx: ToolContext, args: Value) -> Result<Value, Mcp
 
 #[derive(Deserialize)]
 struct SaveFileIn {
+    #[serde(default)]
     filename: String,
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    source_path: String,
     #[serde(default)]
     text: String,
     #[serde(default)]
@@ -3234,26 +3240,45 @@ async fn save_file_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError
         return Err(McpError::conflict("saving files isn't available here"));
     };
 
-    let name = chat_attachment_name(&input.filename);
-    if input.filename.trim().is_empty() || name.is_empty() {
-        return Err(McpError::invalid("filename: is required"));
-    }
-    if input.text.is_empty() == input.data.is_empty() {
-        return Err(McpError::invalid("text: give either text or data"));
+    let has_source = !input.source_path.trim().is_empty();
+    let sources = usize::from(has_source)
+        + usize::from(!input.text.is_empty())
+        + usize::from(!input.data.is_empty());
+    if sources != 1 {
+        return Err(McpError::invalid(
+            "text: give exactly one of source_path, text or data",
+        ));
     }
 
-    let raw = if !input.text.is_empty() {
-        input.text.into_bytes()
+    let (inferred_name, raw) = if has_source {
+        let (clean, bytes) = ctx
+            .read_workspace_file(&input.source_path, MAX_CHAT_ATTACHMENT_BYTES as usize)
+            .await?;
+        let base = clean.rsplit('/').next().unwrap_or(&clean).to_owned();
+        (base, bytes)
+    } else if !input.text.is_empty() {
+        (String::new(), input.text.into_bytes())
     } else {
         let trimmed = input.data.trim();
         let estimated = trimmed.len() / 4 * 3;
         if estimated as i64 > MAX_CHAT_ATTACHMENT_BYTES + 3 {
             return Err(McpError::invalid("data: is over the 25 MB limit"));
         }
-        base64::engine::general_purpose::STANDARD
+        let decoded = base64::engine::general_purpose::STANDARD
             .decode(trimmed)
-            .map_err(|e| McpError::invalid(format!("data: isn't valid base64: {e}")))?
+            .map_err(|e| McpError::invalid(format!("data: isn't valid base64: {e}")))?;
+        (String::new(), decoded)
     };
+
+    let raw_filename = if input.filename.trim().is_empty() {
+        inferred_name
+    } else {
+        input.filename
+    };
+    let name = chat_attachment_name(&raw_filename);
+    if raw_filename.trim().is_empty() || name.is_empty() {
+        return Err(McpError::invalid("filename: is required"));
+    }
 
     let size = raw.len() as i64;
     if size <= 0 {

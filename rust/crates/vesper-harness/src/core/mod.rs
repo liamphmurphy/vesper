@@ -212,6 +212,10 @@ pub struct HarnessCapabilities {
     pub steer_mode: SteerMode,
     pub images: ImageInputSupport,
     pub reports_context_tokens: bool,
+    /// The harness automatically loads workspace instruction files (e.g.
+    /// `AGENTS.md` or `.agents/rules/vesper-*.md`), so the turn compiler does
+    /// not need to duplicate `instructions_markdown` into `system_append`.
+    pub loads_workspace_rules: bool,
 }
 
 /// What the runner executes.
@@ -453,6 +457,13 @@ pub fn thinking_event(text: &str) -> Option<Event> {
     )
 }
 
+/// Default byte cap on a single tool result placed into model context (~4k
+/// tokens). Shared across harness adapters (Claude `BASH_MAX_OUTPUT_LENGTH`,
+/// Local agent-loop tool messages, and aligned with Codex's 4,000-token
+/// `tool_output_token_limit`) so verbose build/test logs cannot saturate
+/// conversation history in a handful of tool calls.
+pub const DEFAULT_MODEL_TOOL_OUTPUT_BYTES: usize = 16_000;
+
 /// Shortens long tool output for the event stream at a UTF-8 boundary; the
 /// raw log keeps it all.
 pub fn clip(s: &str, n: usize) -> String {
@@ -464,6 +475,60 @@ pub fn clip(s: &str, n: usize) -> String {
         cut -= 1;
     }
     format!("{}… ({} more bytes)", &s[..cut], s.len() - cut)
+}
+
+/// Truncates a large tool result to at most `max_bytes` while keeping both the
+/// opening context (~25%) and the tail (~75%, where compiler errors, test
+/// failure summaries, and exit diagnostics usually live). Never splits inside
+/// a UTF-8 code point and prefers newline boundaries near the cut points.
+pub fn clip_head_tail(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let total = s.len();
+    // Reserve space for the middle marker; if `max_bytes` is too small to fit
+    // head + marker + tail cleanly, fall back to a head-only clip.
+    let marker_reserve =
+        format!("\n… [truncated {total} bytes from middle of {total}-byte output] …\n").len();
+    if max_bytes <= marker_reserve + 32 {
+        return clip(s, max_bytes);
+    }
+    let budget = max_bytes - marker_reserve;
+    let head_budget = (budget / 4).max(16);
+    let tail_budget = budget.saturating_sub(head_budget).max(16);
+
+    let mut head_end = head_budget.min(total);
+    while head_end > 0 && !s.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    // Snap head backward to a newline if one sits in the last 25% of head_end.
+    if let Some(nl) = s[..head_end].rfind('\n')
+        && nl >= head_end * 3 / 4
+    {
+        head_end = nl + 1;
+    }
+
+    let mut tail_start = total.saturating_sub(tail_budget).max(head_end);
+    while tail_start < total && !s.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    // Snap tail forward to a newline if one sits in the first 25% of tail.
+    let tail_slice = &s[tail_start..];
+    if let Some(nl) = tail_slice.find('\n')
+        && nl <= tail_slice.len() / 4
+    {
+        tail_start += nl + 1;
+    }
+
+    let omitted = tail_start.saturating_sub(head_end);
+    if omitted == 0 {
+        return s.to_string();
+    }
+    format!(
+        "{}\n… [truncated {omitted} bytes from middle of {total}-byte output] …\n{}",
+        s[..head_end].trim_end_matches('\n'),
+        s[tail_start..].trim_start_matches('\n'),
+    )
 }
 
 static CLAUDE_MODEL: LazyLock<Regex> =
@@ -505,6 +570,38 @@ mod tests {
         assert_eq!(clip("hello", 10), "hello");
         assert_eq!(clip("héllo", 2), "h… (5 more bytes)");
         assert_eq!(clip("abcdef", 3), "abc… (3 more bytes)");
+    }
+
+    #[test]
+    fn clip_head_tail_preserves_head_and_error_tail_within_budget() {
+        assert_eq!(clip_head_tail("short", 100), "short");
+
+        let mut log = String::from("HEADER: starting cargo test\n");
+        for i in 0..500 {
+            log.push_str(&format!("   Compiling crate-{i:04} v0.1.0\n"));
+        }
+        log.push_str("error[E0425]: cannot find value `missing` in this scope\n");
+        let clipped = clip_head_tail(&log, 600);
+        assert!(
+            clipped.len() <= 600,
+            "expected <= 600 bytes, got {}",
+            clipped.len()
+        );
+        assert!(clipped.starts_with("HEADER: starting cargo test"));
+        assert!(clipped.contains("truncated "));
+        assert!(
+            clipped.ends_with("error[E0425]: cannot find value `missing` in this scope\n"),
+            "tail error must survive truncation: {clipped:?}"
+        );
+
+        // Multibyte UTF-8 characters never panic or split mid-scalar.
+        let unicode = "é".repeat(500);
+        let clipped_u = clip_head_tail(&unicode, 200);
+        assert!(clipped_u.len() <= 200);
+        assert!(clipped_u.contains("truncated "));
+
+        // Tiny budget falls back cleanly to clip().
+        assert_eq!(clip_head_tail("abcdef", 3), "abc… (3 more bytes)");
     }
 
     #[test]

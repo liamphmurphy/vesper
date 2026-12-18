@@ -113,7 +113,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "create_mockup",
-        "Draft or revise a UI mockup as SVG in mockup SVG profile v1 (see the svg field), wireframed at the screen's real size. The person reviews exactly what the Mac app draws. In a chat, it returns a card: a ```mockup fence to put in your reply, where the person approves or requests changes in place; their decision reaches you with their next message.",
+        "Draft or revise a UI mockup as SVG in mockup SVG profile v1 (see the svg field), wireframed at the screen's real size. For SVGs larger than a few KB, write the file to the workspace and pass source_path instead of inlining svg so the markup does not stay in conversation history. The person reviews exactly what the Mac app draws. In a chat, it returns a card: a ```mockup fence to put in your reply, where the person approves or requests changes in place; their decision reaches you with their next message.",
         json!({
             "type": "object",
             "properties": {
@@ -123,7 +123,11 @@ pub fn register(reg: &mut ToolRegistry) {
                 },
                 "svg": {
                     "type": "string",
-                    "description": "The complete SVG document at the screen's real size, with a viewBox. Mockup SVG profile v1: shapes (rect, circle, ellipse, line, polyline, polygon, path), g, text/tspan (one x, y, dx, dy each), image (data: URIs), use/symbol, gradients, clipPath, mask, pattern, marker; styled with presentation attributes (fill, stroke, font-size…). No style or class, filters, animation, foreignObject, textPath, nested svg, scripts or external links. Simple <style> rules (type, .class, #id) are converted; anything else is refused with what to change."
+                    "description": "The complete SVG document at the screen's real size, with a viewBox. Mockup SVG profile v1: shapes (rect, circle, ellipse, line, polyline, polygon, path), g, text/tspan (one x, y, dx, dy each), image (data: URIs), use/symbol, gradients, clipPath, mask, pattern, marker; styled with presentation attributes (fill, stroke, font-size…). No style or class, filters, animation, foreignObject, textPath, nested svg, scripts or external links. Simple <style> rules (type, .class, #id) are converted; anything else is refused with what to change. Omit when passing source_path."
+                },
+                "source_path": {
+                    "type": "string",
+                    "description": "Workspace-relative path to an SVG file to upload instead of passing inline svg (preferred for SVGs over a few KB)"
                 },
                 "mockup_id": {
                     "type": "string",
@@ -133,8 +137,7 @@ pub fn register(reg: &mut ToolRegistry) {
                     "type": "string",
                     "description": "One line on what changed in this revision"
                 }
-            },
-            "required": ["svg"]
+            }
         }),
         false,
         create_mockup,
@@ -696,7 +699,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "attach_file",
-        "Store a file among the person's Knowledge assets (a chat attachment_id, a Library file's library_item_id such as a rendered PDF, or base64 data you made, at most 25 MB) and get the ![[embed]] to place in a page with create_page or patch_page.",
+        "Store a file among the person's Knowledge assets (a chat attachment_id, a Library file's library_item_id such as a rendered PDF, a workspace source_path — preferred over inline base64 whenever the file exceeds a few KB — or base64 data you made, at most 25 MB) and get the ![[embed]] to place in a page with create_page or patch_page.",
         json!({
             "type": "object",
             "properties": {
@@ -710,13 +713,17 @@ pub fn register(reg: &mut ToolRegistry) {
                     "format": "uuid",
                     "description": "Or a file in the person's Library (such as a PDF made with render_pdf or saved with save_file)"
                 },
+                "source_path": {
+                    "type": "string",
+                    "description": "Or a workspace-relative file path to upload directly without base64-inlining into tool arguments (preferred for files over a few KB; filename defaults to the path basename)"
+                },
                 "data": {
                     "type": "string",
-                    "description": "Or the file's bytes, base64-encoded: something you made, such as an SVG; at most 25 MB"
+                    "description": "Or the file's bytes, base64-encoded: something you made, such as a small SVG; at most 25 MB"
                 },
                 "filename": {
                     "type": "string",
-                    "description": "The file's name, e.g. harbour-map.svg; required with data"
+                    "description": "The file's name, e.g. harbour-map.svg; required with data, optional with source_path"
                 }
             }
         }),
@@ -1099,7 +1106,7 @@ pub fn register(reg: &mut ToolRegistry) {
     // -----------------------------------------------------------------------
     reg.register(ToolDef::new(
         "canvas_create",
-        "Open a canvas beside this chat: a Markdown document (kind text) or an SVG mockup (kind svg) you and the person work on together. Use kind svg for a single screen or component; for several screens, a flow or a diagram, use design_create.",
+        "Open a canvas beside this chat: a Markdown document (kind text) or an SVG mockup (kind svg) you and the person work on together. Use kind svg for a single screen or component; for several screens, a flow or a diagram, use design_create. For bodies larger than a few KB, write to a workspace file and pass source_path instead of inlining body.",
         json!({
             "type": "object",
             "properties": {
@@ -1113,14 +1120,18 @@ pub fn register(reg: &mut ToolRegistry) {
                 },
                 "body": {
                     "type": "string",
-                    "description": "The Markdown, or one complete <svg> with xmlns and a viewBox, styled with presentation attributes"
+                    "description": "The Markdown, or one complete <svg> with xmlns and a viewBox, styled with presentation attributes. Omit when passing source_path."
+                },
+                "source_path": {
+                    "type": "string",
+                    "description": "Workspace-relative path to a Markdown or SVG file to load as body instead of inlining large content"
                 },
                 "note": {
                     "type": "string",
                     "description": "What this version is, in a few words"
                 }
             },
-            "required": ["kind", "title", "body"]
+            "required": ["kind", "title"]
         }),
         false,
         canvas_create,
@@ -1323,7 +1334,7 @@ pub fn register(reg: &mut ToolRegistry) {
     reg.register(ToolDef::new(
         "design_patch",
         format!(
-            "Change a design with a list of ops against the version you last read, each with a why. While you answer, your patches build one draft that only you see: later patches, design_read, design_outline and design_render all see it, so work in as many patches as you need. The person sees only the finished result, when your reply ends: one suggestion of the net changes, which they review unless they let you edit directly (or the design is one you started and they haven't touched, which takes your draft as it is). Refused if the design has moved on or the person paused you. {PATCH_OPS_HELP}."
+            "Change a design with a list of ops against the version you last read, each with a why. For large patches (> a few KB), write the JSON ops array (or {{\"ops\":[...]}}) to a workspace file and pass source_path instead of inlining ops. While you answer, your patches build one draft that only you see: later patches, design_read, design_outline and design_render all see it, so work in as many patches as you need. The person sees only the finished result, when your reply ends: one suggestion of the net changes, which they review unless they let you edit directly (or the design is one you started and they haven't touched, which takes your draft as it is). Refused if the design has moved on or the person paused you. {PATCH_OPS_HELP}."
         ),
         json!({
             "type": "object",
@@ -1340,10 +1351,14 @@ pub fn register(reg: &mut ToolRegistry) {
                 "ops": {
                     "type": "array",
                     "items": { "type": "object" },
-                    "description": "1 to 100 ops, applied in order; all succeed or none do. See the tool description for the ops"
+                    "description": "1 to 100 ops, applied in order; all succeed or none do. Omit when passing source_path"
+                },
+                "source_path": {
+                    "type": "string",
+                    "description": "Workspace-relative path to a JSON file containing the ops array (or {\"ops\":[...]}) instead of inlining large patches"
                 }
             },
-            "required": ["canvas_id", "base_version", "summary", "ops"]
+            "required": ["canvas_id", "base_version", "summary"]
         }),
         false,
         design_patch,
@@ -1351,7 +1366,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "design_import",
-        "Import a Mermaid flowchart or an SVG into a page of a design. A flowchart becomes a section of shapes, subgraph sections and connectors laid out and routed automatically; an SVG becomes a group of shapes, paths and text where the mapping is clear. Like design_patch, it joins your draft, which the person sees when your reply ends. Text it can't import is refused with the line and the problem, and the design doesn't change; warnings list what was skipped (styling, unsupported SVG).",
+        "Import a Mermaid flowchart or an SVG into a page of a design. For large SVGs or diagrams (> a few KB), write them to a workspace file and pass source_path instead of inlining mermaid/svg. A flowchart becomes a section of shapes, subgraph sections and connectors laid out and routed automatically; an SVG becomes a group of shapes, paths and text where the mapping is clear. Like design_patch, it joins your draft, which the person sees when your reply ends. Text it can't import is refused with the line and the problem, and the design doesn't change; warnings list what was skipped (styling, unsupported SVG).",
         json!({
             "type": "object",
             "properties": {
@@ -1379,6 +1394,10 @@ pub fn register(reg: &mut ToolRegistry) {
                 "svg": {
                     "type": "string",
                     "description": "SVG markup: its rects, circles, ellipses, lines, polylines, polygons, paths and text become a group of design nodes"
+                },
+                "source_path": {
+                    "type": "string",
+                    "description": "Workspace-relative path to an .svg or .mmd/.mermaid file to import instead of inlining mermaid or svg"
                 },
                 "why": {
                     "type": "string",
@@ -3023,6 +3042,8 @@ struct MockupIn {
     #[serde(default)]
     svg: String,
     #[serde(default)]
+    source_path: String,
+    #[serde(default)]
     mockup_id: String,
     #[serde(default)]
     note: String,
@@ -3040,8 +3061,23 @@ fn mockup_card_fence(card: &MockupCard) -> Result<String, McpError> {
     Ok(format!("```mockup\n{raw}\n```"))
 }
 
+const MAX_INLINE_TEXT_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+
 async fn create_mockup(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: MockupIn = parse_args(args)?;
+    let has_svg = !input.svg.trim().is_empty();
+    let has_source = !input.source_path.trim().is_empty();
+    if has_svg && has_source {
+        return Err(AppError::invalid("svg", "give either svg or source_path, not both").into());
+    }
+    let svg = if has_source {
+        let (_, text) = ctx
+            .read_workspace_text(&input.source_path, MAX_INLINE_TEXT_SOURCE_BYTES)
+            .await?;
+        text
+    } else {
+        input.svg
+    };
     let mockup_id = if !input.mockup_id.trim().is_empty() {
         Some(parse_uuid("mockup_id", &input.mockup_id)?)
     } else {
@@ -3061,7 +3097,7 @@ async fn create_mockup(ctx: ToolContext, args: Value) -> Result<Value, McpError>
             ChatMockup {
                 chat_id: scope.chat_id,
                 title: input.title.trim().to_owned(),
-                svg: input.svg,
+                svg,
                 note: input.note.trim().to_owned(),
                 mockup_id,
             },
@@ -4379,6 +4415,8 @@ struct AttachFileIn {
     #[serde(default)]
     library_item_id: Option<Uuid>,
     #[serde(default)]
+    source_path: String,
+    #[serde(default)]
     data: String,
     #[serde(default)]
     filename: String,
@@ -4387,13 +4425,15 @@ struct AttachFileIn {
 async fn attach_file(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: AttachFileIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "attach_file").await?;
+    let has_source = !input.source_path.trim().is_empty();
     let sources = usize::from(input.attachment_id.is_some())
         + usize::from(input.library_item_id.is_some())
+        + usize::from(has_source)
         + usize::from(!input.data.is_empty());
     if sources != 1 {
         return Err(AppError::invalid(
             "attachment_id",
-            "give exactly one of attachment_id, library_item_id or data",
+            "give exactly one of attachment_id, library_item_id, source_path or data",
         )
         .into());
     }
@@ -4404,6 +4444,21 @@ async fn attach_file(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
             .await?
     } else if let Some(lib_id) = input.library_item_id {
         svc.store_library_item_asset(ws, scope.user_id, lib_id)
+            .await?
+    } else if has_source {
+        let max_len = wiki::assets::PERSONA_ASSET_LIMIT as usize;
+        let (clean, raw) = ctx.read_workspace_file(&input.source_path, max_len).await?;
+        let filename = if input.filename.trim().is_empty() {
+            clean.rsplit('/').next().unwrap_or(&clean).to_owned()
+        } else {
+            input.filename.trim().to_owned()
+        };
+        if filename.is_empty() {
+            return Err(
+                AppError::invalid("filename", "could not infer filename from source_path").into(),
+            );
+        }
+        svc.store_asset_bytes(ws, scope.user_id, &filename, &raw)
             .await?
     } else {
         if input.filename.trim().is_empty() {
@@ -5290,6 +5345,8 @@ struct CanvasCreateIn {
     #[serde(default)]
     body: String,
     #[serde(default)]
+    source_path: String,
+    #[serde(default)]
     note: String,
 }
 
@@ -5309,6 +5366,19 @@ async fn canvas_create(ctx: ToolContext, args: Value) -> Result<Value, McpError>
     if input.kind == canvas::KIND_DESIGN {
         return Err(AppError::invalid("kind", "start a design with design_create").into());
     }
+    let has_body = !input.body.is_empty();
+    let has_source = !input.source_path.trim().is_empty();
+    if has_body && has_source {
+        return Err(AppError::invalid("body", "give either body or source_path, not both").into());
+    }
+    let body = if has_source {
+        let (_, text) = ctx
+            .read_workspace_text(&input.source_path, MAX_INLINE_TEXT_SOURCE_BYTES)
+            .await?;
+        text
+    } else {
+        input.body
+    };
     let svc = canvas_service(&ctx.deps);
     let (cv, v) = svc
         .create(
@@ -5316,7 +5386,7 @@ async fn canvas_create(ctx: ToolContext, args: Value) -> Result<Value, McpError>
             canvas::NewCanvas {
                 kind: input.kind,
                 title: input.title,
-                body: input.body,
+                body,
                 note: input.note,
             },
             &canvas::Actor {
@@ -5779,12 +5849,42 @@ struct DesignPatchIn {
     summary: String,
     #[serde(default)]
     ops: Vec<design::Op>,
+    #[serde(default)]
+    source_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DesignPatchOpsFile {
+    List(Vec<design::Op>),
+    Wrapped { ops: Vec<design::Op> },
 }
 
 async fn design_patch(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: DesignPatchIn = parse_args(args)?;
     let (scope, _, _) =
         design_target(&ctx.deps, &ctx.caller, "design_patch", input.canvas_id).await?;
+    let has_source = !input.source_path.trim().is_empty();
+    if has_source && !input.ops.is_empty() {
+        return Err(AppError::invalid("ops", "give either ops or source_path, not both").into());
+    }
+    let ops = if has_source {
+        let (_, text) = ctx
+            .read_workspace_text(&input.source_path, MAX_INLINE_TEXT_SOURCE_BYTES)
+            .await?;
+        match serde_json::from_str::<DesignPatchOpsFile>(&text) {
+            Ok(DesignPatchOpsFile::List(ops)) | Ok(DesignPatchOpsFile::Wrapped { ops }) => ops,
+            Err(err) => {
+                return Err(AppError::invalid(
+                    "source_path",
+                    format!("must contain a JSON ops array or {{\"ops\":[...]}}: {err}"),
+                )
+                .into());
+            }
+        }
+    } else {
+        input.ops
+    };
     design_propose(
         &ctx.deps,
         &ctx.caller,
@@ -5792,7 +5892,7 @@ async fn design_patch(ctx: ToolContext, args: Value) -> Result<Value, McpError> 
         input.canvas_id,
         input.base_version,
         input.summary,
-        input.ops,
+        ops,
     )
     .await
 }
@@ -5813,6 +5913,8 @@ struct DesignImportIn {
     #[serde(default)]
     svg: String,
     #[serde(default)]
+    source_path: String,
+    #[serde(default)]
     why: String,
 }
 
@@ -5820,10 +5922,32 @@ async fn design_import(ctx: ToolContext, args: Value) -> Result<Value, McpError>
     let input: DesignImportIn = parse_args(args)?;
     let (scope, cv, v) =
         design_target(&ctx.deps, &ctx.caller, "design_import", input.canvas_id).await?;
-    if !input.mermaid.is_empty() && !input.svg.is_empty() {
-        return Err(AppError::invalid("mermaid", "give mermaid or svg, not both").into());
+    let has_source = !input.source_path.trim().is_empty();
+    let sources = usize::from(!input.mermaid.is_empty())
+        + usize::from(!input.svg.is_empty())
+        + usize::from(has_source);
+    if sources > 1 {
+        return Err(
+            AppError::invalid("mermaid", "give only one of mermaid, svg or source_path").into(),
+        );
     }
-    let (field, kind, req) = if !input.mermaid.is_empty() {
+    let (mermaid, svg) = if has_source {
+        let (clean, text) = ctx
+            .read_workspace_text(&input.source_path, MAX_INLINE_TEXT_SOURCE_BYTES)
+            .await?;
+        let lower = clean.to_ascii_lowercase();
+        let trimmed = text.trim_start();
+        let is_svg =
+            lower.ends_with(".svg") || trimmed.starts_with("<svg") || trimmed.starts_with("<?xml");
+        if is_svg {
+            (String::new(), text)
+        } else {
+            (text, String::new())
+        }
+    } else {
+        (input.mermaid, input.svg)
+    };
+    let (field, kind, req) = if !mermaid.is_empty() {
         (
             "mermaid",
             "Mermaid flowchart",
@@ -5832,11 +5956,11 @@ async fn design_import(ctx: ToolContext, args: Value) -> Result<Value, McpError>
                 page: input.page.clone(),
                 x: input.x,
                 y: input.y,
-                mermaid: Some(input.mermaid),
+                mermaid: Some(mermaid),
                 svg: None,
             },
         )
-    } else if !input.svg.is_empty() {
+    } else if !svg.is_empty() {
         (
             "svg",
             "SVG",
@@ -5846,11 +5970,13 @@ async fn design_import(ctx: ToolContext, args: Value) -> Result<Value, McpError>
                 x: input.x,
                 y: input.y,
                 mermaid: None,
-                svg: Some(input.svg),
+                svg: Some(svg),
             },
         )
     } else {
-        return Err(AppError::invalid("mermaid", "give the mermaid or svg text to import").into());
+        return Err(
+            AppError::invalid("mermaid", "give mermaid, svg, or source_path to import").into(),
+        );
     };
     if input.x.is_some() != input.y.is_some() {
         return Err(AppError::invalid("x", "give both x and y, or neither").into());

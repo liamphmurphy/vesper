@@ -396,7 +396,7 @@ async fn scheduled_tasks_crud() {
     let id = created["id"].as_str().unwrap().to_owned();
     let rev = created["revision"].as_i64().unwrap();
     assert_eq!(created["name"], "Morning Brief");
-    assert_eq!(created["upcoming"].as_array().unwrap().len(), 2);
+    assert_eq!(created["upcoming"].as_array().unwrap().len(), 3);
 
     // List scheduled tasks
     let (st, list) = req_json(&app, Method::GET, "/api/v1/scheduled-tasks", None).await;

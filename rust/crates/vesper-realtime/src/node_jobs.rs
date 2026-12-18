@@ -190,6 +190,23 @@ impl NodeJobDispatcher {
             .await
     }
 
+    /// Dispatches `req` directly to the connected runner node currently
+    /// holding an active turn lease for `run_id`.
+    pub async fn dispatch_for_run(
+        &self,
+        run_id: &str,
+        req: NodeJobRequest,
+        timeout: Duration,
+    ) -> Result<NodeJobResult, NodeJobError> {
+        let node_id = self
+            .leases
+            .node_for_run(run_id)
+            .ok_or(NodeJobError::NoCapableNode {
+                capability: req.kind.capability(),
+            })?;
+        self.dispatch_to_node(&node_id, req, None, timeout).await
+    }
+
     /// Sends `req` to a specific connected `node_id` and awaits its terminal
     /// [`NodeJobResult`] up to `timeout`.
     pub async fn dispatch_to_node(

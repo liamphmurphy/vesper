@@ -564,3 +564,238 @@ async fn sync_folder_now_reports_a_request_and_never_runs_on_the_server() {
         .is_err()
     );
 }
+
+struct MapWorkspaceReader(std::collections::HashMap<String, Vec<u8>>);
+
+impl vesper_mcp::WorkspaceFileReader for MapWorkspaceReader {
+    fn read_file(
+        &self,
+        _run_id: Uuid,
+        path: String,
+        _max_bytes: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, McpError>> + Send>>
+    {
+        let res = self
+            .0
+            .get(&path)
+            .cloned()
+            .ok_or_else(|| McpError::invalid(format!("source_path: file {path:?} not found")));
+        Box::pin(async move { res })
+    }
+}
+
+#[tokio::test]
+async fn source_path_uploads_work_across_large_payload_mcp_tools() {
+    let Some(mut h) = Harness::new().await else {
+        return;
+    };
+    let blob_dir = tempfile::tempdir().unwrap();
+    let blobs = Arc::new(vesper_core::blob::Store::with_dir(
+        blob_dir.path(),
+        vec!["artifacts".to_owned(), "knowledge".to_owned()],
+    ));
+    blobs.ensure_buckets().await.unwrap();
+    let services = Arc::new(vesper_mcp::ApplicationServices::new(
+        vesper_mcp::ApplicationServicesConfig::new(h.pool.clone())
+            .with_blobs(Some(Arc::clone(&blobs))),
+    ));
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100"><rect x="10" y="10" width="180" height="80" fill="#2563eb"/></svg>"##;
+    let mermaid = "flowchart LR\n  A[Start] --> B[End]\n";
+    let files = std::collections::HashMap::from([
+        ("out/report.csv".to_owned(), b"a,b\n1,2\n".to_vec()),
+        ("out/hero.svg".to_owned(), svg.as_bytes().to_vec()),
+        ("out/draft.md".to_owned(), b"# Draft\n\nHello".to_vec()),
+        ("out/flow.mmd".to_owned(), mermaid.as_bytes().to_vec()),
+        (
+            "out/doc.html".to_owned(),
+            b"<html><body><h1>Quarterly</h1></body></html>".to_vec(),
+        ),
+    ]);
+    h.deps = Deps::new_with_services(
+        h.pool.clone(),
+        Arc::clone(&h.deps.runs),
+        h.deps.hub.clone(),
+        services,
+    )
+    .with_registry(h.reg.clone())
+    .with_blobs(blobs)
+    .with_workspace_file_reader(Arc::new(MapWorkspaceReader(files)));
+
+    // 1. save_file via source_path (filename inferred from basename).
+    let saved = h
+        .call("save_file", json!({ "source_path": "out/report.csv" }))
+        .await
+        .expect("save_file via source_path");
+    assert_eq!(saved["filename"], "report.csv");
+
+    // Mutual exclusion rejected on save_file.
+    assert!(
+        h.call(
+            "save_file",
+            json!({ "source_path": "out/report.csv", "text": "inline" })
+        )
+        .await
+        .is_err()
+    );
+
+    // Path traversal & secret files rejected before hitting reader.
+    for bad in ["../etc/passwd", ".vesper-run/mcp.json", ".git/config"] {
+        assert!(
+            h.call("save_file", json!({ "source_path": bad }))
+                .await
+                .is_err(),
+            "save_file must reject {bad}"
+        );
+    }
+
+    // 2. attach_file via source_path (filename inferred from basename).
+    let attached = h
+        .call("attach_file", json!({ "source_path": "out/hero.svg" }))
+        .await
+        .expect("attach_file via source_path");
+    assert!(
+        attached["embed"].as_str().unwrap().contains("hero.svg"),
+        "expected hero.svg embed, got {attached}"
+    );
+
+    // 3. create_mockup via source_path (validates mutual exclusion + reads workspace SVG).
+    assert!(
+        h.call(
+            "create_mockup",
+            json!({ "title": "Hero", "svg": svg, "source_path": "out/hero.svg" }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        h.call(
+            "create_mockup",
+            json!({ "title": "Hero", "source_path": "out/missing.svg" }),
+        )
+        .await
+        .unwrap_err()
+        .mcp_message()
+        .contains("not found")
+    );
+    let mockup_err = format!(
+        "{:?}",
+        h.call(
+            "create_mockup",
+            json!({ "title": "Hero", "source_path": "out/hero.svg" }),
+        )
+        .await
+        .unwrap_err()
+    );
+    assert!(
+        mockup_err.contains("no artifact store"),
+        "expected source_path SVG to reach create_chat_mockup, got: {mockup_err}"
+    );
+
+    // 4. canvas_create via source_path.
+    let cv = h
+        .call(
+            "canvas_create",
+            json!({ "kind": "text", "title": "Spec", "source_path": "out/draft.md" }),
+        )
+        .await
+        .expect("canvas_create via source_path");
+    assert!(cv["canvas_id"].as_str().is_some());
+
+    // 5. design_patch & design_import via source_path.
+    let design = h
+        .call(
+            "design_create",
+            json!({ "title": "Flow", "starter": "diagram" }),
+        )
+        .await
+        .expect("design_create");
+    let canvas_id = design["canvas_id"].as_str().unwrap().to_owned();
+    let version = design["version"].as_i64().unwrap();
+    let outline = h
+        .call("design_outline", json!({ "canvas_id": canvas_id }))
+        .await
+        .expect("design_outline");
+    let page_id = outline["pages"][0]["id"].as_str().unwrap().to_owned();
+    let patch_file = format!(
+        r#"{{"ops":[{{"op":"add_node","parent":"{page_id}","node":{{"id":"n_box","type":"frame","name":"Box","x":10,"y":10,"w":120,"h":60,"children":[]}},"why":"Add frame"}}]}}"#
+    );
+    let mut files2 = std::collections::HashMap::new();
+    files2.insert("out/patch_real.json".to_owned(), patch_file.into_bytes());
+    files2.insert("out/flow.mmd".to_owned(), mermaid.as_bytes().to_vec());
+    files2.insert("out/doc.html".to_owned(), b"<h1>Hi</h1>".to_vec());
+    h.deps = h
+        .deps
+        .with_workspace_file_reader(Arc::new(MapWorkspaceReader(files2)));
+
+    let patched = h
+        .call(
+            "design_patch",
+            json!({
+                "canvas_id": canvas_id,
+                "base_version": version,
+                "summary": "Add box from file",
+                "source_path": "out/patch_real.json",
+            }),
+        )
+        .await
+        .expect("design_patch via source_path");
+    assert!(patched.is_object(), "{patched}");
+
+    // design_import via source_path: mutual exclusion & missing-file rejection,
+    // plus confirming a valid workspace file reaches the design worker call.
+    assert!(
+        h.call(
+            "design_import",
+            json!({
+                "canvas_id": canvas_id,
+                "page": page_id,
+                "mermaid": mermaid,
+                "source_path": "out/flow.mmd",
+            }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        h.call(
+            "design_import",
+            json!({
+                "canvas_id": canvas_id,
+                "page": page_id,
+                "source_path": "out/missing.mmd",
+            }),
+        )
+        .await
+        .unwrap_err()
+        .mcp_message()
+        .contains("not found")
+    );
+    let import_err = format!(
+        "{:?}",
+        h.call(
+            "design_import",
+            json!({
+                "canvas_id": canvas_id,
+                "page": page_id,
+                "source_path": "out/flow.mmd",
+                "why": "Import mermaid from file",
+            }),
+        )
+        .await
+        .unwrap_err()
+    );
+    assert!(
+        import_err.contains("design worker"),
+        "expected source_path Mermaid file to reach design worker, got: {import_err}"
+    );
+
+    // 6. render_pdf mutual-exclusion check (both html and source_path refused).
+    assert!(
+        h.call(
+            "render_pdf",
+            json!({ "html": "<p>a</p>", "source_path": "out/doc.html" })
+        )
+        .await
+        .is_err()
+    );
+}

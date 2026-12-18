@@ -3726,7 +3726,7 @@ fn register_media_and_pdf(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "render_pdf",
-        "Render styled HTML and CSS into a polished PDF in an offline sandboxed renderer, save it to the person's Library under Files, and return PNG previews of the rendered pages so you can visually inspect layout and page breaks. Embed Knowledge attachment images with <img src=\"attachment:<asset-id>\"> or <img src=\"attachment:<asset-id>/<filename>\"> (copied from ![[attachment:...]]), or Library images with <img src=\"library:<library_item_id>\">; the server inlines them as data: URIs before rendering. Bundled offline fonts: Inter, Liberation Serif, Liberation Sans, Liberation Mono. Pass preview_only: true to inspect before saving, or attach_to_knowledge: true to also get a ![[attachment:...]] embed for Knowledge pages.",
+        "Render styled HTML and CSS into a polished PDF in an offline sandboxed renderer, save it to the person's Library under Files, and return PNG previews of the rendered pages so you can visually inspect layout and page breaks. For HTML/CSS larger than a few KB, write to workspace files and pass source_path / css_source_path instead of inlining html/css. Embed Knowledge attachment images with <img src=\"attachment:<asset-id>\"> or <img src=\"attachment:<asset-id>/<filename>\"> (copied from ![[attachment:...]]), or Library images with <img src=\"library:<library_item_id>\">; the server inlines them as data: URIs before rendering. Bundled offline fonts: Inter, Liberation Serif, Liberation Sans, Liberation Mono. Pass preview_only: true to inspect before saving, or attach_to_knowledge: true to also get a ![[attachment:...]] embed for Knowledge pages.",
         json!({
             "type": "object",
             "properties": {
@@ -3740,11 +3740,19 @@ fn register_media_and_pdf(reg: &mut ToolRegistry) {
                 },
                 "html": {
                     "type": "string",
-                    "description": "HTML document or body fragment to render. Runs offline with scripts disabled (no remote URLs): use inline CSS, SVG, data: URIs, Knowledge attachments, or Library images. Bundled fonts: Inter, Liberation Serif, Liberation Sans, Liberation Mono."
+                    "description": "HTML document or body fragment to render. Runs offline with scripts disabled (no remote URLs): use inline CSS, SVG, data: URIs, Knowledge attachments, or Library images. Bundled fonts: Inter, Liberation Serif, Liberation Sans, Liberation Mono. Omit when passing source_path."
+                },
+                "source_path": {
+                    "type": "string",
+                    "description": "Workspace-relative path to an HTML file to render instead of passing inline html (preferred when HTML exceeds a few KB)"
                 },
                 "css": {
                     "type": "string",
                     "description": "Optional print CSS appended after the base styles. Set page size and margins with page_size, orientation and margins, not @page"
+                },
+                "css_source_path": {
+                    "type": "string",
+                    "description": "Optional workspace-relative path to a CSS file instead of passing inline css"
                 },
                 "page_size": {
                     "type": "string",
@@ -3797,8 +3805,7 @@ fn register_media_and_pdf(reg: &mut ToolRegistry) {
                     "type": "boolean",
                     "description": "When true (and not preview_only), also store the PDF as a Knowledge asset and return its ![[attachment:...]] embed to place in a page with create_page or patch_page"
                 }
-            },
-            "required": ["html"]
+            }
         }),
         false,
         render_pdf,
@@ -4241,7 +4248,11 @@ struct RenderPDFIn {
     #[serde(default)]
     html: String,
     #[serde(default)]
+    source_path: String,
+    #[serde(default)]
     css: String,
+    #[serde(default)]
+    css_source_path: String,
     #[serde(default)]
     page_size: String,
     width_in: Option<f64>,
@@ -4313,9 +4324,39 @@ fn format_pdf_detail(pages: i32, page_size: &str) -> String {
 async fn render_pdf(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: RenderPDFIn = parse_args(args)?;
     let scope = person_chat_scope(&ctx.deps, &ctx.caller, "render_pdf").await?;
-    if input.html.trim().is_empty() {
-        return Err(McpError::invalid("html: is required"));
+    let has_html = !input.html.trim().is_empty();
+    let has_source = !input.source_path.trim().is_empty();
+    if has_html && has_source {
+        return Err(McpError::invalid(
+            "html: give either html or source_path, not both",
+        ));
     }
+    let html = if has_source {
+        let (_, text) = ctx
+            .read_workspace_text(&input.source_path, 8 * 1024 * 1024)
+            .await?;
+        text
+    } else {
+        input.html
+    };
+    if html.trim().is_empty() {
+        return Err(McpError::invalid("html: html or source_path is required"));
+    }
+    let has_css = !input.css.trim().is_empty();
+    let has_css_source = !input.css_source_path.trim().is_empty();
+    if has_css && has_css_source {
+        return Err(McpError::invalid(
+            "css: give either css or css_source_path, not both",
+        ));
+    }
+    let css = if has_css_source {
+        let (_, text) = ctx
+            .read_workspace_text(&input.css_source_path, 2 * 1024 * 1024)
+            .await?;
+        text
+    } else {
+        input.css
+    };
     if input.width_in.is_some() != input.height_in.is_some() {
         return Err(McpError::invalid(
             "width_in: give both width_in and height_in, or neither",
@@ -4349,8 +4390,8 @@ async fn render_pdf(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     };
 
     let req = PdfRequest {
-        html: input.html,
-        css: input.css,
+        html,
+        css,
         page_size: input.page_size,
         width_in: input.width_in,
         height_in: input.height_in,

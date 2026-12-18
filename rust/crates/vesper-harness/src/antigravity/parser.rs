@@ -301,6 +301,7 @@ impl AgyParser {
                         Some(e) => (e.message.clone(), true),
                         None => (raw_text(&info.output), false),
                     };
+                    self.res.usage.add_tool_output(&tool, output.len() as i64);
                     note_images(&mut self.res.images, &output);
                     let links = if tool == "WebSearch" && !is_err {
                         super::extract_search_urls(&output)
@@ -355,6 +356,12 @@ impl AgyParser {
         total.output_tokens += u.output_tokens;
         total.cache_read_tokens += u.cache_read_tokens;
         self.context = u.input_tokens + u.cache_read_tokens;
+        // Keep `res.usage.context_tokens` current during the turn so
+        // `Parser::context_tokens()` drives the live context meter before
+        // `finish()` arrives.
+        if self.context > 0 {
+            self.res.usage.context_tokens = self.context;
+        }
     }
 
     fn fail(&mut self, msg: &str) -> Vec<Event> {
