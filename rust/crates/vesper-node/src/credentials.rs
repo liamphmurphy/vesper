@@ -104,6 +104,26 @@ fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// Double-quotes a path for an OpenSSH `-o Option=value` argument.
+///
+/// OpenSSH parses `UserKnownHostsFile` as a whitespace-separated list of
+/// filenames and expands `%` tokens inside it, so shell-quoting alone splits
+/// paths containing spaces (such as macOS `~/Library/Application Support/...`).
+fn openssh_option_path_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// RAII guard owning a per-turn `0700` credential scratch directory and merged
 /// turn environment variables.
 ///
@@ -315,10 +335,14 @@ impl ZeroizingCredentialGuard {
             guard.materialized_paths.push(key_path.clone());
 
             let ssh_cmd = if let Some(kh_path) = &guard.known_hosts_path {
+                let kh_opt = format!(
+                    "UserKnownHostsFile={}",
+                    openssh_option_path_quote(&kh_path.to_string_lossy()),
+                );
                 format!(
-                    "ssh -i {} -o IdentitiesOnly=yes -o UserKnownHostsFile={} -o StrictHostKeyChecking=yes",
+                    "ssh -i {} -o IdentitiesOnly=yes -o {} -o StrictHostKeyChecking=yes",
                     shell_single_quote(&key_path.to_string_lossy()),
-                    shell_single_quote(&kh_path.to_string_lossy()),
+                    shell_single_quote(&kh_opt),
                 )
             } else {
                 format!(
