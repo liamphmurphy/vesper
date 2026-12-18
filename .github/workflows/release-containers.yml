@@ -530,6 +530,8 @@ jobs:
             --set enrollment.existingSecret=vesper-runner-enroll
             --set enrollment.secretKey=enroll-token
             --set persistence.size=1Gi
+            --set 'runner.extraEnv[0].name=VESPER_ALLOW_INSECURE_ENROLL'
+            --set-string 'runner.extraEnv[0].value=1'
           )
 
           helm upgrade --install vesper-runner deploy/charts/vesper-runner \
@@ -538,9 +540,10 @@ jobs:
             --wait --timeout 180s
 
           enrolled=0
+          nodes_json='{}'
           for _ in $(seq 1 45); do
             nodes_json="$(curl -fsS http://127.0.0.1:18080/api/v1/runner-nodes || echo '{}')"
-            active_count="$(jq '[(.nodes // .runner_nodes // .)[]? | select(.state == "active")] | length' <<< "${nodes_json}" 2>/dev/null || echo 0)"
+            active_count="$(jq '[(.nodes // .runner_nodes // .)[]? | select(.state == "active" and .connected == true)] | length' <<< "${nodes_json}" 2>/dev/null || echo 0)"
             if [[ "${active_count}" -ge 1 ]]; then
               enrolled=1
               break
@@ -548,7 +551,8 @@ jobs:
             sleep 2
           done
           if [[ "${enrolled}" -ne 1 ]]; then
-            echo "ERROR: vesper-runner failed to enroll and report active status in kind E2E" >&2
+            echo "ERROR: vesper-runner failed to enroll and connect (state=active, connected=true) in kind E2E" >&2
+            echo "Last /api/v1/runner-nodes response: ${nodes_json}" >&2
             exit 1
           fi
 
@@ -570,6 +574,13 @@ jobs:
 
       - name: Install Cosign for OCI Helm chart signing
         uses: sigstore/cosign-installer@v4.1.4
+
+      - name: Log in to GitHub Container Registry for Cosign
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Package, push, and Cosign-sign OCI Helm charts
         shell: bash

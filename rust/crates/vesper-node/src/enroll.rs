@@ -235,6 +235,30 @@ pub(crate) fn check_enroll_url_transport(
     }
 }
 
+#[cfg(unix)]
+async fn tighten_parent_dir_if_owned(
+    parent: &Path,
+    owner_uid: u32,
+) -> Result<bool, std::io::Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let parent_uid = fs::metadata(parent).await?.uid();
+    if parent_uid != owner_uid {
+        // Kubernetes PVCs / emptyDirs mounted with `fsGroup` are group-owned
+        // (e.g. `root:65532`), so a non-root pod without CAP_FOWNER gets EPERM
+        // from chmod(0700) on the mountpoint. Keep going; the credential file
+        // itself is still created 0600 owned by this UID.
+        tracing::debug!(
+            path = %parent.display(),
+            parent_uid,
+            owner_uid,
+            "skipping 0700 chmod on parent dir not owned by current user"
+        );
+        return Ok(false);
+    }
+    fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).await?;
+    Ok(true)
+}
+
 async fn write_atomic_0600(dest: &Path, contents: &[u8]) -> Result<(), NodeError> {
     let parent = dest.parent().ok_or_else(|| {
         NodeError::InvalidInput(format!(
@@ -243,12 +267,6 @@ async fn write_atomic_0600(dest: &Path, contents: &[u8]) -> Result<(), NodeError
         ))
     })?;
     fs::create_dir_all(parent).await?;
-    // The data dir holds the node's bearer credential: keep it owner-only.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).await?;
-    }
     let file_name = dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -264,10 +282,18 @@ async fn write_atomic_0600(dest: &Path, contents: &[u8]) -> Result<(), NodeError
     let mut file = opts.open(&tmp_path).await?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(err) =
-            fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600)).await
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if let Err(err) = async {
+            fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600)).await?;
+            // The data dir holds the node's bearer credential: keep it owner-only
+            // whenever we own it (skip root-owned fsGroup volume mountpoints).
+            let file_uid = file.metadata().await?.uid();
+            let _ = tighten_parent_dir_if_owned(parent, file_uid).await?;
+            Ok::<(), std::io::Error>(())
+        }
+        .await
         {
+            drop(file);
             let _ = fs::remove_file(&tmp_path).await;
             return Err(NodeError::Io(err));
         }
@@ -637,5 +663,28 @@ mod transport_tests {
             .mode()
             & 0o777;
         assert_eq!(key_mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tighten_parent_dir_skips_chmod_when_not_owned_by_current_user() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("pvc-mount");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let parent_uid = std::fs::metadata(&dir).unwrap().uid();
+
+        let tightened = tighten_parent_dir_if_owned(&dir, parent_uid.wrapping_add(1))
+            .await
+            .unwrap();
+        assert!(!tightened);
+        let mode_after_skip = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_after_skip, 0o775);
+
+        let tightened_owned = tighten_parent_dir_if_owned(&dir, parent_uid).await.unwrap();
+        assert!(tightened_owned);
+        let mode_after_lock = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_after_lock, 0o700);
     }
 }
