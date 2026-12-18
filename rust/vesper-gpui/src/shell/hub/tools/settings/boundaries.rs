@@ -353,15 +353,7 @@ impl Workspace {
                     link("retry-spaces", "Retry", cx, Self::refresh_hub).text_color(rgb(BLUE)),
                 ))
         }
-        d.child(
-            row().justify_end().child(
-                link("space-prefs", "Space preferences ↗", cx, |s, _, cx| {
-                    s.pref_editor("spaces", cx)
-                })
-                .text_color(rgb(BLUE))
-                .disabled(!host::managed()),
-            ),
-        )
+        d
     }
 }
 

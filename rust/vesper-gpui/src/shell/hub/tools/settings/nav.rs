@@ -61,6 +61,12 @@ fn matches(query: &str) -> Vec<Hit> {
         ("shortcuts", "Global shortcuts", "hotkeys keyboard", 0),
         ("security", "Touch ID", "approvals", 0),
         ("notifications", "Quiet hours", "alerts sound", 0),
+        (
+            "general",
+            "Server profiles",
+            "remote server tailscale pairing runner",
+            1,
+        ),
     ] {
         if format!("{caption} {aliases}").to_lowercase().contains(&q) {
             hits.push((key, caption, tab))
@@ -248,7 +254,14 @@ impl Workspace {
                         .primary(),
                 );
             }
-            "appearance" => "Customize colors",
+            "appearance" => {
+                return Some(pref_button(link(
+                    "customize-palette-header",
+                    "Customize colors",
+                    cx,
+                    |s, w, cx| s.start_custom_palette(w, cx),
+                )));
+            }
             "memory" => "Manage memory",
             "secrets" => "Manage credentials",
             "connectors" => "Manage integrations",

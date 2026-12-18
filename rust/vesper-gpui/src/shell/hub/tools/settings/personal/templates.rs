@@ -137,26 +137,20 @@ impl Workspace {
         pref_body().child(filters).child(
             stack()
                 .gap_3()
-                .child(
-                    pref_header(format!(
-                        "{count} template{}",
-                        if count == 1 { "" } else { "s" }
-                    ))
-                    .when(host::managed(), |d| {
-                        d.child(link(
-                            "open-template-editor",
-                            "Template editor ↗",
-                            cx,
-                            |s, _, cx| s.pref_editor("prompt-templates", cx),
-                        ))
-                    }),
-                )
+                .child(pref_header(format!(
+                    "{count} template{}",
+                    if count == 1 { "" } else { "s" }
+                )))
                 .child(cards)
                 .when(count == 0, |d| {
                     d.child(meta(
                         "No matching templates. Try another filter or create a template.",
                     ))
-                }),
+                })
+                .child(pref_hint(
+                    "Use {{input}} for text typed after the slash command or {{clipboard}} for your clipboard contents.",
+                    MUTED,
+                )),
         )
     }
 }

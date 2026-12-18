@@ -307,8 +307,28 @@ impl Workspace {
             return;
         }
         if let Some(change) = patch["appearance"].as_object() {
-            for (key, v) in change {
-                self.desktop.local_appearance[key] = v.clone();
+            let apply_to = |target: &mut Value| {
+                if !target.is_object() {
+                    *target = serde_json::json!({});
+                }
+                for (key, v) in change {
+                    if key == "custom"
+                        && let Some(custom_patch) = v.as_object()
+                    {
+                        if !target["custom"].is_object() {
+                            target["custom"] = serde_json::json!({});
+                        }
+                        for (ck, cv) in custom_patch {
+                            target["custom"][ck] = cv.clone();
+                        }
+                    } else {
+                        target[key] = v.clone();
+                    }
+                }
+            };
+            apply_to(&mut self.desktop.local_appearance);
+            if self.desktop.preferences.is_object() {
+                apply_to(&mut self.desktop.preferences["appearance"]);
             }
             self.apply_palette(w, cx);
             for doc in &self.pages {

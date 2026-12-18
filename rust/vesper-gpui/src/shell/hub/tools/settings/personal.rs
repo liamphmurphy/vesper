@@ -11,6 +11,11 @@ pub(super) struct State {
     pub(super) expanded: bool,
     pub(super) gates: bool,
     palette_focus: Option<FocusHandle>,
+    palette_edit_dark: Option<bool>,
+    palette_token: Option<String>,
+    palette_advanced: bool,
+    palette_hex: Option<Entity<InputState>>,
+    palette_error: Option<String>,
     template_space: String,
     template_persona: String,
 }
@@ -19,6 +24,8 @@ impl State {
     pub(super) fn leave(&mut self) {
         self.fields = None;
         self.palette_focus = None;
+        self.palette_hex = None;
+        self.palette_error = None;
         self.upload_error = None;
     }
 }
