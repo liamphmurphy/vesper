@@ -7,6 +7,7 @@ use vesper_client_shell::settings::{
 };
 mod keys;
 mod maintenance;
+mod migrate;
 mod profiles;
 mod windows;
 pub(super) use keys::conflict;
@@ -16,6 +17,7 @@ pub(super) struct State {
     command: Entity<InputState>,
     application: Entity<InputState>,
     profiles: profiles::ProfileState,
+    migrate: migrate::MigrateState,
     pub(super) conflict: Option<String>,
     pub(super) revoke: Option<String>,
     restoring: bool,
@@ -27,6 +29,7 @@ impl State {
             command: search("Command", w, cx),
             application: search("Application", w, cx),
             profiles: profiles::ProfileState::new(w, cx),
+            migrate: migrate::MigrateState::new(w, cx),
             conflict: None,
             revoke: None,
             restoring: false,

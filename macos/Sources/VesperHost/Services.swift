@@ -28,7 +28,6 @@ final class Services {
     var exporting = false
     var settings: NativeSettings { preferences.settings }
     let store = QueryStore()
-    var settingsWindow: NSWindow?
     var connection: Connection?
     var activeRemoteProfile: ServerProfile?
     var dataDirectory: URL { directory }
