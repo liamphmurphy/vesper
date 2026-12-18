@@ -19,6 +19,7 @@ use clap::ValueEnum;
 use serde::Deserialize;
 
 use crate::check_gates_parity::collect_rust_embedders;
+use crate::check_sql::is_checked_sql_source;
 use crate::glob::match_any_glob;
 use crate::lint_macos::walk_files;
 
@@ -49,6 +50,10 @@ const ALL_GLOBS: &[&str] = &[
     "rust/vesper-client/domain-api-schemas.yaml",
     "protocol/**",
 ];
+
+/// Directories under `rust/` that define their own standalone `[workspace]`
+/// and are never built or tested by `rust/Cargo.toml`.
+const STANDALONE_WORKSPACES: &[&str] = &["rust/vesper-gpui", "rust/contained-exec"];
 
 const SQL_MARKERS: &[&str] = &[
     "sqlx::",
@@ -127,13 +132,21 @@ struct Workspace {
     rdeps_runtime: BTreeMap<String, BTreeSet<String>>,
     /// dependency -> dependents through dev edges.
     rdeps_dev: BTreeMap<String, BTreeSet<String>>,
+    /// Standalone sub-workspace directories under `rust/` (e.g. `rust/vesper-gpui`).
+    standalone_dirs: BTreeSet<String>,
 }
 
 impl Workspace {
     fn from_metadata(meta: &Metadata, root: &Path) -> Result<Self> {
         let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let members: BTreeSet<&str> = meta.workspace_members.iter().map(String::as_str).collect();
-        let mut ws = Workspace::default();
+        let mut ws = Workspace {
+            standalone_dirs: STANDALONE_WORKSPACES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            ..Workspace::default()
+        };
         let mut id_to_name: BTreeMap<&str, &str> = BTreeMap::new();
         for p in &meta.packages {
             if !members.contains(p.id.as_str()) {
@@ -185,6 +198,17 @@ impl Workspace {
             }
         }
         Ok(ws)
+    }
+
+    /// Whether `path` belongs to a standalone Cargo workspace under `rust/`
+    /// that `rust/Cargo.toml` does not build or test.
+    fn is_standalone(&self, path: &str) -> bool {
+        self.standalone_dirs.iter().any(|dir| {
+            path == dir
+                || path
+                    .strip_prefix(dir.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        })
     }
 
     /// The package whose directory is the longest prefix of `path`.
@@ -314,6 +338,7 @@ fn full_reason(changed: &[String], ws: Option<&Workspace>, full_flag: bool) -> O
             if f.starts_with("rust/")
                 && !f.starts_with("rust/target/")
                 && !f.ends_with(".md")
+                && !ws.is_standalone(f)
                 && ws.owner(f).is_none()
             {
                 return Some(format!("{f} is not owned by any workspace package"));
@@ -523,7 +548,7 @@ fn sql_reason(
         }
     }
     for f in changed {
-        if f.ends_with(".rs")
+        if is_checked_sql_source(f)
             && let Some(text) = read(f)
             && let Some(m) = SQL_MARKERS.iter().find(|m| text.contains(**m))
         {
@@ -702,6 +727,28 @@ fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| v.trim() == "1")
 }
 
+/// Finds directories directly under `rust/` whose `Cargo.toml` declares its own `[workspace]`.
+fn discover_standalone_workspaces(root: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let Ok(entries) = fs::read_dir(root.join("rust")) else {
+        return out;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let manifest = path.join("Cargo.toml");
+        if let Ok(text) = fs::read_to_string(&manifest)
+            && text.lines().any(|l| l.trim() == "[workspace]")
+            && let Some(name) = path.file_name().and_then(|n| n.to_str())
+        {
+            out.insert(format!("rust/{name}"));
+        }
+    }
+    out
+}
+
 pub fn run(root: &Path, mode: Mode, plan_only: bool) -> Result<bool> {
     let changed = discover_changed(root);
     if changed.is_empty() {
@@ -716,7 +763,9 @@ pub fn run(root: &Path, mode: Mode, plan_only: bool) -> Result<bool> {
         })
     } else {
         let meta = cargo_metadata(root)?;
-        let ws = Workspace::from_metadata(&meta, root)?;
+        let mut ws = Workspace::from_metadata(&meta, root)?;
+        ws.standalone_dirs
+            .extend(discover_standalone_workspaces(root));
         let embedders = if full_reason(&changed, Some(&ws), full_flag).is_some() {
             BTreeMap::new()
         } else {
@@ -893,6 +942,41 @@ mod tests {
     }
 
     #[test]
+    fn standalone_workspaces_do_not_trigger_full_sweep() {
+        let ws = chain_ws();
+        for f in [
+            "rust/vesper-gpui/src/shell/host.rs",
+            "rust/vesper-gpui/Cargo.toml",
+            "rust/vesper-gpui/Cargo.lock",
+            "rust/contained-exec/src/main.rs",
+        ] {
+            assert!(
+                full_reason(&strs(&[f]), Some(&ws), false).is_none(),
+                "standalone workspace file {f} must not trigger full sweep"
+            );
+            for mode in [Mode::Lint, Mode::Test, Mode::Bins] {
+                let p = plan(mode, &[f], false, true, &[]);
+                assert!(p.full_reason.is_none(), "{mode:?} on {f}");
+                assert!(p.steps.is_empty(), "{mode:?} on {f}");
+                assert_eq!(
+                    p.skip.as_deref(),
+                    Some("no affected Rust packages; skipping"),
+                    "{mode:?} on {f}"
+                );
+            }
+        }
+        // Prefix boundary: a directory that merely starts with the same string is NOT standalone.
+        assert!(
+            full_reason(
+                &strs(&["rust/vesper-gpui-extra/src/lib.rs"]),
+                Some(&ws),
+                false
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
     fn embedded_asset_marks_embedding_package() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
@@ -954,18 +1038,40 @@ mod tests {
         for m in SQL_MARKERS {
             let text = format!("let q = \"{m}x\";");
             assert!(
-                sql_reason(&strs(&["rust/a.rs"]), false, |_| Some(text.clone())).is_some(),
+                sql_reason(&strs(&["rust/crates/vesper-db/src/a.rs"]), false, |_| Some(
+                    text.clone()
+                ))
+                .is_some(),
                 "{m}"
             );
         }
         assert!(
-            sql_reason(&strs(&["rust/a.rs"]), false, |_| Some(
+            sql_reason(&strs(&["rust/crates/vesper-db/src/a.rs"]), false, |_| Some(
                 "fn main() {}".into()
             ))
             .is_none()
         );
+        // Standalone workspaces, client crates, test files, and non-Postgres files never trigger.
+        for ignored in [
+            "rust/vesper-gpui/src/shell/hub.rs",
+            "rust/contained-exec/src/main.rs",
+            "rust/crates/client/vesper-client-chat/src/lib.rs",
+            "rust/vesper-client/src/lib.rs",
+            "rust/xtask/src/rust_changed.rs",
+            "rust/crates/vesper-db/src/foo_tests.rs",
+            "rust/crates/vesper-db/tests/integration.rs",
+            "rust/crates/vesper-customapps/src/customapps/sqlite.rs",
+        ] {
+            assert!(
+                sql_reason(&strs(&[ignored]), false, |_| Some(
+                    "let action = \"DELETE item\";".into()
+                ))
+                .is_none(),
+                "{ignored} must not trigger check-sql"
+            );
+        }
         // deleted file (unreadable) and non-rs file never trigger
-        assert!(sql_reason(&strs(&["rust/a.rs"]), false, none).is_none());
+        assert!(sql_reason(&strs(&["rust/crates/vesper-db/src/a.rs"]), false, none).is_none());
         assert!(sql_reason(&strs(&["docs/a.md"]), false, |_| Some("SELECT x".into())).is_none());
         let p = plan_sql(&strs(&["docs/a.md"]), false, none);
         assert_eq!(

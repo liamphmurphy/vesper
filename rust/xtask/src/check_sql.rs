@@ -24,6 +24,18 @@ const NOT_POSTGRES: &[&str] = &[
     "rust/crates/vesper-comms/src/mail/imap.rs",
 ];
 
+/// Whether `rel` (repo-relative POSIX path) is a Rust source file that
+/// `check-sql` scans for Postgres SQL literals.
+pub(crate) fn is_checked_sql_source(rel: &str) -> bool {
+    (rel.starts_with("rust/crates/") || rel.starts_with("rust/bins/"))
+        && rel.ends_with(".rs")
+        && !rel.starts_with("rust/crates/client/")
+        && !rel.contains("/tests/")
+        && !rel.ends_with("_tests.rs")
+        && !rel.ends_with("/tests.rs")
+        && !NOT_POSTGRES.contains(&rel)
+}
+
 pub fn run(repo_root: &Path, explicit_db_url: Option<&str>) -> Result<bool> {
     let psql = std::env::var("PSQL").unwrap_or_else(|_| "psql".to_string());
 
@@ -154,12 +166,7 @@ fn collect_statements(repo_root: &Path) -> Result<Vec<(String, usize, String)>> 
                 continue;
             }
             let rel = rel_posix(repo_root, &path);
-            if rel.contains("/tests/")
-                || rel.starts_with("rust/crates/client/")
-                || rel.ends_with("_tests.rs")
-                || rel.ends_with("/tests.rs")
-                || NOT_POSTGRES.contains(&rel.as_str())
-            {
+            if !is_checked_sql_source(&rel) {
                 continue;
             }
             let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
