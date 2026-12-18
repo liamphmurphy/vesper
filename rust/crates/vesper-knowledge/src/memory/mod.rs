@@ -1968,7 +1968,10 @@ mod tests {
         let selected = select_index_memories(rows);
         assert_eq!(selected.len(), INDEX_SIZE);
         let space_count = selected.iter().filter(|m| m.space_id.is_some()).count();
-        assert_eq!(space_count, 3, "all space memories must survive index capping");
+        assert_eq!(
+            space_count, 3,
+            "all space memories must survive index capping"
+        );
         assert!(
             selected[..3].iter().all(|m| m.space_id.is_some()),
             "space memories should appear first in the index"
