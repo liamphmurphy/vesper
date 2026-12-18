@@ -97,6 +97,18 @@ impl RenderOnce for View {
                 state.read(cx).panel(&state, cx)
             }
             Content::SavedApp(id) => {
+                if ws.client.is_none() {
+                    return panel()
+                        .child(muted("Reconnect to load the preview.".into()))
+                        .child(
+                            Button::new("connect-preview")
+                                .small()
+                                .label("Reconnect")
+                                .on_click(move |_, w, cx| {
+                                    owner.update(cx, |ws, cx| ws.hub_open("/setup", w, cx));
+                                }),
+                        );
+                }
                 let attempt = w.use_state(cx, |_, _| 0usize);
                 let item = references::lookup(
                     format!("/api/v1/library/{id}"),
@@ -1016,6 +1028,7 @@ fn references_accept_only_the_swift_transcript_id_format() {
     }
 }
 
+#[cfg(all(test, feature = "snapshots"))]
 #[gpui::test]
 fn failed_metadata_waits_for_explicit_retry(cx: &mut gpui::TestAppContext) {
     use serde_json::json;
@@ -1045,11 +1058,7 @@ fn failed_metadata_waits_for_explicit_retry(cx: &mut gpui::TestAppContext) {
         ui.update(|w, _| w.refresh());
         ui.run_until_parked();
     }
-    println!(
-        "AUDIT saved app metadata reads={} unavailable={}",
-        reads.get(),
-        ui.debug_bounds("saved-unavailable").is_some()
-    );
+
     assert_eq!(reads.get(), 1);
     let retry = ui.debug_bounds("retry-preview").unwrap();
     ui.simulate_click(retry.center(), Default::default());

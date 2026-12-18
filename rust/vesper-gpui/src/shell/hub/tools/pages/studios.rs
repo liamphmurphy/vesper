@@ -806,3 +806,25 @@ fn draft_send_preserves_edits_for_resend(cx: &mut TestAppContext) {
     ui.run_until_parked();
     assert_eq!(saves.get(), 1);
 }
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn saved_request_rejects_changes_hidden_by_the_safe_summary(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(960.),px(730.)),|w,cx|{
+        let ws=cx.new(|cx| Workspace::new(w,cx));
+        ws.update(cx,|s,cx|{
+            for url in ["https://example.org/a","{{origin}}/a"]{
+                let request=json!({"id":"req","url":url,"method":"POST","name":"Publish","body":"before"});
+                let bundle=json!({"workspace":{"active_environment_id":"prod"},"environments":[{"id":"prod","name":"Production"}],"requests":[request]});
+                s.hub.data.insert("Collection",bundle.clone());
+                s.ask(send_prompt(&bundle,&request),Method::POST,"http/requests/req/run".into(),Some(json!({"environment_id":"prod"})),cx);
+                let changed=&mut s.hub.data.get_mut("Collection").unwrap()["requests"][0];
+                if url.starts_with("{{"){changed["url"]=json!("{{origin}}/b");}else{changed["body"]=json!("after");}
+                s.confirm_hub(w,cx);
+                assert!(s.hub.notice.take().unwrap().contains("HTTP target changed"));
+            }
+        });
+        gpui_component::Root::new(ws,w,cx)
+    });
+}

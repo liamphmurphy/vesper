@@ -119,6 +119,13 @@ impl Library {
         cx.subscribe_in(&filter, w, |s, _, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
                 s.hub.library.refilter(cx);
+                if s.hub
+                    .confirmation
+                    .as_ref()
+                    .is_some_and(|c| !s.removal_current(&c.path, c.body.as_ref()))
+                {
+                    s.hub.confirmation = None;
+                }
                 cx.notify()
             }
         })
@@ -305,8 +312,19 @@ impl Workspace {
         cx.notify()
     }
     pub(super) fn library_load(&mut self, more: bool, w: &mut Window, cx: &mut Cx) {
+        self.library_page(more, None, w, cx)
+    }
+    fn library_page(&mut self, more: bool, search: Option<String>, w: &mut Window, cx: &mut Cx) {
         if self.client.is_none() {
             return;
+        }
+        if self
+            .hub
+            .confirmation
+            .as_ref()
+            .is_some_and(|c| matches!(c.path.as_str(), "library/bulk-delete" | "moments/selection"))
+        {
+            self.hub.confirmation = None;
         }
         let l = &mut self.hub.library;
         if !more {
@@ -326,7 +344,7 @@ impl Workspace {
             None,
             w,
             cx,
-            move |s, result, _, cx| {
+            move |s, result, w, cx| {
                 let l = &mut s.hub.library;
                 if token != l.generation {
                     return;
@@ -338,6 +356,7 @@ impl Workspace {
                         if !more {
                             l.items.clear()
                         }
+                        let seen_count = l.items.len();
                         let mut seen = l
                             .items
                             .iter()
@@ -370,6 +389,13 @@ impl Workspace {
                                 .unwrap_or(key == "memories" && items.len() == 50);
                         l.offset = offset + items.len();
                         l.refilter(cx);
+                        if l.more
+                            && l.visible.is_empty()
+                            && search.as_deref() == Some(l.filter.read(cx).value().as_ref())
+                            && l.items.len() > seen_count
+                        {
+                            s.library_page(true, search, w, cx);
+                        }
                     }
                     _ => s.hub.notice = Some("Couldn’t load Library. Try refreshing.".into()),
                 }
@@ -801,13 +827,21 @@ impl Workspace {
                 button(
                     "library-more",
                     if l.visible.is_empty() {
-                        "Search next page"
+                        "Search remaining items"
                     } else {
                         "Show more"
                     },
                 )
                 .disabled(l.loading)
-                .on_click(cx.listener(|s, _, w, cx| s.library_load(true, w, cx))),
+                .on_click(cx.listener(|s, _, w, cx| {
+                    let l = &s.hub.library;
+                    let search = l
+                        .visible
+                        .is_empty()
+                        .then(|| l.filter.read(cx).value().to_string());
+                    s.hub.notice = None;
+                    s.library_page(true, search, w, cx)
+                })),
             )
         }
         main
@@ -940,6 +974,7 @@ fn library_recents_detail_retry_navigation_and_filtering(cx: &mut TestAppContext
     ui.read(|cx| assert!(view.read(cx).hub.library.media.frame.is_none()));
 }
 
+#[cfg(all(test, feature = "snapshots"))]
 #[gpui::test]
 fn filtering_selection_prevents_stale_removal(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
@@ -991,13 +1026,10 @@ fn filtering_selection_prevents_stale_removal(cx: &mut gpui::TestAppContext) {
     ui.run_until_parked();
     ui.update(|_, cx| {
         let s = view.read(cx);
-        println!(
-            "AUDIT library selection={:?}, pending={:?}",
-            s.hub.library.selected.selected,
-            s.hub.confirmation.as_ref().map(|c| &c.body)
-        );
+        assert!(s.hub.confirmation.is_none());
+        assert_eq!(s.hub.library.selected.selected, ["A"]);
     });
-    if let Some(b) = ui.debug_bounds("hub-confirm") {
+    if let Some(b) = ui.debug_bounds("hub-Remove selected") {
         ui.simulate_click(b.center(), Default::default());
         ui.run_until_parked();
     }

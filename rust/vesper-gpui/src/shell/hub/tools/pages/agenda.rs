@@ -1605,7 +1605,7 @@ fn schedule_and_local_edits_preserve_valid_values(cx: &mut TestAppContext) {
     });
 }
 
-#[test]
+#[core::prelude::v1::test]
 fn all_day_edits_keep_event_dates_and_exclusive_end() {
     let mut e = json!({"all_day":true,"timezone":"Asia/Tokyo","start_at":"2026-12-16T15:00:00Z","end_at":"2026-12-17T15:00:00Z"});
     for k in ["start_at", "end_at"] {
@@ -1618,13 +1618,13 @@ fn all_day_edits_keep_event_dates_and_exclusive_end() {
         "2026-03-09T07:00:00Z"
     );
 }
-#[test]
+#[core::prelude::v1::test]
 fn row_and_total_agree_for_partial_costs() {
     for (micros, unknown) in [(0, 1), (4200, 0), (1000000, 1), (1000000, 0)] {
         let row = json!({"label":"demo","cost_micros":micros,"unpriced_runs":unknown});
         let line = money(&row);
         let total = sh_ws_reports_spend_label(micros, unknown);
-        println!("AUDIT costs {micros} u={unknown} row={line} detail={total}");
+
         assert_eq!(line, total);
     }
 }

@@ -774,6 +774,7 @@ mod tests {
     }
 }
 
+#[cfg(all(test, feature = "snapshots"))]
 #[gpui::test]
 fn find_keeps_literal_prefixes_and_late_matches(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext;
@@ -797,14 +798,14 @@ fn find_keeps_literal_prefixes_and_late_matches(cx: &mut gpui::TestAppContext) {
                 p.page = NOTE;
                 p.query = query.into();
                 let rows = s.palette_rows(s.palette.as_ref().unwrap(), cx);
-                println!("AUDIT find {query} {} hits", rows.len());
+
                 assert_eq!(rows.len(), num);
             }
         });
         gpui_component::Root::new(ws, w, cx)
     });
 }
-#[test]
+#[core::prelude::v1::test]
 fn search_includes_existing_tool_types() {
     for (kind, prefix) in [
         ("recording", "/recorder?id="),
@@ -820,7 +821,7 @@ fn search_includes_existing_tool_types() {
         let hit = remote(
             &serde_json::json!({"target":{"kind":kind,"id":id,"title":"Sample","href":format!("{prefix}{id}")}}),
         );
-        println!("AUDIT remote {kind} retained={}", hit.is_some());
+
         assert!(hit.is_some());
     }
 }

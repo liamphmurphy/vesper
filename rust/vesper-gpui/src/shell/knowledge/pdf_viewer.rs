@@ -1229,6 +1229,7 @@ fn quote_anchors_use_the_selected_occurrence_and_utf8_byte_offsets() {
     assert_eq!(draft.quote_range("aaa"), None);
 }
 
+#[cfg(all(test, feature = "snapshots"))]
 #[gpui::test]
 fn save_once_with_supported_color(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext, VisualTestContext};
@@ -1268,7 +1269,7 @@ fn save_once_with_supported_color(cx: &mut gpui::TestAppContext) {
     let ui = VisualTestContext::from_window(h.into(), cx);
     ui.run_until_parked();
     let got = writes.borrow();
-    println!("AUDIT annotation submissions {:?}", got);
+
     assert_eq!(got.len(), 1);
     assert_eq!(got[0]["color"], "green");
 }

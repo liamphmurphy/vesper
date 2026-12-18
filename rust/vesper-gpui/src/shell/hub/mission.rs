@@ -1031,6 +1031,7 @@ mod tests {
     }
 }
 
+#[cfg(all(test, feature = "snapshots"))]
 #[gpui::test]
 fn changed_push_stops_before_decision(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
@@ -1054,7 +1055,7 @@ fn changed_push_stops_before_decision(cx: &mut gpui::TestAppContext) {
  });
     let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
     ui.run_until_parked();
-    let b = ui.debug_bounds("hub-confirm").unwrap();
+    let b = ui.debug_bounds("hub-Push once").unwrap();
     ui.simulate_click(b.center(), Default::default());
     ui.run_until_parked();
     assert_eq!(

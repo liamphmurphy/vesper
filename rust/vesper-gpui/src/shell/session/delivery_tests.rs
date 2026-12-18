@@ -404,7 +404,7 @@ fn retry_rechecks_the_entire_reply_chain(cx: &mut TestAppContext) {
             d.items[2].body_md = "replacement under same id".into();
             s.submit_sheet(0, w, cx);
             let sent = requests.try_recv().is_ok();
-            println!("AUDIT retry multiple replies, changed same-id reply submitted={sent}");
+
             assert!(!sent);
         });
         Root::new(ws, w, cx)
@@ -417,37 +417,44 @@ fn unrelated_history_never_confirms_a_send(cx: &mut TestAppContext) {
     for harness in ["claude-code", "codex", "antigravity", "local"] {
         for gap in [false, true] {
             cx.open_window(size(px(960.),px(730.)),|w,cx|{
- let ws=cx.new(|cx| Workspace::new(w,cx));
- ws.update(cx,|s,cx|{
- let (commands,requests)=async_channel::bounded(3);
- s.pages[0].session=Some(Session{commands,..Session::fixture()});
- s.pages[0].existing=Some("chat".into());
- s.receive(0,Update::Settled(transcript(10),None),w,cx);
- s.pages[0].options.harness=Some(harness.into());
- s.pages[0].options.files=vec!["report.csv".into()];
- s.pages[0].editor.update(cx,|e,cx|e.set_value("Review the file",w,cx));
- s.send(w,cx);
- assert!(matches!(requests.try_recv(),Ok(Intent::Send{..})));
- s.receive(0,Update::Uploaded("own-upload".into()),w,cx);
- s.receive(0,Update::Posting,w,cx);
- s.receive(0,Update::Failed("Request timed out"),w,cx);
- let messages=if gap {(100..300).map(|i| json!({"id":format!("reply{i}"),"seq":i,"role":"assistant","body_md":"Other turn"})).collect::<Vec<_>>()}else{vec![json!({"id":"from-another-tab","seq":11,"role":"user","body_md":"Review the file","attachments":[{"id":"other-upload","name":"other.csv"}]})]};
- for _ in 0..if gap {3}else{1}{
- s.pages[0].retry_unsent(cx);
- assert!(matches!(requests.try_recv(),Ok(Intent::Check(_))));
- s.receive(0,Update::Settled(Transcript::parse(&json!({"messages":messages,"has_more":gap})).unwrap(),None),w,cx);
- }
- let d=&mut s.pages[0];let kept=d.outgoing.is_some();
- println!("AUDIT {harness} gap={gap} unsent retained={kept}");
- assert!(kept);
- if gap {
- d.edit_unsent(w,cx);assert!(!d.editing_unsent());
- d.editor.update(cx,|e,cx|e.set_value("New draft",w,cx));s.send(w,cx);
- assert!(requests.is_empty());
- println!("AUDIT blocked {:?}",s.pages[0].notice);
- }
- });
- Root::new(ws,w,cx)});
+                let ws=cx.new(|cx| Workspace::new(w,cx));
+                ws.update(cx,|s,cx|{
+                    let (commands,requests)=async_channel::bounded(3);
+                    s.pages[0].session=Some(Session{commands,..Session::fixture()});
+                    s.pages[0].existing=Some("chat".into());
+                    s.receive(0,Update::Settled(transcript(10),None),w,cx);
+                    s.pages[0].options.harness=Some(harness.into());
+                    s.pages[0].options.files=vec!["report.csv".into()];
+                    s.pages[0].editor.update(cx,|e,cx|e.set_value("Review the file",w,cx));
+                    s.send(w,cx);
+                    let Ok(Intent::Send{delivery:Some(sent),..})=requests.try_recv() else {panic!("missing send")};
+                    s.receive(0,Update::Uploaded("own-upload".into()),w,cx);
+                    s.receive(0,Update::Posting,w,cx);
+                    s.receive(0,Update::Failed("Request timed out"),w,cx);
+                    let messages=if gap {
+                        (100..300).map(|i|json!({"id":format!("reply{i}"),"seq":i,"role":"assistant","body_md":"Other turn"})).collect::<Vec<_>>()
+                    }else{
+                        vec![json!({"id":"other","seq":11,"role":"user","body_md":"Review the file","attachments":[{"id":"other-upload","name":"other.csv"}]})]
+                    };
+                    let history=||Transcript::parse(&json!({"messages":messages,"has_more":gap})).unwrap();
+                    s.receive(0,Update::Settled(history(),None),w,cx);
+                    let saved=s.pages[0].outgoing.as_ref().unwrap().snapshot(true).unwrap();
+                    let disk=serde_json::to_vec(&saved).unwrap();
+                    s.pages[0].outgoing=Some(outgoing::Outgoing::restored(serde_json::from_slice(&disk).unwrap()));
+                    s.pages[0].editor.update(cx,|e,cx|e.set_value("New draft",w,cx));
+                    s.pages[0].retry_unsent(cx);
+                    let Ok(Intent::Check(key))=requests.try_recv() else{panic!("missing receipt check")};
+                    assert_eq!(key,sent.id);
+                    s.receive(0,Update::Receipt(key,gap),w,cx);
+                    s.receive(0,Update::Settled(history(),None),w,cx);
+                    let doc=&mut s.pages[0];
+                    assert_eq!(doc.outgoing.is_none(),gap);
+                    assert_eq!(doc.editor.read(cx).value().as_ref(),"New draft");
+                    if !gap {doc.edit_unsent(w,cx);assert!(doc.editing_unsent());}
+                    assert!(requests.is_empty());
+                });
+                Root::new(ws,w,cx)
+            });
         }
     }
 }

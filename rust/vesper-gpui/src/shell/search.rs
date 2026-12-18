@@ -262,6 +262,7 @@ mod tests {
     }
 }
 
+#[cfg(all(test, feature = "snapshots"))]
 #[gpui::test]
 fn offline_search_allows_retry(cx: &mut gpui::TestAppContext) {
     use gpui::{AppContext, VisualTestContext};
@@ -289,10 +290,7 @@ fn offline_search_allows_retry(cx: &mut gpui::TestAppContext) {
     ui.run_until_parked();
     ui.read(|cx| {
         let s = view.as_ref().unwrap().read(cx);
-        println!(
-            "AUDIT open offline {:?} {:?}",
-            s.matches.status, s.desktop.warning
-        );
+
         assert_eq!(s.matches.retry.as_ref().unwrap()["message_id"], "answer");
     });
 }

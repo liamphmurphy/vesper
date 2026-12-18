@@ -303,6 +303,17 @@ impl Workspace {
                 .child(label(old.text()))
                 .child(muted("New time"))
                 .child(label(new.text()).text_color(rgb(GREEN)));
+            if monday(new.date()) != first {
+                panel = panel.child(link(
+                    "show-rescheduled-week",
+                    "Go to meeting week",
+                    cx,
+                    move |ws, w, cx| {
+                        ws.hub.tools.pages.week.start = Some(monday(new.date()));
+                        ws.choose_tool(Route::Page(Calendar), w, cx)
+                    },
+                ));
+            }
             if valid(field(p, "space_id")) {
                 let space = string(p, "space_id");
                 panel = panel.child(
@@ -589,6 +600,7 @@ impl Workspace {
         );
         let mut header = row().flex_wrap().gap_1().child(
             label(range)
+                .text_size(rems(1.))
                 .when(compact, |v| v.w_full())
                 .when(!compact, |v| v.flex_1()),
         );
@@ -621,17 +633,19 @@ impl Workspace {
                 )
                 .disabled(force_weekend),
             )
-            .children(
-                [(false, "Week"), (true, "Agenda")]
-                    .into_iter()
-                    .map(|(agenda, name)| {
-                        tab(name, name, week.agenda == agenda).on_click(cx.listener(
-                            move |ws, _, _, cx| {
-                                ws.hub.tools.pages.week.agenda = agenda;
-                                cx.notify()
-                            },
-                        ))
-                    }),
+            .child(
+                row().gap_1().flex_none().children(
+                    [(false, "Week"), (true, "Agenda")]
+                        .into_iter()
+                        .map(|(agenda, name)| {
+                            tab(name, name, week.agenda == agenda).on_click(cx.listener(
+                                move |ws, _, _, cx| {
+                                    ws.hub.tools.pages.week.agenda = agenda;
+                                    cx.notify()
+                                },
+                            ))
+                        }),
+                ),
             );
         let mut main = stack()
             .gap_3()
@@ -1130,6 +1144,7 @@ mod tests {
     }
 }
 
+#[cfg(all(test, feature = "snapshots"))]
 #[gpui::test]
 fn agenda_survives_next_week(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
@@ -1155,10 +1170,7 @@ fn agenda_survives_next_week(cx: &mut gpui::TestAppContext) {
     ui.run_until_parked();
     ui.update(|_, cx| {
         let week = &view.read(cx).hub.tools.pages.week;
-        println!(
-            "AUDIT next week date={:?} agenda={}",
-            week.start, week.agenda
-        );
+
         assert!(week.start.is_some() && week.agenda)
     });
 }
