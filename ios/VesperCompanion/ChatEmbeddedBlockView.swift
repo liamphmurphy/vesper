@@ -18,6 +18,7 @@ struct ChatEmbeddedBlockView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var showCode = false
     @State private var showFullscreen = false
+    @State private var browser = SandboxedHTMLView.Coordinator()
     @State private var currentStep = 1
 
     private var vizPalette: VizPalette {
@@ -60,7 +61,7 @@ struct ChatEmbeddedBlockView: View {
         }
         .padding(10)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        .sheet(isPresented: $showFullscreen) {
+        .fullScreenCover(isPresented: $showFullscreen) {
             if let frame { fullscreenSheet(title: title, frame: frame, background: svgBackground(source)) }
         }
     }
@@ -123,7 +124,7 @@ struct ChatEmbeddedBlockView: View {
         }
         .padding(10)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        .sheet(isPresented: $showFullscreen) {
+        .fullScreenCover(isPresented: $showFullscreen) {
             if let frame { fullscreenSheet(title: title, frame: frame, background: svgBackground(parsed.svg)) }
         }
     }
@@ -173,7 +174,7 @@ struct ChatEmbeddedBlockView: View {
         }
         .padding(10)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        .sheet(isPresented: $showFullscreen) {
+        .fullScreenCover(isPresented: $showFullscreen) {
             if let frame { fullscreenSheet(title: "Mermaid Diagram", frame: frame, background: surfaceColor) }
         }
     }
@@ -194,7 +195,7 @@ struct ChatEmbeddedBlockView: View {
             if showCode {
                 codeScroll(source)
             } else {
-                SandboxedHTMLView(html: source, allowCDN: true)
+                SandboxedHTMLView(html: source, allowCDN: true, browser: browser, presented: !showFullscreen)
                     .frame(height: 360)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(
@@ -205,7 +206,7 @@ struct ChatEmbeddedBlockView: View {
         }
         .padding(10)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-        .sheet(isPresented: $showFullscreen) {
+        .fullScreenCover(isPresented: $showFullscreen) {
             fullscreenSheet(title: "Interactive App", html: source, allowCDN: true)
         }
     }
@@ -268,23 +269,14 @@ struct ChatEmbeddedBlockView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer()
-            Button(showCode ? "Preview" : "Code") {
+            Button(showCode ? "Preview" : "Source") {
                 showCode.toggle()
             }
             .font(.caption2.weight(.semibold))
             .buttonStyle(.bordered)
             .controlSize(.mini)
 
-            if canExpand && !showCode {
-                Button {
-                    showFullscreen = true
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.caption)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-            }
+            ChatCardControls(canExpand: canExpand && !showCode, fullscreen: $showFullscreen, title: title, source: source)
         }
     }
 
@@ -309,7 +301,7 @@ struct ChatEmbeddedBlockView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { showFullscreen = false }
+                        Button("Exit fullscreen") { showFullscreen = false }
                     }
                 }
         }
@@ -317,13 +309,13 @@ struct ChatEmbeddedBlockView: View {
 
     private func fullscreenSheet(title: String, html: String, allowCDN: Bool = false) -> some View {
         NavigationStack {
-            SandboxedHTMLView(html: html, allowCDN: allowCDN)
+            SandboxedHTMLView(html: html, allowCDN: allowCDN, browser: browser)
                 .ignoresSafeArea(edges: .bottom)
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { showFullscreen = false }
+                        Button("Exit fullscreen") { showFullscreen = false }
                     }
                 }
         }
@@ -367,6 +359,33 @@ private struct NativeMathView: View {
             }
         }
         .frame(width: embed.width, height: embed.height)
+    }
+}
+
+struct ChatCardControls: View {
+    let canExpand: Bool
+    @Binding var fullscreen: Bool
+    let title: String
+    var source: String?
+
+    var body: some View {
+        if canExpand {
+            Button { fullscreen = true } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .frame(minWidth: 36, minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Fullscreen")
+        }
+        Menu {
+            Button("Copy title") { UIPasteboard.general.string = title }
+            if let source {
+                Button("Copy source") { UIPasteboard.general.string = source }
+            }
+        } label: {
+            Image(systemName: "ellipsis").frame(minWidth: 36, minHeight: 44)
+        }
+        .accessibilityLabel("More actions")
     }
 }
 
@@ -428,6 +447,8 @@ private enum SandboxedHTMLContentRules {
 private struct SandboxedHTMLView: UIViewRepresentable {
     let html: String
     var allowCDN: Bool = false
+    let browser: Coordinator
+    var presented = true
 
     private static let offlineCSP = [
         "default-src 'none'",
@@ -454,9 +475,13 @@ private struct SandboxedHTMLView: UIViewRepresentable {
         return "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(escapedCSP)\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\(offlineBaseStyle)\(body)"
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { browser }
 
-    func makeUIView(context: Context) -> WKWebView {
+    // Each presentation owns its container. Move the same sandboxed browser
+    // between them so scripts, inputs and scroll position survive resizing.
+    func makeUIView(context: Context) -> UIView { UIView() }
+
+    private func makeBrowser(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -473,8 +498,17 @@ private struct SandboxedHTMLView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
+    func updateUIView(_ container: UIView, context: Context) {
+        guard presented else { return }
         let coordinator = context.coordinator
+        let uiView = coordinator.webViewInstance ?? makeBrowser(context: context)
+        coordinator.webViewInstance = uiView
+        if uiView.superview !== container {
+            uiView.removeFromSuperview()
+            uiView.frame = container.bounds
+            uiView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addSubview(uiView)
+        }
         guard coordinator.lastHTML != html || coordinator.lastAllowCDN != allowCDN else { return }
         coordinator.lastHTML = html
         coordinator.lastAllowCDN = allowCDN
@@ -505,18 +539,15 @@ private struct SandboxedHTMLView: UIViewRepresentable {
         }
     }
 
-    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        coordinator.loadTask?.cancel()
-        coordinator.loadTask = nil
-        coordinator.allowNextInitialLoad = false
-        uiView.stopLoading()
-        uiView.navigationDelegate = nil
-        uiView.uiDelegate = nil
-        uiView.loadHTMLString("", baseURL: nil)
+    static func dismantleUIView(_ container: UIView, coordinator: Coordinator) {
+        if coordinator.webViewInstance?.superview === container {
+            coordinator.webViewInstance?.removeFromSuperview()
+        }
     }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        var webViewInstance: WKWebView?
         var lastHTML: String?
         var lastAllowCDN: Bool?
         var installedRuleMode: Bool?

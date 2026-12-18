@@ -191,12 +191,22 @@ impl Document {
     // Continue is a new, explicit text turn. Keep the next draft, selection,
     // context and attachments in place, including on a failed delivery.
     pub(super) fn continue_reply(&mut self) {
+        self.send_queued("Continue from where you stopped.".to_owned());
+    }
+    pub(super) fn can_dispatch_queued(&self) -> bool {
+        !self.deleted
+            && !self.archived
+            && !self.editing
+            && self.dock_send.is_none()
+            && self.outgoing.as_ref().is_none_or(Outgoing::accepted)
+            && self.session.as_ref().is_some_and(Session::can_send_now)
+    }
+    pub(super) fn send_queued(&mut self, prompt: String) {
         let mut choices = self.options.clone();
         choices.files.clear();
         choices.context_refs.clear();
         choices.research = false;
         choices.voice = false;
-        let prompt = "Continue from where you stopped.".to_owned();
         self.dispatch_message(prompt.clone(), prompt, choices);
     }
 

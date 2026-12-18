@@ -38,6 +38,7 @@ struct ChatComposerSender {
         case queuedOffline
         case queuedFollowup
         case steered
+        case asideStarted
     }
 
     let connection: CompanionConnectionManager
@@ -48,9 +49,11 @@ struct ChatComposerSender {
         attachments: [ChatComposerAttachmentItem] = [],
         harness: API.Harness? = nil,
         model: String? = nil,
-        effort: API.ChatEffort? = nil
+        effort: API.ChatEffort? = nil,
+        interrupt: Bool = false
     ) async throws -> Outcome {
         guard let client = connection.apiClient else {
+            if interrupt { throw APIError.unreachable }
             return try queueOffline(body: body, error: nil, hasClient: false, hasAttachments: !attachments.isEmpty)
         }
         var attachmentIds: [String] = []
@@ -82,11 +85,12 @@ struct ChatComposerSender {
             store.invalidate(QueryInvalidation(resources: ["chats"]))
             return .sent
         } catch let error as APIError {
+            if interrupt { throw error }
             return try queueOffline(body: body, error: error, hasClient: true, hasAttachments: !attachments.isEmpty)
         }
     }
 
-    func sendMidTurn(body: String, mode: CompanionChatFilterLogic.MidTurnSendMode) async throws -> Outcome {
+    func sendMidTurn(body: String, mode: ChatSendMode) async throws -> Outcome {
         guard let client = connection.apiClient else { throw APIError.unreachable }
         switch mode {
         case .queue:
@@ -101,6 +105,12 @@ struct ChatComposerSender {
             _ = try await client.send(API.steerChat(id: chatId, body: API.ChatSteerCreate(body: body)))
             connection.queryStore.invalidate(QueryInvalidation(resources: ["chats"]))
             return .steered
+        case .aside:
+            _ = try await client.send(API.startChatAside(id: chatId, body: API.ChatAsideStart(body: body)))
+            _ = await connection.queryStore.refetch(CompanionChatQueries.asides(chatId))
+            return .asideStarted
+        case .interrupt, .send:
+            return try await send(body: body, interrupt: mode == .interrupt)
         }
     }
 
@@ -121,7 +131,7 @@ struct ChatComposerSender {
 // MARK: - Composer
 
 /// The chat composer: text with @mention completion, the next-speaker and model pickers, photo,
-/// camera and document attachments, dictation, and queue/steer while a turn runs
+/// camera and document attachments, dictation, and delivery modes while a turn runs
 /// (desktop `ChatComposerView` + `ChatComposerPopovers`).
 struct ChatComposerView: View {
     let connection: CompanionConnectionManager
@@ -136,7 +146,8 @@ struct ChatComposerView: View {
     let onSetSpeaker: (String) -> Void
     let onManageParticipants: () -> Void
 
-    @State private var midTurnMode: CompanionChatFilterLogic.MidTurnSendMode = .queue
+    @State private var midTurnMode: ChatSendMode = .queue
+    @State private var preview: ChatMediaPreview?
     @State private var attachments: [ChatComposerAttachmentItem] = []
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
@@ -164,7 +175,7 @@ struct ChatComposerView: View {
 
     private var canSend: Bool {
         guard !sending else { return false }
-        if isRunning { return !trimmedDraft.isEmpty }
+        if isRunning && midTurnMode != .interrupt { return !trimmedDraft.isEmpty && attachments.isEmpty }
         return !trimmedDraft.isEmpty || !attachments.isEmpty
     }
 
@@ -172,16 +183,16 @@ struct ChatComposerView: View {
         let harnessModels = connection.queryStore.entry(Self.modelsRequest).data ?? []
         let modelState = ChatModelEffortPickerLogic.resolve(
             harnessModels: harnessModels,
-            selectedHarness: selectedHarness,
-            selectedModel: selectedModel,
-            selectedEffort: selectedEffort,
+            selectedHarness: isRunning ? nil : selectedHarness,
+            selectedModel: isRunning ? nil : selectedModel,
+            selectedEffort: isRunning ? nil : selectedEffort,
             sessionHarness: session?.harness,
             sessionModel: session?.model,
             sessionEffort: session?.effort
         )
-        let effectiveHarness = selectedHarness ?? session?.harness
+        let effectiveHarness = isRunning ? session?.harness : (selectedHarness ?? session?.harness)
         let activeCaps = ChatHarnessCapabilityLogic.capabilities(for: effectiveHarness, in: harnessModels)
-        let supportsSteer = ChatHarnessCapabilityLogic.supportsSteer(activeCaps)
+        let supportsSteer = activeCaps?.steer == true
         let supportsVision = ChatHarnessCapabilityLogic.supportsVision(activeCaps)
         let offlineTierSummary = ChatHarnessCapabilityLogic.offlineTierBadgeSummary(activeCaps)
         let mentions = CompanionChatActionsLogic.mentionSuggestions(
@@ -199,7 +210,7 @@ struct ChatComposerView: View {
             }
 
             if isRunning {
-                midTurnBar(supportsSteer: supportsSteer)
+                midTurnBar(model: modelState.pillLabel, supportsSteer: supportsSteer)
             } else if session != nil {
                 pickerBar(modelState: modelState, offlineTierSummary: offlineTierSummary)
             }
@@ -217,6 +228,11 @@ struct ChatComposerView: View {
         .sensoryFeedback(.selection, trigger: midTurnMode)
         .task { connection.queryStore.load(Self.modelsRequest) }
         .onDisappear { dictation.stop() }
+        .onChange(of: isRunning) { _, _ in midTurnMode = .queue }
+        .fullScreenCover(item: $preview) { item in
+            ChatMediaPreviewSheet(preview: item)
+                .onDisappear { try? FileManager.default.removeItem(at: item.url) }
+        }
         .onChange(of: dictation.errorMessage) { _, message in
             if let message { onError(message) }
         }
@@ -278,34 +294,42 @@ struct ChatComposerView: View {
         }
     }
 
-    private func midTurnBar(supportsSteer: Bool) -> some View {
+    private func midTurnBar(model: String, supportsSteer: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Picker("Mid-turn mode", selection: $midTurnMode) {
-                    ForEach(CompanionChatFilterLogic.MidTurnSendMode.allCases) { mode in
-                        let sendMode: ChatSendMode = mode == .steer ? .steer : .queue
-                        Text(ccChatCapabilityModeLabel(mode: sendMode, supportsSteer: supportsSteer)).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 180)
-
+            HStack {
+                Text(CompanionChatActionsLogic.speakerName(session)).fontWeight(.semibold)
+                Text(model).foregroundStyle(.secondary)
                 Spacer()
-
-                Button(role: .destructive, action: onStop) {
-                    Label(stopping ? "Stopping…" : "Stop", systemImage: "stop.circle.fill")
-                        .font(.caption.weight(.semibold))
+                Button(action: onStop) {
+                    Label(stopping ? "Stopping…" : "Stop", systemImage: "stop.fill")
                 }
-                .buttonStyle(.bordered)
-                .tint(.red)
-                .controlSize(.small)
                 .disabled(stopping)
             }
-
+            .font(.caption)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(ChatSendMode.runningModes) { mode in
+                        Button {
+                            midTurnMode = mode
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: mode.systemImage)
+                                if mode == midTurnMode { Text(mode.label) }
+                            }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .padding(.horizontal, 4)
+                            .background(Color.accentColor.opacity(mode == midTurnMode ? 0.15 : 0), in: Capsule())
+                        }
+                        .accessibilityLabel(mode.label)
+                        .accessibilityHint(mode.hint)
+                        .accessibilityAddTraits(mode == midTurnMode ? .isSelected : [])
+                    }
+                }
+            }
             if midTurnMode == .steer && !supportsSteer {
-                Text(ccChatCapabilityModeHint(mode: .steer, supportsSteer: false))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                Text("Live steering unavailable. Choose Queue or Interrupt.").font(.caption)
+            } else if !attachments.isEmpty && midTurnMode != .interrupt {
+                Text("Choose Interrupt to send attachments now.").font(.caption)
             }
         }
         .padding(.horizontal, 12)
@@ -442,36 +466,55 @@ struct ChatComposerView: View {
         .background(Color(.secondarySystemBackground), in: Capsule())
     }
 
+    private func showPreview(_ item: ChatComposerAttachmentItem) {
+        var url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suffix = (item.fileName as NSString).pathExtension
+        if !suffix.isEmpty && suffix.allSatisfy({ $0.isLetter || $0.isNumber }) {
+            url.appendPathExtension(suffix)
+        }
+        do {
+            try item.data.write(to: url, options: [.atomic, .completeFileProtection])
+            preview = ChatMediaPreview(url: url, title: item.fileName, kind: item.mime == "application/pdf" ? .pdf : .other)
+        } catch {
+            onError(error.localizedDescription)
+        }
+    }
+
     private var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(attachments) { item in
                     ZStack(alignment: .topTrailing) {
-                        if let thumbnail = item.thumbnail {
-                            Image(uiImage: thumbnail)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 58, height: 58)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        } else {
-                            VStack(spacing: 4) {
-                                Image(systemName: item.mime == "application/pdf" ? "doc.richtext.fill" : "doc.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(.secondary)
-                                Text(ccChatComposerAttachmentBadge(filename: item.fileName))
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.secondary)
+                        Button { showPreview(item) } label: {
+                            if let thumbnail = item.thumbnail {
+                                Image(uiImage: thumbnail)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 128, height: 80)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            } else {
+                                VStack(spacing: 4) {
+                                    Image(systemName: item.mime == "application/pdf" ? "doc.richtext.fill" : "doc.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(.secondary)
+                                    Text(ccChatComposerAttachmentBadge(filename: item.fileName))
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(width: 128, height: 80)
+                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                                .accessibilityLabel(item.fileName)
                             }
-                            .frame(width: 58, height: 58)
-                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-                            .accessibilityLabel(item.fileName)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Preview \(item.fileName)")
                         Button {
                             attachments.removeAll { $0.id == item.id }
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
+                                .font(.title3)
                                 .foregroundStyle(.white, .black.opacity(0.7))
+                                .frame(width: 44, height: 44)
                         }
                         .offset(x: 4, y: -4)
                         .accessibilityLabel("Remove \(item.fileName)")
@@ -486,7 +529,7 @@ struct ChatComposerView: View {
     private func inputRow(supportsSteer: Bool, supportsVision: Bool) -> some View {
         let placeholderText: String = {
             if isRunning {
-                let sendMode: ChatSendMode = midTurnMode == .steer ? .steer : .queue
+                let sendMode = midTurnMode
                 return ccChatCapabilityPlaceholder(
                     mode: sendMode,
                     personaName: CompanionChatActionsLogic.speakerName(session),
@@ -526,7 +569,7 @@ struct ChatComposerView: View {
                     .font(.system(size: 28))
                     .foregroundStyle(.secondary)
             }
-            .disabled(sending || isRunning || connection.apiClient == nil)
+            .disabled(sending || connection.apiClient == nil)
             .accessibilityLabel(ccChatCapabilityAttachmentHelp(supportsVision: supportsVision))
 
             TextField(
@@ -553,7 +596,7 @@ struct ChatComposerView: View {
             .accessibilityLabel(dictation.isListening ? "Stop dictation" : "Dictate")
 
             Button {
-                Task { await submit() }
+                Task { await submit(supportsSteer: supportsSteer) }
             } label: {
                 if sending {
                     ProgressView()
@@ -563,8 +606,8 @@ struct ChatComposerView: View {
                         .font(.system(size: 30))
                 }
             }
-            .disabled(!canSend)
-            .accessibilityLabel("Send")
+            .disabled(!canSend || (isRunning && midTurnMode == .steer && !supportsSteer))
+            .accessibilityLabel(isRunning ? midTurnMode.actionLabel : "Send")
         }
     }
 
@@ -624,11 +667,11 @@ struct ChatComposerView: View {
         }
     }
 
-    private func submit() async {
+    private func submit(supportsSteer: Bool) async {
         if dictation.isListening { dictation.stop() }
         let text = trimmedDraft
         let pending = attachments
-        guard canSend else { return }
+        guard canSend, !isRunning || midTurnMode != .steer || supportsSteer else { return }
         let sender = ChatComposerSender(connection: connection, chatId: chatId)
         sending = true
         draft = ""
@@ -637,7 +680,7 @@ struct ChatComposerView: View {
         defer { sending = false }
         do {
             let outcome: ChatComposerSender.Outcome
-            if isRunning {
+            if isRunning && midTurnMode != .interrupt {
                 outcome = try await sender.sendMidTurn(body: text, mode: midTurnMode)
             } else {
                 outcome = try await sender.send(
@@ -645,14 +688,16 @@ struct ChatComposerView: View {
                     attachments: pending,
                     harness: selectedHarness,
                     model: selectedModel,
-                    effort: selectedEffort
+                    effort: selectedEffort,
+                    interrupt: isRunning
                 )
             }
+            midTurnMode = .queue
             sendHapticTick += 1
             onOutcome(outcome)
         } catch {
-            draft = text
-            attachments = pending
+            draft = draft.isEmpty ? text : text + "\n" + draft
+            attachments = pending + attachments
             onError((error as? APIError)?.userMessage ?? error.localizedDescription)
         }
     }

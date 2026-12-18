@@ -46,16 +46,18 @@ pub(in crate::shell) struct DockChatState {
     pub updating_settings: bool,
     pub error: Option<String>,
     pub attach_error: Option<String>,
+    pub mode: composer::Mode,
     pub composer: Entity<InputState>,
     generation: u64,
 }
 
 impl DockChatState {
-    fn stamp(&self) -> (EntityId, u64) {
+    pub(super) fn stamp(&self) -> (EntityId, u64) {
         (self.composer.entity_id(), self.generation)
     }
 
     pub(super) fn invalidate(&mut self) {
+        self.mode = composer::Mode::Queue;
         self.generation += 1;
         self.creating = false;
         self.sending = None;
@@ -118,6 +120,7 @@ impl DockChatState {
             updating_settings: false,
             error: None,
             attach_error: None,
+            mode: composer::Mode::Queue,
             composer,
             generation: 0,
         }
@@ -382,7 +385,7 @@ impl Workspace {
         self.sync_activity(i, w, cx);
     }
 
-    fn dock(&self, knowledge: bool) -> &DockChatState {
+    pub(super) fn dock(&self, knowledge: bool) -> &DockChatState {
         if knowledge {
             &self.knowledge.dock_chat
         } else {
@@ -390,7 +393,7 @@ impl Workspace {
         }
     }
 
-    fn dock_mut(&mut self, knowledge: bool) -> &mut DockChatState {
+    pub(super) fn dock_mut(&mut self, knowledge: bool) -> &mut DockChatState {
         if knowledge {
             &mut self.knowledge.dock_chat
         } else {
@@ -420,7 +423,7 @@ impl Workspace {
         }
     }
 
-    fn dock_page(&self, knowledge: bool) -> Option<usize> {
+    pub(super) fn dock_page(&self, knowledge: bool) -> Option<usize> {
         let id = self.dock(knowledge).active_chat_id.as_ref()?;
         self.pages
             .iter()
@@ -455,6 +458,15 @@ impl Workspace {
                 continue;
             }
             let dc = self.dock_mut(k);
+            if matches!(
+                update,
+                Update::Accepted(..) | Update::Settled(..) | Update::Failed(..)
+            ) {
+                dc.mode = composer::Mode::Queue;
+                dc.composer.update(cx, |input, cx| {
+                    input.set_placeholder("Ask a persona…", w, cx)
+                });
+            }
             match update {
                 Update::Accepted(text, _)
                     if dc.sending.as_ref().is_some_and(|(sent, _)| sent == text) =>
@@ -747,6 +759,9 @@ impl Workspace {
         if trimmed.is_empty() {
             return;
         }
+        if from_editor && self.dock_intervention(true, &raw, w, cx) {
+            return;
+        }
         let k = &self.knowledge;
         let page_id = k.id.clone().filter(|s| !s.is_empty());
         let page_title = page_id
@@ -806,6 +821,9 @@ impl Workspace {
             override_prompt.unwrap_or_else(|| self.doc_chat.composer.read(cx).value().to_string());
         let trimmed = raw.trim();
         if trimmed.is_empty() {
+            return;
+        }
+        if from_editor && self.dock_intervention(false, &raw, w, cx) {
             return;
         }
         let Some(DockHost::Document {
@@ -899,6 +917,103 @@ impl Workspace {
         }
     }
 
+    pub(super) fn choose_dock_mode(
+        &mut self,
+        i: usize,
+        k: bool,
+        mode: composer::Mode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dock_page(k) != Some(i) {
+            return;
+        }
+        let label = vesper_client_chat::chat::composer_modes::cc_chat_send_mode_placeholder(
+            mode,
+            self.pages[i].speaker(self.account.demo),
+        );
+        let dc = self.dock_mut(k);
+        dc.mode = mode;
+        dc.error = None;
+        dc.composer.update(cx, |input, cx| {
+            input.set_placeholder(label, w, cx);
+            input.focus(w, cx)
+        });
+        cx.notify()
+    }
+    fn dock_intervention(
+        &mut self,
+        k: bool,
+        raw: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(i) = self.dock_page(k) else {
+            return false;
+        };
+        if !self.pages[i].session.as_ref().is_some_and(|s| s.busy) {
+            return false;
+        }
+        let dc = self.dock(k);
+        if dc.mode == composer::Mode::Interrupt {
+            return false;
+        }
+        if dc.mode == composer::Mode::Steer && !self.steer_available(i) {
+            self.dock_mut(k).error =
+                Some("Live steering unavailable. Choose Queue or Interrupt.".into());
+            cx.notify();
+            return true;
+        }
+        let action = match dc.mode {
+            composer::Mode::Steer => "steer",
+            composer::Mode::Aside => "asides",
+            _ => "followups",
+        };
+        let stamp = dc.stamp();
+        let Some(chat) = self.pages[i].existing.clone() else {
+            return true;
+        };
+        if self.pages[i].archived || self.pages[i].mutating || self.pages[i].pending_send() {
+            return true;
+        }
+        let raw = raw.to_owned();
+        self.pages[i].mutating = true;
+        self.request(
+            Method::POST,
+            format!("/api/v1/chats/{chat}/{action}"),
+            Some(json!({"body":raw.trim()})),
+            w,
+            cx,
+            move |ws, result, w, cx| {
+                if ws.pages.get(i).and_then(|p| p.existing.as_ref()) != Some(&chat) {
+                    return;
+                }
+                ws.pages[i].mutating = false;
+                if ws.dock(k).stamp() != stamp {
+                    cx.notify();
+                    return;
+                }
+                let dc = ws.dock_mut(k);
+                match result {
+                    Ok(_) => {
+                        dc.error = None;
+                        dc.mode = composer::Mode::Queue;
+                        dc.composer.update(cx, |input, cx| {
+                            if input.value().as_ref() == raw {
+                                input.set_value("", w, cx)
+                            }
+                            input.set_placeholder("Ask a persona…", w, cx)
+                        });
+                        ws.refresh_context(i, w, cx)
+                    }
+                    Err(err) => dc.error = Some(format!("{err} · Draft kept")),
+                }
+                cx.notify()
+            },
+        );
+        true
+    }
+
     fn dispatch_dock_message(
         &mut self,
         k: bool,
@@ -908,10 +1023,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(i) = self.dock_page(k) else { return };
+        let interrupt = draft.is_some() && self.dock(k).mode == composer::Mode::Interrupt;
         let persona = self.dock(k).preferred_persona_id.clone();
         let d = &mut self.pages[i];
+        if d.pending_send() || d.deleted {
+            return;
+        }
         let Some(s) = d.session.as_mut() else { return };
-        if d.archived || d.mutating || d.dock_send.is_some() || s.busy || s.proposal.is_some() {
+        if d.archived
+            || d.mutating
+            || d.dock_send.is_some()
+            || (s.busy && !interrupt)
+            || s.proposal.is_some()
+        {
             return;
         }
         s.enqueue(Intent::Send {
@@ -1465,61 +1589,78 @@ impl Workspace {
             if let Some(prompt) = self.pages[i].prompt {
                 body = body.child(self.confirmation(i, prompt, cx));
             }
-            if running {
-                body = body.child(
-                    Button::new("companion-stop")
-                        .small()
-                        .label("Stop turn")
-                        .on_click(cx.listener(move |ws, _, w, cx| {
-                            if ws.visible_chat() == i {
-                                ws.intervene(i, "cancel", w, cx)
-                            }
-                        })),
-                );
+            if !self.pages[i].followups.is_empty() {
+                body = body.child(self.queue_shelf(i, cx));
             }
         }
 
         let composer_bar = div()
+            .when_some(page.filter(|_| running), |v, i| {
+                v.capture_key_down(
+                    cx.listener(move |ws, e, w, cx| ws.mode_key(i, Some(for_knowledge), e, w, cx)),
+                )
+            })
             .flex()
-            .items_center()
-            .gap_1()
-            .p_2()
-            .border_t_1()
-            .border_color(rgb(hig::LINE))
-            .bg(rgb(SURFACE))
+            .flex_col()
+            .rounded(px(16.))
+            .when_some(page.filter(|_| running), |v, i| {
+                v.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(self.pages[i].speaker(self.account.demo))
+                        .child(self.running_model(i)),
+                )
+            })
+            .child(Input::new(&dc.composer).small().disabled(dc.creating))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Input::new(&dc.composer).small().disabled(dc.creating)),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap_1()
+                    .when_some(page.filter(|_| running), |v, i| {
+                        v.child(self.mode_buttons(i, Some(for_knowledge), cx))
+                            .child(self.stop_button(i, cx))
+                    })
+                    .child(
+                        Button::new(if for_knowledge {
+                            "kn-dock-send"
+                        } else {
+                            "doc-dock-send"
+                        })
+                        .small()
+                        .primary()
+                        .debug_selector(move || {
+                            if for_knowledge {
+                                "kn-dock-send".into()
+                            } else {
+                                "doc-dock-send".into()
+                            }
+                        })
+                        .rounded_full()
+                        .size(px(31.))
+                        .icon(Icon::new(Glyph::ArrowUp).size(px(14.)))
+                        .accessibility_label("Send message")
+                        .tooltip("Send message")
+                        .disabled(dc.creating || dc.sending.is_some())
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            if for_knowledge {
+                                ws.submit_knowledge_dock_chat(None, w, cx);
+                            } else {
+                                ws.submit_document_dock_chat(None, w, cx);
+                            }
+                        })),
+                    ),
             )
-            .child(
-                Button::new(if for_knowledge {
-                    "kn-dock-send"
-                } else {
-                    "doc-dock-send"
-                })
-                .small()
-                .primary()
-                .debug_selector(move || {
-                    if for_knowledge {
-                        "kn-dock-send".into()
-                    } else {
-                        "doc-dock-send".into()
-                    }
-                })
-                .icon(Icon::new(Glyph::ArrowUp).size(px(13.)))
-                .accessibility_label("Send message")
-                .tooltip("Send message")
-                .disabled(dc.creating || running || dc.sending.is_some())
-                .on_click(cx.listener(move |ws, _, w, cx| {
-                    if for_knowledge {
-                        ws.submit_knowledge_dock_chat(None, w, cx);
-                    } else {
-                        ws.submit_document_dock_chat(None, w, cx);
-                    }
-                })),
-            );
+            .p_2()
+            .gap_1()
+            .border_1()
+            .border_color(rgb(hig::LINE))
+            .bg(rgb(SURFACE));
 
         div()
             .debug_selector(move || {

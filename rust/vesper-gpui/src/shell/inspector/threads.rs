@@ -532,11 +532,13 @@ impl Review {
     }
     pub(super) fn composer(
         &self,
-        doc: &Document,
+        ws: &Workspace,
+        i: usize,
         target: &Target,
         edit: &Entity<InputState>,
         cx: &mut Context<Workspace>,
     ) -> Div {
+        let doc = &ws.pages[i];
         let (label, action) = match target {
             Target::Thread(id) => (
                 doc.items
@@ -557,33 +559,43 @@ impl Review {
             || self
                 .prompt_request(target, &edit.read(cx).value())
                 .is_none();
-        card().child(Input::new(edit).disabled(self.sending)).child(
-            row()
-                .flex_wrap()
-                .child(muted(label).flex_1().min_w_0())
-                .when(!matches!(target, Target::Reply(_)), |v| {
-                    v.child(
-                        button("cancel-prompt", "Cancel")
-                            .ghost()
-                            .disabled(self.sending)
-                            .on_click(cx.listener(|ws, _, _, cx| {
-                                ws.pages[ws.nav.current()].review.prompt = None;
-                                cx.notify()
-                            })),
-                    )
-                })
-                .child(
-                    Button::new("send-prompt")
-                        .primary()
-                        .icon(Glyph::ArrowUp)
-                        .rounded_full()
-                        .accessibility_label(action)
-                        .tooltip(action)
-                        .debug_selector(|| "send-prompt".into())
-                        .disabled(disabled)
-                        .on_click(cx.listener(|ws, _, w, cx| ws.submit_prompt(w, cx))),
-                ),
-        )
+        card()
+            .rounded(px(16.))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(title(doc.speaker(ws.account.demo)))
+                    .child(ws.running_model(i)),
+            )
+            .child(Input::new(edit).disabled(self.sending))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(muted(label).flex_1().min_w_0())
+                    .when(!matches!(target, Target::Reply(_)), |v| {
+                        v.child(
+                            button("cancel-prompt", "Cancel")
+                                .ghost()
+                                .disabled(self.sending)
+                                .on_click(cx.listener(|ws, _, _, cx| {
+                                    ws.pages[ws.nav.current()].review.prompt = None;
+                                    cx.notify()
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("send-prompt")
+                            .primary()
+                            .label(action)
+                            .rounded(px(12.))
+                            .accessibility_label(action)
+                            .tooltip(action)
+                            .debug_selector(|| "send-prompt".into())
+                            .disabled(disabled)
+                            .on_click(cx.listener(|ws, _, w, cx| ws.submit_prompt(w, cx))),
+                    ),
+            )
     }
 }
 pub(super) fn byline(ws: &Workspace, name: &str, meta: &Value) -> Div {

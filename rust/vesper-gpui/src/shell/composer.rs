@@ -3,6 +3,8 @@ use crate::shell::style as hig;
 mod commands;
 mod context;
 mod models;
+mod modes;
+pub(super) use modes::Mode;
 pub(super) mod paste;
 mod people;
 mod start;
@@ -190,6 +192,39 @@ impl Workspace {
         .into_any_element()
     }
 
+    pub(super) fn stop_button(&self, i: usize, cx: &Context<Self>) -> Button {
+        let doc = &self.pages[i];
+        let stopping = doc.interruptions.stopping();
+        Button::new("stop")
+            .primary()
+            .with_size(px(31.))
+            .debug_selector(|| "stop-turn".into())
+            .tooltip(if doc.pending_send() {
+                "Cancel send"
+            } else {
+                "Stop response"
+            })
+            .rounded(px(18.))
+            .size(px(31.))
+            .p_0()
+            .bg(rgb(style::RAISED))
+            .border_color(rgb(BORDER))
+            .child(div().size(px(10.)).rounded(px(2.)).bg(rgb(TEXT)))
+            .accessibility_label(if doc.pending_send() {
+                "Cancel send"
+            } else {
+                "Stop turn"
+            })
+            .disabled(if doc.pending_send() {
+                !doc.outgoing
+                    .as_ref()
+                    .is_some_and(outgoing::Outgoing::can_cancel)
+            } else {
+                doc.existing.is_none() || doc.mutating || stopping
+            })
+            .on_click(cx.listener(move |this, _, w, cx| this.intervene(i, "cancel", w, cx)))
+    }
+
     pub(super) fn composer_bar(
         &self,
         i: usize,
@@ -359,6 +394,14 @@ impl Workspace {
                 ),
             )
             .child(self.picker(i, persona, people, cx))
+            .when(busy, |v| {
+                v.child(
+                    Icon::new(Glyph::CircleDashed)
+                        .text_color(rgb(style::VIOLET))
+                        .size(px(15.)),
+                )
+                .child(self.running_model(i))
+            })
             .when(compact && !busy && show_repo, |v| {
                 v.child(div().flex_1()).child(repo.take().unwrap())
             });
@@ -379,110 +422,46 @@ impl Workspace {
                         v.child(self.voice_button(i, cx))
                     })
             })
-            .when(
-                !compact && !stopping && chat.is_some_and(|s| s.busy && !s.interrupted()),
-                |v| {
-                    v.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(
-                                Icon::new(Glyph::Sparkles)
-                                    .size(px(14.))
-                                    .text_color(rgb(style::VIOLET)),
-                            )
-                            .child(if doc.pending_send() {
-                                "Sending"
-                            } else {
-                                "Working"
-                            }),
-                    )
-                },
-            )
             .when(busy && !doc.pending_send(), |v| {
-                v.child(
-                    Button::new(("queue-followup", i))
-                        .small()
-                        .debug_selector(|| "queue-followup".into())
-                        .accessibility_label("Queue follow-up")
-                        .tooltip("Send after this reply (Enter)")
-                        .label("Queue")
-                        .disabled(blocked || !doc.followups.is_empty())
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| {
-                                this.intervene(i, "followups", w, cx)
-                            }),
-                        ),
-                )
-                .child(
-                    Button::new(("steer-turn", i))
-                        .small()
-                        .debug_selector(|| "steer-turn".into())
-                        .accessibility_label("Steer turn")
-                        .tooltip("Guide the current reply")
-                        .label("Steer")
-                        .disabled(blocked)
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.intervene(i, "steer", w, cx)),
-                        ),
-                )
+                v.child(self.mode_buttons(i, None, cx))
             })
-            .when(busy, |v| {
-                v.child(
-                    Button::new("stop")
-                        .primary()
-                        .with_size(px(31.))
-                        .debug_selector(|| "stop-turn".into())
-                        .tooltip(if doc.pending_send() {
-                            "Cancel send"
-                        } else {
-                            "Stop response"
-                        })
-                        .rounded(px(18.))
-                        .size(px(31.))
-                        .p_0()
-                        .bg(rgb(TEXT))
-                        .border_color(rgb(TEXT))
-                        .child(div().size(px(11.)).rounded(px(2.)).bg(rgb(BG)))
-                        .accessibility_label(if doc.pending_send() {
-                            "Cancel send"
-                        } else {
-                            "Stop turn"
-                        })
-                        .disabled(if doc.pending_send() {
-                            !doc.outgoing
-                                .as_ref()
-                                .is_some_and(outgoing::Outgoing::can_cancel)
-                        } else {
-                            doc.existing.is_none() || doc.mutating || stopping
-                        })
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.intervene(i, "cancel", w, cx)),
-                        ),
-                )
-            })
-            .when(!busy, |v| {
+            .when(busy, |v| v.child(self.stop_button(i, cx)))
+            .when(!busy || !doc.pending_send(), |v| {
+                let label =
+                    vesper_client_chat::chat::composer_modes::cc_chat_send_mode_meta(if busy {
+                        doc.mode
+                    } else {
+                        Mode::Send
+                    });
                 v.child(
                     Button::new("send")
+                        .tooltip(label.hint)
                         .debug_selector(|| "composer-send".into())
                         .primary()
                         .with_size(px(31.))
                         .rounded(px(18.))
                         .icon(IconName::ArrowUp)
-                        .accessibility_label(if doc.editing {
-                            "Replace last message"
-                        } else if chat.is_some() || home {
-                            "Send message"
-                        } else {
-                            "Add local message"
-                        })
+                        .accessibility_label(
+                            if busy {
+                                label.action_label.as_str()
+                            } else if doc.editing {
+                                "Replace last message"
+                            } else if chat.is_some() || home {
+                                "Send message"
+                            } else {
+                                "Add local message"
+                            }
+                            .to_owned(),
+                        )
                         .disabled(
-                            locked
-                                || (doc.outgoing.is_some() && !doc.editing_unsent())
-                                || (home && (self.client.is_none() || self.desktop.offline))
+                            (if busy {
+                                blocked
+                                    || doc.deleted
+                                    || doc.archived
+                                    || self.mode_issue(i).is_some()
+                            } else {
+                                locked || (doc.outgoing.is_some() && !doc.editing_unsent())
+                            }) || (home && (self.client.is_none() || self.desktop.offline))
                                 || doc.pasting > 0
                                 || draft.trim().is_empty(),
                         )
@@ -545,18 +524,12 @@ impl Workspace {
                     editor.update(cx, |s, cx| s.focus(w, cx));
                     cx.notify();
                 }))
-                .when(!doc.followups.is_empty(), |v| {
-                    v.child(
-                        div()
-                            .id(("queued-followups", i))
-                            .max_h(px(110.))
-                            .overflow_y_scroll()
-                            .child(self.queue_shelf(i, cx)),
-                    )
-                })
-                .when(!doc.options.files.is_empty() || doc.pasting > 0, |v| {
-                    v.child(self.attachments(i, cx))
-                })
+                .when(
+                    !doc.options.files.is_empty()
+                        || !doc.options.context_refs.is_empty()
+                        || doc.pasting > 0,
+                    |v| v.child(self.attachments(i, cx)),
+                )
                 .when(doc.options.research, |v| v.child("Research"))
                 .when(doc.options.temporary, |v| v.child("Temporary chat"))
                 .when(doc.editing_unsent(), |v| {
@@ -595,8 +568,14 @@ impl Workspace {
                     )
                 })
                 .child(self.suggestions(i, cx))
+                .when_some(self.mode_issue(i), |v, issue| {
+                    v.child(div().text_xs().text_color(rgb(style::ORANGE)).child(issue))
+                })
                 .child(
                     div()
+                        .capture_key_down(
+                            cx.listener(move |ws, e, w, cx| ws.mode_key(i, None, e, w, cx)),
+                        )
                         .capture_action(cx.listener(move |this, _: &MoveUp, w, cx| {
                             this.context_key(i, "up", w, cx)
                         }))
@@ -659,6 +638,17 @@ impl Workspace {
             .w_full()
             .when(!inline, |v| v.px_6())
             .when(!status.is_empty(), |v| v.child(controls))
+            .when(!doc.followups.is_empty(), |v| {
+                v.child(
+                    div()
+                        .id(("queued-followups", i))
+                        .w_full()
+                        .max_w(px(self.hub.appearance.column()))
+                        .max_h(px(110.))
+                        .overflow_y_scroll()
+                        .child(self.queue_shelf(i, cx)),
+                )
+            })
             .child(ComposerPanel {
                 panel,
                 editor: doc.editor.focus_handle(cx),

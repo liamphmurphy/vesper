@@ -23,6 +23,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process", "io-util", "fs"] }
 tokio-util.workspace = true
 vesper-app-core.workspace = true
+vesper-client-chat.workspace = true
 vesper-client-markdown.workspace = true
 vesper-client-rich-blocks.workspace = true
 vesper-client-store.workspace = true

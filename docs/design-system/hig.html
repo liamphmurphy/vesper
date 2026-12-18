@@ -279,7 +279,8 @@
   .rich table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
   .rich th, .rich td { padding: 5px 15px; border-top: 1px solid var(--border-subtle); }
   .rich th:first-child, .rich td:first-child { text-align: left; }
-  dialog { background: var(--surface); color: var(--text); padding: 0; width: 92vw; border: 0; border-radius: 14px; }
+  dialog { background: var(--surface); color: var(--text); padding: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border: 0; }
+  dialog .rich { border: 0; border-radius: 0; }
   dialog::backdrop { background: rgb(0 0 0 / 55%); }
   @media (max-width: 980px) {
     .chrome .crumb { display: none; }
@@ -518,11 +519,12 @@
 
         <h2 id="results"><span class="n">11</span>Rich results</h2>
         <p>Title and the useful content first. Labels, units and legends are always visible. Every value is inspectable by pointer and keyboard. Data, expansion and export sit in the same place on every card. A chart answers its question without a trip to the raw data.</p>
+        <p>Keep Fullscreen and More together at the trailing edge of the header, after controls for versions, source or data. Fullscreen covers the window with an opaque background. Keep the same interactive view, selections and review state. Exit fullscreen and Escape return to the original position and focus.</p>
         <div class="rich" id="rich">
           <div class="hd"><b>Context used per turn</b><span class="unit">k tokens · last 6 turns</span><span class="readout" id="readout" role="status">Hover or tab to a bar</span></div>
           <svg viewBox="0 0 600 120" role="group" aria-label="Bar chart of context tokens used in the last six turns"></svg>
           <table hidden id="values"><thead><tr><th>Turn</th><th>Tokens</th><th>Context used</th></tr></thead><tbody></tbody></table><div class="ft">
-            <button class="btn ghost" id="data" aria-expanded="false" aria-controls="values">Data</button><button class="btn ghost" id="expand">Expand</button><button class="btn ghost" id="export">Export CSV</button>
+            <button class="btn ghost" id="data" aria-expanded="false" aria-controls="values">Data</button><button class="btn ghost" id="expand">Fullscreen</button><button class="btn ghost" id="export">Export CSV</button>
             <span class="src">Source · sample turn telemetry</span>
           </div>
         </div>
@@ -575,7 +577,8 @@
           </div>
           <div>
             <ul class="rules">
-              <li>Anchor the composer below one focused reading column.</li>
+              <li>Anchor the composer below one focused reading column. Give each attachment a preview target and a separate remove button.</li>
+              <li>During a reply, keep persona, model and effort visible. Label the selected action among Queue, Steer, Aside and Interrupt. Select first, then send. Keep Stop independent.</li>
               <li>The answer precedes the work log. The log folds and is one click away.</li>
               <li>Persona, time, environment and context usage are legible on every reply, at metadata size.</li>
               <li>A rich result shows units, an inspectable value, and data and expansion where every card puts them.</li>
@@ -970,13 +973,13 @@
   expand.onclick = () => {
     if (dialog.open) return dialog.close();
     dialog.append(chart);
-    expand.textContent = 'Close';
+    expand.textContent = 'Exit fullscreen';
     dialog.showModal();
     expand.focus();
   };
   dialog.onclose = () => {
     dialog.before(chart);
-    expand.textContent = 'Expand';
+    expand.textContent = 'Fullscreen';
     expand.focus({ preventScroll: true });
   };
 

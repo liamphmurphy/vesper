@@ -850,6 +850,7 @@ struct ChatDetailView: View {
         case .queuedOffline: showToast("Queued — sends when your Mac is reachable")
         case .queuedFollowup: showToast("Queued follow-up")
         case .steered: showToast("Steered current turn")
+        case .asideStarted: showToast("Started a side thread")
         }
     }
 

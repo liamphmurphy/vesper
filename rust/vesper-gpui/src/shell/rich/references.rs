@@ -134,9 +134,13 @@ pub(super) fn pdf(reply: Reply, id: &str, w: &mut Window, cx: &mut App) -> Div {
         .to_owned();
     let library = format!("/library/{id}");
     let target = id.to_string();
-    panel()
+    let client = reply
+        .owner
+        .upgrade()
+        .and_then(|ws| ws.read(cx).client.clone());
+    let name = title.clone();
+    let links = panel()
         .child(style::badge("PDF", style::RED, Glyph::BookOpen))
-        .child(title.clone())
         .children(
             info["size_bytes"]
                 .as_u64()
@@ -159,7 +163,16 @@ pub(super) fn pdf(reply: Reply, id: &str, w: &mut Window, cx: &mut App) -> Div {
                     "View in Library",
                     move |ws, w, cx| ws.hub_open(&library, w, cx),
                 )),
-        )
+        );
+    if let Some(client) = client {
+        div().w_full().child(viewer::files::Files {
+            entries: vec![(name, viewer::files::File::Pdf(client, id.to_string(), true))],
+            remove: vec![],
+            inline: Some(links),
+        })
+    } else {
+        links.child(name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

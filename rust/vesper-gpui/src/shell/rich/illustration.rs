@@ -67,13 +67,6 @@ impl Drawing {
                     .disabled(index + 1 == n),
                 );
         }
-        controls = controls.child(div().flex_1()).child(chip(
-            "size",
-            if s.large { "Fit" } else { "Enlarge" },
-            false,
-            state,
-            |s| s.large = !s.large,
-        ));
         match w.use_asset::<Drawing>(&request, cx) {
             None => {
                 base = base.child(
@@ -100,11 +93,31 @@ impl Drawing {
                 } else {
                     (width as f32).min(1000.)
                 };
-                let width_px = if s.large { (fit * 1.75).max(480.) } else { fit };
+                let width_px = if s.large {
+                    let available = (f32::from(w.viewport_size().width) - 40.).max(1.);
+                    let fit = (available / width as f32)
+                        .min((s.fullscreen_height - 160.).max(140.) / height as f32);
+                    let target = state.clone();
+                    controls =
+                        controls.child(viewer::zoom_controls(s.zoom, fit, move |zoom, w, cx| {
+                            target.update(cx, |s, cx| {
+                                s.zoom = zoom;
+                                cx.notify()
+                            });
+                            w.refresh();
+                        }));
+                    width as f32 * if s.zoom == 0. { fit } else { s.zoom }
+                } else {
+                    fit
+                };
                 let picture = div()
                     .id("figure")
                     .w_full()
-                    .max_h(px(if s.large { 600. } else { 370. }))
+                    .max_h(px(if s.large {
+                        (s.fullscreen_height - 160.).max(140.)
+                    } else {
+                        370.
+                    }))
                     .overflow_scroll()
                     .child(
                         div()

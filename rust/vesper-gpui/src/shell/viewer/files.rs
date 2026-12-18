@@ -1,0 +1,506 @@
+//! One read-only viewer for local drafts and authenticated
+//! attachments. Never execute or embed HTML from a dropped or pasted file.
+use super::*;
+use crate::live::{Attachment, Client};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use std::{
+    io::{Cursor, Read},
+    sync::Arc,
+};
+
+#[derive(Clone)]
+pub(in crate::shell) enum File {
+    Draft(Attachment),
+    Image(Arc<Image>),
+    Text(String),
+    Page(Client, String),
+    Pdf(Client, String, bool),
+    Original(Client, String, bool),
+}
+#[derive(IntoElement)]
+pub(in crate::shell) struct Files {
+    pub entries: Vec<(String, File)>,
+    pub remove: Vec<Button>,
+    pub inline: Option<Div>,
+}
+enum Content {
+    Picture(Arc<Image>, u32, u32),
+    Text(String),
+}
+#[derive(Default)]
+struct State {
+    index: usize,
+    page: usize,
+    pages: usize,
+    zoom: f32,
+    result: Option<Result<Content, &'static str>>,
+    pdf: Option<Arc<Vec<u8>>>,
+    task: Option<Task<()>>,
+}
+fn picture(data: Arc<Image>) -> Result<Content, &'static str> {
+    let (x, y) = image::ImageReader::new(Cursor::new(data.bytes()))
+        .with_guessed_format()
+        .map_err(|_| "Unreadable image")?
+        .into_dimensions()
+        .map_err(|_| "Unknown image dimensions")?;
+    if x == 0 || y == 0 {
+        return Err("Empty image");
+    }
+    Ok(Content::Picture(data, x, y))
+}
+type Loaded = Result<(Content, Option<Arc<Vec<u8>>>, usize), &'static str>;
+fn read_file(file: File, bytes: Option<Arc<Vec<u8>>>, page: usize) -> Loaded {
+    let single = |data| Ok((data, None, 1));
+    let data = match (bytes, file) {
+        (Some(bytes), File::Original(..)) => return decode_file(Arc::unwrap_or_clone(bytes)),
+        (Some(bytes), _) => bytes,
+        (_, File::Text(s)) => return single(Content::Text(s)),
+        (
+            _,
+            File::Image(image)
+            | File::Draft(Attachment::Paste {
+                image: Some(image), ..
+            }),
+        ) => return single(picture(image)?),
+        (_, File::Draft(Attachment::File(path))) => {
+            let mut bytes = Vec::new();
+            let f = std::fs::File::open(&path).map_err(|_| "Can’t open file")?;
+            if !f.metadata().is_ok_and(|m| m.is_file()) {
+                return Err("Select a regular file");
+            }
+            f.take(Attachment::LIMIT as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "Can’t read file")?;
+            if bytes.len() > Attachment::LIMIT {
+                return Err("File exceeds 25 MB");
+            }
+            if bytes.starts_with(b"%PDF-") {
+                Arc::new(bytes)
+            } else {
+                return decode_file(bytes);
+            }
+        }
+        _ => return Err("Attachment unavailable"),
+    };
+    let (png, pages) = knowledge::render_pdf_page(&data, page, 1440)?;
+    Ok((
+        picture(Arc::new(Image::from_bytes(ImageFormat::Png, png)))?,
+        Some(data),
+        pages,
+    ))
+}
+fn decode_file(bytes: Vec<u8>) -> Loaded {
+    let single = |data| Ok((data, None, 1));
+    if bytes.len() > Attachment::LIMIT {
+        return Err("File exceeds 25 MB");
+    }
+    if image::guess_format(&bytes).is_ok() {
+        if let Attachment::Paste {
+            image: Some(im), ..
+        } = Attachment::pasted(bytes)?
+        {
+            return single(picture(im)?);
+        }
+        return Err("Unreadable image");
+    } else {
+        if bytes.contains(&0) {
+            return Err("Preview unavailable for this format");
+        }
+        let mut text =
+            String::from_utf8(bytes).map_err(|_| "Preview unavailable for this format")?;
+        if text.len() > 64000 {
+            text.truncate(text.floor_char_boundary(64000));
+            text.push_str("\n… Preview truncated")
+        }
+        return single(Content::Text(text));
+    }
+}
+impl State {
+    fn load(
+        &mut self,
+        index: usize,
+        file: File,
+        page: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index != self.index || page == 0 {
+            self.pdf = None;
+            self.zoom = 0.;
+            self.pages = 1
+        }
+        self.index = index;
+        self.page = page.max(1);
+        self.result = None;
+        let page = self.page;
+        let bytes = self.pdf.clone();
+        let rx = match &file {
+            File::Pdf(client, id, library) | File::Original(client, id, library)
+                if bytes.is_none() =>
+            {
+                Some(if *library {
+                    client.library_bytes(id.clone())
+                } else {
+                    client.attachment_bytes(id.clone())
+                })
+            }
+            _ => None,
+        };
+        self.task = Some(cx.spawn_in(w, async move |this, cx| {
+            let result = async {
+                if let File::Page(client, id) = &file {
+                    let data = client
+                        .request(
+                            vesper_transport::Method::GET,
+                            format!("/api/v1/artifacts/{id}"),
+                            None,
+                        )
+                        .recv()
+                        .await
+                        .map_err(|_| "Disconnected")??;
+                    let text = data["body_md"]
+                        .as_str()
+                        .or(data["summary"].as_str())
+                        .filter(|t| !t.is_empty())
+                        .ok_or("No text preview available")?;
+                    let end = text.floor_char_boundary(text.len().min(64000));
+                    return Ok((
+                        Content::Text(format!(
+                            "{}{}",
+                            &text[..end],
+                            if end < text.len() {
+                                "\n… Preview truncated"
+                            } else {
+                                ""
+                            }
+                        )),
+                        None,
+                        1,
+                    ));
+                }
+                let bytes = match rx {
+                    Some(rx) => Some(Arc::new(rx.recv().await.map_err(|_| "Download stopped")??)),
+                    None => bytes,
+                };
+                cx.background_spawn(async move { read_file(file, bytes, page) })
+                    .await
+            }
+            .await;
+            let _ = this.update_in(cx, |s, w, cx| {
+                s.result = Some(result.map(|(body, pdf, pages)| {
+                    s.pdf = pdf;
+                    s.pages = pages;
+                    body
+                }));
+                cx.notify();
+                w.refresh()
+            });
+        }));
+        w.refresh();
+    }
+}
+impl RenderOnce for Files {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let viewer = Viewer::new(w, cx);
+        let state = w.use_keyed_state("file-viewer", cx, |_, _| State::default());
+        if !viewer.full && state.read(cx).task.is_some() {
+            // Closing a preview should release the decoded file and cancel work.
+            state.update(cx, |s, _| *s = State::default());
+        }
+        let entries = Rc::new(self.entries);
+        let count = entries.len();
+        if count == 0 {
+            return div();
+        }
+        let open = |n: usize| {
+            let v = viewer.clone();
+            let state = state.clone();
+            let file = entries[n].1.clone();
+            move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                state.update(cx, |s, cx| s.load(n, file.clone(), 0, w, cx));
+                v.toggle(w, cx)
+            }
+        };
+        if !viewer.full && self.inline.is_none() {
+            let mut strip = div()
+                .id("draft-attachments")
+                .w_full()
+                .flex()
+                .gap_2()
+                .py_1()
+                .overflow_x_scroll();
+            for (n, remove) in self.remove.into_iter().enumerate() {
+                let (name, file) = &entries[n];
+                let image = match file {
+                    File::Draft(a) => composer::paste::preview(a),
+                    _ => None,
+                };
+                let tile = Button::new(("preview", n))
+                    .ghost()
+                    .p_0()
+                    .rounded(px(9.))
+                    .bg(rgb(style::RAISED))
+                    .debug_selector(move || format!("preview-file-{n}"))
+                    .accessibility_label(format!("Preview {name}"))
+                    .tooltip(format!("Preview {name}"))
+                    .on_click(open(n));
+                let tile = if let Some(image) = image {
+                    tile.w(px(160.)).h(px(90.)).child(
+                        image
+                            .w(px(160.))
+                            .h(px(90.))
+                            .object_fit(ObjectFit::Contain)
+                            .rounded_md(),
+                    )
+                } else {
+                    let kind = match file {
+                        File::Page(..) => "Knowledge".into(),
+                        File::Text(_) => "Context".into(),
+                        _ => std::path::Path::new(name)
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("File")
+                            .to_uppercase(),
+                    };
+                    tile.h(px(58.))
+                        .px_3()
+                        .pr(px(36.))
+                        .icon(Glyph::FileText)
+                        .child(
+                            div()
+                                .max_w(px(145.))
+                                .flex()
+                                .flex_col()
+                                .items_start()
+                                .child(div().truncate().text_sm().child(name.clone()))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child(kind),
+                                ),
+                        )
+                };
+                strip = strip.child(
+                    div()
+                        .flex_none()
+                        .relative()
+                        .child(tile)
+                        .child(div().absolute().top_1().right_1().child(remove)),
+                );
+            }
+            let hint = if count == 1 {
+                "Click to preview".to_string()
+            } else {
+                format!("{count} attachments · Click to preview")
+            };
+            return viewer.wrap(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(strip)
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(hint)),
+                cx,
+            );
+        }
+        let s = state.read(cx);
+        let index = s.index.min(count - 1);
+        let (name, file) = &entries[index];
+        let operation = |target: usize, page: usize| {
+            let state = state.clone();
+            let file = entries[target].1.clone();
+            move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
+                state.update(cx, |s, cx| s.load(target, file.clone(), page, w, cx));
+            }
+        };
+        let menu = {
+            let name = name.clone();
+            more().dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let name = name.clone();
+                menu.item(
+                    PopupMenuItem::new("Copy filename").on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))
+                    }),
+                )
+            })
+        };
+        let meta = match (&s.result, file) {
+            (Some(Ok(Content::Picture(_, x, y))), _) if s.pages <= 1 => format!("{x} × {y} px"),
+            (_, File::Pdf(..)) => "PDF".to_string(),
+            (_, File::Page(..)) => "Knowledge".into(),
+            (_, File::Image(_)) => "Image".into(),
+            _ => "Attachment".into(),
+        };
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .p_2()
+            .w_full()
+            .child(heading(
+                name.clone(),
+                meta,
+                if matches!(&s.result, Some(Ok(Content::Picture(..)))) && s.pdf.is_none() {
+                    Glyph::Image
+                } else {
+                    Glyph::FileText
+                },
+            ));
+        if viewer.full {
+            header = header.child(viewer.button())
+        } else {
+            header = header.child(
+                Button::new("open-viewer")
+                    .small()
+                    .ghost()
+                    .bg(rgb(style::RAISED))
+                    .icon(Glyph::Maximize)
+                    .accessibility_label("Fullscreen")
+                    .tooltip("Fullscreen")
+                    .on_click(open(index)),
+            )
+        }
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(SURFACE))
+            .rounded(px(13.))
+            .child(header.child(menu));
+        if !viewer.full {
+            return viewer.wrap(body.child(self.inline.unwrap()), cx);
+        }
+        let mut footer = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .p_2();
+        let width = (f32::from(viewer.size.width) - 24.).max(1.);
+        let height = (f32::from(viewer.size.height) - 142.).max(100.);
+        let mut stage = div()
+            .id("attachment-content")
+            .w_full()
+            .h(px(height))
+            .bg(rgb(BG))
+            .overflow_scroll();
+        match &s.result {
+            None => stage = stage.child("Preparing preview…"),
+            Some(Err(reason)) => {
+                stage = stage.child(
+                    div().p_3().child(*reason).child(
+                        Button::new("retry-preview")
+                            .label("Retry")
+                            .on_click(operation(index, s.page)),
+                    ),
+                )
+            }
+            Some(Ok(Content::Text(text))) => {
+                stage = stage.child(div().p_3().w_full().text_sm().child(text.clone()))
+            }
+            Some(Ok(Content::Picture(im, x, y))) => {
+                let fit = (width / *x as f32).min(height / *y as f32);
+                let ratio = if s.zoom == 0. { fit } else { s.zoom };
+                let (x, y) = (*x as f32 * ratio, *y as f32 * ratio);
+                stage = stage.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(width.max(x)))
+                        .h(px(height.max(y)))
+                        .child(
+                            img(im.clone())
+                                .w(px(x))
+                                .h(px(y))
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                );
+                let target = state.clone();
+                footer = footer.child(zoom_controls(s.zoom, fit, move |zoom, w, cx| {
+                    target.update(cx, |s, _| s.zoom = zoom);
+                    w.refresh()
+                }));
+            }
+        }
+        if s.pages > 1 {
+            footer = footer
+                .child(
+                    Button::new("prev-page")
+                        .small()
+                        .label("Previous page")
+                        .disabled(s.page <= 1)
+                        .on_click(operation(index, s.page.saturating_sub(1))),
+                )
+                .child(format!("{} / {}", s.page, s.pages))
+                .child(
+                    Button::new("next-page")
+                        .small()
+                        .label("Next page")
+                        .disabled(s.page >= s.pages)
+                        .on_click(operation(index, s.page + 1)),
+                )
+        }
+        let prev = (index + count - 1) % count;
+        let next = (index + 1) % count;
+        if count > 1 {
+            footer = footer
+                .child(
+                    Button::new("prev-file")
+                        .small()
+                        .icon(Glyph::ChevronLeft)
+                        .accessibility_label("Previous attachment")
+                        .tooltip("Previous attachment")
+                        .on_click(operation(prev, 0)),
+                )
+                .child(format!("{} of {count}", index + 1))
+                .child(
+                    Button::new("next-file")
+                        .small()
+                        .icon(Glyph::ChevronRight)
+                        .accessibility_label("Next attachment")
+                        .tooltip("Next attachment")
+                        .on_click(operation(next, 0)),
+                )
+        }
+        viewer.wrap_keys(body.child(stage).child(footer), cx, move |key, w, cx| {
+            if count > 1 && matches!(key, "left" | "right") {
+                let n = if key == "left" { prev } else { next };
+                state.update(cx, |s, cx| s.load(n, entries[n].1.clone(), 0, w, cx));
+                cx.stop_propagation();
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_is_literal_and_long_unicode_input_is_bounded() {
+        let source = format!("<script>example()</script>{}", "🌄".repeat(17000));
+        let (Content::Text(text), _, _) = decode_file(source.into_bytes()).unwrap() else {
+            panic!("expected literal source")
+        };
+        assert!(text.starts_with("<script>example()</script>"));
+        assert!(text.ends_with("… Preview truncated"));
+        assert!(text.len() < 64100);
+        assert!(decode_file(vec![1, 0, 3]).is_err());
+    }
+
+    #[test]
+    fn failed_local_file_can_be_retried_after_it_becomes_available() {
+        let path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let file = File::Draft(Attachment::File(path.clone()));
+        assert!(read_file(file.clone(), None, 1).is_err());
+        std::fs::write(&path, "body { color: violet }").unwrap();
+        let result = read_file(file, None, 1);
+        std::fs::remove_file(path).unwrap();
+        assert!(matches!(result,Ok((Content::Text(text),None,1)) if text.contains("violet")));
+    }
+}

@@ -422,17 +422,7 @@ struct ChatMockupReviewCardView: View {
                         EmptyView()
                     }
                 }
-                if drawing != nil {
-                    Button {
-                        showFullscreen = true
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Show mockup full screen")
-                }
+                ChatCardControls(canExpand: drawing != nil, fullscreen: $showFullscreen, title: title)
             }
 
             if let drawing {
@@ -460,7 +450,7 @@ struct ChatMockupReviewCardView: View {
         .padding(10)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         .task(id: card.versionID) { await load(card) }
-        .sheet(isPresented: $showFullscreen) {
+        .fullScreenCover(isPresented: $showFullscreen) {
             if let drawing {
                 NavigationStack {
                     ScrollView([.horizontal, .vertical]) {
@@ -472,7 +462,7 @@ struct ChatMockupReviewCardView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button("Done") { showFullscreen = false }
+                            Button("Exit fullscreen") { showFullscreen = false }
                         }
                     }
                 }
