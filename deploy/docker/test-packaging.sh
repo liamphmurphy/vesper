@@ -94,6 +94,7 @@ assert_grep '^USER 65532:65532$' "${VESPER_DOCKERFILE}" "vesper.Dockerfile runs 
 assert_grep '^EXPOSE 8000$' "${VESPER_DOCKERFILE}" "vesper.Dockerfile exposes port 8000"
 assert_grep 'API_ADDR=0\.0\.0\.0:8000' "${VESPER_DOCKERFILE}" "vesper.Dockerfile sets API_ADDR=0.0.0.0:8000"
 assert_grep 'BLOB_DIR=/var/lib/vesper/blobs' "${VESPER_DOCKERFILE}" "vesper.Dockerfile sets BLOB_DIR=/var/lib/vesper/blobs"
+assert_grep 'SEARCH_INDEX_DIR=/var/lib/vesper/blobs/\.search-index' "${VESPER_DOCKERFILE}" "vesper.Dockerfile places SEARCH_INDEX_DIR under writable BLOB_DIR"
 assert_grep 'VESPER_FONTS_DIR=/usr/share/fonts/truetype/dejavu' "${VESPER_DOCKERFILE}" "vesper.Dockerfile sets VESPER_FONTS_DIR"
 assert_grep '^ENTRYPOINT \["/usr/local/bin/vesper"\]$' "${VESPER_DOCKERFILE}" "vesper.Dockerfile sets vesper ENTRYPOINT"
 assert_grep '^CMD \["serve"\]$' "${VESPER_DOCKERFILE}" "vesper.Dockerfile defaults CMD to serve"
@@ -317,16 +318,30 @@ if grep -q "env-enroll-token-456" "${MOCK_LOG}"; then
 fi
 rm -f "${MOCK_LOG}" "${MOCK_ENV_LOG}" "${MOCK_ENROLL_ENV_LOG}"
 
-# Second start with existing node.key skips enrollment and cleanly execs `vesper runner`
+# Second start with existing node.key skips enrollment and cleanly execs `vesper runner`,
+# even if the one-time enrollment secret file has since been rotated/emptied or deleted.
 VESPER_BIN="${MOCK_BIN}" \
 RUNNER_DATA_DIR="${DATA_D}" \
 RUNNER_SERVER_URL="https://vesper.example.internal:8000" \
-RUNNER_ENROLL_TOKEN_FILE="${TOKEN_FILE}" \
+RUNNER_ENROLL_TOKEN_FILE="${TMP_ROOT}/deleted-after-enroll.token" \
   "${ENTRYPOINT_SH}"
 
 mapfile -t d2_calls < "${MOCK_LOG}"
 [[ "${#d2_calls[@]}" -eq 1 && "${d2_calls[0]}" == "runner" ]] \
-  || fail "expected single 'runner' exec when node.key already exists, got: ${d2_calls[*]:-}"
-pass "entrypoint enrolls node once via RUNNER_ENROLL_TOKEN env (zero CLI argv leak) and cleanly execs 'vesper runner'"
+  || fail "expected single 'runner' exec when node.key already exists and token file was deleted, got: ${d2_calls[*]:-}"
+grep -Fxq "RUNNER_ENROLL_TOKEN_FILE=" "${MOCK_ENV_LOG}" \
+  || fail "RUNNER_ENROLL_TOKEN_FILE should be scrubbed on restart with existing node.key"
+rm -f "${MOCK_LOG}" "${MOCK_ENV_LOG}"
+
+VESPER_BIN="${MOCK_BIN}" \
+RUNNER_DATA_DIR="${DATA_D}" \
+RUNNER_SERVER_URL="https://vesper.example.internal:8000" \
+RUNNER_ENROLL_TOKEN_FILE="${EMPTY_TOKEN_FILE}" \
+  "${ENTRYPOINT_SH}"
+
+mapfile -t d2_empty_calls < "${MOCK_LOG}"
+[[ "${#d2_empty_calls[@]}" -eq 1 && "${d2_empty_calls[0]}" == "runner" ]] \
+  || fail "expected single 'runner' exec when node.key already exists and token file is empty, got: ${d2_empty_calls[*]:-}"
+pass "entrypoint enrolls node once via RUNNER_ENROLL_TOKEN env (zero CLI argv leak) and cleanly restarts after secret rotation"
 
 echo "All ${pass_count} container packaging checks passed."
