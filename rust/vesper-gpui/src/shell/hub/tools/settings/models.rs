@@ -212,6 +212,25 @@ impl Workspace {
             let entry = rules.get(&key);
             let custom = sh_set_subagent_has_custom_rules(entry.cloned());
             let mut header = row().flex_wrap().child(segments).child(div().flex_1());
+            let refresh_caption = if self.models_refreshing {
+                "Refreshing…"
+            } else {
+                "Refresh models"
+            };
+            let refresh_btn = pref_button(
+                button("settings-refresh-models", refresh_caption).icon(style::icon(
+                    Glyph::RefreshCw,
+                    MUTED,
+                    13.,
+                )),
+            )
+            .tooltip("Reload current models and effort levels from harnesses")
+            .accessibility_label(refresh_caption)
+            .disabled(self.models_refreshing || self.client.is_none())
+            .on_click(cx.listener(|s, _, w, cx| s.refresh_models(w, cx)));
+            #[cfg(all(test, feature = "snapshots"))]
+            let refresh_btn = refresh_btn.debug_selector(|| "settings-refresh-models".to_owned());
+            header = header.child(refresh_btn);
             if custom {
                 let h = key.clone();
                 header = header.child(
@@ -272,6 +291,9 @@ impl Workspace {
                     muted("Unlisted models fall back to the parent model with scaled effort.")
                         .text_color(rgb(hig::ORANGE)),
                 )
+            }
+            if let Some(err) = self.models_refresh_error {
+                block = block.child(muted(err).text_color(rgb(hig::ORANGE)));
             }
             if choices.is_empty() {
                 block = block.child(
@@ -458,5 +480,63 @@ mod tests {
             read(&mut ui)["subagent_tier_models"],
             json!({"claude-code":{"standard":"sonnet"}})
         );
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn settings_refresh_button_reloads_model_catalog(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let refreshed = json!([
+            {"harness":"codex","available":true,"models":[{"id":"gpt-new","label":"GPT New"}]}
+        ]);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let mut view = None;
+        let handle = cx.open_window(size(px(1100.), px(860.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut s = Workspace::new(w, cx);
+                let runner = json!({
+                    "subagent_tier_routing": true,
+                    "subagent_tier_models": {}
+                });
+                let initial = json!([
+                    {"harness":"codex","available":true,"models":[{"id":"gpt-old","label":"GPT Old"}]}
+                ]);
+                let updated = refreshed.clone();
+                let seen = seen.clone();
+                s.client = Some(crate::live::settings_fixture(
+                    cx,
+                    move |method, path, _| match (method, path) {
+                        (Method::GET, "/api/v1/runner") => runner.clone(),
+                        (Method::GET, "/api/v1/chat-models") => initial.clone(),
+                        (Method::POST, "/api/v1/chat-models/refresh") => {
+                            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            updated.clone()
+                        }
+                        _ => panic!("Unexpected request to {path}"),
+                    },
+                ));
+                s.settings_page("runners", w, cx);
+                s
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let ws = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let point = ui
+            .debug_bounds("settings-refresh-models")
+            .expect("settings-refresh-models")
+            .center();
+        ui.simulate_click(point, Default::default());
+        ui.run_until_parked();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        ui.read(|cx| {
+            let s = ws.read(cx);
+            assert_eq!(s.models, refreshed);
+            assert_eq!(s.hub.data("Models"), &refreshed);
+            assert_eq!(s.hub.notice.as_deref(), Some("Models refreshed."));
+        });
     }
 }

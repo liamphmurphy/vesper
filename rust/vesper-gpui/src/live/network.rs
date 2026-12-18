@@ -574,8 +574,13 @@ pub(super) async fn request(
     if !path.starts_with("/api/v1/") {
         return Err("Invalid API path");
     }
+    let wait = if path == "/api/v1/chat-models/refresh" {
+        30
+    } else {
+        20
+    };
     let bytes = timeout(
-        Duration::from_secs(20),
+        Duration::from_secs(wait),
         app.http().request_bytes(method, path, body, &[]),
     )
     .await
