@@ -9,6 +9,14 @@ use vesper_transport::Method;
 pub(super) struct Interruptions {
     pub(super) steer: Option<String>,
     stop: Option<Stop>,
+    confirm_send: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum QueueAction {
+    Edit,
+    Send,
+    Remove,
 }
 
 struct Stop {
@@ -72,8 +80,13 @@ impl Document {
     pub(super) fn stopped_text(&self) -> Option<&str> {
         self.interruptions.stop.as_ref()?.partial.as_deref()
     }
-    fn restore_queued_text(&mut self, body: &str, w: &mut Window, cx: &mut Context<Workspace>) {
-        self.editor.update(cx, |e, cx| {
+    fn restore_queued_text(
+        editor: &Entity<TextareaState>,
+        body: &str,
+        w: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        editor.update(cx, |e, cx| {
             let current = e.value();
             let mut prefix = body.to_owned();
             if !current.is_empty() {
@@ -110,6 +123,12 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if action == "steer" && !self.steer_available(i) {
+            self.pages[i].notice =
+                Some("Live steering unavailable. Choose Queue or Interrupt.".into());
+            cx.notify();
+            return;
+        }
         let doc = &mut self.pages[i];
         if doc.pending_send() {
             if action == "cancel" {
@@ -150,14 +169,10 @@ impl Workspace {
             });
             None
         } else {
-            if action == "followups" && !doc.followups.is_empty() {
-                doc.notice = Some("A follow-up is already queued. Your draft is kept.".into());
-                cx.notify();
-                return;
-            }
             if doc.editor.read(cx).is_composing()
                 || content.is_empty()
                 || doc.pasting > 0
+                || doc.options.research
                 || !doc.options.files.is_empty()
                 || !doc.options.context_refs.is_empty()
             {
@@ -210,6 +225,8 @@ impl Workspace {
                         "steer" => d.notice = Some("Steer received".into()),
                         _ => d.notice = Some("Aside sent".into()),
                     }
+                    d.mode = composer::Mode::Queue;
+                    ws.refresh_speaker(i, w, cx);
                     ws.refresh_context(i, w, cx);
                 }
                 Err(e) => {
@@ -229,6 +246,24 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.change_queue(i, id, QueueAction::Edit, w, cx);
+    }
+
+    fn change_queue(
+        &mut self,
+        i: usize,
+        id: &str,
+        action: QueueAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let k = self.nav.current() == NOTE;
+        let dock =
+            (self.nav.current() != i && self.visible_chat() == i && self.dock_page(k) == Some(i))
+                .then(|| self.dock(k).stamp());
+        if dock.is_some() && self.dock(k).composer.read(cx).is_composing() {
+            return;
+        }
         let d = &mut self.pages[i];
         let Some(chat) = d.existing.clone() else {
             return;
@@ -245,6 +280,18 @@ impl Workspace {
         else {
             return;
         };
+        if d.deleted || d.archived || d.pending_send() {
+            return;
+        }
+        if action == QueueAction::Send
+            && d.session.as_ref().is_some_and(|s| s.busy)
+            && d.interruptions.confirm_send.as_deref() != Some(id)
+        {
+            d.interruptions.confirm_send = Some(id.to_owned());
+            cx.notify();
+            return;
+        }
+        d.interruptions.confirm_send = None;
         let id = id.to_owned();
         let editor = d.editor.entity_id();
         d.mutating = true;
@@ -257,6 +304,9 @@ impl Workspace {
             w,
             cx,
             move |ws, result, w, cx| {
+                let dock_editor = dock
+                    .filter(|stamp| ws.dock(k).stamp() == *stamp && ws.dock_page(k) == Some(i))
+                    .map(|_| ws.dock(k).composer.clone());
                 let Some(d) = ws.pages.get_mut(i).filter(|d| {
                     d.existing.as_ref() == Some(&chat) && d.editor.entity_id() == editor
                 }) else {
@@ -266,9 +316,43 @@ impl Workspace {
                 match result {
                     Ok(_) => {
                         d.followups.retain(|q| q["id"] != id);
-                        d.restore_queued_text(&body, w, cx);
-                        if ws.composer_page() == i {
-                            ws.pages[i].editor.update(cx, |s, cx| s.focus(w, cx));
+                        match action {
+                            QueueAction::Remove => {}
+                            QueueAction::Send if d.can_dispatch_queued() => d.send_queued(body),
+                            _ => {
+                                if let Some(input) = &dock_editor {
+                                    input.update(cx, |e, cx| {
+                                        let current = e.value();
+                                        let restored = if current.is_empty() {
+                                            body
+                                        } else {
+                                            format!("{body} {current}")
+                                        };
+                                        e.set_value(restored, w, cx)
+                                    });
+                                } else {
+                                    Document::restore_queued_text(&d.editor, &body, w, cx);
+                                }
+                                d.mode = composer::Mode::Queue;
+                                if action == QueueAction::Send {
+                                    d.notice = Some(
+                                        "Couldn’t send now. Follow-up returned to the draft."
+                                            .into(),
+                                    )
+                                }
+                                ws.refresh_speaker(i, w, cx);
+                                if let Some(input) = dock_editor {
+                                    ws.dock_mut(k).mode = composer::Mode::Queue;
+                                    if ws.visible_chat() == i {
+                                        input.update(cx, |e, cx| {
+                                            e.set_placeholder("Ask a persona…", w, cx);
+                                            e.focus(w, cx)
+                                        })
+                                    }
+                                } else if ws.composer_page() == i {
+                                    ws.pages[i].editor.update(cx, |s, cx| s.focus(w, cx))
+                                }
+                            }
                         }
                     }
                     Err(e) => d.notice = Some(format!("Couldn’t return the follow-up. {e}")),
@@ -287,6 +371,9 @@ impl Workspace {
             let (Some(id), Some(text)) = (q["id"].as_str(), q["body"].as_str()) else {
                 continue;
             };
+            let send = id.to_owned();
+            let remove = id.to_owned();
+            let confirming = d.interruptions.confirm_send.as_deref() == Some(id);
             let id = id.to_owned();
             shelf = shelf.child(
                 div()
@@ -313,10 +400,10 @@ impl Workspace {
                         Button::new(("restore-queued", n))
                             .ghost()
                             .small()
-                            .icon(Glyph::RotateCcw)
+                            .label("Edit")
                             .debug_selector(move || format!("restore-queued-{n}"))
                             .accessibility_label("Return to composer")
-                            .tooltip("Return to composer")
+                            .tooltip("Remove from queue and return to the composer for editing")
                             .disabled(
                                 d.mutating
                                     || d.editing
@@ -326,7 +413,46 @@ impl Workspace {
                             .on_click(
                                 cx.listener(move |ws, _, w, cx| ws.remove_queued(i, &id, w, cx)),
                             ),
-                    ),
+                    )
+                    .child(
+                        Button::new(("send-queued", n))
+                            .small()
+                            .ghost()
+                            .label(if confirming {
+                                "Interrupt and send"
+                            } else {
+                                "Send now"
+                            })
+                            .debug_selector(move || format!("send-queued-{n}"))
+                            .disabled(d.mutating || !d.can_dispatch_queued())
+                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                ws.change_queue(i, &send, QueueAction::Send, w, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(("delete-queued", n))
+                            .small()
+                            .ghost()
+                            .icon(Glyph::X)
+                            .accessibility_label("Remove from queue")
+                            .tooltip("Remove from queue")
+                            .disabled(d.mutating || d.pending_send())
+                            .on_click(cx.listener(move |ws, _, w, cx| {
+                                ws.change_queue(i, &remove, QueueAction::Remove, w, cx)
+                            })),
+                    )
+                    .when(confirming, |v| {
+                        v.child(
+                            Button::new(("cancel-queued", n))
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(move |ws, _, _, cx| {
+                                    ws.pages[i].interruptions.confirm_send = None;
+                                    cx.notify()
+                                })),
+                        )
+                    })
+                    .flex_wrap(),
             );
         }
         shelf

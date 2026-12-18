@@ -75,6 +75,7 @@ fn queue_steer_stop_and_continue_with_each_registered_harness(cx: &mut TestAppCo
                         ws.hub.appearance.contrast = true;
                         ws.hub.appearance.still = true;
                     }
+                    ws.models = json!([{"harness":harness,"capabilities":{"steer":true}}]);
                     ws.client = Some(client);
                     let d = &mut ws.pages[0];
                     d.page.messages.clear();
@@ -137,6 +138,9 @@ fn queue_steer_stop_and_continue_with_each_registered_harness(cx: &mut TestAppCo
             assert_eq!(editor.read(cx).selected_value().as_ref(), "Next");
         });
         click(&mut ui, "steer-turn");
+        assert!(ui.debug_bounds("running-model").is_some());
+        assert_eq!(posts.borrow().len(), 2, "choosing a mode must not send");
+        click(&mut ui, "composer-send");
         assert!(ui.debug_bounds("steer-receipt").is_some());
         assert_eq!(posts.borrow()[2].0, "/api/v1/chats/original/steer");
         ui.update(|w, cx| {
@@ -203,6 +207,51 @@ fn queue_steer_stop_and_continue_with_each_registered_harness(cx: &mut TestAppCo
             assert_eq!(d.options.context_refs.len(), 1);
             assert_eq!(editor.read(cx).value().as_ref(), "Private draft");
         });
+
+        // A queued send needs confirmation during a turn. It must never pick
+        // up the files or context refs of the in-progress draft.
+        ui.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                ws.pages[0].followups = vec![json!({"id":"id","body":"Earlier text"})];
+                ws.models = json!([{"harness":harness,"capabilities":{"steer":false}}]);
+                cx.notify();
+            })
+        });
+        ui.run_until_parked();
+        click(&mut ui, "send-queued-0");
+        assert!(requests.is_empty());
+        click(&mut ui, "send-queued-0");
+        let Intent::Send { text, options, .. } = requests.try_recv().unwrap() else {
+            panic!("expected queued text")
+        };
+        assert_eq!(text, "Earlier text");
+        assert!(options.files.is_empty() && options.context_refs.is_empty());
+        ui.update(|w, cx| {
+            view.update(cx, |ws, cx| {
+                ws.receive(0, Update::Accepted(text, false), w, cx)
+            })
+        });
+        ui.run_until_parked();
+        click(&mut ui, "steer-turn");
+        click(&mut ui, "composer-send");
+        assert!(requests.is_empty());
+        ui.read(|cx| assert!(view.read(cx).mode_issue(0).unwrap().contains("unavailable")));
+        click(&mut ui, "interrupt-turn");
+        assert!(requests.is_empty());
+        click(&mut ui, "composer-send");
+        let Intent::Send {
+            text,
+            options,
+            delivery,
+            ..
+        } = requests.try_recv().unwrap()
+        else {
+            panic!("expected interrupt")
+        };
+        assert_eq!(text, "Private draft");
+        assert_eq!(options.files.len(), 1);
+        assert_eq!(options.context_refs.len(), 1);
+        assert!(delivery.is_some() && requests.is_empty());
     }
 }
 

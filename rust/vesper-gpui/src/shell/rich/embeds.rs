@@ -85,16 +85,17 @@ impl RenderOnce for View {
                         data: Value::Null,
                         me,
                         shown: card.version_id.clone(),
+                        zoom: 0.,
                         images: HashMap::new(),
                         busy: false,
                         error: None,
                         requesting: false,
-                        large: false,
                     };
                     review.load(None, w, cx);
                     review
                 });
-                state.read(cx).panel(&state, cx)
+                let viewer = viewer::Viewer::new(w, cx);
+                viewer.wrap(state.read(cx).panel(&state, &viewer, cx), cx)
             }
             Content::SavedApp(id) => {
                 if ws.client.is_none() {
@@ -223,11 +224,11 @@ struct Review {
     me: String,
     /// The version on screen. Reviews still post only to `card.version_id`.
     shown: String,
+    zoom: f32,
     images: HashMap<String, Drawing>,
     busy: bool,
     error: Option<&'static str>,
     requesting: bool,
-    large: bool,
 }
 
 #[derive(Clone)]
@@ -235,6 +236,7 @@ struct Drawing {
     image: Arc<Image>,
     /// Width over height, from the PNG header; pins are placed against it.
     ratio: f32,
+    width: f32,
 }
 
 fn png_ratio(bytes: &[u8]) -> Option<f32> {
@@ -349,6 +351,11 @@ impl Review {
                     };
                     let ratio = png_ratio(&bytes).ok_or("Preview unavailable")?;
                     Some(Drawing {
+                        width: u32::from_be_bytes(
+                            bytes[16..20]
+                                .try_into()
+                                .map_err(|_| "Preview unavailable")?,
+                        ) as f32,
                         image: Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
                         ratio,
                     })
@@ -414,6 +421,7 @@ impl Review {
     }
 
     fn show(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.zoom = 0.;
         self.shown = id;
         self.requesting = false;
         if !self.images.contains_key(&self.shown) {
@@ -437,7 +445,7 @@ impl Review {
         self.versions().into_iter().find(|v| v["id"] == id)
     }
 
-    fn panel(&self, state: &Entity<Self>, cx: &App) -> Div {
+    fn panel(&self, state: &Entity<Self>, viewer: &viewer::Viewer, cx: &App) -> Div {
         let act = |action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let target = state.clone();
             move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
@@ -532,32 +540,13 @@ impl Review {
                     .child(label(shown).to_string()),
             );
         }
-        let quiet = |b: Button| b.ghost().w(px(28.)).h(px(28.)).bg(rgb(style::RAISED));
-        if self.images.contains_key(&self.shown) {
-            let zoom = if self.large { "Fit" } else { "Enlarge" };
-            controls = controls.child(
-                quiet(
-                    Button::new("mockup-zoom")
-                        .icon(if self.large {
-                            gpui_kit_assets::IconName::Minimize
-                        } else {
-                            gpui_kit_assets::IconName::Maximize
-                        })
-                        .accessibility_label(zoom)
-                        .tooltip(zoom),
-                )
-                .on_click(act(|s, _, _| s.large = !s.large)),
-            );
+        if viewer.full || self.images.contains_key(&self.shown) {
+            controls = controls.child(viewer.button());
         }
         let target = state.clone();
-        controls = controls.child(
-            quiet(
-                Button::new("mockup-more")
-                    .icon(gpui_kit_assets::IconName::Ellipsis)
-                    .accessibility_label("More")
-                    .tooltip("More"),
-            )
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        controls = controls.child(viewer::more().dropdown_menu_with_anchor(
+            Anchor::TopRight,
+            move |menu, _, _| {
                 let target = target.clone();
                 menu.item(PopupMenuItem::new("Refresh").on_click(move |_, w, cx| {
                     target.update(cx, |s, cx| {
@@ -565,8 +554,8 @@ impl Review {
                         s.refresh(w, cx)
                     })
                 }))
-            }),
-        );
+            },
+        ));
         let header = div()
             .flex()
             .items_center()
@@ -681,14 +670,18 @@ impl Review {
         base = base.child(match self.images.get(&self.shown) {
             Some(drawing) => {
                 // Compact cards cap tall drawings at 60% of the card width.
-                let width = if self.large {
-                    1.
-                } else {
-                    (drawing.ratio * 0.6).min(1.)
-                };
+                let available = (f32::from(viewer.size.width) - 36.).max(1.);
+                let height = (f32::from(viewer.size.height) - 236.).max(140.);
+                let intrinsic = drawing.width;
+                let fit = available.min(height * drawing.ratio) / intrinsic;
+                let ratio = if self.zoom == 0. { fit } else { self.zoom };
                 let mut sheet = div()
                     .relative()
-                    .w(relative(width))
+                    .flex_none()
+                    .when(viewer.full, |v| v.w(px(intrinsic * ratio)))
+                    .when(!viewer.full, |v| {
+                        v.w(relative((drawing.ratio * 0.6).min(1.)))
+                    })
                     .aspect_ratio(drawing.ratio)
                     .child(
                         img(drawing.image.clone())
@@ -719,33 +712,46 @@ impl Review {
                             .child((index + 1).to_string()),
                     );
                 }
-                frame
-                    .id("mockup-preview")
-                    .relative()
-                    .flex()
-                    .justify_center()
-                    .cursor_pointer()
-                    .on_click(act(|s, _, _| s.large = !s.large))
-                    .child(sheet)
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(10.))
-                            .bottom(px(10.))
-                            .px(px(10.))
-                            .py(px(4.))
-                            .rounded_full()
-                            .bg(black().opacity(0.55))
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(white().opacity(0.92))
-                            .child(if self.large {
-                                "Click to fit"
-                            } else {
-                                "Click to enlarge"
-                            }),
-                    )
-                    .into_any_element()
+                let frame = frame.id("mockup-preview").relative().flex();
+                if viewer.full {
+                    let target = state.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .items_center()
+                        .w_full()
+                        .child(
+                            frame.h(px(height)).overflow_scroll().child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(available.max(intrinsic * ratio)))
+                                    .h(px(height.max(intrinsic * ratio / drawing.ratio)))
+                                    .child(sheet),
+                            ),
+                        )
+                        .child(viewer::zoom_controls(self.zoom, fit, move |zoom, w, cx| {
+                            target.update(cx, |s, cx| {
+                                s.zoom = zoom;
+                                s.refresh(w, cx)
+                            })
+                        }))
+                        .into_any_element()
+                } else {
+                    let viewer = viewer.clone();
+                    frame
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
+                            viewer.toggle(w, cx)
+                        })
+                        .child(sheet)
+                        .into_any_element()
+                }
             }
             None => frame
                 .h(px(200.))

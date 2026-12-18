@@ -498,20 +498,12 @@ impl Map {
             self.plot(state, pin.map(|p| p.index), route, snapshot),
             if s.large { 1040. } else { 0. },
         );
-        let mut actions = map_controls
-            .child(chip(
-                "map-zoom",
-                if s.large { "Fit" } else { "Enlarge" },
-                false,
-                state,
-                |s| s.large = !s.large,
-            ))
-            .when(pin.is_some() || route.is_some(), |d| {
-                d.child(chip("map-reset", "Show all", false, state, |s| {
-                    s.isolate = None;
-                    s.expanded = Some(false);
-                }))
-            });
+        let mut actions = map_controls.when(pin.is_some() || route.is_some(), |d| {
+            d.child(chip("map-reset", "Show all", false, state, |s| {
+                s.isolate = None;
+                s.expanded = Some(false);
+            }))
+        });
         actions = self.with_online_map(actions, title, state);
         let routes = row().children(self.routes.iter().enumerate().map(|(i, r)| {
             let active = route == Some(i);

@@ -289,22 +289,12 @@ impl Graph {
             Some(controls::card_pill("Interactive", VIOLET)),
         )
         .child(viewport(plot, width))
-        .child(
-            details
-                .when(focus.is_some(), |d| {
-                    d.child(chip("graph-reset", "Show all", false, state, |s| {
-                        s.isolate = None;
-                        s.expanded = Some(false);
-                    }))
-                })
-                .child(chip(
-                    "graph-zoom",
-                    if s.large { "Fit" } else { "Enlarge" },
-                    false,
-                    state,
-                    |s| s.large = !s.large,
-                )),
-        )
+        .child(details.when(focus.is_some(), |d| {
+            d.child(chip("graph-reset", "Show all", false, state, |s| {
+                s.isolate = None;
+                s.expanded = Some(false);
+            }))
+        }))
         .when(edges.peek().is_some(), |d| d.child(row().children(edges)))
     }
 

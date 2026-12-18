@@ -885,7 +885,7 @@ impl Workspace {
                     .p_3()
                     .border_t_1()
                     .border_color(rgb(hig::LINE))
-                    .child(r.composer(doc, target, editor, cx)),
+                    .child(r.composer(self, i, target, editor, cx)),
             );
         }
         pane.child(main)

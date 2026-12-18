@@ -138,6 +138,8 @@ fn busy_commands_call_the_correct_endpoint_without_the_command_prefix(cx: &mut T
         let ws = cx.new(|cx| Workspace::new(w, cx));
         ws.update(cx, |s, _| {
             s.client = Some(client);
+            s.models = serde_json::json!([{"harness":"fixture","capabilities":{"steer":true}}]);
+            s.pages[0].current_harness = Some("fixture".into());
             s.pages[0].existing = Some("test".into());
             s.pages[0].session = Some(Session::fixture());
             s.pages[0].session.as_mut().unwrap().busy = true;

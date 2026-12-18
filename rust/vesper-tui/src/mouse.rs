@@ -46,6 +46,8 @@ pub enum ClickTarget {
     ComposerSlashCommands,
     ComposerExternalEditor,
     ComposerToggleInputStyle,
+    ComposerMode(crate::app::SendMode),
+    ComposerStop,
     ComposerSend,
 
     // Picker / Command Palette overlay

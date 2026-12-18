@@ -156,7 +156,7 @@ pub(super) fn app_surface(browser: &Entity<Browser>, cx: &mut App) -> Div {
 }
 pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -> Div {
     let attempt = w.use_keyed_state("browser-settings", cx, |_, _| (0usize, false, false));
-    let (index, large, show_source) = *attempt.read(cx);
+    let (index, collapsed, show_source) = *attempt.read(cx);
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     source.hash(&mut hash);
@@ -165,47 +165,33 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
         cx,
         |w, cx| Browser::new(super::inline::isolated(source), None, w, cx),
     );
-    let b = browser.read(cx);
-    let mut header = div()
-        .flex()
-        .gap_2()
-        .items_center()
-        .child("Interactive preview · Offline");
-    for (i, name) in [
-        "Retry",
-        if large { "Fit" } else { "Enlarge" },
-        if show_source { "Preview" } else { "Source" },
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let settings = attempt.clone();
-        header = header.child(
-            Button::new(name)
-                .small()
-                .label(name)
-                .on_click(move |_, w, cx| {
-                    settings.update(cx, |s, _| match i {
-                        0 => s.0 += 1,
-                        1 => s.1 = !s.1,
-                        _ => s.2 = !s.2,
-                    });
-                    w.refresh()
-                }),
-        );
-    }
-    let panel = div()
+    let view = viewer::Viewer::new(w, cx);
+    let header = viewer::interactive_header(&view, show_source, collapsed, move |action, w, cx| {
+        attempt.update(cx, |s, _| match action {
+            "reload" => *s = (s.0 + 1, false, false),
+            "collapse" => s.1 = !s.1,
+            _ => {
+                s.2 = !s.1 && !s.2;
+                s.1 = false
+            }
+        });
+        w.refresh()
+    });
+    let mut panel = div()
         .flex()
         .flex_col()
-        .gap_2()
-        .p_2()
+        .w_full()
         .rounded_lg()
         .bg(rgb(SURFACE))
         .child(header);
-    if show_source {
-        return panel.child(rich::source_code("preview-html", source, "html"));
+    if !collapsed {
+        panel = if show_source {
+            panel.child(rich::source_code("preview-html", source, "html"))
+        } else {
+            surface(&browser.read(cx).clone(), panel, hidden, view.full, cx)
+        };
     }
-    surface(&b.clone(), panel, hidden, large, cx)
+    view.wrap(panel, cx)
 }
 fn surface(b: &Browser, panel: Div, hidden: bool, large: bool, cx: &mut App) -> Div {
     if b.failed {
@@ -241,7 +227,7 @@ fn surface(b: &Browser, panel: Div, hidden: bool, large: bool, cx: &mut App) -> 
             .id("interactive-surface")
             .track_focus(&b.focus)
             .w_full()
-            .max_w(px(if large { 960. } else { 680. }))
+            .when(!large, |d| d.max_w(px(680.)))
             .aspect_ratio(1.6)
             .child(img(image).size_full())
             .child(

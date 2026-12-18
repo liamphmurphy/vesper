@@ -8,7 +8,7 @@ use vesper_transport::Method;
 #[derive(Default)]
 pub(in crate::shell) struct ContextPicker {
     active: Option<Menu>,
-    labels: HashMap<String, String>,
+    pub(super) labels: HashMap<String, String>,
 }
 
 struct Menu {
@@ -87,7 +87,7 @@ fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
-fn chip_key(v: &Value) -> String {
+pub(super) fn chip_key(v: &Value) -> String {
     cc_chat_context_chip_key(
         field(v, "kind").into(),
         String::new(),
@@ -568,7 +568,21 @@ impl Workspace {
             return;
         }
         let Some(menu) = d.current_menu(cx) else {
-            if key == "enter" && self.composer_page() == i {
+            if key == "escape"
+                && d.mode != Mode::Queue
+                && d.session.as_ref().is_some_and(|s| s.busy)
+            {
+                cx.stop_propagation();
+                self.choose_mode(i, Mode::Queue, w, cx);
+            } else if key == "up"
+                && d.editor.read(cx).value().is_empty()
+                && d.retry_target().is_some()
+                && d.options.files.is_empty()
+                && d.options.context_refs.is_empty()
+            {
+                cx.stop_propagation();
+                self.edit_last(i, w, cx);
+            } else if key == "enter" && self.composer_page() == i {
                 cx.stop_propagation();
                 self.send(w, cx);
             } else {
@@ -612,32 +626,6 @@ impl Workspace {
         let d = &self.pages[i];
         let mut panel = div().flex().flex_col().w_full().text_xs();
         let short = |s: &str| s.chars().take(48).collect::<String>();
-        if !d.options.context_refs.is_empty() {
-            panel = panel.child(div().flex().flex_wrap().gap_1().children(
-                d.options.context_refs.iter().enumerate().map(|(index, r)| {
-                    let key = chip_key(r);
-                    let title = d
-                        .ctx_picker
-                        .labels
-                        .get(&key)
-                        .map(String::as_str)
-                        .unwrap_or(&key);
-                    Button::new(("context-chip", index))
-                        .small()
-                        .label(short(title))
-                        .tooltip(title.to_owned())
-                        .icon(IconName::Close)
-                        .disabled(d.session.as_ref().is_some_and(|s| s.busy))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            let d = &mut this.pages[i];
-                            d.options.context_refs.retain(|v| chip_key(v) != key);
-                            d.ctx_picker.labels.remove(&key);
-                            d.editor.update(cx, |s, cx| s.focus(w, cx));
-                            cx.notify()
-                        }))
-                }),
-            ));
-        }
         let Some(m) = d.current_menu(cx) else {
             return panel;
         };

@@ -14,6 +14,8 @@ pub(super) struct State {
     pub source: bool,
     pub adjusted: Option<Arc<visual::Diagram>>,
     pub large: bool,
+    pub fullscreen_height: f32,
+    pub zoom: f32,
     pub cursor: Option<usize>,
     pub pinned: bool,
     pub isolate: Option<usize>,
