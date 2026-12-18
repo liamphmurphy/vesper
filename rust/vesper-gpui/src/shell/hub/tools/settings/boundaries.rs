@@ -48,6 +48,74 @@ impl Workspace {
             return d.child(self.privacy_locks(cx));
         }
         let background = self.pref_tab() == 2;
+        if !background && self.desktop.preferences.is_object() {
+            let af = &self.desktop.preferences["status"]["appleFoundation"];
+            if af.is_object() {
+                let available = af["available"] == true;
+                let running = af["running"] == true;
+                let base_url = field(af, "baseUrl").to_owned();
+                let providers_now = self.hub.rows("Providers", "providers");
+                let registered = providers_now
+                    .iter()
+                    .any(|p| p["kind"] == "apple_foundation");
+                let subtitle = if !available && !field(af, "reason").is_empty() {
+                    field(af, "reason").to_owned()
+                } else if !base_url.is_empty() {
+                    format!("Loopback OpenAI bridge at {base_url}")
+                } else {
+                    "On-device macOS FoundationModels loopback bridge.".to_owned()
+                };
+                let mut af_actions = row().flex_wrap().gap_2().child(
+                    pref_button(link(
+                        "af-bridge-toggle",
+                        if running {
+                            "Stop bridge"
+                        } else {
+                            "Start bridge"
+                        },
+                        cx,
+                        |s, _, cx| {
+                            s.preferences_request(json!({"system":"apple-foundation-toggle"}), cx)
+                        },
+                    ))
+                    .debug_selector(|| "local-af-toggle".into()),
+                );
+                if !registered && !base_url.is_empty() {
+                    let url_for_reg = base_url.clone();
+                    af_actions = af_actions.child(
+                        link("af-register", "Register provider", cx, move |s, w, cx| {
+                            s.hub_write(
+                                Method::POST,
+                                "local-models/providers".into(),
+                                Some(json!({
+                                    "name": "Apple Foundation Models",
+                                    "kind": "apple_foundation",
+                                    "base_url": url_for_reg,
+                                    "enabled": true,
+                                })),
+                                w,
+                                cx,
+                            )
+                        })
+                        .primary()
+                        .disabled(self.saving_setting("Providers")),
+                    );
+                }
+                d = d.child(
+                    pref_group().child(
+                        pref_row()
+                            .min_h(px(70.))
+                            .child(hig::icon(Glyph::Sparkles, BLUE, 18.))
+                            .child(setting("Apple Intelligence (FoundationModels)", subtitle))
+                            .child(pref_status(
+                                if running { "Running" } else { "Stopped" },
+                                if running { GREEN } else { MUTED },
+                            ))
+                            .child(af_actions),
+                    ),
+                );
+            }
+        }
         d = d.child(
             pref_header(if background {
                 "Background tasks"
@@ -56,10 +124,72 @@ impl Workspace {
             })
             .when(!background, |r| {
                 r.child(
-                    link("new-provider", "+ Add provider…", cx, |s, w, cx| {
-                        s.resource_form("local-models", Value::Null, w, cx)
-                    })
-                    .text_color(rgb(BLUE)),
+                    row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(pref_button(link(
+                            "preset-ollama",
+                            "Ollama :11434",
+                            cx,
+                            |s, w, cx| {
+                                s.hub_write(
+                                    Method::POST,
+                                    "local-models/providers".into(),
+                                    Some(json!({
+                                        "name": "Ollama",
+                                        "kind": "ollama",
+                                        "base_url": "http://127.0.0.1:11434",
+                                        "enabled": true,
+                                    })),
+                                    w,
+                                    cx,
+                                )
+                            },
+                        )))
+                        .child(pref_button(link(
+                            "preset-mlx",
+                            "MLX :8080",
+                            cx,
+                            |s, w, cx| {
+                                s.hub_write(
+                                    Method::POST,
+                                    "local-models/providers".into(),
+                                    Some(json!({
+                                        "name": "MLX",
+                                        "kind": "mlx",
+                                        "base_url": "http://127.0.0.1:8080",
+                                        "enabled": true,
+                                    })),
+                                    w,
+                                    cx,
+                                )
+                            },
+                        )))
+                        .child(pref_button(link(
+                            "preset-lmstudio",
+                            "LM Studio :1234",
+                            cx,
+                            |s, w, cx| {
+                                s.hub_write(
+                                    Method::POST,
+                                    "local-models/providers".into(),
+                                    Some(json!({
+                                        "name": "LM Studio",
+                                        "kind": "openai_compat",
+                                        "base_url": "http://127.0.0.1:1234/v1",
+                                        "enabled": true,
+                                    })),
+                                    w,
+                                    cx,
+                                )
+                            },
+                        )))
+                        .child(
+                            link("new-provider", "+ Add provider…", cx, |s, w, cx| {
+                                s.resource_form("local-models", Value::Null, w, cx)
+                            })
+                            .text_color(rgb(BLUE)),
+                        ),
                 )
             }),
         );

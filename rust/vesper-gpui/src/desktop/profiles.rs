@@ -27,11 +27,22 @@ pub enum RemoteAuthEvent {
         verify_url: String,
     },
     Approved {
-        profile: CrServerProfile,
+        profile: Box<CrServerProfile>,
         token: String,
         endpoint: String,
     },
     Failed(String),
+}
+
+pub struct PreviewParams<'a> {
+    pub auth_tab: usize,
+    pub profile_name: &'a str,
+    pub server_url: &'a str,
+    pub device_name: &'a str,
+    pub pairing_input: &'a str,
+    pub tailscale_hosts_raw: &'a str,
+    pub contribute_local_runner: bool,
+    pub runner_ac_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -234,24 +245,15 @@ pub fn endpoint_summary(profile: &CrServerProfile) -> String {
         .unwrap_or_default()
 }
 
-pub fn preview_candidates(
-    auth_tab: usize,
-    profile_name: &str,
-    server_url: &str,
-    device_name: &str,
-    pairing_input: &str,
-    tailscale_hosts_raw: &str,
-    contribute_local_runner: bool,
-    runner_ac_only: bool,
-) -> Vec<CrEndpointCandidate> {
-    let ts_extra = parse_tailscale_hosts(tailscale_hosts_raw);
-    let device = if device_name.trim().is_empty() {
+pub fn preview_candidates(p: PreviewParams<'_>) -> Vec<CrEndpointCandidate> {
+    let ts_extra = parse_tailscale_hosts(p.tailscale_hosts_raw);
+    let device = if p.device_name.trim().is_empty() {
         default_device_name()
     } else {
-        device_name.trim().to_owned()
+        p.device_name.trim().to_owned()
     };
-    let trimmed_pairing = pairing_input.trim();
-    if auth_tab == 2
+    let trimmed_pairing = p.pairing_input.trim();
+    if p.auth_tab == 2
         && trimmed_pairing.starts_with("vesper-pair://")
         && let Ok(parsed) = api_parse_companion_pairing_uri(trimmed_pairing.to_owned())
     {
@@ -264,7 +266,7 @@ pub fn preview_candidates(
         let preview = cr_profile_paired_companion(
             "preview".into(),
             device,
-            resolved_profile_name(profile_name, &parsed.name),
+            resolved_profile_name(p.profile_name, &parsed.name),
             parsed.port,
             parsed.cert_sha256,
             parsed.lan_hosts,
@@ -273,19 +275,19 @@ pub fn preview_candidates(
         );
         return cr_candidate_endpoints_for_profile(preview, vec![]);
     }
-    let normalized = normalize_server_url(server_url);
+    let normalized = normalize_server_url(p.server_url);
     if normalized.is_empty() {
         return vec![];
     }
     let preview = cr_profile_remote_authenticated(
         "preview".into(),
-        resolved_profile_name(profile_name, &normalized),
+        resolved_profile_name(p.profile_name, &normalized),
         normalized,
         "preview".into(),
         device,
         ts_extra,
-        contribute_local_runner,
-        runner_ac_only,
+        p.contribute_local_runner,
+        p.runner_ac_only,
     );
     cr_candidate_endpoints_for_profile(preview, vec![])
 }
@@ -311,7 +313,6 @@ pub fn profile_to_transport(profile: &CrServerProfile, endpoint: String, token: 
         device_name: profile.device_name.clone(),
         contribute_local_runner: profile.contribute_local_runner,
         runner_ac_only: profile.runner_ac_only,
-        ..Profile::default()
     }
 }
 
@@ -416,7 +417,7 @@ pub fn exchange_owner_login(params: OwnerLoginParams) -> Receiver<RemoteAuthEven
                     }
                     let _ = tx
                         .send(RemoteAuthEvent::Approved {
-                            profile,
+                            profile: Box::new(profile),
                             token: exchanged.device_token,
                             endpoint: base,
                         })
@@ -525,7 +526,7 @@ pub fn start_browser_pairing(params: BrowserPairingParams) -> Receiver<RemoteAut
                     }
                     let _ = tx
                         .send(RemoteAuthEvent::Approved {
-                            profile,
+                            profile: Box::new(profile),
                             token,
                             endpoint: base,
                         })
@@ -661,7 +662,7 @@ pub fn redeem_pairing(params: PairingCodeParams) -> Receiver<RemoteAuthEvent> {
                             }
                             let _ = tx
                                 .send(RemoteAuthEvent::Approved {
-                                    profile,
+                                    profile: Box::new(profile),
                                     token: redeemed.device_token,
                                     endpoint: candidate.url,
                                 })
@@ -737,7 +738,7 @@ pub fn redeem_pairing(params: PairingCodeParams) -> Receiver<RemoteAuthEvent> {
                         }
                         let _ = tx
                             .send(RemoteAuthEvent::Approved {
-                                profile,
+                                profile: Box::new(profile),
                                 token: redeemed.device_token,
                                 endpoint: base,
                             })
@@ -829,16 +830,16 @@ mod tests {
             parse_tailscale_hosts("vesper.tailnet.ts.net, 100.64.0.10\nbackup.ts.net"),
             vec!["vesper.tailnet.ts.net", "100.64.0.10", "backup.ts.net"]
         );
-        let candidates = preview_candidates(
-            0,
-            "Studio",
-            "https://vesper.example.com/",
-            "Mac",
-            "",
-            "vesper.tailnet.ts.net, 100.64.0.10",
-            false,
-            true,
-        );
+        let candidates = preview_candidates(PreviewParams {
+            auth_tab: 0,
+            profile_name: "Studio",
+            server_url: "https://vesper.example.com/",
+            device_name: "Mac",
+            pairing_input: "",
+            tailscale_hosts_raw: "vesper.tailnet.ts.net, 100.64.0.10",
+            contribute_local_runner: false,
+            runner_ac_only: true,
+        });
         assert_eq!(candidates.len(), 3);
         assert_eq!(candidates[0].url, "https://vesper.example.com");
         assert_eq!(candidates[1].url, "https://vesper.tailnet.ts.net");

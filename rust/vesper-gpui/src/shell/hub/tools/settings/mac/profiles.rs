@@ -444,7 +444,7 @@ impl Workspace {
                             token,
                             endpoint,
                         } => {
-                            s.finalize_added_profile(profile, token, endpoint, w, cx);
+                            s.finalize_added_profile(*profile, token, endpoint, w, cx);
                         }
                         RemoteAuthEvent::Failed(err) => {
                             let state = &mut s.hub.tools.prefs.mac.profiles;
@@ -982,16 +982,16 @@ impl Workspace {
         let can_pairing_code =
             pairing_is_uri || (!normalized_url.is_empty() && !pairing_val.trim().is_empty());
 
-        let candidates = profiles::preview_candidates(
+        let candidates = profiles::preview_candidates(profiles::PreviewParams {
             auth_tab,
-            &name_val,
-            &url_val,
-            &device_val,
-            &pairing_val,
-            &ts_val,
-            state.contribute_runner,
-            state.runner_ac_only,
-        );
+            profile_name: &name_val,
+            server_url: &url_val,
+            device_name: &device_val,
+            pairing_input: &pairing_val,
+            tailscale_hosts_raw: &ts_val,
+            contribute_local_runner: state.contribute_runner,
+            runner_ac_only: state.runner_ac_only,
+        });
 
         let mut auth_bar = row()
             .flex_wrap()

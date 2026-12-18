@@ -222,73 +222,49 @@ impl Workspace {
         }
     }
     fn pane_action(&self, page: &'static str, cx: &Cx) -> Option<Button> {
-        let title = match page {
-            "you" => {
-                return Some(pref_button(link(
-                    "edit-profile",
-                    "Edit profile…",
-                    cx,
-                    Self::edit_profile,
-                )));
-            }
-            "prompt-templates" | "personas" => {
-                return Some(
-                    link(
-                        "new-resource",
-                        if page == "personas" {
-                            "New persona…"
-                        } else {
-                            "New template…"
-                        },
-                        cx,
-                        move |s, w, cx| s.resource_form(page, Value::Null, w, cx),
-                    )
-                    .icon(Glyph::Plus)
-                    .primary(),
-                );
-            }
-            "spaces" => {
-                return Some(
-                    link("add-space", "New Space…", cx, Self::create_space)
-                        .icon(Glyph::Plus)
-                        .primary(),
-                );
-            }
-            "appearance" => {
-                return Some(pref_button(link(
-                    "customize-palette-header",
-                    "Customize colors",
-                    cx,
-                    |s, w, cx| s.start_custom_palette(w, cx),
-                )));
-            }
-            "memory" => {
-                return Some(
-                    link("new-memory-header", "New memory…", cx, |s, w, cx| {
-                        s.resource_form("memory", Value::Null, w, cx)
-                    })
-                    .icon(Glyph::Plus)
-                    .primary(),
-                );
-            }
-            "secrets" | "connectors" | "mail" | "calendar" | "messaging-bridge"
-            | "repositories" | "sign-in" => return None,
-            "workspace" => "Advanced settings",
-            "local-models" => "Model preferences",
-            "runners" => "Manage runners",
-            _ => return self.mac_action(page, cx),
-        };
-        Some(
-            pref_button(link(
-                "native-pref-editor",
-                format!("{title}    ↗"),
+        match page {
+            "you" => Some(pref_button(link(
+                "edit-profile",
+                "Edit profile…",
                 cx,
-                move |s, _, cx| s.pref_editor(page, cx),
-            ))
-            .when(!host::managed(), |b| {
-                b.disabled(true).tooltip("Requires Vesper’s Mac app")
-            }),
-        )
+                Self::edit_profile,
+            ))),
+            "prompt-templates" | "personas" => Some(
+                link(
+                    "new-resource",
+                    if page == "personas" {
+                        "New persona…"
+                    } else {
+                        "New template…"
+                    },
+                    cx,
+                    move |s, w, cx| s.resource_form(page, Value::Null, w, cx),
+                )
+                .icon(Glyph::Plus)
+                .primary(),
+            ),
+            "spaces" => Some(
+                link("add-space", "New Space…", cx, Self::create_space)
+                    .icon(Glyph::Plus)
+                    .primary(),
+            ),
+            "appearance" => Some(pref_button(link(
+                "customize-palette-header",
+                "Customize colors",
+                cx,
+                |s, w, cx| s.start_custom_palette(w, cx),
+            ))),
+            "memory" => Some(
+                link("new-memory-header", "New memory…", cx, |s, w, cx| {
+                    s.resource_form("memory", Value::Null, w, cx)
+                })
+                .icon(Glyph::Plus)
+                .primary(),
+            ),
+            "secrets" | "connectors" | "mail" | "calendar" | "messaging-bridge"
+            | "repositories" | "workspace" | "local-models" | "runners" | "sign-in" => None,
+            _ => self.mac_action(page, cx),
+        }
     }
     fn caption(&self, page: &str) -> String {
         let runner = self.hub.data("Runner");

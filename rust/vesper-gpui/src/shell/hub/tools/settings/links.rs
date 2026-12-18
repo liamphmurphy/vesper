@@ -130,6 +130,8 @@ fn run_history_and_media_shortcuts_override_previous_tabs(cx: &mut TestAppContex
             }
             "/api/v1/runner/environment"
             | "/api/v1/runner/storage"
+            | "/api/v1/vm-deps/config"
+            | "/api/v1/runner/test-environments"
             | "/api/v1/runner"
             | "/api/v1/chat-models"
             | "/api/v1/chat-spaces"

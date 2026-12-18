@@ -177,6 +177,8 @@ impl Prefs {
                 ("Models", "chat-models"),
                 ("Runner environments", "runner/environment"),
                 ("Runner storage", "runner/storage"),
+                ("VM deps", "vm-deps/config"),
+                ("Test environments", "runner/test-environments"),
             ],
             "runners" => &[("Runner", "runner"), ("Models", "chat-models")],
             "power" => &[("Runner", "runner")],
@@ -197,7 +199,12 @@ impl Prefs {
                 keys.push(("Linked memory", format!("memories/{id}")));
             }
             if let Some(id) = &target.runner_run_id {
-                keys.retain(|(key, _)| !matches!(*key, "Runner environments" | "Runner storage"));
+                keys.retain(|(key, _)| {
+                    !matches!(
+                        *key,
+                        "Runner environments" | "Runner storage" | "VM deps" | "Test environments"
+                    )
+                });
                 keys.push(("Run snapshot", format!("runner/environment?run_id={id}")));
             }
         }
@@ -379,12 +386,6 @@ impl Workspace {
             self.ensure_profiles_loaded();
         }
         self.choose_tool(Route::Settings, w, cx);
-    }
-    fn pref_editor(&mut self, page: &str, cx: &mut Cx) {
-        self.preferences_request(
-            json!({"editor":page,"destination":self.hub.tools.prefs.destination}),
-            cx,
-        )
     }
     fn matches_setting(&self, name: &str, cx: &App) -> bool {
         name.to_lowercase()
