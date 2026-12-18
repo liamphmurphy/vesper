@@ -332,6 +332,13 @@ async fn mock_enroll_handler(
     headers: HeaderMap,
     axum::Json(body): axum::Json<serde_json::Value>,
 ) -> Response {
+    if body.get("enrollment_token").is_some() && body.get("token").is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "duplicate field `enrollment_token`",
+        )
+            .into_response();
+    }
     let body_tok = body
         .get("enrollment_token")
         .and_then(|v| v.as_str())

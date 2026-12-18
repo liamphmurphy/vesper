@@ -119,7 +119,6 @@ pub struct NodeDrainStatus {
 #[derive(Debug, Serialize)]
 struct EnrollRequestWire<'a> {
     enrollment_token: &'a str,
-    token: &'a str,
     node_id: &'a str,
     name: &'a str,
     hostname: &'a str,
@@ -356,7 +355,6 @@ pub async fn enroll_node(
     let url = format!("{base_url}{RUNNER_NODE_ENROLL_PATH}");
     let wire_req = EnrollRequestWire {
         enrollment_token: code,
-        token: code,
         node_id: node_id_req,
         name: name_req,
         hostname: req.hostname.trim(),
@@ -686,5 +684,46 @@ mod transport_tests {
         assert!(tightened_owned);
         let mode_after_lock = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode_after_lock, 0o700);
+    }
+
+    #[test]
+    fn enroll_request_wire_deserializes_with_token_alias_without_duplicate_field() {
+        #[derive(Debug, Deserialize)]
+        struct ServerEnrollRequest {
+            #[serde(alias = "token")]
+            enrollment_token: Option<String>,
+            node_id: String,
+        }
+
+        let backends = vec!["claude".to_string()];
+        let capabilities = vec!["bwrap".to_string()];
+        let tailscale_addrs = Vec::new();
+        let disk_stats = NodeDiskStats::default();
+        let wire = EnrollRequestWire {
+            enrollment_token: "vre_test_token",
+            node_id: "vesper-runner-0",
+            name: "vesper-runner-0",
+            hostname: "vesper-runner-0",
+            os: "linux",
+            arch: "aarch64",
+            backends: &backends,
+            capabilities: &capabilities,
+            slot_limit: 4,
+            power_state: NodePowerState::Unknown,
+            ac_only: false,
+            tailscale_addrs: &tailscale_addrs,
+            disk_stats: &disk_stats,
+            version: "0.8.6",
+        };
+
+        let json = serde_json::to_string(&wire).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value.get("token").is_none(),
+            "must not emit alias key `token` alongside `enrollment_token`: {json}"
+        );
+        let parsed: ServerEnrollRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.enrollment_token.as_deref(), Some("vre_test_token"));
+        assert_eq!(parsed.node_id, "vesper-runner-0");
     }
 }
