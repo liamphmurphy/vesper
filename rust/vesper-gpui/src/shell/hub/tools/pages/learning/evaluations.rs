@@ -28,6 +28,7 @@ impl Workspace {
     pub(super) fn run_evaluation(&mut self, w: &mut Window, cx: &mut Cx) {
         let suite = self.hub.data("Suite");
         let id = string(suite, "id");
+        let reviewed = suite.clone();
         let count = array(suite, "cases").len();
         if id != self.selected(Evals) || count == 0 {
             return;
@@ -54,10 +55,13 @@ impl Workspace {
                 "Persona default",
             )
             .action("Start run", move |s, values, w, cx| {
-                if s.selected(Evals) != id || array(s.hub.data("Suite"), "cases").len() != count {
+                if s.selected(Evals) != id || s.hub.data("Suite") != &reviewed {
                     return Err("The suite changed. Review the cases again.".into());
                 }
-                let input = run_input(values)?;
+                let mut input = run_input(values)?;
+                if reviewed["updated_at"].is_string() {
+                    input["expected_updated_at"] = reviewed["updated_at"].clone();
+                }
                 let suite_id = id.clone();
                 s.sheet_request(
                     Method::POST,
@@ -540,4 +544,39 @@ fn starting_the_untouched_run_dialog_requests_dry_run(cx: &mut TestAppContext) {
     let ui = gpui::VisualTestContext::from_window(handle.into(), cx);
     ui.run_until_parked();
     assert!(sent.get());
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn changed_cases_cannot_start_a_run(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let sent = Rc::new(std::cell::Cell::new(false));
+    let called = sent.clone();
+    let handle = cx.open_window(size(px(1024.), px(760.)), |w, cx| {
+        let client = crate::live::documents_fixture(
+            cx,
+            move |m, _, _| {
+                if m == Method::POST {
+
+
+                    called.set(true);
+                }
+                json!({})
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.open_page(Evals, "suite", w, cx);
+            s.client = Some(client);
+            let suite = json!({"id":"suite","name":"Regression","cases":[{"id":"test"}]});
+            s.hub.data.insert("Suite", suite);
+            s.run_evaluation(w, cx);
+            s.hub.data.insert("Suite",json!({"id":"suite","name":"Regression","cases":[{"id":"changed","prompt":"different input"}]}));s.submit_sheet(0, w, cx);
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    assert!(!sent.get());
 }

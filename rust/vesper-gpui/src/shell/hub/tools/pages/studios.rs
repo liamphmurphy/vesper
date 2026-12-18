@@ -106,6 +106,19 @@ fn destination(bundle: &Value, raw: &str) -> String {
     format!("{name} · {origin}")
 }
 
+// Only send row versions. Variables and request bodies stay out of the review metadata.
+fn run_versions(bundle: &Value, request: &Value, env: &Value) -> Value {
+    let folders = array(bundle, "folders")
+        .iter()
+        .map(|f| (string(f, "id"), f["updated_at"].clone()))
+        .collect::<serde_json::Map<_, _>>();
+    let environment = array(bundle, "environments")
+        .iter()
+        .find(|e| e["id"] == *env)
+        .map(|e| &e["updated_at"]);
+    json!({"workspace":bundle["workspace"]["updated_at"],"request":request["updated_at"],"environment":environment,"folders":folders})
+}
+
 fn send_prompt(bundle: &Value, request: &Value) -> String {
     format!(
         "Send {} “{}” once? {}",
@@ -221,6 +234,7 @@ impl Workspace {
                     .to_string(),
             ),
         ];
+        let reviewed = self.hub.data("Collection").clone();
         let request_id = id.to_owned();
         let title = if id.is_empty() {
             "New request"
@@ -251,6 +265,7 @@ impl Workspace {
                 && method == Method::PUT
             {
                 let bundle = s.hub.data("Collection");
+                if bundle!=&reviewed{return Err("The workspace changed. Review the request and environment again.".into())}
                 let environment = if choice.is_empty() {
                     bundle["workspace"]["active_environment_id"].clone()
                 } else {
@@ -265,7 +280,7 @@ impl Workspace {
                 s.hub_write(
                     Method::POST,
                     format!("{path}/run"),
-                    Some(json!({"override":data,"environment_id":environment})),
+                    Some(json!({"override":data,"environment_id":environment,"expected_versions":run_versions(bundle,&v,&environment)})),
                     w,
                     cx,
                 );
@@ -447,7 +462,7 @@ impl Workspace {
                                     send_prompt(b, r),
                                     Method::POST,
                                     format!("{path}/run"),
-                                    Some(json!({"environment_id":space["active_environment_id"]})),
+                                    Some(json!({"environment_id":space["active_environment_id"],"expected_versions":run_versions(b,r,&space["active_environment_id"])})),
                                 )
                                 .primary(),
                             )
@@ -790,4 +805,26 @@ fn draft_send_preserves_edits_for_resend(cx: &mut TestAppContext) {
     ui.simulate_click(pos, Default::default());
     ui.run_until_parked();
     assert_eq!(saves.get(), 1);
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn saved_request_rejects_changes_hidden_by_the_safe_summary(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(960.),px(730.)),|w,cx|{
+        let ws=cx.new(|cx| Workspace::new(w,cx));
+        ws.update(cx,|s,cx|{
+            for url in ["https://example.org/a","{{origin}}/a"]{
+                let request=json!({"id":"req","url":url,"method":"POST","name":"Publish","body":"before"});
+                let bundle=json!({"workspace":{"active_environment_id":"prod"},"environments":[{"id":"prod","name":"Production"}],"requests":[request]});
+                s.hub.data.insert("Collection",bundle.clone());
+                s.ask(send_prompt(&bundle,&request),Method::POST,"http/requests/req/run".into(),Some(json!({"environment_id":"prod"})),cx);
+                let changed=&mut s.hub.data.get_mut("Collection").unwrap()["requests"][0];
+                if url.starts_with("{{"){changed["url"]=json!("{{origin}}/b");}else{changed["body"]=json!("after");}
+                s.confirm_hub(w,cx);
+                assert!(s.hub.notice.take().unwrap().contains("HTTP target changed"));
+            }
+        });
+        gpui_component::Root::new(ws,w,cx)
+    });
 }

@@ -7,11 +7,12 @@ use gpui_component::{Icon, input::InputEvent};
 use gpui_kit_assets::IconName as Glyph;
 use std::{collections::HashMap, sync::Arc};
 
-const COLORS: [(&str, &str, u32); 4] = [
+const COLORS: [(&str, &str, u32); 5] = [
     ("yellow", "Yellow", hig::ORANGE),
-    ("mint", "Mint", hig::GREEN),
+    ("green", "Mint", hig::GREEN),
     ("blue", "Blue", hig::BLUE),
-    ("pink", "Violet", hig::VIOLET),
+    ("pink", "Pink", hig::PINK),
+    ("purple", "Violet", hig::VIOLET),
 ];
 
 #[derive(Default, PartialEq)]
@@ -57,6 +58,11 @@ pub(in crate::shell) struct InlinePdfViewer {
     pub rendering: HashMap<(usize, u32), bool>,
     pub page_texts: Vec<String>,
     pub annotations: Vec<Value>,
+    saving: bool,
+    notes_epoch: u64,
+    notes_loading: bool,
+    notes_failed: bool,
+    next_notes: Option<String>,
     pub search_input: Entity<InputState>,
     pub quote_input: Entity<InputState>,
     pub note_input: Entity<InputState>,
@@ -105,6 +111,11 @@ impl InlinePdfViewer {
             rendering: HashMap::new(),
             page_texts: Vec::new(),
             annotations: Vec::new(),
+            saving: false,
+            notes_epoch: 0,
+            notes_loading: false,
+            notes_failed: false,
+            next_notes: None,
             search_input,
             quote_input,
             note_input,
@@ -223,6 +234,10 @@ impl Workspace {
         viewer.rendering.clear();
         viewer.page_texts.clear();
         viewer.annotations.clear();
+        viewer.saving = false;
+        viewer.notes_loading = false;
+        viewer.notes_failed = false;
+        viewer.next_notes = None;
         viewer.page = initial_page.unwrap_or(1).max(1);
         viewer.page_count = 1;
         viewer.position = None;
@@ -434,12 +449,34 @@ impl Workspace {
     }
 
     fn load_knowledge_pdf_annotations(
-        &self,
+        &mut self,
         source_path: String,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let encoded = url::form_urlencoded::Serializer::new(String::new())
+        self.annotation_page(source_path, None, w, cx)
+    }
+    fn annotation_page(
+        &mut self,
+        source_path: String,
+        before: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let v = &mut self.knowledge.pdf;
+        v.notes_epoch += 1;
+        let token = v.notes_epoch;
+        v.notes_loading = true;
+        v.notes_failed = false;
+        if before.is_none() {
+            v.annotations.clear();
+            v.next_notes = None;
+        }
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(key) = before {
+            query.append_pair("before", &key);
+        }
+        let encoded = query
             .append_pair("source_kind", "pdf")
             .append_pair("source_id", &source_path)
             .append_pair("limit", "200")
@@ -452,23 +489,31 @@ impl Workspace {
             w,
             cx,
             move |ws, res, _, cx| {
-                if ws.knowledge.pdf.generation != stamp {
+                let v = &mut ws.knowledge.pdf;
+                if v.generation != stamp || v.notes_epoch != token {
                     return;
                 }
+                v.notes_loading = false;
                 if let Ok(val) = res
                     && let Some(items) = val["annotations"]
                         .as_array()
                         .or_else(|| val["items"].as_array())
                 {
-                    ws.knowledge.pdf.annotations = items.clone();
-                    cx.notify();
+                    v.annotations.extend_from_slice(items);
+                    v.next_notes = val["next"].as_str().map(str::to_owned);
+                } else {
+                    v.notes_failed = true;
                 }
+                cx.notify();
             },
         );
     }
 
     fn save_knowledge_pdf_annotation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let v = &self.knowledge.pdf;
+        if v.saving {
+            return;
+        }
         let draft = v.draft(cx);
         let quote = draft.quote.as_str();
         let note = draft.note.trim();
@@ -505,6 +550,8 @@ impl Workspace {
             "quote": if quote.is_empty() { format!("Page {page}") } else { quote.to_owned() },
             "note": note,
         });
+        self.knowledge.pdf.saving = true;
+        cx.notify();
         self.note_request(
             Method::POST,
             "/api/v1/reader/annotations".into(),
@@ -515,6 +562,7 @@ impl Workspace {
                 if ws.knowledge.pdf.generation != stamp {
                     return;
                 }
+                ws.knowledge.pdf.saving = false;
                 match res {
                     Ok(_) => {
                         let v = &mut ws.knowledge.pdf;
@@ -849,6 +897,26 @@ impl Workspace {
             );
         }
 
+        if v.notes_loading || v.notes_failed || v.next_notes.is_some() {
+            left_rail = left_rail.child(
+                Button::new("pdf-more-notes")
+                    .small()
+                    .disabled(v.notes_loading)
+                    .label(if v.notes_loading {
+                        "Loading highlights…"
+                    } else if v.notes_failed {
+                        "Retry highlights"
+                    } else {
+                        "Older highlights"
+                    })
+                    .on_click(cx.listener(|ws, _, w, cx| {
+                        let v = &ws.knowledge.pdf;
+                        if !v.notes_loading {
+                            ws.annotation_page(v.source_path.clone(), v.next_notes.clone(), w, cx);
+                        }
+                    })),
+            );
+        }
         if !v.annotations.is_empty() {
             left_rail = left_rail.child(
                 div()
@@ -1118,6 +1186,7 @@ impl Workspace {
                         )
                         .child(
                             Button::new("pdf-ann-save")
+                                .disabled(v.saving)
                                 .small()
                                 .primary()
                                 .label(if v.quote_input.read(cx).value().is_empty() {
@@ -1158,4 +1227,49 @@ fn quote_anchors_use_the_selected_occurrence_and_utf8_byte_offsets() {
     assert_eq!(draft.quote_range("café"), Some(0..5));
     draft.quote = "aa".into();
     assert_eq!(draft.quote_range("aaa"), None);
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn save_once_with_supported_color(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext, VisualTestContext};
+    cx.update(gpui_component::init);
+    let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let out = writes.clone();
+    let h = cx.open_window(size(px(1000.), px(740.)), |w, cx| {
+        let client = crate::live::documents_fixture(
+            cx,
+            move |m, p, b| {
+                if m == Method::POST && p.ends_with("reader/annotations") {
+                    out.borrow_mut().push(b);
+                }
+                json!({"annotations":[]})
+            },
+            |_| vec![],
+        );
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.client = Some(client);
+            let v = &mut s.knowledge.pdf;
+            v.source_path = "sample.pdf".into();
+            v.note_input
+                .update(cx, |s, cx| s.set_value("First note", w, cx));
+            v.color = COLORS
+                .iter()
+                .find(|(_, label, _)| *label == "Mint")
+                .unwrap()
+                .0;
+            s.save_knowledge_pdf_annotation(w, cx);
+            s.knowledge.pdf.color = "yellow";
+            s.save_knowledge_pdf_annotation(w, cx);
+            s.save_knowledge_pdf_annotation(w, cx);
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let ui = VisualTestContext::from_window(h.into(), cx);
+    ui.run_until_parked();
+    let got = writes.borrow();
+
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0]["color"], "green");
 }

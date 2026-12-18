@@ -390,6 +390,7 @@ impl vesper_knowledge::sheets::ports::SavedRequestRunner for SheetsFeedRunner {
 /// Options for running a saved request.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RunOptions {
+    pub expected_versions: Option<serde_json::Value>,
     #[serde(default)]
     pub environment_id: Option<Uuid>,
     #[serde(default, rename = "override")]
@@ -2022,8 +2023,16 @@ impl Service {
             req = apply_request_override(req, over)?;
         }
         let (http_ws, id) = (req.http_workspace_id, req.id);
-        self.execute(ws, user, http_ws, Some(id), req, opts.environment_id)
-            .await
+        self.execute(
+            ws,
+            user,
+            http_ws,
+            Some(id),
+            req,
+            opts.environment_id,
+            opts.expected_versions,
+        )
+        .await
     }
 
     /// Runs an ad-hoc request inside a workspace.
@@ -2073,10 +2082,12 @@ impl Service {
             input.request_id,
             req,
             input.environment_id,
+            None,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute(
         &self,
         ws: Uuid,
@@ -2085,10 +2096,20 @@ impl Service {
         req_id: Option<Uuid>,
         req: Request,
         env_override: Option<Uuid>,
+        expected: Option<serde_json::Value>,
     ) -> Result<Execution, AppError> {
         let mut vars = ResolvedVars::default();
         let res = self
-            .execute_inner(ws, user, http_ws, req_id, req, env_override, &mut vars)
+            .execute_inner(
+                ws,
+                user,
+                http_ws,
+                req_id,
+                req,
+                env_override,
+                expected,
+                &mut vars,
+            )
             .await;
         // Backstop: no message may carry a resolved secret, including
         // internal errors, which are logged.
@@ -2117,10 +2138,15 @@ impl Service {
         req_id: Option<Uuid>,
         req: Request,
         env_override: Option<Uuid>,
+        expected: Option<serde_json::Value>,
         vars: &mut ResolvedVars,
     ) -> Result<Execution, AppError> {
         let hws = workspace_from_row(self.get_workspace_row(ws, http_ws).await?);
-        let env_id = env_override.or(hws.active_environment_id);
+        let env_id = if expected.is_some() {
+            env_override
+        } else {
+            env_override.or(hws.active_environment_id)
+        };
         let active_env = match env_id {
             Some(id) => {
                 let row = self
@@ -2143,6 +2169,19 @@ impl Service {
             .into_iter()
             .map(folder_from_row)
             .collect();
+        if let Some(reviewed) = expected {
+            let versions = folders
+                .iter()
+                .map(|f| (f.id.to_string(), serde_json::json!(f.updated_at)))
+                .collect::<serde_json::Map<_, _>>();
+            if reviewed
+                != serde_json::json!({"workspace":hws.updated_at,"request":req.updated_at,"environment":active_env.as_ref().map(|e|e.updated_at),"folders":versions})
+            {
+                return Err(AppError::conflict(
+                    "The HTTP request or environment changed. Review it before sending.",
+                ));
+            }
+        }
         let (eff_auth, eff_headers) = resolve_inheritance(&hws, &folders, &req);
 
         for list in [

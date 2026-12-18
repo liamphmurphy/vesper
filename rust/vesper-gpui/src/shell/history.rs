@@ -126,20 +126,21 @@ impl Workspace {
         .size_full();
         div()
             .id(("transcript", index))
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
             .relative()
             .overflow_hidden()
-            .child(rows)
+            .child(div().flex_1().min_h_0().child(rows))
             .when(
                 d.existing.is_some() && !d.deleted && count > 0 && !d.scroll.at_end(),
                 |v| {
                     v.child(
                         div()
-                            .absolute()
-                            .bottom_2()
-                            .left_0()
-                            .right_0()
+                            .flex_none()
+                            .py_1()
+                            .w_full()
                             .flex()
                             .justify_center()
                             .child(

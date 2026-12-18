@@ -273,6 +273,33 @@ impl Workspace {
             )
         }
         body = body.child(tools);
+        let next = field(self.hub.data("Highlights"), "next");
+        let failed = self.hub.failed.contains(&"Highlights");
+        if failed || valid(next) {
+            let cursor = if valid(next) {
+                format!("&before={next}")
+            } else {
+                String::new()
+            };
+            let path = format!(
+                "reader/annotations?source_kind={}&source_id={id}&limit=200{cursor}",
+                reader_kind(it)
+            );
+            body = body.child(
+                button(
+                    "more-highlights",
+                    if failed {
+                        "Retry highlights"
+                    } else {
+                        "Older highlights"
+                    },
+                )
+                .disabled(self.hub.pending.contains_key("Highlights"))
+                .on_click(
+                    cx.listener(move |s, _, w, cx| s.fetch_hub("Highlights", path.clone(), w, cx)),
+                ),
+            );
+        }
         for (i, a) in self
             .hub
             .rows("Highlights", "annotations")
@@ -339,13 +366,27 @@ impl Workspace {
                 .rows("Highlights", "annotations")
                 .iter()
                 .find(|a| a["id"].is_string() && a["id"] == target["annotation_id"]);
-            let passage = study::study_passage(&chunks, target, mark);
-            let mut focus = card().child(row().child(label("Flashcard source")).child(
-                button("all-passages", "Show full reader").on_click(cx.listener(|s, _, _, cx| {
-                    s.hub.library.study_target = None;
-                    cx.notify()
-                })),
-            ));
+            let passage = study::study_passage(
+                &chunks,
+                target,
+                mark.or_else(|| target["quote"].is_string().then_some(target)),
+            );
+            let mut focus = card().child(
+                row()
+                    .child(label(if target["quote"].is_string() {
+                        "Highlight"
+                    } else {
+                        "Flashcard source"
+                    }))
+                    .child(
+                        button("all-passages", "Show full reader").on_click(cx.listener(
+                            |s, _, _, cx| {
+                                s.hub.library.study_target = None;
+                                cx.notify()
+                            },
+                        )),
+                    ),
+            );
             if let Some(i) = passage {
                 for (j, (stamp, text, _)) in chunks
                     .iter()

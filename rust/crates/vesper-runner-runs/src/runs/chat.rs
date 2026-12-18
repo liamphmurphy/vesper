@@ -656,6 +656,7 @@ pub struct ChatInput {
 /// workspace and delivered to the turn.
 #[derive(Clone, Debug, Default)]
 pub struct ChatMessageInput {
+    pub delivery_id: Option<Uuid>,
     pub body: String,
     pub harness: String,
     pub model: String,
@@ -1213,6 +1214,18 @@ impl Service {
     ) -> Result<ChatMessage, AppError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let mut chat = lock_chat(&mut tx, ws, user, id).await?;
+        if let Some(key) = input.delivery_id
+            && let Some(existing) = sqlx::query_as::<_, ChatMessage>(
+                "SELECT * FROM chat_messages WHERE session_id = $1 AND delivery_id = $2",
+            )
+            .bind(id)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?
+        {
+            return Ok(existing);
+        }
         // Replying to a one-off hidden scheduled run chat promotes it into
         // normal Chats.
         if chat.hidden && one(qc::is_scheduled_run_chat(&mut *tx, Some(chat.id)).await)? {
@@ -1391,7 +1404,7 @@ impl Service {
                 )
                 .await)?;
                 chat = one(qc::set_chat_interrupt(&mut *conn, Some(msg.id), chat.id).await)?;
-                bind_chat_attachments(conn, &chat, &msg, &attach_ids).await?;
+                bind_chat_delivery(conn, &chat, &msg, &attach_ids, input.delivery_id).await?;
                 return Ok((chat, msg));
             }
             // Nothing had started: this turn replaces the stopped one.
@@ -1465,7 +1478,7 @@ impl Service {
             },
         )
         .await)?;
-        bind_chat_attachments(conn, &chat, &msg, &attach_ids).await?;
+        bind_chat_delivery(conn, &chat, &msg, &attach_ids, input.delivery_id).await?;
         Ok((chat, msg))
     }
 
@@ -2412,12 +2425,21 @@ pub(crate) async fn lock_chat(
 }
 
 /// Claims the uploads a person's message carries.
-async fn bind_chat_attachments(
+async fn bind_chat_delivery(
     conn: &mut PgConnection,
     chat: &ChatSession,
     msg: &ChatMessage,
     attach_ids: &[Uuid],
+    delivery: Option<Uuid>,
 ) -> Result<(), AppError> {
+    if let Some(key) = delivery {
+        sqlx::query("UPDATE chat_messages SET delivery_id = $1 WHERE id = $2")
+            .bind(key)
+            .bind(msg.id)
+            .execute(&mut *conn)
+            .await
+            .map_err(db)?;
+    }
     if attach_ids.is_empty() {
         return Ok(());
     }

@@ -119,6 +119,7 @@ pub(super) struct Hub {
     pending: HashMap<&'static str, u64>,
     failed: Vec<&'static str>,
     serial: u64,
+    link_epoch: u64,
     dirty: bool,
     notice: Option<String>,
     busy: bool,
@@ -126,6 +127,7 @@ pub(super) struct Hub {
 }
 #[derive(Clone)]
 struct Confirm {
+    collection: Option<Value>,
     reviewed: Option<(
         vesper_client_shell::workspace::mission_control::ShWsMissionQueueRow,
         Value,
@@ -152,6 +154,7 @@ impl Hub {
             pending: HashMap::new(),
             failed: vec![],
             serial: 0,
+            link_epoch: 0,
             dirty: false,
             notice: None,
             busy: false,
@@ -458,6 +461,7 @@ impl Workspace {
         self.hub.serial += 1;
         let token = self.hub.serial;
         self.hub.pending.insert(key, token);
+        let append = key == "Highlights" && path.contains("&before=");
         self.request(
             Method::GET,
             format!("/api/v1/{path}"),
@@ -471,7 +475,12 @@ impl Workspace {
                 ws.hub.pending.remove(key);
                 ws.hub.failed.retain(|k| *k != key);
                 match result {
-                    Ok(data) => {
+                    Ok(mut data) => {
+                        if append {
+                            let mut items = ws.hub.rows("Highlights", "annotations").to_vec();
+                            items.extend_from_slice(array(&data, "annotations"));
+                            data["annotations"] = Value::Array(items);
+                        }
                         if key == "App" {
                             ws.app_loaded(data, w, cx);
                         } else {
@@ -489,7 +498,9 @@ impl Workspace {
                     }
                     Err(_) => {
                         ws.hub.failed.push(key);
-                        ws.hub.data.remove(key);
+                        if !append {
+                            ws.hub.data.remove(key);
+                        }
                         if key == "App" {
                             ws.close_custom_app();
                         }
@@ -520,6 +531,8 @@ impl Workspace {
             return;
         }
         self.hub.confirmation = Some(Confirm {
+            collection: (path.starts_with("http/requests/") && path.ends_with("/run"))
+                .then(|| self.hub.data("Collection").clone()),
             reviewed: None,
             title,
             method,
@@ -646,6 +659,82 @@ impl Workspace {
         );
         cx.notify();
     }
+    fn open_related(&mut self, area: &str, id: &str, w: &mut Window, cx: &mut Cx) {
+        let (path, key) = match area {
+            "mail" => ("mail/triage-log", "entries"),
+            "calendar" => ("calendar/events", "events"),
+            "library" => ("reader/annotations", "annotations"),
+            _ => return,
+        };
+        let epoch = self.hub.link_epoch;
+        let from = self.nav.current();
+        let id = id.to_owned();
+        self.request(
+            Method::GET,
+            format!("/api/v1/{path}?id={id}"),
+            None,
+            w,
+            cx,
+            move |ws, res, w, cx| {
+                if ws.nav.current() != from || ws.hub.link_epoch != epoch || ws.sheet_open() {
+                    return;
+                }
+                let Ok(data) = res else {
+                    ws.desktop.warning = Some("Couldn’t load this result. Select it to retry.");
+                    cx.notify();
+                    return;
+                };
+                let Some(v) = array(&data, key).iter().find(|v| v["id"] == id) else {
+                    ws.desktop.warning = Some("This item is no longer available.");
+                    cx.notify();
+                    return;
+                };
+                match key {
+                    "events" => ws.open_event_result(v, w, cx),
+                    "entries" => {
+                        ws.show_route(Route::Mission, w, cx);
+                        ws.choose_lane(3, None, w, cx);
+                        let detail = format!(
+                            "{} · {}\n{} → {}\n{}",
+                            field(v, "from_email"),
+                            field(v, "created_at"),
+                            field(v, "action"),
+                            field(v, "target_folder"),
+                            field(v, "reason")
+                        );
+                        ws.show_sheet(
+                            Sheet::new(string(v, "subject"), detail)
+                                .on_cancel("Close", |_, _, _| {}),
+                            w,
+                            cx,
+                        )
+                    }
+                    _ => {
+                        let source = field(v, "source_id");
+                        if v["source_kind"] == "pdf" {
+                            let page = v["locator"]["page_index"]
+                                .as_u64()
+                                .unwrap_or(0)
+                                .saturating_add(1);
+                            let query = url::form_urlencoded::Serializer::new(String::new())
+                                .append_pair("src", source)
+                                .append_pair("page", &page.to_string())
+                                .append_pair("title", field(v, "source_title"))
+                                .finish();
+                            ws.standalone_pdf(&format!("/pdf?{query}"), w, cx)
+                        } else if valid(source) {
+                            let mut target = v.clone();
+                            target["annotation_id"] = json!(id);
+                            ws.open_library_source(source, Some(target), w, cx)
+                        } else {
+                            ws.desktop.warning = Some("This highlight’s source is unavailable.");
+                            cx.notify();
+                        }
+                    }
+                }
+            },
+        );
+    }
     pub(super) fn hub_open(&mut self, href: &str, w: &mut Window, cx: &mut Cx) {
         let (path_and_query, _) = href.split_once('#').unwrap_or((href, ""));
         let (path, raw_query) = path_and_query
@@ -662,6 +751,22 @@ impl Workspace {
         let mut parts = path.trim_start_matches('/').split('/');
         let area = parts.next().unwrap_or("");
         let id = parts.next().filter(|s| valid(s));
+        self.hub.link_epoch += 1;
+        let target = match area {
+            "calendar" => id.or_else(|| query_map.get("event").map(String::as_str)),
+            "mail" => id.or_else(|| query_map.get("log").map(String::as_str)),
+            "library" => query_map.get("annotation").map(String::as_str),
+            "recorder" => query_map.get("id").map(String::as_str),
+            _ => None,
+        };
+        if let Some(target) = target.filter(|v| valid(v)) {
+            if area == "recorder" {
+                self.open_page(Destination::Recorder, target, w, cx)
+            } else {
+                self.open_related(area, target, w, cx)
+            }
+            return;
+        }
         match (area, id) {
             _ if Destination::parse(area).is_some() => {
                 self.tool_link(path, w, cx);
@@ -927,14 +1032,116 @@ impl Workspace {
         })
         .when(self.client.is_none(), |v| v.child(connect(cx)))
     }
+    fn confirm_hub(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some(c) = self.hub.confirmation.take() {
+            if !self.removal_current(&c.path, c.body.as_ref()) {
+                self.hub.notice =
+                    Some("The selection changed. Review the selected items again.".into());
+                cx.notify();
+                return;
+            }
+            if c.collection
+                .as_ref()
+                .is_some_and(|v| v != self.hub.data("Collection"))
+                || !self.http_send_current(&c.path, &c.title, c.body.as_ref())
+            {
+                self.hub.notice = Some("The HTTP target changed. Review the request again.".into());
+                cx.notify();
+                return;
+            }
+            if let Some(id) = c.path.strip_prefix("workflows/")
+                && let Some(expected) = c.body.as_ref().and_then(|v| v.get("expected_updated_at"))
+                && !self
+                    .hub
+                    .rows("Automation", "workflows")
+                    .iter()
+                    .any(|v| v["id"] == id && v["updated_at"] == *expected)
+            {
+                self.hub.notice =
+                    Some("The workflow changed. Review the latest draft before confirming.".into());
+                cx.notify();
+                return;
+            }
+            if c.reviewed
+                .as_ref()
+                .is_some_and(|(item, snapshot)| !self.hub.review_current(item, snapshot))
+            {
+                self.hub.notice = Some(
+                    "This request changed. Review the updated details before deciding.".into(),
+                );
+                cx.notify();
+                return;
+            }
+            if let Some((item, snapshot)) = c.reviewed
+                && item.payload_kind == "pushRequest"
+            {
+                if self.hub.busy {
+                    return;
+                }
+                self.hub.busy = true;
+                self.request(
+                    Method::GET,
+                    "/api/v1/mission/push-requests".into(),
+                    None,
+                    w,
+                    cx,
+                    move |ws, result, w, cx| {
+                        ws.hub.busy = false;
+                        if !ws.hub.review_current(&item, &snapshot)
+                            || !result.is_ok_and(|v| array(&v, "requests").contains(&snapshot))
+                        {
+                            ws.hub.notice = Some(
+                                "Couldn’t verify this push. Refresh and review the latest request."
+                                    .into(),
+                            );
+                            cx.notify();
+                            return;
+                        }
+                        ws.hub_write(c.method, c.path, c.body, w, cx);
+                    },
+                );
+                return;
+            }
+            if c.path == "moments/selection"
+                || c.path == "library/bulk-delete"
+                    && (self.hub.library.kind == "link" || self.hub.library.includes_link())
+            {
+                self.schedule_removal(c.path == "moments/selection", c.body, w, cx)
+            } else {
+                self.hub_write(c.method, c.path, c.body, w, cx)
+            }
+        }
+    }
     pub(super) fn hub_screen(&self, r: Route, cx: &mut Cx) -> Div {
         let width = self.pane_width;
         let mut root = stack().flex_1().overflow_hidden();
         if let Some(c) = &self.hub.confirmation {
             let delete_workflow =
                 c.method == Method::DELETE && c.path.strip_prefix("workflows/").is_some_and(valid);
-            let confirm = if delete_workflow {
+            let confirm = if c.path.starts_with("push-requests/") {
+                match c.body.as_ref().and_then(|v| v["decision"].as_str()) {
+                    Some("always") => {
+                        button("confirm-hub", "Always allow for this repository").primary()
+                    }
+                    Some("push") => button("confirm-hub", "Push once").primary(),
+                    _ => button("confirm-hub", "Decline push").danger(),
+                }
+            } else if delete_workflow {
                 button("confirm-hub", "Delete workflow").danger()
+            } else if c.path == "library/bulk-delete" {
+                button("confirm-hub", "Remove selected").danger()
+            } else if c.path == "moments/selection" {
+                button("confirm-hub", "Delete moments").danger()
+            } else if c.method == Method::DELETE {
+                button(
+                    "confirm-hub",
+                    if c.path.starts_with("retention/cards/") {
+                        "Delete card"
+                    } else {
+                        "Delete"
+                    },
+                )
+                .danger()
             } else if c.path.starts_with("calendar/proposals/") && c.path.ends_with("/reschedule") {
                 button("confirm-hub", "Move meeting").primary()
             } else if c.path.starts_with("calendar/events/")
@@ -946,49 +1153,19 @@ impl Workspace {
             } else {
                 button("confirm-hub", "Confirm").primary()
             };
-            root =
-                root.child(
-                    card().child(label(c.title.clone())).child(
-                        row().flex_wrap()
-                            .child(button("cancel-hub", "Cancel").on_click(cx.listener(
-                                |s, _, _, cx| {
-                                    s.hub.confirmation = None;
-                                    cx.notify()
-                                },
-                            )))
-                            .child(confirm.on_click(
-                                cx.listener(|s, _, w, cx| {
-                                    if let Some(c) = s.hub.confirmation.take() {
-                                        if !s.http_send_current(&c.path, &c.title, c.body.as_ref()) {
-                                            s.hub.notice = Some("The HTTP target changed. Review the request again.".into());
-                                            cx.notify();
-                                            return;
-                                        }
-                                        if let Some(id)=c.path.strip_prefix("workflows/") && let Some(expected)=c.body.as_ref().and_then(|v|v.get("expected_updated_at"))
-                                            && !s.hub.rows("Automation","workflows").iter().any(|v|v["id"]==id && v["updated_at"]==*expected) {
-                                            s.hub.notice=Some("The workflow changed. Review the latest draft before confirming.".into());cx.notify();return;
-                                        }
-                                        if c.reviewed.as_ref().is_some_and(|(item,snapshot)|!s.hub.review_current(item,snapshot)){
-                                            s.hub.notice=Some("This request changed. Review the updated details before deciding.".into());cx.notify();return;
-                                        }
-                                        if c.path == "moments/selection"
-                                            || c.path == "library/bulk-delete"
-                                                && (s.hub.library.kind == "link" || s.hub.library.includes_link())
-                                        {
-                                            s.schedule_removal(
-                                                c.path == "moments/selection",
-                                                c.body,
-                                                w,
-                                                cx,
-                                            )
-                                        } else {
-                                            s.hub_write(c.method, c.path, c.body, w, cx)
-                                        }
-                                    }
-                                }),
-                            )),
-                    ),
-                );
+            root = root.child(
+                card().child(label(c.title.clone())).child(
+                    row()
+                        .flex_wrap()
+                        .child(button("cancel-hub", "Cancel").on_click(cx.listener(
+                            |s, _, _, cx| {
+                                s.hub.confirmation = None;
+                                cx.notify()
+                            },
+                        )))
+                        .child(confirm.on_click(cx.listener(|s, _, w, cx| s.confirm_hub(w, cx)))),
+                ),
+            );
         }
         let mut notice = self.hub.notice.clone();
         let failed = self
@@ -1024,6 +1201,11 @@ impl Workspace {
             notice = Some("Saving…".into())
         }
         if let Some(text) = notice {
+            let reload = if text.starts_with("Couldn’t verify this push") {
+                "Review latest changes"
+            } else {
+                "Refresh"
+            };
             root = root.child(
                 row()
                     .px_4()
@@ -1038,7 +1220,7 @@ impl Workspace {
                     })
                     .child(muted(text).flex_1())
                     .child(
-                        button("hub-reload", "Refresh").on_click(cx.listener(|s, _, w, cx| {
+                        button("hub-reload", reload).on_click(cx.listener(|s, _, w, cx| {
                             s.hub.notice = None;
                             s.refresh_hub(w, cx);
                             cx.notify()

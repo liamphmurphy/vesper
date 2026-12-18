@@ -117,7 +117,7 @@ fn search(hint: &'static str, w: &mut Window, cx: &mut Cx) -> Entity<InputState>
 }
 fn heading(name: impl Into<SharedString>) -> Div {
     label(name)
-        .text_size(px(23.))
+        .text_size(rems(23. / 16.))
         .font_weight(FontWeight::BOLD)
         .flex_1()
 }

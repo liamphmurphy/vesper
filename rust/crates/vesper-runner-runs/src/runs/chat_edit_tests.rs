@@ -161,3 +161,38 @@ async fn edit_last_message_replaces_the_turn() {
     );
     assert_eq!(e.chat(chat.id).await.state, "running");
 }
+
+#[tokio::test]
+async fn lost_ack_reuses_delivery_and_edit_rejects_stale_tail() {
+    let Some(e) = env().await else { return };
+    let id = e.start("previous").await.id;
+    e.end_turn(id, "idle").await;
+    let message = ChatMessageInput {
+        body: "repeat".into(),
+        delivery_id: Some(Uuid::new_v4()),
+        ..Default::default()
+    };
+    let first = e
+        .svc
+        .post_chat_message(e.ws, e.user, id, message.clone())
+        .await
+        .unwrap();
+    let again = e
+        .svc
+        .post_chat_message(e.ws, e.user, id, message)
+        .await
+        .unwrap();
+    assert_eq!(first.id, again.id);
+    e.end_turn(id, "idle").await;
+    let opts = ChatEditOptions {
+        expected_tail: Some(vec![(first.id, "earlier wording".into())]),
+        ..Default::default()
+    };
+    assert!(matches!(
+        e.svc
+            .edit_last_chat_message(e.ws, e.user, id, "edited", opts)
+            .await,
+        Err(AppError::Conflict { .. })
+    ));
+    assert_eq!(e.user_messages(id).await, ["previous", "repeat"]);
+}

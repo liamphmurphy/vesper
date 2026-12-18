@@ -1,5 +1,6 @@
 //! The selected preview is local until the existing confirmation flow submits it.
 use super::*;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use jiff::{Span, Timestamp, civil::Date, tz::TimeZone};
 use vesper_client_rich_blocks::interactive::cards::{RbWeekBlock, rb_week_assign_columns};
 #[derive(Default)]
@@ -189,6 +190,51 @@ impl Workspace {
             Slot::read(event)?.text(),
         ))
     }
+    pub(in crate::shell) fn open_event_result(
+        &mut self,
+        event: &Value,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let Some(slot) = Slot::read(event) else {
+            self.desktop.warning = Some("This event has no valid time.");
+            return;
+        };
+        let date = crate::shell::proposals::all_day_dates(event)
+            .map_or_else(|| slot.date(), |(first, _)| first);
+        let state = &mut self.hub.tools.pages;
+        state.week = Week {
+            start: Some(monday(date)),
+            agenda: true,
+            weekend: true,
+            receipt: state.week.receipt.take(),
+            ..Default::default()
+        };
+        state.section.insert(Calendar, 4);
+        self.choose_tool(Route::Page(Calendar), w, cx);
+        let event = event.clone();
+        let time = if event["all_day"] == true {
+            format!("{date} · All day")
+        } else {
+            slot.text()
+        };
+        let detail = format!(
+            "{time}\n{}\n{}",
+            field(&event, "location"),
+            field(&event, "notes")
+        );
+        self.show_sheet(
+            Sheet::new(string(&event, "title"), detail)
+                .on_cancel("Close", |_, _, _| {})
+                .action("Edit event", move |ws, _, w, cx| {
+                    ws.close_sheet(cx);
+                    ws.event_form(event.clone(), false, w, cx);
+                    Ok(())
+                }),
+            w,
+            cx,
+        )
+    }
     pub(in crate::shell) fn show_moved_meeting(&mut self, w: &mut Window, cx: &mut Cx) {
         self.hub.tools.pages.section.insert(Calendar, 4);
         self.choose_tool(Route::Page(Calendar), w, cx)
@@ -257,6 +303,17 @@ impl Workspace {
                 .child(label(old.text()))
                 .child(muted("New time"))
                 .child(label(new.text()).text_color(rgb(GREEN)));
+            if monday(new.date()) != first {
+                panel = panel.child(link(
+                    "show-rescheduled-week",
+                    "Go to meeting week",
+                    cx,
+                    move |ws, w, cx| {
+                        ws.hub.tools.pages.week.start = Some(monday(new.date()));
+                        ws.choose_tool(Route::Page(Calendar), w, cx)
+                    },
+                ));
+            }
             if valid(field(p, "space_id")) {
                 let space = string(p, "space_id");
                 panel = panel.child(
@@ -531,18 +588,30 @@ impl Workspace {
                 .receipt
                 .as_ref()
                 .and_then(|(_, event)| Slot::read(event))
-                .is_some_and(|s| s.date() >= first + Span::new().days(5));
+                .is_some_and(|s| s.date() >= first + Span::new().days(5) && s.date() < last);
         let weekend = week.weekend || force_weekend;
         let days = if weekend { 7 } else { 5 };
-        let mut header = row()
-            .flex_wrap()
-            .child(heading(first.strftime("%B %Y").to_string()));
+        let compact = width < 820. * self.interface_scale;
+        let last_day = first + Span::new().days(days - 1);
+        let range = format!(
+            "{} – {}",
+            first.strftime("%b %-d"),
+            last_day.strftime("%b %-d, %Y")
+        );
+        let mut header = row().flex_wrap().gap_1().child(
+            label(range)
+                .text_size(rems(1.))
+                .when(compact, |v| v.w_full())
+                .when(!compact, |v| v.flex_1()),
+        );
         for (delta, name) in [(-7, "‹"), (0, "Today"), (7, "›")] {
             header = header.child(
                 link(format!("week-{delta}"), name, cx, move |ws, w, cx| {
                     ws.hub.tools.pages.week = Week {
                         start: (delta != 0).then(|| first + Span::new().days(delta)),
                         weekend: ws.hub.tools.pages.week.weekend,
+                        agenda: ws.hub.tools.pages.week.agenda,
+                        receipt: ws.hub.tools.pages.week.receipt.take(),
                         ..Default::default()
                     };
                     ws.choose_tool(Route::Page(Calendar), w, cx)
@@ -564,19 +633,25 @@ impl Workspace {
                 )
                 .disabled(force_weekend),
             )
-            .children(
-                [(false, "Week"), (true, "Agenda")]
-                    .into_iter()
-                    .map(|(agenda, name)| {
-                        tab(name, name, week.agenda == agenda).on_click(cx.listener(
-                            move |ws, _, _, cx| {
-                                ws.hub.tools.pages.week.agenda = agenda;
-                                cx.notify()
-                            },
-                        ))
-                    }),
+            .child(
+                row().gap_1().flex_none().children(
+                    [(false, "Week"), (true, "Agenda")]
+                        .into_iter()
+                        .map(|(agenda, name)| {
+                            tab(name, name, week.agenda == agenda).on_click(cx.listener(
+                                move |ws, _, _, cx| {
+                                    ws.hub.tools.pages.week.agenda = agenda;
+                                    cx.notify()
+                                },
+                            ))
+                        }),
+                ),
             );
-        let mut main = stack().gap_3().min_w_0().child(header);
+        let mut main = stack()
+            .gap_3()
+            .when(compact, |v| v.gap_1())
+            .min_w_0()
+            .child(header);
         if ready && week.selected.is_some() && side.is_none() {
             main = main.child(
                 row()
@@ -614,12 +689,57 @@ impl Workspace {
                 "Only the first 1,000 events are shown. Availability cannot be verified.",
             ))
         }
-        main = main.child(controls);
+        if compact {
+            let owner = cx.weak_entity();
+            let count = proposals.len();
+            main = main.child(
+                row()
+                    .gap_1()
+                    .child(link("quick-event", "+ Event", cx, |ws, w, cx| {
+                        ws.event_form(Value::Null, false, w, cx)
+                    }))
+                    .child(
+                        button("calendar-pages", format!("More · {count} proposals"))
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for (i, name) in ["All events", "Reminders", "Proposals", "History"]
+                                    .into_iter()
+                                    .enumerate()
+                                {
+                                    let owner = owner.clone();
+                                    menu = menu.item(PopupMenuItem::new(name).on_click(
+                                        move |_, w, cx| {
+                                            let _ = owner.update(cx, |ws, cx| {
+                                                ws.hub.tools.pages.section.insert(Calendar, i);
+                                                ws.choose_tool(Route::Page(Calendar), w, cx);
+                                            });
+                                        },
+                                    ));
+                                }
+                                menu
+                            }),
+                    )
+                    .child(self.tool_actions(Route::Page(Calendar), cx)),
+            );
+        } else {
+            main = main.child(controls);
+        }
         if week.agenda {
             let mut list = events
                 .iter()
                 .filter(|v| v["status"] != "cancelled")
                 .filter_map(|v| Some((Slot::read(v)?, v, false)))
+                .filter(|(slot, v, _)| {
+                    let (begin, end) =
+                        crate::shell::proposals::all_day_dates(v).unwrap_or_else(|| {
+                            (
+                                slot.date(),
+                                (slot.end - Span::new().seconds(1))
+                                    .to_zoned(TimeZone::system())
+                                    .date(),
+                            )
+                        });
+                    begin < first + Span::new().days(days) && end >= first
+                })
                 .collect::<Vec<_>>();
             if let Some((_, _, choice, _, _)) = preview {
                 list.push((choice, &Value::Null, true))
@@ -1022,4 +1142,35 @@ mod tests {
         p["status"] = json!("approved");
         assert!(meeting(&p).is_none());
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn agenda_survives_next_week(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1200.), px(860.)), |w, cx| {
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.show_route(Route::Page(Calendar), w, cx);
+            s.hub.data.insert("Events", json!({"events":[]}));
+            s.hub
+                .data
+                .insert("Calendar proposals", json!({"proposals":[]}));
+            s.hub.tools.pages.week.agenda = true;
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let b = ui.debug_bounds("hub-›").expect("next week");
+    ui.simulate_click(b.center(), Default::default());
+    ui.run_until_parked();
+    ui.update(|_, cx| {
+        let week = &view.read(cx).hub.tools.pages.week;
+
+        assert!(week.start.is_some() && week.agenda)
+    });
 }

@@ -37,7 +37,7 @@ fn event_time(v: &Value, zone: &jiff::tz::TimeZone) -> (String, String) {
 }
 
 fn money(v: &Value) -> String {
-    format!("${:.2}", n(v, "cost_micros") as f64 / 1e6)
+    sh_ws_reports_spend_label(n(v, "cost_micros"), n(v, "unpriced_runs"))
 }
 fn task_payload(source: &Value) -> Value {
     let mut data = json!({});
@@ -76,6 +76,24 @@ fn edited_time(v: &Value, key: &str, text: &str) -> Result<String, String> {
     if !text.is_empty() && local(v, key) == text {
         return Ok(string(v, key));
     }
+    if v["all_day"] == true {
+        let mut day = text
+            .parse::<jiff::civil::Date>()
+            .map_err(|_| "Enter an all-day date as YYYY-MM-DD.")?;
+        if key == "end_at" {
+            day = day.tomorrow().map_err(|_| "Choose an earlier end date.")?;
+        }
+        let tz = match field(v, "timezone") {
+            "" => jiff::tz::TimeZone::UTC,
+            name => {
+                jiff::tz::TimeZone::get(name).map_err(|_| "The event time zone is unavailable.")?
+            }
+        };
+        return day
+            .to_zoned(tz)
+            .map(|z| z.timestamp().to_string())
+            .map_err(|_| "Choose a valid date in the event time zone.".into());
+    }
     date_input(text)
 }
 fn date_input(text: &str) -> Result<String, String> {
@@ -88,6 +106,9 @@ fn date_input(text: &str) -> Result<String, String> {
         .map_err(|_| "Enter YYYY-MM-DD HH:MM. For repeated or skipped times specify an offset, e.g. 2026-11-01T01:30:00-08:00.".into())
 }
 fn local(v: &Value, k: &str) -> String {
+    if let Some((first, last)) = crate::shell::proposals::all_day_dates(v) {
+        return if k == "end_at" { last } else { first }.to_string();
+    }
     field(v, k)
         .parse::<jiff::Timestamp>()
         .map(|t| {
@@ -1202,13 +1223,18 @@ impl Workspace {
         cx: &mut Cx,
     ) {
         let id = string(&v, "id");
+        let (start, end) = if v["all_day"] == true {
+            ("First day", "Last day · inclusive")
+        } else {
+            ("Start", "End")
+        };
         let mut fields = vec![item("Title", field(&v, "title"))];
         if reminder {
             fields.push(item("Due · optional", local(&v, "due_at")))
         } else {
             fields.extend([
-                item("Start", local(&v, "start_at")),
-                item("End", local(&v, "end_at")),
+                item(start, local(&v, "start_at")),
+                item(end, local(&v, "end_at")),
                 item("Location", field(&v, "location")),
             ])
         }
@@ -1248,8 +1274,8 @@ impl Workspace {
                         data["clear_due_at"] = json!(true)
                     }
                 } else {
-                    data["start_at"] = json!(edited_time(&v,"start_at",&f["Start"])?);
-                    data["end_at"] = json!(edited_time(&v,"end_at",&f["End"])?);
+                    data["start_at"] = json!(edited_time(&v,"start_at",&f[start])?);
+                    data["end_at"] = json!(edited_time(&v,"end_at",&f[end])?);
                     data["location"] = json!(f["Location"]);
                 }
                 let method = if id.is_empty() {
@@ -1577,4 +1603,28 @@ fn schedule_and_local_edits_preserve_valid_values(cx: &mut TestAppContext) {
         });
         gpui_component::Root::new(ws, w, cx)
     });
+}
+
+#[core::prelude::v1::test]
+fn all_day_edits_keep_event_dates_and_exclusive_end() {
+    let mut e = json!({"all_day":true,"timezone":"Asia/Tokyo","start_at":"2026-12-16T15:00:00Z","end_at":"2026-12-17T15:00:00Z"});
+    for k in ["start_at", "end_at"] {
+        assert_eq!(local(&e, k), "2026-12-17");
+        assert_eq!(edited_time(&e, k, "2026-12-17").unwrap(), e[k]);
+    }
+    e["timezone"] = json!("America/Los_Angeles");
+    assert_eq!(
+        edited_time(&e, "end_at", "2026-03-08").unwrap(),
+        "2026-03-09T07:00:00Z"
+    );
+}
+#[core::prelude::v1::test]
+fn row_and_total_agree_for_partial_costs() {
+    for (micros, unknown) in [(0, 1), (4200, 0), (1000000, 1), (1000000, 0)] {
+        let row = json!({"label":"demo","cost_micros":micros,"unpriced_runs":unknown});
+        let line = money(&row);
+        let total = sh_ws_reports_spend_label(micros, unknown);
+
+        assert_eq!(line, total);
+    }
 }

@@ -138,12 +138,24 @@ mod tests {
         assert!(!created2);
         assert_eq!(suite2.id, suite.id);
 
+        for harness in ["claude-code", "codex", "antigravity", "local"] {
+            let stale = RunInput {
+                harness: harness.into(),
+                expected_updated_at: Some(suite.updated_at - chrono::Duration::seconds(1)),
+                ..Default::default()
+            };
+            assert!(matches!(
+                svc.execute_run(ws_id, user_id, suite.id, stale).await,
+                Err(vesper_core::error::AppError::Conflict { .. })
+            ));
+        }
         let run1 = svc
             .execute_run(
                 ws_id,
                 user_id,
                 suite.id,
                 RunInput {
+                    expected_updated_at: Some(suite.updated_at),
                     label: "baseline".into(),
                     harness: "dry-run".into(),
                     model: "claude-sonnet-4".into(),

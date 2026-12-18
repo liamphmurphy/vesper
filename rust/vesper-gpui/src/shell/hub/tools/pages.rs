@@ -831,7 +831,7 @@ impl Workspace {
                     ))
                     .child(
                         label(title(v))
-                            .text_size(px(15.))
+                            .text_size(rems(15. / 16.))
                             .flex_1()
                             .min_w_0()
                             .truncate(),

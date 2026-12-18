@@ -122,6 +122,11 @@ fn remote(v: &Value) -> Option<Hit> {
         t["artifact_type"].as_str().map(String::from),
     );
     let (kind, link) = match ty.as_str() {
+        _ if field("kind") == "recording" => ("Recording", format!("/recorder/{id}")),
+        _ if field("kind") == "mail" => ("Mail", format!("/mail?log={id}")),
+        _ if field("kind") == "calendar" => ("Calendar", format!("/calendar?event={id}")),
+        _ if field("kind") == "annotation" => ("Highlight", format!("/library?annotation={id}")),
+        _ if field("kind") == "sheet" => ("Sheet", format!("/sheets/{id}")),
         "page" => ("Knowledge", format!("/knowledge/{id}")),
         "chat" => ("Chats", format!("/chat/{id}")),
         "library" => ("Library", format!("/library/{id}")),
@@ -321,7 +326,12 @@ impl Workspace {
     }
     fn palette_rows(&self, p: &Palette, cx: &App) -> Vec<Hit> {
         let raw = p.query.trim();
-        let query = raw.trim_start_matches('>').trim().to_lowercase();
+        let query = if matches!(p.mode, Mode::Current | Mode::Tabs) {
+            raw
+        } else {
+            raw.trim_start_matches('>').trim()
+        }
+        .to_lowercase();
         let matches = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
         let mut rows = vec![];
         if p.mode == Mode::Tabs {
@@ -355,9 +365,6 @@ impl Workspace {
                         ))
                     }
                     offset += line.len();
-                    if rows.len() == 150 {
-                        break;
-                    }
                 }
             } else if let Some(d) = self
                 .pages
@@ -374,9 +381,6 @@ impl Workspace {
                         h.meta = m.author.clone();
                         h.preview = m.body.chars().take(750).collect();
                         rows.push(h);
-                        if rows.len() == 150 {
-                            break;
-                        }
                     }
                 }
             }
@@ -767,5 +771,57 @@ mod tests {
             assert!(s.palette.as_ref().unwrap().mode == Mode::Current);
             assert_eq!(s.pages[NOTE].editor.read(cx).value().as_ref(), "ab");
         });
+    }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn find_keeps_literal_prefixes_and_late_matches(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext;
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(980.), px(720.)), |w, cx| {
+        let client =
+            crate::live::documents_fixture(cx, |_, _, _| serde_json::json!({}), |_| vec![]);
+        let ws = cx.new(|cx| Workspace::new(w, cx));
+        ws.update(cx, |s, cx| {
+            s.client = Some(client);
+            let mut body = String::from("> hello\nhello\n");
+            for i in 0..180 {
+                body.push_str(&format!("occurrence {i}\n"));
+            }
+            s.knowledge
+                .editor
+                .update(cx, |e, cx| e.set_value(body, w, cx));
+            s.show_palette(Mode::Current, w, cx);
+            for (query, num) in [("> hello", 1), ("occurrence", 180)] {
+                let p = s.palette.as_mut().unwrap();
+                p.page = NOTE;
+                p.query = query.into();
+                let rows = s.palette_rows(s.palette.as_ref().unwrap(), cx);
+
+                assert_eq!(rows.len(), num);
+            }
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
+}
+#[core::prelude::v1::test]
+fn search_includes_existing_tool_types() {
+    for (kind, prefix) in [
+        ("recording", "/recorder?id="),
+        ("mail", "/mail?log="),
+        ("calendar", "/calendar?event="),
+        ("annotation", "/library?annotation="),
+        ("sheet", "/sheets/"),
+        ("chat", "/chat/"),
+        ("page", "/knowledge/"),
+        ("library", "/library?item="),
+    ] {
+        let id = "b2954371-e3ce-4fcc-9483-49965c6de96c";
+        let hit = remote(
+            &serde_json::json!({"target":{"kind":kind,"id":id,"title":"Sample","href":format!("{prefix}{id}")}}),
+        );
+
+        assert!(hit.is_some());
     }
 }

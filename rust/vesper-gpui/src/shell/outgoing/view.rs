@@ -182,9 +182,18 @@ impl Workspace {
                         .text_color(rgb(ORANGE))
                         .icon(Glyph::RefreshCw)
                         .debug_selector(|| "retry-send".into())
-                        .disabled(!ready)
+                        .disabled(!ready || (o.state == State::Unconfirmed && o.saved.id.is_none()))
                         .on_click(cx.listener(move |ws, _, _, cx| ws.pages[i].retry_unsent(cx))),
                 )
+                .when(o.state == State::Unconfirmed, |v| {
+                    v.child(
+                        Button::new(("recover-send", i))
+                            .small()
+                            .label("Recover draft…")
+                            .disabled(d.pasting > 0)
+                            .on_click(cx.listener(move |ws, _, w, cx| ws.recover_send(i, w, cx))),
+                    )
+                })
                 .when(o.state != State::Unconfirmed, |v| {
                     v.child(
                         Button::new(("edit-unsent", i))
@@ -248,6 +257,34 @@ impl Workspace {
                 )
                 .when(!o.accepted(), |v| v.child(status)),
         )
+    }
+
+    fn recover_send(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(original) = self.pages[i].outgoing.as_ref() else {
+            return;
+        };
+        let key = original.saved.id.clone();
+        let chat = self.pages[i].existing.clone();
+        let epoch = self.account.epoch;
+        let decision=w.prompt(PromptLevel::Warning,"Recover this message as a draft?",Some("Delivery is uncertain. Check the conversation before resending to avoid a duplicate. Your next draft will be kept. Nothing will be sent now."),&["Cancel","Recover draft"],cx);
+        cx.spawn_in(w, async move |this, cx| {
+            if let Ok(1) = decision.await {
+                let _ = this.update_in(cx, |ws, w, cx| {
+                    if ws.account.epoch == epoch
+                        && let Some(d) = ws.pages.get_mut(i)
+                        && d.existing == chat
+                        && d.pasting == 0
+                        && let Some(o) = &mut d.outgoing
+                        && o.saved.id == key
+                        && o.state == State::Unconfirmed
+                    {
+                        o.state = State::Failed("Delivery uncertain");
+                        d.edit_unsent(w, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     pub(in crate::shell) fn discard_unsent(

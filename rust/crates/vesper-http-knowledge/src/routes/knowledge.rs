@@ -4783,12 +4783,20 @@ async fn list_reader_annotations(
     };
     let svc = retention_service(&state);
     let items = svc
-        .list_annotations(user.workspace_id, user.id, &filter)
+        .annotation_page(
+            user.workspace_id,
+            user.id,
+            &filter,
+            q.get("before")
+                .map(|s| parse_uuid(s, "before"))
+                .transpose()?,
+            q.get("id").map(|s| parse_uuid(s, "id")).transpose()?,
+        )
         .await
         .map_err(|e| map_err("list annotations", e))?;
     Ok(json_response(
         StatusCode::OK,
-        &json!({ "annotations": items }),
+        &json!({ "annotations": items, "next": if items.len()==filter.limit.clamp(1,200) as usize {items.last().map(|a|a.id)}else{None} }),
     ))
 }
 

@@ -95,6 +95,7 @@ async fn attachment_retry_posts_once_with_original_options_for_every_harness() {
                 ..Default::default()
             }),
             delivery: Some(Delivery {
+                id: "test".into(),
                 uploaded,
                 cancel: cancel.clone(),
             }),
@@ -116,7 +117,7 @@ async fn attachment_retry_posts_once_with_original_options_for_every_harness() {
         let payload = server.join().unwrap();
         let mut expected = json!({
             "body":"check", "harness":harness, "model":model,
-            "attachment_ids":["a","b"], "research":true, "context_refs":[{"id":"doc"}]
+            "delivery_id":"test","attachment_ids":["a","b"], "research":true, "context_refs":[{"id":"doc"}]
         });
         if let Some(value) = effort {
             expected["effort"] = json!(value);

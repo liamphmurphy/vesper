@@ -555,3 +555,46 @@ async fn read_transcript_uses_the_source_and_is_off_without_one() {
     off.db.close().await;
     e.db.close().await;
 }
+
+#[tokio::test]
+async fn annotation_cursor_reaches_older_notes_without_duplicates() {
+    let Some(e) = setup(false).await else { return };
+    let mut expected = std::collections::HashSet::new();
+    for i in 0..201 {
+        let mut input = ann_input(&format!("note {i}"));
+        input.color = if i % 2 == 0 { "green" } else { "purple" }.into();
+        expected.insert(
+            e.svc
+                .create_annotation(e.ws, e.user, &input)
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    let filter = AnnotationFilter {
+        limit: 200,
+        ..Default::default()
+    };
+    let first = e.svc.list_annotations(e.ws, e.user, &filter).await.unwrap();
+    assert_eq!(first.len(), 200);
+    let last = e
+        .svc
+        .annotation_page(e.ws, e.user, &filter, Some(first[199].id), None)
+        .await
+        .unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(
+        first
+            .iter()
+            .chain(&last)
+            .map(|a| a.id)
+            .collect::<std::collections::HashSet<_>>(),
+        expected
+    );
+    let found = e
+        .svc
+        .annotation_page(e.ws, e.user, &filter, None, Some(last[0].id))
+        .await
+        .unwrap();
+    assert_eq!(found[0].id, last[0].id);
+}

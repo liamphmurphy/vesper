@@ -385,6 +385,7 @@ impl Workspace {
         }
     }
     pub(in crate::shell) fn mission_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        let compact = self.pane_width < 830. * self.interface_scale;
         let m = &mut self.hub.mission;
         let key = e.keystroke.key.as_str();
         if key == "escape" {
@@ -416,6 +417,7 @@ impl Workspace {
                     .min(m.items().len().saturating_sub(1));
                 m.scroll.scroll_to_reveal_item(m.selected);
             }
+            "enter" if compact && !m.expanded => m.expanded = true,
             "enter" | "a" | "d" | "u" | "e" | "r" => {
                 let key = if key == "r" { "always" } else { key };
                 if let Some(item) = m.items().get(m.selected).cloned() {
@@ -686,6 +688,7 @@ impl Workspace {
             )
     }
     pub(super) fn mission_screen(&self, width: f32, cx: &mut Cx) -> Div {
+        let compact = width < 830. * self.interface_scale;
         let m = &self.hub.mission;
         if m.rules {
             return self.rules_screen(cx);
@@ -879,9 +882,9 @@ impl Workspace {
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .when(width < 830., |v| v.flex_col())
-                .when(width >= 830. || !m.expanded, |v| v.child(list));
-            if width < 830. && m.expanded {
+                .when(compact, |v| v.flex_col())
+                .when(!compact || !m.expanded, |v| v.child(list));
+            if compact && m.expanded {
                 split = split.child(row().px_3().py_1().child(
                     button("back-queue", "‹ Back to queue").on_click(cx.listener(|s, _, _, cx| {
                         let m = &mut s.hub.mission;
@@ -891,21 +894,26 @@ impl Workspace {
                     })),
                 ));
             }
-            if let Some(item) = m.items().get(m.selected) {
+            if let Some(item) = m.items().get(m.selected).filter(|_| !compact || m.expanded) {
                 split = split.child(
                     stack()
-                        .when(width >= 830., |v| {
+                        .when(!compact, |v| {
                             v.w(relative(0.46)).border_l_1().border_color(rgb(BORDER))
                         })
-                        .when(width < 830. && !m.expanded, |v| {
+                        .when(compact && !m.expanded, |v| {
                             v.h(relative(0.53)).flex_shrink_0()
                         })
-                        .when(width < 830. && m.expanded, |v| v.flex_1().min_h_0())
+                        .when(compact && m.expanded, |v| v.flex_1().min_h_0())
                         .bg(rgb(SURFACE))
                         .child(self.mission_detail(item, m.selected, width, cx)),
                 );
             }
             root = root.child(split);
+        }
+        if compact {
+            return root.child(row().px_2().child(button("queue-help","Keyboard shortcuts").on_click(cx.listener(|s,_,w,cx|{
+                s.show_sheet(Sheet::new("Keyboard shortcuts","J / K   Move\nEnter   Review or open\nEscape   Back to queue\nA   Approve    D   Deny\nE   Done    U   Undo\n/   Filter    1–5   Lists").on_cancel("Close",|_,_,_|{}),w,cx)
+            }))));
         }
         root.child(
             row()
@@ -1021,4 +1029,37 @@ mod tests {
         cx.simulate_keystrokes(window.into(), "escape secondary-[");
         assert_eq!(cx.read(|cx| view.read(cx).nav.current()), 0);
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn changed_push_stops_before_decision(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_component::init);
+    let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sent2 = sent.clone();
+    let handle=cx.open_window(size(px(1100.),px(850.)),|w,cx|{
+ let client=crate::live::documents_fixture_result(cx,move|method,path,_|{
+ sent2.borrow_mut().push(format!("{method:?} {path}"));
+ Ok(json!({"requests":[{"id":"p","state":"pending","head_sha":"222"}]}))
+ },|_|vec![]);
+ let ws=cx.new(|cx|Workspace::new(w,cx));
+ ws.update(cx,|s,cx|{
+ s.show_route(Route::Mission,w,cx);s.client=Some(client);
+ s.hub.data.insert("Pushes",json!({"requests":[{"id":"p","state":"pending","head_sha":"111","repository":"example/project","branch":"sample","title":"Prompt"}]}));
+ s.rebuild_mission(cx);
+ let item=s.hub.mission.items().iter().find(|it|it.payload_kind=="pushRequest").unwrap().clone();
+ s.mission_do(&item,"a",w,cx);
+ assert!(s.hub.confirmation.is_some());
+ });
+ gpui_component::Root::new(ws,w,cx)
+ });
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    let b = ui.debug_bounds("hub-Push once").unwrap();
+    ui.simulate_click(b.center(), Default::default());
+    ui.run_until_parked();
+    assert_eq!(
+        sent.borrow().as_slice(),
+        ["GET /api/v1/mission/push-requests"]
+    );
 }

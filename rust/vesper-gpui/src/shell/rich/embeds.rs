@@ -97,7 +97,43 @@ impl RenderOnce for View {
                 state.read(cx).panel(&state, cx)
             }
             Content::SavedApp(id) => {
-                let item = references::metadata(format!("/api/v1/library/{id}"), &self.1, w, cx);
+                if ws.client.is_none() {
+                    return panel()
+                        .child(muted("Reconnect to load the preview.".into()))
+                        .child(
+                            Button::new("connect-preview")
+                                .small()
+                                .label("Reconnect")
+                                .on_click(move |_, w, cx| {
+                                    owner.update(cx, |ws, cx| ws.hub_open("/setup", w, cx));
+                                }),
+                        );
+                }
+                let attempt = w.use_state(cx, |_, _| 0usize);
+                let item = references::lookup(
+                    format!("/api/v1/library/{id}"),
+                    &self.1,
+                    *attempt.read(cx),
+                    w,
+                    cx,
+                );
+                if item["unavailable"] == true {
+                    return panel()
+                        .child(muted("Couldn’t load this preview.".into()))
+                        .child(
+                            Button::new("retry-preview")
+                                .small()
+                                .label("Retry")
+                                .debug_selector(|| "retry-preview".into())
+                                .on_click(move |_, w, cx| {
+                                    attempt.update(cx, |n, cx| {
+                                        *n += 1;
+                                        cx.notify();
+                                    });
+                                    w.refresh();
+                                }),
+                        );
+                }
                 let ws = owner.read(cx);
                 if item.is_null() {
                     return panel().child(muted("Loading interactive preview…".into()));
@@ -990,4 +1026,42 @@ fn references_accept_only_the_swift_transcript_id_format() {
         assert!(parse("pdf", bad).is_none());
         assert!(parse("canvas", bad).is_none());
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn failed_metadata_waits_for_explicit_retry(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    use std::{cell::Cell, rc::Rc};
+    cx.update(gpui_component::init);
+    let reads = Rc::new(Cell::new(0));
+    let seen = reads.clone();
+    let handle=cx.open_window(size(px(1000.),px(870.)),|w,cx|{
+ let client=crate::live::documents_fixture_result(cx,move|_,path,_|{
+ if path=="/api/v1/library/sample"{
+ seen.set(seen.get()+1);
+ if seen.get()==1{return Err("network timeout");}
+ return Ok(json!({"id":"sample","source":"generated","kind":"file","chat_id":"fixture","size_bytes":80,"content_type":"text/html","filename":"demo.html"}))
+ }
+ Ok(json!({}))
+ },|_|vec![]);
+ let ws=cx.new(|cx|{
+ let mut ws=Workspace::new(w,cx);ws.reference(false,w,cx);ws.client=Some(client);ws.hub.appearance.still=true;
+ let d=&mut ws.pages[0];
+ let body="```app\nlibrary:sample\n```".to_owned();d.meta[1]["body_md"]=json!(body);d.items[1].body_md=body;d.rebuild();ws
+ });
+ gpui_component::Root::new(ws,w,cx)
+ });
+    let mut ui = gpui::VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    for _ in 0..3 {
+        ui.update(|w, _| w.refresh());
+        ui.run_until_parked();
+    }
+
+    assert_eq!(reads.get(), 1);
+    let retry = ui.debug_bounds("retry-preview").unwrap();
+    ui.simulate_click(retry.center(), Default::default());
+    ui.run_until_parked();
+    assert_eq!(reads.get(), 2);
 }

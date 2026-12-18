@@ -76,10 +76,7 @@ impl Workspace {
             Choice::Persona(id, name) if d.existing.is_none() => {
                 d.options.persona = id.clone();
                 d.persona = id.as_ref().map(|_| name.clone());
-                let label = format!(
-                    "Message {}… (/ for commands, @ for context)",
-                    d.speaker(self.account.demo)
-                );
+                let label = format!("Message {}…", d.speaker(self.account.demo));
                 if d.route != Some(Route::Home) {
                     d.editor.update(cx, |s, cx| s.set_placeholder(label, w, cx));
                 }
@@ -200,6 +197,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let doc = &self.pages[i];
+        let compact = small || self.pane_width < 640. * self.interface_scale;
         let opts = &doc.options;
         let home = doc.route == Some(Route::Home);
         let chat = doc.session.as_ref();
@@ -322,7 +320,7 @@ impl Workspace {
             div()
                 .text_color(rgb(MUTED))
                 .font_weight(FontWeight::MEDIUM)
-                .text_size(px(12.5))
+                .text_size(rems(0.8125))
                 .child(label)
         };
         let chevron = || {
@@ -340,16 +338,16 @@ impl Workspace {
                     .text_color(rgb(MUTED))
                     .size(px(14.)),
             )
-            .when(!small || repository.chars().count() <= 7, |b| {
-                b.child(text(abbreviated(repository)))
-            })
+            .tooltip(format!("Repository · {repository}"))
+            .when(!compact, |b| b.child(text(abbreviated(repository))))
             .when(!repos.is_empty(), |b| b.child(chevron()));
-        div()
+        let show_repo = !home || !repos.is_empty() && !self.repos.is_empty();
+        let mut repo = Some(self.picker(i, repo, repos, cx));
+        let leading = div()
             .flex()
             .items_center()
             .gap_1()
-            .flex_wrap()
-            .w_full()
+            .when(compact, |v| v.w_full())
             .child(
                 self.picker(
                     i,
@@ -361,18 +359,28 @@ impl Workspace {
                 ),
             )
             .child(self.picker(i, persona, people, cx))
-            .child(div().flex_1())
+            .when(compact && !busy && show_repo, |v| {
+                v.child(div().flex_1()).child(repo.take().unwrap())
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap()
+            .w_full()
+            .justify_end()
+            .child(leading)
+            .when(!compact, |v| v.child(div().flex_1()))
             .when(!busy, |v| {
-                v.child(self.model_button(i, small, cx))
-                    .when(!home || !repos.is_empty() && !self.repos.is_empty(), |v| {
-                        v.child(self.picker(i, repo, repos, cx))
-                    })
+                v.child(self.model_button(i, compact, cx))
+                    .when(compact, |v| v.child(div().flex_1()))
+                    .when(!compact && show_repo, |v| v.child(repo.take().unwrap()))
                     .when(!home && !self.is_inline_draft(i), |v| {
                         v.child(self.voice_button(i, cx))
                     })
             })
             .when(
-                !small && !stopping && chat.is_some_and(|s| s.busy && !s.interrupted()),
+                !compact && !stopping && chat.is_some_and(|s| s.busy && !s.interrupted()),
                 |v| {
                     v.child(
                         div()
@@ -459,6 +467,7 @@ impl Workspace {
             .when(!busy, |v| {
                 v.child(
                     Button::new("send")
+                        .debug_selector(|| "composer-send".into())
                         .primary()
                         .with_size(px(31.))
                         .rounded(px(18.))

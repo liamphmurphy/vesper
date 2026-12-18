@@ -324,6 +324,7 @@ impl Workspace {
             .flex_shrink_0()
             .child(plot)
             .children(labels);
+        let mut description = None;
         for (i, node) in document.nodes.into_iter().enumerate() {
             let (x, y) = points[&node.id];
             let active = node.id == selected;
@@ -340,6 +341,24 @@ impl Workspace {
                 .or(node.eyebrow)
                 .unwrap_or_default();
             let detail = format!("{} · {}", node.title, node.subtitle);
+            if active {
+                let mut summary = stack().child(label(detail.clone()).text_size(rems(1.)));
+                for edge in array(graph, "edges")
+                    .iter()
+                    .filter(|e| e["from"] == node.id)
+                {
+                    let rule = ["condition", "label"]
+                        .into_iter()
+                        .map(|k| field(edge, k))
+                        .find(|v| !v.is_empty())
+                        .unwrap_or("Next");
+                    summary = summary.child(
+                        muted(format!("{rule} → {}", step_name(graph, field(edge, "to"))))
+                            .text_size(rems(0.875)),
+                    );
+                }
+                description = Some(summary);
+            }
             let content = stack()
                 .absolute()
                 .left(px(x * scale))
@@ -451,6 +470,7 @@ impl Workspace {
             .flex_shrink_0()
             .gap_1()
             .child(navigator)
+            .children(description)
             .child(frame)
             .child(routes)
             .when(editable, |d| {

@@ -2637,6 +2637,7 @@ async fn list_chats(
 
 #[derive(Deserialize)]
 struct NewChatMessageReq {
+    delivery_id: Option<Uuid>,
     #[serde(default)]
     body: String,
     harness: Option<String>,
@@ -2651,6 +2652,7 @@ struct NewChatMessageReq {
 impl From<NewChatMessageReq> for ChatMessageInput {
     fn from(b: NewChatMessageReq) -> Self {
         let mut input = ChatMessageInput::default();
+        input.delivery_id = b.delivery_id;
         input.body = b.body;
         input.harness = b.harness.unwrap_or_default();
         input.model = b.model.unwrap_or_default();
@@ -2823,6 +2825,7 @@ async fn delete_chat(
 
 #[derive(Deserialize, Default)]
 struct ListMessagesQuery {
+    delivery_id: Option<Uuid>,
     after: Option<i64>,
     before: Option<i64>,
     limit: Option<i32>,
@@ -2837,6 +2840,20 @@ async fn list_chat_messages(
     let u = acting_user(&ext)?;
     let id = parse_uuid(&id, "id")?;
     let c = own_chat(&state.pool, u, id).await?;
+    if let Some(key) = q.delivery_id {
+        let delivered: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE session_id = $1 AND delivery_id = $2)",
+        )
+        .bind(c.id)
+        .bind(key)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| db_err("chat delivery receipt", e))?;
+        return Ok(json_response(
+            StatusCode::OK,
+            &serde_json::json!({"messages":[],"has_more":false,"delivered":delivered}),
+        ));
+    }
     let limit = q.limit.unwrap_or(100);
     if !(1..=1000).contains(&limit) {
         return Err(invalid("limit", "must be between 1 and 1000"));
@@ -4113,6 +4130,7 @@ async fn search_chats(
 
 #[derive(Deserialize)]
 struct EditLastReq {
+    expected_tail: Option<Vec<(Uuid, String)>>,
     body: String,
     harness: Option<String>,
     model: Option<String>,
@@ -4129,6 +4147,7 @@ async fn edit_last_chat_message(
     let id = parse_uuid(&id, "id")?;
     let req: EditLastReq = parse_json(&body)?;
     let opts = ChatEditOptions {
+        expected_tail: req.expected_tail,
         harness: req.harness.unwrap_or_default(),
         model: req.model.unwrap_or_default(),
         effort: req.effort.unwrap_or_default(),

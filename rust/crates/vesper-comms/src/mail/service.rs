@@ -539,6 +539,19 @@ impl Service {
         }
     }
 
+    pub async fn triage_by_id(
+        &self,
+        ws: Uuid,
+        user: Uuid,
+        id: Uuid,
+    ) -> Result<Option<MailTriageLog>> {
+        let Some(acct) = self.get_account(ws, user).await? else {
+            return Ok(None);
+        };
+        queries::get_mail_triage_log(&self.pool, id, acct.id)
+            .await
+            .map_err(db)
+    }
     /// Recent triage actions for the user's account.
     pub async fn list_triage_log(
         &self,

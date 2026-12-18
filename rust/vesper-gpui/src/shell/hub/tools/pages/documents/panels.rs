@@ -625,7 +625,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .px_1()
                     .pb_1()
-                    .child(label(format!("Slides ({})", pages.len())).text_size(px(12.)))
+                    .child(label(format!("Slides ({})", pages.len())).text_size(rems(0.8125)))
                     .child(
                         link("new-slide-menu", "+ Slide", cx, |s, _, cx| {
                             if let Some(d) = s.hub.tools.pages.document.as_mut() {
@@ -792,7 +792,7 @@ impl Workspace {
             .child(
                 row()
                     .justify_between()
-                    .child(label(format!("Pages ({})", pages.len())).text_size(px(12.)))
+                    .child(label(format!("Pages ({})", pages.len())).text_size(rems(0.8125)))
                     .child(
                         link("des-add-page", "+ Page", cx, |s, w, cx| {
                             s.add_doc_page(Designs, w, cx)
@@ -961,7 +961,7 @@ impl Workspace {
                     div()
                         .flex_1()
                         .truncate()
-                        .text_size(px(12.))
+                        .text_size(rems(0.8125))
                         .child(label_txt),
                 )
                 .child(

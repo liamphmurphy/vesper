@@ -21,6 +21,8 @@ use vesper_transport::{Method, Profile, SseEvent, VesperHttpClient};
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Choices {
+    #[serde(skip)]
+    pub expected_tail: Option<Vec<(String, String)>>,
     pub space: Option<String>,
     pub persona: Option<String>,
     pub model: Option<String>,
@@ -68,6 +70,7 @@ impl Choices {
 
 /// Local delivery state. Receipts only live for the lifetime of this submission.
 pub struct Delivery {
+    pub id: String,
     pub uploaded: Vec<String>,
     pub cancel: Receiver<()>,
 }
@@ -84,6 +87,7 @@ pub enum Intent {
         approve: bool,
     },
     Refresh,
+    Check(String),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -118,6 +122,7 @@ impl Transcript {
 }
 
 pub enum Update {
+    Receipt(String, bool),
     Connection(bool),
     Invalidated,
     Opened(ChatSummary),
@@ -609,6 +614,20 @@ async fn run(
     // Subscribe before submitting so a fast first delta isn't lost.
     let stream = app.subscribe_sse();
     match command {
+        Intent::Check(id) => {
+            let receipt = request(
+                app,
+                Method::GET,
+                &format!("/api/v1/chats/{chat}/messages?delivery_id={id}"),
+                None,
+            )
+            .await?;
+            let delivered = receipt["delivered"]
+                .as_bool()
+                .ok_or("Delivery could not be verified")?;
+            events.send(Update::Receipt(id, delivered)).await.ok();
+            return restore(app, chat, events).await;
+        }
         Intent::Refresh => return restore(app, chat, events).await,
         Intent::Send {
             text,
@@ -619,6 +638,9 @@ async fn run(
             let endpoint = if edit { "edit-last" } else { "messages" };
             let mut data = options.options(false);
             data["body"] = json!(text);
+            if edit && let Some(tail) = &options.expected_tail {
+                data["expected_tail"] = json!(tail);
+            }
             if edit && data["effort"] == "default" {
                 data.as_object_mut().unwrap().remove("effort");
             }
@@ -668,6 +690,7 @@ async fn run(
                 data["attachment_ids"] = json!(ids);
             }
             if let Some(d) = delivery {
+                data["delivery_id"] = json!(d.id);
                 if !matches!(d.cancel.try_recv(), Err(async_channel::TryRecvError::Empty)) {
                     return Err("Send canceled");
                 }
