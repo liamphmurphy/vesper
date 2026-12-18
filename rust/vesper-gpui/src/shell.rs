@@ -29,6 +29,7 @@ mod results;
 mod rich;
 mod spaces;
 mod transcript;
+mod viewer;
 mod voice;
 const SPACES: usize = 2;
 use serde_json::Value;
@@ -118,6 +119,7 @@ struct Document {
     jobs: Vec<Value>,
     canvases: Vec<Value>,
     execution: Value,
+    mode: composer::Mode,
     followups: Vec<Value>,
     interruptions: interruptions::Interruptions,
     dismissed: bool,
@@ -187,6 +189,7 @@ impl Document {
             jobs: vec![],
             canvases: vec![],
             execution: Value::Null,
+            mode: composer::Mode::Queue,
             followups: vec![],
             interruptions: Default::default(),
             dismissed: false,

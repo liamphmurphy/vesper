@@ -6370,6 +6370,7 @@ dependencies = [
  "log",
  "memchr",
  "percent-encoding",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -6380,6 +6381,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -9128,6 +9130,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "vesper-app-core",
+ "vesper-client-chat",
  "vesper-client-markdown",
  "vesper-client-rich-blocks",
  "vesper-client-store",

@@ -29,7 +29,6 @@ use super::prepare::SSH_KEY_ENV;
 use super::process::capture_process;
 use super::push_staging::{
     BUNDLE_MARKER, PUSH_ROOT, bundle_script, https_url, marker_value, parse_pr_url, parse_repo,
-    push_checkpoint_bundle_script,
 };
 use super::runner_lifecycle::{Runner, redact};
 use super::runner_start::allowed_scope;
@@ -1201,23 +1200,27 @@ impl Runner {
             return Ok(commit_out.to_string());
         }
         // The token only ever goes to github.com; another remote gets none.
-        let mut url = repo.repo_url.clone();
-        let mut push_env = HashMap::new();
-        if let Some(u) = https_url(&repo.repo_url) {
-            url = u;
-            if !token.is_empty() {
-                push_env.insert("GH_TOKEN".to_string(), token.to_string());
-            }
-        }
-        let out = self
-            .run_script(
+        let (url, push_token) = match https_url(&repo.repo_url) {
+            Some(u) => (u, token),
+            None => (repo.repo_url.clone(), ""),
+        };
+        let (out, err) = self
+            .run_workspace_bundle_push(
                 ctx,
                 run.id,
                 "vesper-checkpoint-push",
-                &push_checkpoint_bundle_script(bundle, bare, &url, branch, self.isolates_git()),
-                &push_env,
+                bundle,
+                bare,
+                &url,
+                branch,
+                false,
+                true,
+                push_token,
             )
-            .await?;
+            .await;
+        if let Some(err) = err {
+            return Err(AppError::internal(err));
+        }
         if out.contains(CHECKPOINT_REMOTE_HAS) {
             return Ok(commit_out.to_string());
         }

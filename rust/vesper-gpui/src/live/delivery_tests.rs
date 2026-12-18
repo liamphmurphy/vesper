@@ -130,7 +130,9 @@ async fn attachment_retry_posts_once_with_original_options_for_every_harness() {
         assert!(rejected);
         stop.try_send(()).unwrap();
         assert_eq!(
-            run(&app, &mut id, send(vec!["a".into(), "b".into()]), &events).await,
+            run(&app, &mut id, send(vec!["a".into(), "b".into()]), &events)
+                .await
+                .map(|_| ()),
             Err("Send canceled")
         );
     }
@@ -145,7 +147,8 @@ async fn incoming_text_is_delivered_while_status_request_is_stalled() {
     let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
     let (tx, rx) = tokio::sync::broadcast::channel(8);
     let (events, received) = async_channel::unbounded();
-    let observer = observe(&app, "chat", rx, &events);
+    let (commands, pending) = async_channel::bounded(1);
+    let observer = observe_until_command(&app, "chat", rx, &events, &pending);
     tokio::pin!(observer);
     let (_slow_request, _) = tokio::select! {
         _ = &mut observer => panic!("observer stopped before the request"),
@@ -163,4 +166,17 @@ async fn incoming_text_is_delivered_while_status_request_is_stalled() {
             assert_eq!((delta.chat_id.as_str(),delta.delta.as_str()),("chat","Hello"));
         }
     }
+    // Interrupt must be actionable before the original run settles.
+    commands
+        .try_send(Intent::Send {
+            text: "Interrupt".into(),
+            options: Box::default(),
+            edit: false,
+            delivery: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        timeout(Duration::from_millis(100), observer).await,
+        Ok(Ok(Some(Intent::Send { .. })))
+    ));
 }

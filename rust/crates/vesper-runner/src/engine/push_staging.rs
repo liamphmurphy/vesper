@@ -114,6 +114,13 @@ pub fn https_url(repo_url: &str) -> Option<String> {
     Some(format!("https://github.com/{owner}/{name}.git"))
 }
 
+/// The SSH form of a github.com repository URL, preferred on host-mode
+/// workspaces so git uses the person's local SSH key instead of an HTTPS token.
+pub fn ssh_url(repo_url: &str) -> Option<String> {
+    let (owner, name) = parse_repo(repo_url)?;
+    Some(format!("git@github.com:{owner}/{name}.git"))
+}
+
 /// Owner, name and number of a GitHub pull request URL.
 pub fn parse_pr_url(raw: &str) -> Option<(String, String, i64)> {
     let m = PR_URL_RE.captures(raw.trim())?;
@@ -297,7 +304,7 @@ pub fn login_file_check_script() -> String {
 
 /// Transports and program-running config a push script's git may not use
 /// (the repository's own config is fresh, but this holds even if not).
-pub const HARDENED_GIT_ENV: &str = "export GIT_ALLOW_PROTOCOL=https:ssh:file GIT_NO_REPLACE_OBJECTS=1\ngit() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c core.askPass= -c push.recurseSubmodules=no -c submodule.recurse=false -c commit.gpgSign=false -c tag.gpgSign=false -c log.showRoot=true -c log.showSignature=false \"$@\"; }\n";
+pub const HARDENED_GIT_ENV: &str = "export GIT_ALLOW_PROTOCOL=https:ssh:file GIT_NO_REPLACE_OBJECTS=1\ngit() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.sshCommand='ssh -o BatchMode=yes -o ConnectTimeout=10' -c protocol.ext.allow=never -c core.askPass= -c push.recurseSubmodules=no -c submodule.recurse=false -c commit.gpgSign=false -c tag.gpgSign=false -c log.showRoot=true -c log.showSignature=false \"$@\"; }\n";
 
 /// Ignores the home volume's and the image's git config, which the persona
 /// can write on the microVM backend. The fake backend's is the runner host's
@@ -607,6 +614,82 @@ impl Runner {
         self.backend.name() == "microvm"
     }
 
+    /// Whether this runner operates directly on host-mode workspaces and should
+    /// prefer the person's local SSH key for GitHub git operations (with HTTPS
+    /// token fallback if SSH is unavailable).
+    pub fn prefers_host_ssh(&self) -> bool {
+        self.backend.name() == "host"
+    }
+
+    /// Runs a workspace bundle push (`push_bundle_script` or
+    /// `push_checkpoint_bundle_script`), preferring SSH on host-mode workspaces
+    /// so git uses the person's local SSH key, and falling back to HTTPS +
+    /// `GH_TOKEN` if host SSH fails (except on Vesper policy refusals).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_workspace_bundle_push(
+        &self,
+        ctx: &Ctx,
+        run_id: Uuid,
+        script_name: &str,
+        bundle: &str,
+        bare: &str,
+        url: &str,
+        dest: &str,
+        base: bool,
+        skip_if_remote_has: bool,
+        token: &str,
+    ) -> (String, Option<String>) {
+        if self.prefers_host_ssh()
+            && let Some(ssh) = ssh_url(url)
+        {
+            let ssh_env = HashMap::new();
+            let script = push_bundle_script_with(
+                bundle,
+                bare,
+                &ssh,
+                dest,
+                base,
+                skip_if_remote_has,
+                self.isolates_git(),
+            );
+            let (out, err) = self
+                .run_script_output(ctx, run_id, script_name, &script, &ssh_env)
+                .await;
+            let Some(err) = err else {
+                return (out, None);
+            };
+            if out.contains("vesper: refusing to push") || token.is_empty() {
+                return (out, Some(err.to_string()));
+            }
+            tracing::warn!(
+                %run_id,
+                ssh_url = %ssh,
+                https_url = %url,
+                "host SSH bundle push failed; falling back to GitHub HTTPS token"
+            );
+        }
+
+        let mut token_env = HashMap::new();
+        if !token.is_empty() {
+            token_env.insert("GH_TOKEN".to_string(), token.to_string());
+        }
+        let script = push_bundle_script_with(
+            bundle,
+            bare,
+            url,
+            dest,
+            base,
+            skip_if_remote_has,
+            self.isolates_git(),
+        );
+        let (out, err) = self
+            .run_script_output(ctx, run_id, script_name, &script, &token_env)
+            .await;
+        let redacted_out = redact(&out, &token_env);
+        let redacted_err = err.map(|e| redact(&e.to_string(), &token_env));
+        (redacted_out, redacted_err)
+    }
+
     /// Stages a single `push_requests` row for a Node Link `TurnJobKind::PushStage`
     /// job, performing host-side git staging on microVM backends, evaluating PR
     /// quality gates (reusing `pr_gate_cache` when provided), and auto-shipping
@@ -850,38 +933,35 @@ impl Runner {
             ));
         }
         let token_env = HashMap::from([("GH_TOKEN".to_string(), token.to_string())]);
-        let (out, err) = self
-            .run_script_output(
+        let (redacted_out, err) = self
+            .run_workspace_bundle_push(
                 ctx,
                 c.run.id,
                 "vesper-push-stage",
-                &push_bundle_script(
-                    &bundle_path(&id),
-                    &stage_dir(&id),
-                    url,
-                    &staging,
-                    true,
-                    self.isolates_git(),
-                ),
-                &token_env,
+                &bundle_path(&id),
+                &stage_dir(&id),
+                url,
+                &staging,
+                true,
+                false,
+                token,
             )
             .await;
-        let redacted_out = redact(&out, &token_env);
         if let Some(err) = err {
-            let err = redact(&err.to_string(), &token_env);
             return Err(format!(
                 "Couldn't stage {}: {}",
                 req.branch,
                 push_error_detail(&redacted_out, Some(&err))
             ));
         }
+        let out = redacted_out;
         let base_branch = marker_value(&out, STAGED_MARKER);
         let base = marker_value(&out, BASE_MARKER);
         if base_branch.is_empty() {
             return Err(format!(
                 "Couldn't stage {}: {}",
                 req.branch,
-                push_error_detail(&redacted_out, None)
+                push_error_detail(&out, None)
             ));
         }
         if base_branch == req.branch {

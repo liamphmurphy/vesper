@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://vesper.dev/schemas/vesper-runner/values.schema.json",
   "title": "Vesper Runner (Plane 2 Zero-DB Execution Plane) Helm Values",
-  "description": "Schema enforcing Zero-DB / Zero-Secret isolation, KVM & bubblewrap execution profiles, StatefulSet persistence, graceful preStop drain, PDB, and outbound-only NetworkPolicy for vesper-runner.",
+  "description": "Schema enforcing Zero-DB / Zero-Secret isolation, execution profiles, StatefulSet persistence, graceful preStop drain, PDB, and outbound-only NetworkPolicy for vesper-runner.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -101,6 +101,9 @@
           "type": "string",
           "minLength": 1
         },
+        "secretOptional": {
+          "type": "boolean"
+        },
         "nodeKeySecret": {
           "type": "string"
         },
@@ -128,7 +131,7 @@
       "properties": {
         "profile": {
           "type": "string",
-          "enum": ["kvm", "bwrap"]
+          "enum": ["bwrap", "host", "fake", "kvm"]
         },
         "slots": {
           "type": "integer",
@@ -269,13 +272,20 @@
             "type": "string",
             "minLength": 3
           }
+        },
+        "egressExceptCidrs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 3
+          }
         }
       }
     },
     "serviceAccount": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["create", "automountServiceAccountToken", "workloadIdentity"],
+      "required": ["create", "automountServiceAccountToken"],
       "properties": {
         "create": {
           "type": "boolean"
@@ -288,24 +298,6 @@
         },
         "annotations": {
           "type": "object"
-        },
-        "workloadIdentity": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "eksRoleArn": {
-              "type": "string"
-            },
-            "gkeServiceAccount": {
-              "type": "string"
-            },
-            "aksClientId": {
-              "type": "string"
-            },
-            "aksTenantId": {
-              "type": "string"
-            }
-          }
         }
       }
     },
@@ -430,6 +422,33 @@
     },
     "priorityClassName": {
       "type": "string"
+    },
+    "extraInitContainers": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "extraContainers": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "extraVolumes": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "extraVolumeMounts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "extraObjects": {
+      "type": "array"
     }
   }
 }

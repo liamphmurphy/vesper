@@ -120,6 +120,12 @@ impl Session {
         }
     }
 
+    pub(super) fn can_send_now(&self) -> bool {
+        self.online
+            && !self.syncing
+            && self.proposal.is_none()
+            && (self.busy || self.partial.is_none())
+    }
     pub(super) fn ready(&self) -> bool {
         self.online && !self.busy && !self.syncing && self.partial.is_none()
     }
@@ -593,6 +599,7 @@ impl Workspace {
             self.refresh_usage(window, cx);
         }
         if sync {
+            self.pages[page].mode = composer::Mode::Queue;
             self.refresh_speaker(page, window, cx);
             self.sync_activity(page, window, cx);
             self.sync_permissions(page, window, cx);
@@ -621,7 +628,52 @@ impl Workspace {
             return;
         };
         if self.pages[index].session.as_ref().is_some_and(|s| s.busy) && !text.trim().is_empty() {
-            self.intervene_with(index, "followups", Some(text), window, cx);
+            if let Some(issue) = self.mode_issue(index) {
+                self.pages[index].notice = Some(issue);
+                cx.notify();
+                return;
+            }
+            let d = &mut self.pages[index];
+            if d.editor.read(cx).is_composing()
+                || d.pasting > 0
+                || d.pending_send()
+                || d.mutating
+                || d.archived
+                || d.deleted
+                || d.interruptions.stopping()
+            {
+                return;
+            }
+            match d.mode {
+                composer::Mode::Interrupt => {
+                    if d.existing.is_none()
+                        || d.dock_send.is_some()
+                        || d.outgoing.as_ref().is_some_and(|o| !o.accepted())
+                        || !d
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.online && !s.syncing && s.proposal.is_none())
+                    {
+                        d.notice = Some("Interrupt unavailable. Your draft is kept.".into());
+                    } else {
+                        let raw = d.editor.read(cx).value().to_string();
+                        d.begin_send(raw, text, window, cx);
+                        d.mode = composer::Mode::Queue;
+                    }
+                    cx.notify()
+                }
+                mode => self.intervene_with(
+                    index,
+                    match mode {
+                        composer::Mode::Aside => "asides",
+                        composer::Mode::Steer => "steer",
+                        _ => "followups",
+                    },
+                    Some(text),
+                    window,
+                    cx,
+                ),
+            }
             return;
         }
         let tab = &mut self.pages[index];

@@ -7,6 +7,7 @@ Vesper Control Plane ({{ .Chart.Name }} v{{ .Chart.Version }}, appVersion {{ .Ch
    {{- if .Values.persistence.enabled }}
    - Blob PVC:   {{ include "vesper-control-plane.blobClaimName" . }} -> {{ .Values.persistence.mountPath }}{{- if .Values.persistence.keepOnUninstall }} ("helm.sh/resource-policy": keep){{- end }}
    {{- end }}
+   - Search Dir: {{ include "vesper-control-plane.searchIndexDir" . }}
    {{- if .Values.postgresql.enabled }}
    - PostgreSQL: Bundled single-replica StatefulSet ({{ include "vesper-control-plane.postgresqlFullname" . }})
    {{- else }}
@@ -23,9 +24,9 @@ Vesper Control Plane ({{ .Chart.Name }} v{{ .Chart.Version }}, appVersion {{ .Ch
 3. Generate a One-Time Owner Sign-In Link
    kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "vesper-control-plane.fullname" . }} -- vesper sign-in-link
 
-{{- if and (not .Values.ingress.enabled) (not .Values.gateway.enabled) (not .Values.tailscale.enabled) }}
+{{- if and (not .Values.ingress.enabled) (not .Values.gateway.enabled) }}
 
-4. Local Port-Forward (no Ingress / Gateway / Tailscale enabled)
+4. Local Port-Forward (no Ingress or Gateway HTTPRoute enabled)
    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "vesper-control-plane.fullname" . }} 8000:{{ int .Values.service.port }}
    curl -fsS http://127.0.0.1:8000/api/v1/health
 {{- end }}

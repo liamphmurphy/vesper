@@ -2,6 +2,13 @@
 # Vesper Control Plane (`vesper serve`) is strictly single-writer: in-process
 # realtime Hub, background AppWorkers, and the RWO filesystem blob store
 # (`BLOB_DIR`) require exactly one active replica with `Recreate` rollout.
+#
+# This chart is cloud- and ingress-controller-agnostic. Layer cloud-specific
+# resources (e.g. GKE Gateway/GCPBackendPolicy/HealthCheckPolicy, Cloud SQL
+# Auth Proxy sidecars, Workload Identity annotations, or Tailscale Ingress)
+# via standard Kubernetes fields (`serviceAccount.annotations`, `ingress`,
+# `gateway`, `extraInitContainers`, `extraContainers`, `extraVolumes`, and
+# `extraObjects`).
 
 replicaCount: 1
 
@@ -18,7 +25,7 @@ imagePullSecrets: []
 
 # External canonical origin reached by browsers, CLI/TUI clients, and remote
 # runner nodes. Must be HTTPS in production so `vesper_session` cookies carry
-# `; Secure` (rust/crates/vesper-http-base/src/session.rs:135).
+# `; Secure` (rust/crates/vesper-http-base/src/session.rs).
 publicUrl: "https://vesper.example.com"
 # Optional separate browser URL for sign-in links (defaults to publicUrl).
 webUrl: ""
@@ -37,7 +44,7 @@ auth:
 
 database:
   # Name of a pre-created Kubernetes Secret containing `DATABASE_URL`
-  # (e.g., AWS RDS, GCP Cloud SQL, Azure Database for PostgreSQL, or CNPG).
+  # (e.g., managed PostgreSQL 17 with `?sslmode=require`, or CloudNativePG).
   # Required unless `postgresql.enabled: true`.
   existingSecret: ""
   secretKey: "DATABASE_URL"
@@ -45,11 +52,7 @@ database:
   url: ""
 
 # Optional single-replica PostgreSQL 17 StatefulSet for self-contained
-# homelab / `kind` installs. Disabled by default in favor of managed Postgres.
-# When `postgresql.enabled: true` and `migrations.mode: "auto"` (the default),
-# the chart automatically switches from a `pre-install,pre-upgrade` hook Job to
-# Deployment `initContainers` (`wait-for-postgresql` + `migrate`) because Helm
-# `pre-install` hooks execute before in-chart Secrets and StatefulSets exist.
+# dev / homelab / `kind` installs. Disabled by default in favor of external Postgres.
 postgresql:
   enabled: false
   image:
@@ -82,7 +85,8 @@ postgresql:
     limits:
       memory: "2Gi"
 
-# Persistent ReadWriteOnce volume backing `BLOB_DIR` (`/var/lib/vesper/blobs`).
+# Persistent ReadWriteOnce volume backing `BLOB_DIR` (`/var/lib/vesper/blobs`)
+# and by default `SEARCH_INDEX_DIR` (`/var/lib/vesper/blobs/.search-index`).
 # Annotated with `"helm.sh/resource-policy": keep` by default so `helm uninstall`
 # never destroys user artifacts or run logs.
 persistence:
@@ -97,17 +101,19 @@ persistence:
   annotations: {}
 
 # Schema migrations (`vesper migrate`).
-# - `auto` (default): uses `hook` (`pre-install,pre-upgrade` Job) when
-#   `postgresql.enabled: false` (external managed RDS / Cloud SQL / Azure / CNPG),
-#   and automatically uses `initContainer` on the Deployment (waiting for bundled
-#   PostgreSQL readiness before running `vesper migrate`) when `postgresql.enabled: true`.
-# - `hook`: forces a `pre-install,pre-upgrade` Helm hook Job (rejected when
-#   `postgresql.enabled: true` because `pre-install` hooks run before in-chart
-#   StatefulSets exist).
-# - `initContainer`: always runs `vesper migrate` as a Deployment initContainer.
+# - `initContainer` (default): runs `vesper migrate` as a Deployment initContainer
+#   before `vesper serve` starts. Works identically for external and bundled
+#   PostgreSQL, runs after the chart's ServiceAccount/Secrets/PVCs exist, and
+#   integrates cleanly with native sidecars placed in `extraInitContainers`.
+# - `auto`: alias for `initContainer` (retained for backwards compatibility).
+# - `hook`: runs `vesper migrate` as a `pre-install,pre-upgrade` Helm hook Job.
+#   Requires `postgresql.enabled: false` AND either `serviceAccount.create: false`
+#   or an explicit pre-existing `migrations.serviceAccountName`, because Helm
+#   `pre-install` hooks execute before chart-managed ServiceAccounts exist.
 migrations:
   enabled: true
-  mode: "auto"
+  mode: "initContainer"
+  serviceAccountName: ""
   backoffLimit: 3
   activeDeadlineSeconds: 300
   ttlSecondsAfterFinished: 300
@@ -120,10 +126,9 @@ migrations:
       memory: "512Mi"
 
 # Local-only no-signin guard (`VESPER_NO_SIGNIN`).
-# Rust `Config::from_lookup` (`rust/crates/vesper-core/src/config.rs:228-233`)
-# refuses to boot `VESPER_NO_SIGNIN=1` unless `PUBLIC_URL` is a loopback URL.
-# Both `dev.noSignin` and `dev.allowLoopbackNoSignin` must be true AND
-# `publicUrl` must start with `http://localhost` or `http://127.0.0.1`.
+# Rust `Config::from_lookup` refuses `VESPER_NO_SIGNIN=1` unless `PUBLIC_URL`
+# is a loopback URL. Both `dev.noSignin` and `dev.allowLoopbackNoSignin` must
+# be true AND `publicUrl` must start with `http://localhost` or `http://127.0.0.1`.
 dev:
   noSignin: false
   allowLoopbackNoSignin: false
@@ -131,6 +136,9 @@ dev:
 # Non-secret server runtime tuning mapped to `vesper-core` environment variables.
 config:
   apiAddr: ":8000"
+  # Defaults to `<persistence.mountPath>/.search-index` when empty so the search
+  # index persists on the writable PVC under `readOnlyRootFilesystem: true`.
+  searchIndexDir: ""
   seed: false
   localUserName: "Local user"
   localUserEmail: "me@localhost"
@@ -142,79 +150,51 @@ config:
   extraEnv: []
   extraEnvFrom: []
 
-# ServiceAccount with cloud Workload Identity helpers:
-# - AWS EKS IRSA (`eks.amazonaws.com/role-arn`)
-# - GCP GKE Workload Identity (`iam.gke.io/gcp-service-account`)
-# - Azure AKS Workload Identity (`azure.workload.identity/client-id` + pod label)
+# Standard Kubernetes ServiceAccount.
+# For cloud Workload Identity (e.g. GKE `iam.gke.io/gcp-service-account`,
+# EKS `eks.amazonaws.com/role-arn`, AKS `azure.workload.identity/client-id`),
+# set `annotations` and `automountServiceAccountToken: true` (plus `podLabels`
+# when required by your provider).
 serviceAccount:
   create: true
   name: ""
   automountServiceAccountToken: false
   annotations: {}
-  workloadIdentity:
-    eksRoleArn: ""
-    gkeServiceAccount: ""
-    aksClientId: ""
-    aksTenantId: ""
 
 service:
   type: ClusterIP
   port: 8000
   annotations: {}
 
-# Classic Kubernetes Ingress with controller-specific presets (`nginx`, `alb`,
-# `traefik`, `generic`) enforcing:
-# - `X-Forwarded-Proto: https` so `vesper_session` cookies set `; Secure`
-#   (ingress-nginx sets `X-Forwarded-Proto: https` automatically on TLS Ingresses,
-#   or forwards upstream LB headers when controller ConfigMap `use-forwarded-headers: "true"`
-#   is set; enable `nginxEnableSnippets: true` only if `allow-snippet-annotations=true`
-#   is enabled on ingress-nginx and an explicit `configuration-snippet` is needed)
-# - Unbuffered SSE on `/events`
-# - >= 3600s read/send/idle timeouts for SSE & WebSocket streams (`/events`,
-#   `/api/v1/runner-nodes/connect`, `/api/v1/chats/*/local-runner`,
-#   `/api/v1/desktops/*/stream`)
-# - Unlimited / unbuffered streaming request bodies for large blob & backup
-#   uploads (`/api/v1/runner-nodes/blobs/*`, `/api/v1/instance/import/*`)
+# Standard Kubernetes Ingress (`networking.k8s.io/v1`).
+# Works with any Ingress controller (ingress-nginx, Traefik, AWS ALB, Tailscale
+# Operator, etc.) via `className`, `annotations`, `hosts`, and `tls`.
+# Note for reverse proxies: Vesper uses long-lived SSE (`/events`) and WebSockets
+# (`/api/v1/runner-nodes/ws`, `/api/v1/desktops/*/stream`) plus large streaming
+# uploads (`/api/v1/runner-nodes/blobs/*`, `/api/v1/instance/import/*`), and
+# checks `X-Forwarded-Proto: https` to mark session cookies `; Secure`.
 ingress:
   enabled: false
   className: ""
-  provider: "nginx"
-  host: "vesper.example.com"
-  # Enterprise ingress-nginx sets `allow-snippet-annotations=false` by default.
-  # Keep false unless snippet annotations are enabled on the controller and an
-  # explicit `proxy_set_header X-Forwarded-Proto "https";` snippet is required.
-  nginxEnableSnippets: false
-  # When true and `provider: nginx`, also emits dedicated child Ingress rules for
-  # regex SSE/WebSocket streaming paths and large blob/archive upload paths.
-  splitRouteIngresses: true
-  streamTimeoutSeconds: 3600
   annotations: {}
-  streamingAnnotations: {}
-  uploadAnnotations: {}
+  hosts:
+    - host: "vesper.example.com"
+      paths:
+        - path: /
+          pathType: Prefix
   tls: []
 
-# Kubernetes Gateway API `HTTPRoute` + optional GKE `GCPBackendPolicy`
-# (`timeoutSec: 3600` for SSE `/events` and runner/desktop WebSockets).
+# Standard Kubernetes Gateway API `HTTPRoute` (`gateway.networking.k8s.io/v1`).
+# When `rules` is empty, renders a default `/` PathPrefix rule forwarding to the
+# Control Plane Service. Supply provider-specific policies (e.g. GKE
+# `GCPBackendPolicy` / `HealthCheckPolicy`) in your cluster manifests or via
+# `extraObjects`.
 gateway:
   enabled: false
   annotations: {}
   parentRefs: []
   hostnames: []
-  timeoutSeconds: 3600
-  forceHttpsHeader: true
-  gkeBackendPolicy:
-    enabled: false
-    timeoutSec: 3600
-
-# Tailscale Kubernetes Operator Ingress (`ingressClassName: tailscale`) for
-# zero-config private tailnet HTTPS (`https://<hostname>.<tailnet>.ts.net`).
-tailscale:
-  enabled: false
-  ingressClassName: "tailscale"
-  hostname: "vesper"
-  tags: []
-  funnel: false
-  annotations: {}
+  rules: []
 
 resources:
   requests:
@@ -262,8 +242,8 @@ probes:
     failureThreshold: 3
 
 # Graceful drain: Kubernetes removes Pod endpoints in parallel with `preStop`
-# (`sleep 5`) before sending SIGTERM, giving `vesper serve` (`serve.rs:27`
-# 10s shutdown budget) ample room inside `terminationGracePeriodSeconds: 30`.
+# (`sleep 5`) before sending SIGTERM, giving `vesper serve` (10s shutdown budget)
+# ample room inside `terminationGracePeriodSeconds: 30`.
 lifecycle:
   terminationGracePeriodSeconds: 30
   preStopSleepSeconds: 5
@@ -275,3 +255,12 @@ tolerations: []
 affinity: {}
 topologySpreadConstraints: []
 priorityClassName: ""
+
+# Extensibility hooks for cluster/cloud-specific sidecars (e.g. Cloud SQL Auth
+# Proxy native sidecar in `extraInitContainers`), volumes, and extra manifests
+# (e.g. Gateway, GCPBackendPolicy, HealthCheckPolicy, ExternalSecret).
+extraInitContainers: []
+extraContainers: []
+extraVolumes: []
+extraVolumeMounts: []
+extraObjects: []

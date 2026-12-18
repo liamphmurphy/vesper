@@ -1,8 +1,7 @@
 # Default values for the umbrella `vesper` Helm chart.
 # Composes Plane 1 (`vesper-control-plane`, aliased as `controlPlane`) and
 # Plane 2 (`vesper-runner`, aliased as `runner`) with independent `condition`
-# toggles so operators can deploy a combined single-cluster install or split
-# Control Plane and Execution Plane clusters cleanly.
+# toggles so operators can deploy a combined release or split planes cleanly.
 
 global: {}
 
@@ -25,7 +24,7 @@ controlPlane:
 # Full subchart settings live in `deploy/charts/vesper-runner/values.yaml`.
 runner:
   enabled: true
-  replicaCount: 2
+  replicaCount: 1
   controlPlane:
     serverUrl: "https://vesper.example.com"
   enrollment:

@@ -60,6 +60,7 @@ RUN chmod 0755 /usr/local/bin/vesper
 
 ENV API_ADDR=0.0.0.0:8000 \
     BLOB_DIR=/var/lib/vesper/blobs \
+    SEARCH_INDEX_DIR=/var/lib/vesper/blobs/.search-index \
     VESPER_FONTS_DIR=/usr/share/fonts/truetype/dejavu \
     HOME=/tmp
 

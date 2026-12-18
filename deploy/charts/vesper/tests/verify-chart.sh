@@ -221,7 +221,7 @@ printf '==> Verifying Chart.yaml metadata & subchart dependency declarations\n'
 assert_contains "Chart.yaml" "apiVersion: v2" "Chart apiVersion v2"
 assert_contains "Chart.yaml" "name: vesper" "Chart name vesper"
 assert_contains "Chart.yaml" "version: 0.1.0" "Chart version 0.1.0"
-assert_contains "Chart.yaml" 'appVersion: "0.7.4"' "Chart appVersion 0.7.4"
+assert_contains "Chart.yaml" 'appVersion: "latest"' "Chart appVersion latest"
 assert_contains "Chart.yaml" "name: vesper-control-plane" "declares vesper-control-plane dependency"
 assert_contains "Chart.yaml" 'repository: "file://../vesper-control-plane"' "local file://../vesper-control-plane repository"
 assert_contains "Chart.yaml" "condition: controlPlane.enabled" "controlPlane.enabled condition toggle"
@@ -271,6 +271,17 @@ if command -v helm >/dev/null 2>&1; then
     pass "helm template (controlPlane.enabled=false) renders Plane 2 only"
   else
     fail "helm template (controlPlane.enabled=false) condition check failed"
+  fi
+
+  if [ -x "$CHARTS_ROOT/package-charts.sh" ]; then
+    PKG_OUT="$TMP_CHARTS/pkg"
+    if "$CHARTS_ROOT/package-charts.sh" "9.9.9" "$PKG_OUT" >/dev/null; then
+      pass "package-charts.sh stamps subchart versions/appVersions into packaged umbrella archive"
+    else
+      fail "package-charts.sh failed to package stamped umbrella chart"
+    fi
+  else
+    fail "missing executable deploy/charts/package-charts.sh"
   fi
 else
   printf '  [INFO] helm binary not installed in this environment; offline static & contract checks completed.\n'

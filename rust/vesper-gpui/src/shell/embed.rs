@@ -41,6 +41,7 @@ impl Embed {
             );
             let view = NativeView::new(NonNull::from(&*web).cast(), window, cx).ok()?;
             if offline {
+                view.reserve_action::<viewer::ExitCardFullscreen>();
                 // Never load any assistant bytes before installing the network block.
                 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
                 let store = WKContentRuleListStore::defaultStore(main)?;
@@ -241,109 +242,81 @@ pub(super) fn inline(source: &str, hidden: bool, w: &mut Window, cx: &mut App) -
         } else { html };
         InlinePreview {
             app: Embed::build(w, cx, html.clone(), true),
-            large: false,
+            collapsed: false,
             source: false,
             html,
         }
     });
+    let view = viewer::Viewer::new(w, cx);
     let preview = state.read(cx);
-    let mut header = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .flex_wrap()
-        .child(style::icon(
-            gpui_kit_assets::IconName::Layers,
-            style::BLUE,
-            16.,
-        ))
-        .child(
-            div()
-                .flex_1()
-                .text_color(rgb(TEXT))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Interactive preview"),
-        )
-        .child(div().text_xs().child("Offline"));
-    let mode = state.clone();
-    header = header.child(
-        Button::new("source")
-            .small()
-            .ghost()
-            .label(if preview.source { "Preview" } else { "Source" })
-            .on_click(move |_, w, cx| {
-                mode.update(cx, |s, _| s.source = !s.source);
-                w.refresh()
-            }),
-    );
-    let zoom = state.clone();
-    if preview.app.is_some() && !preview.source {
-        header = header.child(
-            Button::new("expand")
-                .small()
-                .label(if preview.large { "Fit" } else { "Enlarge" })
-                .on_click(move |_, w, cx| {
-                    zoom.update(cx, |s, _| s.large = !s.large);
-                    w.refresh()
-                }),
-        );
-    }
-    let toggle = state.clone();
-    header = header.child(
-        Button::new("toggle")
-            .small()
-            .label(if preview.app.is_some() {
-                "Close"
-            } else {
-                "Open preview"
-            })
-            .on_click(move |_, w, cx| {
-                toggle.update(cx, |s, cx| {
-                    if s.app.take().is_none() {
-                        s.app = Embed::build(w, cx, s.html.clone(), true)
+    let on_action = state.clone();
+    let header = viewer::interactive_header(
+        &view,
+        preview.source,
+        preview.collapsed,
+        move |action, w, cx| {
+            on_action.update(cx, |s, cx| {
+                match action {
+                    "reload" => {
+                        s.app = Embed::build(w, cx, s.html.clone(), true);
+                        s.source = false;
+                        s.collapsed = false;
                     }
-                });
-                w.refresh()
-            }),
+                    "collapse" => s.collapsed = !s.collapsed,
+                    _ => {
+                        s.source = !s.collapsed && !s.source;
+                        s.collapsed = false
+                    }
+                }
+                cx.notify()
+            });
+            w.refresh()
+        },
     );
     let mut panel = div()
         .flex()
         .flex_col()
-        .gap_2()
-        .text_sm()
-        .text_color(rgb(MUTED))
+        .w_full()
+        .rounded(px(13.))
+        .bg(rgb(SURFACE))
         .border_1()
         .border_color(rgb(BORDER))
-        .rounded(px(13.))
-        .overflow_hidden()
-        .bg(rgb(SURFACE))
-        .child(header.px_3().pt_2());
-    if preview.source {
-        return panel.child(
-            div()
-                .id("preview-source")
-                .max_h(px(420.))
-                .overflow_y_scroll()
-                .p_3()
-                .text_color(rgb(TEXT))
-                .child(rich::source_code("interactive-source", source, "html")),
-        );
+        .child(header);
+    if !preview.collapsed {
+        let height = if view.full {
+            (view.size.height - px(62.)).max(px(120.))
+        } else {
+            px(420.)
+        };
+        if preview.source {
+            panel = panel.child(
+                div()
+                    .id("preview-source")
+                    .max_h(height)
+                    .overflow_y_scroll()
+                    .p_3()
+                    .child(rich::source_code("interactive-source", source, "html")),
+            );
+        } else if let Some(app) = &preview.app {
+            let visible = !hidden && (view.full || !viewer::covered(w, cx));
+            panel = panel.child(
+                div()
+                    .w_full()
+                    .when(view.full, |d| d.flex_1().min_h(px(120.)))
+                    .when(!view.full, |d| d.h(height))
+                    .when(visible, |d| d.child(app.view.clone())),
+            );
+        } else {
+            panel = panel.child("Preview unavailable. Use More to reload or open Source.")
+        }
     }
-    if let Some(app) = &preview.app {
-        panel = panel.child(
-            div()
-                .w_full()
-                .h(px(if preview.large { 710. } else { 420. }))
-                .when(!hidden, |d| d.child(app.view.clone())),
-        );
-    }
-    panel
+    view.wrap(panel.when(view.full, |p| p.h(view.size.height)), cx)
 }
 
 struct InlinePreview {
     html: String,
     app: Option<Embed>,
-    large: bool,
+    collapsed: bool,
     source: bool,
 }
 

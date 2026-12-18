@@ -175,6 +175,38 @@ fn column(title: &'static str, width: f32, rows: Div, reset: Option<Button>) -> 
         .child(rows.id(title).p_1().max_h(px(328.)).overflow_y_scroll())
 }
 impl Workspace {
+    pub(in crate::shell) fn running_model(&self, i: usize) -> Div {
+        let d = &self.pages[i];
+        let rows = catalog(&self.models);
+        let harness = d
+            .current_harness
+            .as_deref()
+            .or(d.extra["harness"].as_str())
+            .or(d.options.harness.as_deref());
+        let id = d
+            .current_model
+            .as_deref()
+            .or(d.extra["model"].as_str())
+            .or(d.options.model.as_deref());
+        let label = resolve(&rows, harness, id)
+            .map(|n| rows[n].label)
+            .or(id)
+            .unwrap_or("Auto");
+        let effort = d.extra["effort"]
+            .as_str()
+            .or(d.options.effort.as_deref())
+            .filter(|e| *e != "default");
+        let caption = effort.map_or_else(
+            || label.to_owned(),
+            |e| format!("{label} · {}", effort_label(e)),
+        );
+        div()
+            .debug_selector(|| "running-model".into())
+            .min_w_0()
+            .text_size(rems(0.8125))
+            .text_color(rgb(MUTED))
+            .child(caption)
+    }
     fn model_choice(&self, i: usize) -> (Option<&str>, Option<&str>) {
         let d = &self.pages[i];
         let harness = d

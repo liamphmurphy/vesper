@@ -1,6 +1,4 @@
 {{- include "vesper-runner.validate" . -}}
-{{- $wi := .Values.serviceAccount.workloadIdentity -}}
-{{- $needsToken := or .Values.serviceAccount.automountServiceAccountToken (not (empty $wi.eksRoleArn)) (not (empty $wi.gkeServiceAccount)) (not (empty $wi.aksClientId)) -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -11,7 +9,7 @@ metadata:
 spec:
   serviceName: {{ include "vesper-runner.fullname" . }}
   replicas: {{ int .Values.replicaCount }}
-  podManagementPolicy: {{ .Values.podManagementPolicy | default "Parallel" }}
+  podManagementPolicy: {{ .Values.podManagementPolicy | default "OrderedReady" }}
   updateStrategy:
     type: RollingUpdate
   selector:
@@ -26,9 +24,6 @@ spec:
       labels:
         {{- include "vesper-runner.labels" . | nindent 8 }}
         app.kubernetes.io/profile: {{ .Values.runner.profile | quote }}
-        {{- if $wi.aksClientId }}
-        azure.workload.identity/use: "true"
-        {{- end }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -38,7 +33,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "vesper-runner.serviceAccountName" . }}
-      automountServiceAccountToken: {{ $needsToken }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
       {{- if .Values.runtimeClassName }}
       runtimeClassName: {{ .Values.runtimeClassName | quote }}
       {{- end }}
@@ -48,8 +43,12 @@ spec:
       terminationGracePeriodSeconds: {{ int .Values.lifecycle.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      {{- if .Values.enrollment.nodeKeySecret }}
+      {{- if or .Values.extraInitContainers .Values.enrollment.nodeKeySecret }}
       initContainers:
+        {{- with .Values.extraInitContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.enrollment.nodeKeySecret }}
         - name: stage-node-key
           image: {{ include "vesper-runner.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -72,6 +71,7 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+        {{- end }}
       {{- end }}
       containers:
         - name: vesper-runner
@@ -110,6 +110,12 @@ spec:
               mountPath: /var/run/secrets/vesper
               readOnly: true
             {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        {{- with .Values.extraContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
@@ -121,6 +127,7 @@ spec:
         - name: enroll-token
           secret:
             secretName: {{ .Values.enrollment.existingSecret | quote }}
+            optional: {{ .Values.enrollment.secretOptional }}
             defaultMode: 0400
             items:
               - key: {{ .Values.enrollment.secretKey | quote }}
@@ -134,6 +141,9 @@ spec:
             items:
               - key: {{ .Values.enrollment.nodeKeySecretKey | quote }}
                 path: node.key
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

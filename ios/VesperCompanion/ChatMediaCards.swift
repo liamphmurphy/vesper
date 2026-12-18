@@ -324,7 +324,7 @@ struct ChatAttachmentCardView: View {
             }
             .buttonStyle(.plain)
             .disabled(opening)
-            .sheet(item: $preview) { ChatMediaPreviewSheet(preview: $0) }
+            .fullScreenCover(item: $preview) { ChatMediaPreviewSheet(preview: $0) }
         }
     }
 
@@ -710,7 +710,7 @@ struct ChatPDFCardView: View {
         }
         .buttonStyle(.plain)
         .disabled(opening)
-        .sheet(item: $preview) { ChatMediaPreviewSheet(preview: $0) }
+        .fullScreenCover(item: $preview) { ChatMediaPreviewSheet(preview: $0) }
         .task(id: itemId) {
             guard item == nil, let client else { return }
             item = try? await client.send(API.getLibraryItem(itemId: itemId))

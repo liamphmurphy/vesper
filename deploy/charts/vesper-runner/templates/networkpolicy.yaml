@@ -24,9 +24,16 @@ spec:
         - protocol: TCP
           port: 53
     {{- end }}
+    {{- $except := .Values.networkPolicy.egressExceptCidrs }}
     {{- range .Values.networkPolicy.egressCidrs }}
     - to:
         - ipBlock:
             cidr: {{ . | quote }}
+            {{- if and (eq . "0.0.0.0/0") $except }}
+            except:
+              {{- range $except }}
+              - {{ . | quote }}
+              {{- end }}
+            {{- end }}
     {{- end }}
 {{- end }}

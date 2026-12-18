@@ -93,7 +93,13 @@ impl Workspace {
         let label = if d.editing {
             "Edit your message…".into()
         } else if d.session.as_ref().is_some_and(|s| s.busy) {
-            "Write a follow-up…".into()
+            let person = d.speaker(self.account.demo);
+            match d.mode {
+                Mode::Steer => format!("Guide {person}’s current reply…"),
+                Mode::Aside => "Ask a separate question…".into(),
+                Mode::Interrupt => format!("Stop and redirect {person}…"),
+                _ => format!("What should {person} do next?"),
+            }
         } else {
             format!("Message {}…", d.speaker(self.account.demo))
         };

@@ -8,8 +8,7 @@ metadata:
     {{- include "vesper-control-plane.labels" . | nindent 4 }}
 spec:
   # Fixed single-writer topology: prevents ReadWriteOnce PVC multi-attach
-  # deadlocks on EKS EBS / GKE PD / AKS Managed Disks and preserves single-owner
-  # realtime Hub, AppWorkers, and BLOB_DIR invariants.
+  # deadlocks and preserves single-owner realtime Hub, AppWorkers, and BLOB_DIR invariants.
   replicas: 1
   strategy:
     type: Recreate
@@ -25,9 +24,6 @@ spec:
       labels:
         {{- include "vesper-control-plane.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: control-plane
-        {{- if .Values.serviceAccount.workloadIdentity.aksClientId }}
-        azure.workload.identity/use: "true"
-        {{- end }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -51,8 +47,11 @@ spec:
           type: {{ .Values.podSecurityContext.seccompProfile.type | default "RuntimeDefault" }}
       {{- $migrationsMode := include "vesper-control-plane.migrationsMode" . }}
       {{- $runInitMigrate := and .Values.migrations.enabled (eq $migrationsMode "initContainer") }}
-      {{- if or .Values.postgresql.enabled $runInitMigrate }}
+      {{- if or .Values.extraInitContainers .Values.postgresql.enabled $runInitMigrate }}
       initContainers:
+        {{- with .Values.extraInitContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         {{- if .Values.postgresql.enabled }}
         - name: wait-for-postgresql
           image: "{{ .Values.postgresql.image.repository }}:{{ .Values.postgresql.image.tag }}"
@@ -118,6 +117,9 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
         {{- end }}
       {{- end }}
       containers:
@@ -187,6 +189,12 @@ spec:
               mountPath: {{ .Values.persistence.mountPath | quote }}
             - name: tmp
               mountPath: /tmp
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        {{- with .Values.extraContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       volumes:
         - name: blobs
           {{- if .Values.persistence.enabled }}
@@ -197,6 +205,9 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

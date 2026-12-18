@@ -421,7 +421,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
 fn draw_main_column(frame: &mut Frame, app: &mut App, area: Rect, sidebar_visible: bool) {
     let composer_lines = app.composer.lines().len().clamp(1, 5) as u16;
     // Rounded border (2) + input lines + footer toolbar (1)
-    let composer_height = (composer_lines + 3).clamp(4, 8);
+    let composer_height = composer_lines + 3 + u16::from(app.active_run_id.is_some());
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -1360,11 +1360,22 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         theme::BORDER_SUBTLE
     };
 
+    use vesper_client_chat::chat::composer_modes::cc_chat_send_mode_meta;
+    let running = app.active_run_id.is_some();
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_color).bg(theme::BG_ELEVATED))
         .style(theme::elevated_style());
+    let block = if running && let Some(chat) = &app.active_chat {
+        block.title(format!(
+            " {} · {} ",
+            chat.persona_name.as_deref().unwrap_or("Vesper"),
+            chat.model.as_deref().unwrap_or("Auto")
+        ))
+    } else {
+        block
+    };
     let inner = block.inner(card);
     frame.render_widget(block, card);
 
@@ -1374,7 +1385,11 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(1)])
+        .constraints([
+            Constraint::Min(1),
+            Constraint::Length(u16::from(running && inner.height >= 3)),
+            Constraint::Length(1),
+        ])
         .split(inner);
 
     let text_area = inset_x(rows[0], 1);
@@ -1393,7 +1408,9 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         .unwrap_or("Vesper");
 
     let lines: Vec<Line<'static>> = if app.composer.is_empty() {
-        let hint = if focused {
+        let hint = if running {
+            cc_chat_send_mode_meta(app.send_mode).hint
+        } else if focused {
             format!("Message {speaker}…  type / for commands or @ for personas")
         } else {
             format!("Click here or press i to message {speaker}…")
@@ -1425,8 +1442,13 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 
     // Composer clickable footer toolbar
-    let foot = inset_x(rows[1], 1);
-    let send_lbl = " Send ↵ ";
+    let foot = inset_x(rows[2], 1);
+    let active_label = format!(" {} ↵ ", cc_chat_send_mode_meta(app.send_mode).label);
+    let send_lbl = if running {
+        active_label.as_str()
+    } else {
+        " Send ↵ "
+    };
     let send_w = cell_len(send_lbl);
     let send_rect = Rect::new(
         foot.x + foot.width.saturating_sub(send_w),
@@ -1452,7 +1474,8 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     app.hit_map.push(send_rect, ClickTarget::ComposerSend);
 
     let mode_lbl = format!(" Input: {} ▾ ", app.composer.footer_mode_label());
-    let left_buttons: Vec<(String, ClickTarget)> = vec![
+    let selected = app.send_mode;
+    let tools = vec![
         (" @ Persona ".to_string(), ClickTarget::ComposerMention),
         (
             " / Commands ".to_string(),
@@ -1465,26 +1488,47 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         (mode_lbl, ClickTarget::ComposerToggleInputStyle),
     ];
 
-    let mut cx = foot.x;
-    let left_limit = send_rect.x.saturating_sub(1);
-    for (lbl, target) in left_buttons {
-        let w = cell_len(&lbl);
-        if cx + w > left_limit {
-            break;
-        }
-        let rect = Rect::new(cx, foot.y, w, 1);
-        let hov = is_hovered(hover, rect);
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                lbl,
-                theme::pill_style(theme::BG_PILL, theme::INK_SECONDARY, hov),
-            ))),
-            rect,
-        );
-        app.hit_map.push(rect, target);
-        cx = cx.saturating_add(w + 1);
-    }
+    let mut paint_row = |row: Rect, left_limit: u16, items: Vec<(String, ClickTarget)>| {
+        let mut cx = row.x;
 
+        for (lbl, target) in items {
+            let w = cell_len(&lbl);
+            if cx + w > left_limit {
+                break;
+            }
+            let rect = Rect::new(cx, row.y, w, 1);
+            let hov = is_hovered(hover, rect) || target == ClickTarget::ComposerMode(selected);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    lbl,
+                    theme::pill_style(theme::BG_PILL, theme::INK_SECONDARY, hov),
+                ))),
+                rect,
+            );
+            app.hit_map.push(rect, target);
+            cx = cx.saturating_add(w + 1);
+        }
+    };
+    let limit = send_rect.x.saturating_sub(1);
+    if running {
+        let mut actions = vec![(" Stop ^C ".into(), ClickTarget::ComposerStop)];
+        for (n, mode) in crate::app::RUNNING_MODES.iter().copied().enumerate() {
+            let label = cc_chat_send_mode_meta(mode).label;
+            let shortcut = n + 5;
+            let text = if foot.width < 70 {
+                format!("F{shortcut} {}", label.chars().next().unwrap_or_default())
+            } else {
+                format!("F{shortcut} {label}")
+            };
+            actions.push((text, ClickTarget::ComposerMode(mode)));
+        }
+        paint_row(foot, limit, actions);
+        if rows[1].height > 0 {
+            paint_row(inset_x(rows[1], 1), foot.right(), tools);
+        }
+    } else {
+        paint_row(foot, limit, tools);
+    }
     if focused && text_area.width > 0 && text_area.height > 0 {
         let (row, col) = app.composer.cursor();
         let cx = text_area.x + (col as u16).min(text_area.width.saturating_sub(1));

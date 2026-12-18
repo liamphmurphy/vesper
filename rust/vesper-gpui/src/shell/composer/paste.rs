@@ -50,7 +50,6 @@ impl Workspace {
                 _ => None,
             })
             .flatten()
-            .filter(|p| is_image(p))
             .cloned()
             .collect::<Vec<_>>();
         let image = item.entries.iter().find_map(|e| match e {
@@ -61,7 +60,7 @@ impl Workspace {
             return false;
         }
         if d.deleted || d.archived || d.editing {
-            d.notice = Some("Finish editing or open a writable chat to paste an image.".into());
+            d.notice = Some("Finish editing or open a writable chat to paste attachments.".into());
         } else if d.options.files.len() + d.pasting >= 5 {
             d.notice = Some("Attach up to five files per message".into());
         } else if !paths.is_empty() {
@@ -101,27 +100,84 @@ impl Workspace {
     pub(in crate::shell) fn attachments(&self, i: usize, cx: &Context<Self>) -> Div {
         let d = &self.pages[i];
         let locked = d.deleted || d.archived;
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .when(d.pasting > 0, |v| v.child("Preparing image…"))
-            .children(d.options.files.iter().enumerate().map(|(n, file)| {
-                let name = file.name().chars().take(32).collect::<String>();
+        use viewer::files::{File, Files};
+        let mut entries: Vec<_> = d
+            .options
+            .files
+            .iter()
+            .map(|file| (file.name().to_owned(), File::Draft(file.clone())))
+            .collect();
+        let mut remove: Vec<_> = d
+            .options
+            .files
+            .iter()
+            .enumerate()
+            .map(|(n, file)| {
+                let name = file.name().to_string();
                 Button::new(("remove", n))
                     .small()
-                    .h(px(34.))
+                    .ghost()
+                    .rounded_full()
+                    .bg(rgb(BG))
+                    .icon(IconName::Close)
                     .accessibility_label(format!("Remove {name}"))
-                    .when_some(preview(file), |b, p| {
-                        b.child(p.size(px(26.)).object_fit(ObjectFit::Cover).rounded_md())
-                    })
-                    .child(div().text_xs().child(name))
-                    .child(Icon::new(IconName::Close).size(px(12.)))
+                    .tooltip(format!("Remove {name}"))
+                    .debug_selector(move || format!("remove-file-{n}"))
                     .disabled(locked)
-                    .on_click(cx.listener(move |ws, _, _, cx| {
-                        ws.pages[i].options.files.remove(n);
-                        cx.notify();
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        let d = &mut ws.pages[i];
+                        if d.options.files.get(n).is_some_and(|f| f.name() == name) {
+                            d.options.files.remove(n);
+                            d.editor.update(cx, |s, cx| s.focus(w, cx));
+                            cx.notify()
+                        }
                     }))
+            })
+            .collect();
+        for (index, r) in d.options.context_refs.iter().enumerate() {
+            let key = context::chip_key(r);
+            let title = d.ctx_picker.labels.get(&key).unwrap_or(&key).clone();
+            let file = match (r["kind"].as_str(), r["id"].as_str(), self.client.clone()) {
+                (Some("page" | "artifact"), Some(id), Some(client))
+                    if !id.is_empty()
+                        && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') =>
+                {
+                    File::Page(client, id.into())
+                }
+                _ => File::Text(format!(
+                    "{title}\n{}",
+                    r["key"].as_str().or(r["id"].as_str()).unwrap_or_default()
+                )),
+            };
+            entries.push((title.clone(), file));
+            remove.push(
+                Button::new(("context-chip", index))
+                    .small()
+                    .ghost()
+                    .rounded_full()
+                    .bg(rgb(BG))
+                    .icon(IconName::Close)
+                    .accessibility_label(format!("Remove {title}"))
+                    .tooltip(format!("Remove {title}"))
+                    .disabled(locked)
+                    .on_click(cx.listener(move |ws, _, w, cx| {
+                        let d = &mut ws.pages[i];
+                        d.options
+                            .context_refs
+                            .retain(|v| context::chip_key(v) != key);
+                        d.ctx_picker.labels.remove(&key);
+                        d.editor.update(cx, |s, cx| s.focus(w, cx));
+                        cx.notify()
+                    })),
+            );
+        }
+        div()
+            .w_full()
+            .when(d.pasting > 0, |v| v.child("Preparing image…"))
+            .child(div().id(("attachment-strip", i)).child(Files {
+                entries,
+                remove,
+                inline: None,
             }))
     }
 }
@@ -156,7 +212,18 @@ fn paste_attaches_an_image_without_replacing_the_text(cx: &mut TestAppContext) {
         cx.simulate_keystrokes(handle.into(), "secondary-v");
         cx.run_until_parked();
     }
-    cx.read(|cx| {
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    let tile = ui.debug_bounds("preview-file-0").unwrap();
+    ui.simulate_click(tile.center(), Modifiers::default());
+    ui.run_until_parked();
+    assert_eq!(
+        ui.debug_bounds("card-overlay").unwrap().size,
+        size(px(1100.), px(800.))
+    );
+    ui.simulate_keystrokes("right escape");
+    ui.run_until_parked();
+    assert!(ui.debug_bounds("card-overlay").is_none());
+    ui.read(|cx| {
         let d = &view.read(cx).pages[0];
         assert_eq!(d.editor.read(cx).value().as_ref(), "Describe this");
         assert_eq!(d.options.files.len(), 5);
