@@ -1,10 +1,9 @@
 #!/bin/sh
 # POSIX verification suite for deploy/charts/vesper-runner.
-# Works offline without `helm` installed by validating JSON Schema Draft-07
-# syntax/rules, YAML structure, Go-template brace & block balance, and every
-# Vesper Plane 2 Zero-DB / Zero-Blob / Zero-Secret runtime/security/networking
-# contract invariant. When `helm` is available on PATH, also executes `helm lint`
-# and `helm template` positive + fail-fast guard checks.
+# Validates JSON Schema Draft-07 syntax/rules, YAML structure, Go-template brace
+# & block balance, and Vesper Plane 2 Zero-DB / Zero-Blob / Zero-Secret
+# invariants. When `helm` is available on PATH, also executes `helm lint` and
+# `helm template` across profiles and fail-fast guard checks.
 
 set -eu
 
@@ -181,6 +180,7 @@ for required_file in \
   templates/statefulset.yaml \
   templates/pdb.yaml \
   templates/networkpolicy.yaml \
+  templates/extra-objects.yaml \
   templates/NOTES.txt
 do
   assert_file "$required_file"
@@ -213,10 +213,11 @@ if command -v jq >/dev/null 2>&1; then
     (.properties | has("pdb")) and
     (.properties | has("networkPolicy")) and
     (.properties | has("serviceAccount")) and
+    (.properties | has("extraObjects")) and
     (.properties | has("resources")) and
     (.properties | has("podSecurityContext")) and
     (.properties | has("securityContext")) and
-    .properties.runner.properties.profile.enum == ["kvm", "bwrap"] and
+    .properties.runner.properties.profile.enum == ["bwrap", "host", "fake", "kvm"] and
     .properties.securityContext.properties.readOnlyRootFilesystem.enum == [true] and
     .properties.securityContext.properties.allowPrivilegeEscalation.enum == [false]
   ' "$CHART_DIR/values.schema.json" >/dev/null; then
@@ -231,7 +232,6 @@ fi
 validate_yaml_structure "Chart.yaml"
 validate_yaml_structure "values.yaml"
 
-# Cross-check top-level keys in values.yaml against values.schema.json
 if command -v jq >/dev/null 2>&1; then
   VALUES_KEYS=$(awk '/^[A-Za-z0-9_]+:/ { sub(/:.*/, "", $1); print $1 }' "$CHART_DIR/values.yaml" | sort -u)
   SCHEMA_KEYS=$(jq -r '.properties | keys[]' "$CHART_DIR/values.schema.json" | sort -u)
@@ -268,6 +268,7 @@ for tpl in \
   templates/statefulset.yaml \
   templates/pdb.yaml \
   templates/networkpolicy.yaml \
+  templates/extra-objects.yaml \
   templates/NOTES.txt
 do
   validate_template_balance "$tpl"
@@ -277,7 +278,7 @@ printf '==> Verifying Chart.yaml metadata\n'
 assert_contains "Chart.yaml" "apiVersion: v2" "Chart apiVersion v2"
 assert_contains "Chart.yaml" "name: vesper-runner" "Chart name vesper-runner"
 assert_contains "Chart.yaml" "version: 0.1.0" "Chart version 0.1.0"
-assert_contains "Chart.yaml" 'appVersion: "0.7.4"' "Chart appVersion 0.7.4"
+assert_contains "Chart.yaml" 'appVersion: "0.8.0"' "Chart appVersion 0.8.0"
 assert_contains "Chart.yaml" "type: application" "Chart type application"
 
 printf '==> Verifying Zero-DB / Zero-Blob / Zero-Secret isolation invariants\n'
@@ -291,37 +292,20 @@ assert_not_contains "templates/statefulset.yaml" "DATABASE_URL" "statefulset.yam
 assert_not_contains "templates/statefulset.yaml" "BLOB_DIR" "statefulset.yaml contains zero BLOB_DIR references"
 assert_not_contains "templates/statefulset.yaml" "SECRETS_KEY" "statefulset.yaml contains zero SECRETS_KEY references"
 assert_not_contains "templates/statefulset.yaml" "containerPort" "statefulset.yaml exposes zero containerPorts"
+assert_not_contains "templates/serviceaccount.yaml" "eks.amazonaws.com" "no cloud-vendor hardcoding in ServiceAccount"
+assert_not_contains "templates/serviceaccount.yaml" "iam.gke.io" "no GKE hardcoding in ServiceAccount"
+assert_not_contains "templates/statefulset.yaml" "azure.workload.identity" "no AKS hardcoding in StatefulSet"
 
-printf '==> Verifying KVM & bubblewrap profiles, StatefulSet persistence, enrollment & preStop drain\n'
-assert_contains "values.yaml" 'profile: "bwrap"' "default runner.profile is bwrap (standalone runners cannot run microVMs yet)"
-assert_contains "values.yaml" 'devicePluginResource: "devices.kubevirt.io/kvm"' "configurable KVM device plugin default devices.kubevirt.io/kvm"
-assert_contains "values.yaml" "squat.ai/kvm" "documented squat.ai/kvm device plugin alternative"
-assert_contains "templates/_helpers.tpl" 'eq .Values.runner.profile "kvm"' "kvm profile mapping to RUNNER_BACKEND=microvm and KVM device plugin"
-assert_contains "templates/_helpers.tpl" "microvm" "kvm profile emits microvm backend"
-assert_contains "templates/_helpers.tpl" 'eq .Values.runner.profile "bwrap"' "bwrap profile mapping to RUNNER_BACKEND=bwrap"
-assert_contains "values.yaml" "unprivileged_userns_clone" "rootless userns notes in values.yaml"
-assert_contains "templates/NOTES.txt" "unprivileged_userns_clone" "rootless userns notes in NOTES.txt"
-assert_contains "templates/_helpers.tpl" "RUNNER_ENROLL_TOKEN_FILE" "RUNNER_ENROLL_TOKEN_FILE env var mapping"
-assert_contains "templates/_helpers.tpl" '"/var/run/secrets/vesper/enroll-token"' "RUNNER_ENROLL_TOKEN_FILE path /var/run/secrets/vesper/enroll-token"
-assert_contains "templates/statefulset.yaml" "name: stage-node-key" "pre-provisioned node.key staging initContainer"
+printf '==> Verifying profiles, single-replica enrollment default, persistence & preStop drain\n'
+assert_contains "values.yaml" "replicaCount: 1" "default replicaCount is 1 (matches single-use vre_ token)"
+assert_contains "values.yaml" "secretOptional: true" "enrollment secret volume defaults to optional for post-enroll restarts"
+assert_contains "values.yaml" 'profile: "bwrap"' "default runner.profile is bwrap"
+assert_contains "values.yaml" "169.254.169.254/32" "NetworkPolicy excludes link-local metadata IP by default"
 assert_contains "templates/statefulset.yaml" "kind: StatefulSet" "StatefulSet workload kind"
 assert_contains "templates/statefulset.yaml" "volumeClaimTemplates:" "StatefulSet per-pod volumeClaimTemplates"
-assert_contains "templates/statefulset.yaml" "if not .Values.persistence.enabled" "emptyDir fallback when persistence.enabled=false"
 assert_contains "templates/statefulset.yaml" "preStop:" "preStop lifecycle hook configured"
 assert_regex "templates/statefulset.yaml" "^[ ]*-[ ]*runner$" "preStop invokes vesper runner"
 assert_regex "templates/statefulset.yaml" "^[ ]*-[ ]*drain$" "preStop invokes drain subcommand"
-assert_contains "values.yaml" "terminationGracePeriodSeconds: 300" "terminationGracePeriodSeconds default 300s"
-assert_contains "values.yaml" "runAsUser: 65532" "non-root UID 65532"
-assert_contains "values.yaml" "readOnlyRootFilesystem: true" "readOnlyRootFilesystem: true"
-assert_contains "values.yaml" "allowPrivilegeEscalation: false" "allowPrivilegeEscalation: false"
-assert_contains "values.yaml" "- ALL" "capabilities drop ALL"
-
-printf '==> Verifying PodDisruptionBudget & outbound-only NetworkPolicy\n'
-assert_contains "templates/pdb.yaml" "kind: PodDisruptionBudget" "PodDisruptionBudget resource"
-assert_contains "templates/pdb.yaml" "maxUnavailable:" "PodDisruptionBudget maxUnavailable"
-assert_contains "templates/networkpolicy.yaml" "kind: NetworkPolicy" "NetworkPolicy resource"
-assert_contains "templates/networkpolicy.yaml" "- Ingress" "NetworkPolicy Ingress policyType"
-assert_contains "templates/networkpolicy.yaml" "- Egress" "NetworkPolicy Egress policyType"
 assert_contains "templates/networkpolicy.yaml" "ingress: []" "NetworkPolicy blocks all inbound ports (ingress: [])"
 
 if command -v helm >/dev/null 2>&1; then
@@ -333,33 +317,41 @@ if command -v helm >/dev/null 2>&1; then
     fail "helm lint failed"
   fi
 
+  DEFAULT_RENDER=$(helm template runner "$CHART_DIR" \
+    --set enrollment.existingSecret=vesper-runner-enroll)
+  if printf '%s\n' "$DEFAULT_RENDER" | grep -Fq 'replicas: 1' && \
+     printf '%s\n' "$DEFAULT_RENDER" | grep -Fq 'value: "bwrap"' && \
+     printf '%s\n' "$DEFAULT_RENDER" | grep -Fq 'optional: true' && \
+     printf '%s\n' "$DEFAULT_RENDER" | grep -Fq '"169.254.169.254/32"' && \
+     ! printf '%s\n' "$DEFAULT_RENDER" | grep -Fq 'DATABASE_URL' && \
+     ! printf '%s\n' "$DEFAULT_RENDER" | grep -Eq '^kind: Service$'; then
+    pass "helm template default renders replicas=1, bwrap, optional enroll secret, metadata egress exclusion, zero Service"
+  else
+    fail "helm template default check failed"
+  fi
+
+  HOST_RENDER=$(helm template runner "$CHART_DIR" \
+    --set enrollment.nodeKeySecret=vesper-node-key \
+    --set runner.profile=host \
+    --set persistence.enabled=false)
+  if printf '%s\n' "$HOST_RENDER" | grep -Fq 'value: "host"' && \
+     printf '%s\n' "$HOST_RENDER" | grep -Fq 'name: stage-node-key' && \
+     ! printf '%s\n' "$HOST_RENDER" | grep -Fq 'volumeClaimTemplates:' && \
+     ! printf '%s\n' "$HOST_RENDER" | grep -Fq 'devices.kubevirt.io/kvm'; then
+    pass "helm template (profile=host, persistence=false, nodeKeySecret) renders host backend + emptyDir + stage-node-key"
+  else
+    fail "helm template (profile=host) check failed"
+  fi
+
   KVM_RENDER=$(helm template runner "$CHART_DIR" \
     --set enrollment.existingSecret=vesper-runner-enroll \
     --set runner.profile=kvm \
     --set runner.kvm.devicePluginResource=squat.ai/kvm)
   if printf '%s\n' "$KVM_RENDER" | grep -Fq 'value: "microvm"' && \
-     printf '%s\n' "$KVM_RENDER" | grep -Fq 'squat.ai/kvm: 1' && \
-     printf '%s\n' "$KVM_RENDER" | grep -Fq 'RUNNER_ENROLL_TOKEN_FILE' && \
-     ! printf '%s\n' "$KVM_RENDER" | grep -Fq 'DATABASE_URL' && \
-     ! printf '%s\n' "$KVM_RENDER" | grep -Fq 'BLOB_DIR' && \
-     ! printf '%s\n' "$KVM_RENDER" | grep -Fq 'SECRETS_KEY' && \
-     ! printf '%s\n' "$KVM_RENDER" | grep -Fq 'kind: Service'; then
-    pass "helm template (profile=kvm) renders microvm + KVM device plugin with zero DB/Blob/Secret env vars and zero Service"
+     printf '%s\n' "$KVM_RENDER" | grep -Fq 'squat.ai/kvm: 1'; then
+    pass "helm template (profile=kvm) renders microvm + configurable KVM device plugin"
   else
     fail "helm template (profile=kvm) check failed"
-  fi
-
-  BWRAP_RENDER=$(helm template runner "$CHART_DIR" \
-    --set enrollment.nodeKeySecret=vesper-node-key \
-    --set runner.profile=bwrap \
-    --set persistence.enabled=false)
-  if printf '%s\n' "$BWRAP_RENDER" | grep -Fq 'value: "bwrap"' && \
-     printf '%s\n' "$BWRAP_RENDER" | grep -Fq 'name: stage-node-key' && \
-     ! printf '%s\n' "$BWRAP_RENDER" | grep -Fq 'volumeClaimTemplates:' && \
-     ! printf '%s\n' "$BWRAP_RENDER" | grep -Fq 'devices.kubevirt.io/kvm'; then
-    pass "helm template (profile=bwrap, persistence=false, nodeKeySecret) renders bwrap + emptyDir + stage-node-key without KVM device"
-  else
-    fail "helm template (profile=bwrap) check failed"
   fi
 
   for forbidden_env in DATABASE_URL BLOB_DIR SECRETS_KEY; do

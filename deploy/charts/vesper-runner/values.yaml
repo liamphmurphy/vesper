@@ -2,8 +2,14 @@
 # Compute nodes connect outbound over WebSocket (`WS /api/v1/runner-nodes/ws`)
 # and CAS HTTP (`/api/v1/runner-nodes/blobs/*`) with zero inbound ports, zero
 # Kubernetes Service, and zero access to DATABASE_URL, BLOB_DIR, or SECRETS_KEY.
+#
+# Note on scaling with single-use `vre_` enrollment tokens:
+# Each `vre_` token can only be redeemed once. Start with `replicaCount: 1`
+# (the default); once pod-0 has persisted `${RUNNER_DATA_DIR}/node.key` on its
+# PVC, rotate the enrollment Secret with a fresh `vre_` token before scaling up
+# each additional replica (or pre-provision per-pod credentials).
 
-replicaCount: 2
+replicaCount: 1
 
 nameOverride: ""
 fullnameOverride: ""
@@ -28,6 +34,9 @@ enrollment:
   # `RUNNER_ENROLL_TOKEN_FILE=/var/run/secrets/vesper/enroll-token`.
   existingSecret: ""
   secretKey: "enroll-token"
+  # Mount the one-time enrollment Secret as optional so deleting it after initial
+  # enrollment does not block pod restarts once `node.key` is persisted on the PVC.
+  secretOptional: true
   # Alternative pre-provisioned Kubernetes Secret containing a `vrn_...`
   # credential staged to `${RUNNER_DATA_DIR}/node.key` (`0600`) before startup.
   nodeKeySecret: ""
@@ -40,17 +49,18 @@ enrollment:
   nodeToken: ""
 
 # Execution profile and runtime tuning.
-# - `profile: "bwrap"` (default) runs rootless bubblewrap sandboxes (`RUNNER_BACKEND=bwrap`)
-#   with no `/dev/kvm` requirement. Note for rootless user namespaces: the host
-#   node kernel must permit unprivileged userns (`kernel.unprivileged_userns_clone=1`
-#   / Ubuntu `kernel.apparmor_restrict_unprivileged_userns=0` or a custom AppArmor/
-#   seccomp profile allowing `CLONE_NEWUSER`, e.g. Kubernetes `hostUsers: false` on
-#   1.30+ or a `Localhost` seccomp profile if `RuntimeDefault` blocks nested `unshare`).
-# - `profile: "kvm"` requests a Kubernetes KVM device plugin resource (such as
+# - `profile: "bwrap"` (default): rootless bubblewrap sandboxes (`RUNNER_BACKEND=bwrap`)
+#   with no `/dev/kvm` requirement. Requires unprivileged user namespaces on the
+#   host node (`kernel.unprivileged_userns_clone=1` / permissive seccomp/AppArmor).
+# - `profile: "host"`: runs turns directly inside the pod container (`RUNNER_BACKEND=host`)
+#   when the Kubernetes runtime/sandbox (e.g. gVisor, Kata, hardened containerd)
+#   already provides isolation and blocks nested `CLONE_NEWUSER`.
+# - `profile: "fake"`: synthetic test harness mode (`RUNNER_BACKEND=fake`, requires
+#   `RUNNER_CLAUDE_BIN` and `RUNNER_CODEX_BIN` via `runner.extraEnv`).
+# - `profile: "kvm"`: requests a Kubernetes KVM device plugin resource (such as
 #   `devices.kubevirt.io/kvm: 1` or `squat.ai/kvm: 1`) and sets
 #   `RUNNER_BACKEND=microvm`. NOTE: a standalone `vesper runner` cannot run
-#   microVMs yet and refuses to start with that backend, so the pod exits with an
-#   explanatory error. Use `bwrap`; microVM turns run through `vesper app`.
+#   microVMs yet and refuses to start with that backend.
 runner:
   profile: "bwrap"
   slots: 4
@@ -91,24 +101,24 @@ pdb:
   maxUnavailable: 1
 
 # Outbound-only NetworkPolicy: blocks all inbound traffic (`ingress: []`) while
-# permitting DNS and outbound HTTPS/WSS egress to the Control Plane and registries.
+# permitting DNS and outbound HTTPS/WSS egress. Excludes link-local cloud
+# metadata (`169.254.169.254/32`) from `0.0.0.0/0` egress by default.
 networkPolicy:
   enabled: true
   allowDnsEgress: true
   egressCidrs:
     - "0.0.0.0/0"
+  egressExceptCidrs:
+    - "169.254.169.254/32"
 
-# ServiceAccount with cloud Workload Identity helpers (EKS IRSA, GKE WI, AKS WI).
+# Standard Kubernetes ServiceAccount.
+# For cloud Workload Identity, configure `annotations` and set
+# `automountServiceAccountToken: true` (plus `podLabels` when needed).
 serviceAccount:
   create: true
   name: ""
   automountServiceAccountToken: false
   annotations: {}
-  workloadIdentity:
-    eksRoleArn: ""
-    gkeServiceAccount: ""
-    aksClientId: ""
-    aksTenantId: ""
 
 resources:
   requests:
@@ -138,7 +148,7 @@ securityContext:
     drop:
       - ALL
 
-podManagementPolicy: "Parallel"
+podManagementPolicy: "OrderedReady"
 runtimeClassName: ""
 podAnnotations: {}
 podLabels: {}
@@ -147,3 +157,10 @@ tolerations: []
 affinity: {}
 topologySpreadConstraints: []
 priorityClassName: ""
+
+# Extensibility hooks for cluster/cloud-specific sidecars, volumes, and extra manifests.
+extraInitContainers: []
+extraContainers: []
+extraVolumes: []
+extraVolumeMounts: []
+extraObjects: []

@@ -6,10 +6,14 @@ Vesper Execution Plane ({{ .Chart.Name }} v{{ .Chart.Version }}, appVersion {{ .
    - Control Plane: {{ .Values.controlPlane.serverUrl }} (outbound WS /api/v1/runner-nodes/ws + CAS HTTP)
    - Inbound Ports: None (zero Kubernetes Service, outbound-only NetworkPolicy={{ .Values.networkPolicy.enabled }})
    {{- if eq .Values.runner.profile "kvm" }}
-   - WARNING:       a standalone `vesper runner` cannot run microVMs yet and exits with RUNNER_BACKEND=microvm; use runner.profile=bwrap.
+   - WARNING:       a standalone `vesper runner` cannot run microVMs yet and exits with RUNNER_BACKEND=microvm; use runner.profile=bwrap or host.
    - KVM Device:    {{ .Values.runner.kvm.devicePluginResource }}: {{ int .Values.runner.kvm.deviceCount }}
+   {{- else if eq .Values.runner.profile "host" }}
+   - Host Mode:     Direct pod execution (`RUNNER_BACKEND=host`). Relies on Kubernetes container/runtime isolation (e.g. gVisor/Kata/hardened pod).
+   {{- else if eq .Values.runner.profile "fake" }}
+   - Fake Mode:     Synthetic test harness mode (`RUNNER_BACKEND=fake`).
    {{- else }}
-   - Bubblewrap:    Rootless user namespaces (`RUNNER_BACKEND=bwrap`). Ensure worker nodes permit unprivileged userns (`kernel.unprivileged_userns_clone=1` / AppArmor userns profile) and `CLONE_NEWUSER` under your node seccomp policy.
+   - Bubblewrap:    Rootless user namespaces (`RUNNER_BACKEND=bwrap`). Ensure worker nodes permit unprivileged userns (`kernel.unprivileged_userns_clone=1` / AppArmor userns profile) and `CLONE_NEWUSER` under your node seccomp policy, or use `runner.profile=host` inside isolated container runtimes.
    {{- end }}
    {{- if .Values.persistence.enabled }}
    - Runner Data:   volumeClaimTemplates `runner-data` ({{ .Values.persistence.size }}) -> {{ .Values.runner.dataDir }}
@@ -18,6 +22,9 @@ Vesper Execution Plane ({{ .Chart.Name }} v{{ .Chart.Version }}, appVersion {{ .
    {{- end }}
    - Graceful Drain: preStop `vesper runner drain --timeout-secs {{ int .Values.lifecycle.drainTimeoutSeconds }}` (terminationGracePeriodSeconds={{ int .Values.lifecycle.terminationGracePeriodSeconds }})
 
-2. Verify Rollout & Node Registration
+2. Scaling Note
+   Enrollment tokens (`vre_...`) are single-use. After pod-0 persists `{{ .Values.runner.dataDir }}/node.key`, rotate the enrollment Secret with a fresh `vre_` code before scaling up each additional replica.
+
+3. Verify Rollout & Node Registration
    kubectl -n {{ .Release.Namespace }} rollout status statefulset/{{ include "vesper-runner.fullname" . }}
    kubectl -n {{ .Release.Namespace }} logs statefulset/{{ include "vesper-runner.fullname" . }}
