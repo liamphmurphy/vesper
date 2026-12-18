@@ -3,7 +3,7 @@
 //! host tarball cache, memory-aware Cargo settings, failure detail formatting,
 //! and Postgres content-addressed `pr_gate_results` caching.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -26,7 +26,10 @@ use crate::prgates::config::{
     ArtifactSpec, CommandSpec, DEFAULT_COMMAND_TIMEOUT_S, ResolvedConfig, effective_lane,
     match_any_glob,
 };
-use crate::prgates::eval::clip_tail;
+use crate::prgates::eval::{
+    GateResult, OUTCOME_DEFERRED, OUTCOME_ERROR, OUTCOME_NOT_APPLICABLE, STATUS_FAILED,
+    STATUS_SKIPPED, SubcommandResult, clip_tail,
+};
 use crate::store::pr_gate_results::{
     NewPrGateResult, StoredPrGateResult, get_pr_gate_result, upsert_pr_gate_result,
 };
@@ -181,6 +184,80 @@ impl CapabilityProbes {
             map.entry(cap.to_string())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
         )
+    }
+
+    /// Fast pre-flight check for a non-artifact capability before launching
+    /// slow Tier 2 pools.
+    ///
+    /// For `mac`, this only verifies that `VESPER_MACOS=1` is enabled in the
+    /// execution environment so missing-capability runs fail immediately (<1s)
+    /// without delaying healthy runs on a 60–120s cold Tart VM boot (the full
+    /// `mac /usr/bin/true && mac swift --version` probe still runs lazily in
+    /// the `mac` lane). All other capabilities delegate to [`Self::probe`] and
+    /// warm the per-evaluation probe cache.
+    pub async fn preflight_probe(
+        &self,
+        r: &Runner,
+        ctx: &Ctx,
+        run_id: Uuid,
+        cap: &str,
+        env: &HashMap<String, String>,
+        networks: &[String],
+    ) -> Result<(), String> {
+        let cap_norm = cap.trim().to_ascii_lowercase();
+        if cap_norm.is_empty() || cap_norm == "linux" {
+            return Ok(());
+        }
+        if cap_norm != "mac" {
+            return self.probe(r, ctx, run_id, &cap_norm, env, networks).await;
+        }
+        if let Some(cached) = self.results.lock().await.get(&cap_norm).cloned() {
+            return cached;
+        }
+        let kl = self.key_lock(&cap_norm);
+        let _guard = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => return Err("context canceled".into()),
+            g = kl.lock() => g,
+        };
+        if let Some(cached) = self.results.lock().await.get(&cap_norm).cloned() {
+            return cached;
+        }
+        let script = r#"if [ "${VESPER_MACOS:-}" != "1" ]; then
+  echo "VESPER_MACOS_DISABLED"
+  exit 10
+fi
+"#;
+        let (out, code, _to, err) = r
+            .run_gate_script_streaming_v2(
+                ctx,
+                run_id,
+                "vesper-preflight-mac",
+                script,
+                env,
+                networks,
+                Duration::from_secs(5),
+                None,
+            )
+            .await;
+        if let Some(e) = err {
+            let res = if code == Some(10) || out.contains("VESPER_MACOS_DISABLED") {
+                Err("macOS capability (VESPER_MACOS=1) is not enabled for this run".into())
+            } else {
+                Err(format!(
+                    "macOS pre-flight probe failed: {}",
+                    last_line(&out, Some(&e))
+                ))
+            };
+            if !ctx.is_cancelled() {
+                self.results.lock().await.insert(cap_norm, res.clone());
+            }
+            return res;
+        }
+        // Intentionally do NOT cache Ok(()) for `mac`: `prepare_command` must
+        // still run the full `mac /usr/bin/true && mac swift --version` check
+        // in the `mac` lane once Tier 2 starts.
+        Ok(())
     }
 
     /// Probes a single non-artifact capability `cap` inside the workspace.
@@ -448,6 +525,14 @@ impl ArtifactManager {
             built: StdMutex::new(HashMap::new()),
             mac_staged: StdMutex::new(HashMap::new()),
         }
+    }
+
+    pub fn artifacts_map(&self) -> &HashMap<String, ArtifactSpec> {
+        &self.artifacts
+    }
+
+    pub fn required_capabilities_for_command(&self, cmd: &CommandSpec) -> Vec<String> {
+        required_capabilities(cmd, &self.artifacts)
     }
 
     fn built_cell(&self, id: &str) -> Arc<OnceCell<Result<(), String>>> {
@@ -1246,6 +1331,127 @@ pub async fn flush_persistent_gate_results(
     }
 }
 
+/// Collects normalized non-artifact capability names required by `cmd`
+/// (including capabilities inherited from any `artifact:<id>` dependency).
+/// Excludes `"linux"`, which is always satisfied locally.
+pub fn required_capabilities(
+    cmd: &CommandSpec,
+    artifacts: &HashMap<String, ArtifactSpec>,
+) -> Vec<String> {
+    let mut caps = Vec::new();
+    let mut push_cap = |raw: &str| {
+        let norm = raw.trim().to_ascii_lowercase();
+        if !norm.is_empty() && norm != "linux" && !caps.contains(&norm) {
+            caps.push(norm);
+        }
+    };
+    for need in &cmd.needs {
+        if let Some(art_id) = need.trim().strip_prefix("artifact:") {
+            if let Some(art) = artifacts.get(art_id) {
+                for art_need in &art.needs {
+                    if !art_need.trim().starts_with("artifact:") {
+                        push_cap(art_need);
+                    }
+                }
+            }
+        } else {
+            push_cap(need);
+        }
+    }
+    caps
+}
+
+/// Deterministic summary explaining why a Tier 2 gate was skipped after a
+/// pre-flight capability check failed.
+pub fn format_preflight_skip_summary(failed_caps: &BTreeMap<String, String>) -> String {
+    if let Some((cap, err)) = failed_caps.iter().next() {
+        format!("Skipped: pre-flight capability check failed ({cap}: {err})")
+    } else {
+        "Skipped: pre-flight capability check failed".into()
+    }
+}
+
+/// Builds the [`GateResult`] for a matched Tier 2 command gate when one or
+/// more required capabilities failed pre-flight checks.
+///
+/// Commands whose required capabilities failed are marked `STATUS_FAILED` /
+/// `OUTCOME_ERROR` (`probe_failed`), `where: ci` commands stay deferred, and
+/// unaffected local commands are marked `STATUS_SKIPPED` so slow pools never
+/// launch for a run already guaranteed to end inconclusive.
+pub fn build_preflight_gate_result(
+    matched: &[CommandSpec],
+    artifacts: &HashMap<String, ArtifactSpec>,
+    failed_caps: &BTreeMap<String, String>,
+    source: &str,
+) -> GateResult {
+    let mut subcmds = Vec::with_capacity(matched.len());
+    let mut first_fail: Option<(&CommandSpec, &str)> = None;
+    for cmd in matched {
+        if cmd.run_where.eq_ignore_ascii_case("ci") {
+            let ci_label = if cmd.ci_job.is_empty() {
+                "where: ci".into()
+            } else {
+                format!("ci: {}", cmd.ci_job)
+            };
+            subcmds.push(SubcommandResult {
+                name: cmd.name.clone(),
+                command: ci_label,
+                status: STATUS_SKIPPED.into(),
+                outcome: OUTCOME_DEFERRED.into(),
+                ..SubcommandResult::default()
+            });
+            continue;
+        }
+        let reqs = required_capabilities(cmd, artifacts);
+        if let Some((_, err)) = reqs
+            .iter()
+            .find_map(|cap| failed_caps.get(cap).map(|e| (cap, e.as_str())))
+        {
+            if first_fail.is_none() {
+                first_fail = Some((cmd, err));
+            }
+            subcmds.push(SubcommandResult {
+                name: cmd.name.clone(),
+                command: cmd.run.clone(),
+                status: STATUS_FAILED.into(),
+                outcome: OUTCOME_ERROR.into(),
+                cause_code: "probe_failed".into(),
+                ..SubcommandResult::default()
+            });
+        } else {
+            subcmds.push(SubcommandResult {
+                name: cmd.name.clone(),
+                command: cmd.run.clone(),
+                status: STATUS_SKIPPED.into(),
+                outcome: OUTCOME_NOT_APPLICABLE.into(),
+                ..SubcommandResult::default()
+            });
+        }
+    }
+    if let Some((cmd, err)) = first_fail {
+        GateResult {
+            status: STATUS_FAILED.into(),
+            outcome: OUTCOME_ERROR.into(),
+            cause_code: "probe_failed".into(),
+            summary: format!("{} could not run ({err})", cmd.name),
+            detail: err.to_string(),
+            command: cmd.run.clone(),
+            source: source.into(),
+            subcommands: subcmds,
+            ..GateResult::default()
+        }
+    } else {
+        GateResult {
+            status: STATUS_SKIPPED.into(),
+            outcome: OUTCOME_NOT_APPLICABLE.into(),
+            summary: format_preflight_skip_summary(failed_caps),
+            source: source.into(),
+            subcommands: subcmds,
+            ..GateResult::default()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1259,5 +1465,87 @@ mod tests {
         assert_eq!(gate_cargo_jobs_for(GATE_LINT, 8192), "2");
         assert_eq!(gate_cargo_jobs_for(GATE_TESTS, 8192), "2");
         assert_eq!(gate_cargo_jobs_for(GATE_BUILD, 16384), "4");
+    }
+
+    #[test]
+    fn required_capabilities_collects_direct_and_artifact_needs_excluding_linux() {
+        let mut artifacts = HashMap::new();
+        artifacts.insert(
+            "rust-ffi".into(),
+            ArtifactSpec {
+                id: "rust-ffi".into(),
+                needs: vec!["linux".into(), "apple-sysroot".into()],
+                ..ArtifactSpec::default()
+            },
+        );
+        let cmd = CommandSpec {
+            name: "macOS Swift build".into(),
+            needs: vec!["mac".into(), "artifact:rust-ffi".into(), "LINUX".into()],
+            ..CommandSpec::default()
+        };
+        assert_eq!(
+            required_capabilities(&cmd, &artifacts),
+            vec!["mac".to_string(), "apple-sysroot".to_string()]
+        );
+    }
+
+    #[test]
+    fn preflight_gate_result_fails_blocked_commands_and_skips_siblings() {
+        let artifacts = HashMap::new();
+        let failed_caps = BTreeMap::from([(
+            "mac".to_string(),
+            "macOS capability (VESPER_MACOS=1) is not enabled for this run".to_string(),
+        )]);
+        let cmds = vec![
+            CommandSpec {
+                name: "Rust binaries build".into(),
+                run: "make build-rust-bins-changed".into(),
+                needs: vec!["linux".into(), "toolchain".into()],
+                ..CommandSpec::default()
+            },
+            CommandSpec {
+                name: "macOS Swift build".into(),
+                run: "mac make -C macos swift-build".into(),
+                needs: vec!["mac".into()],
+                ..CommandSpec::default()
+            },
+            CommandSpec {
+                name: "Live stack e2e".into(),
+                run_where: "ci".into(),
+                ci_job: "macos-e2e".into(),
+                ..CommandSpec::default()
+            },
+        ];
+        let res =
+            build_preflight_gate_result(&cmds, &artifacts, &failed_caps, ".vesper/gates.yaml");
+        assert_eq!(res.status, STATUS_FAILED);
+        assert_eq!(res.outcome, OUTCOME_ERROR);
+        assert_eq!(res.cause_code, "probe_failed");
+        assert_eq!(res.subcommands.len(), 3);
+        assert_eq!(res.subcommands[0].status, STATUS_SKIPPED);
+        assert_eq!(res.subcommands[0].outcome, OUTCOME_NOT_APPLICABLE);
+        assert_eq!(res.subcommands[1].status, STATUS_FAILED);
+        assert_eq!(res.subcommands[1].outcome, OUTCOME_ERROR);
+        assert_eq!(res.subcommands[1].cause_code, "probe_failed");
+        assert_eq!(res.subcommands[2].status, STATUS_SKIPPED);
+        assert_eq!(res.subcommands[2].outcome, OUTCOME_DEFERRED);
+
+        // A gate whose commands don't require the failed capability is skipped cleanly.
+        let lint_cmds = vec![CommandSpec {
+            name: "Rust fmt & clippy".into(),
+            run: "make lint-rust-changed".into(),
+            needs: vec!["linux".into(), "toolchain".into()],
+            ..CommandSpec::default()
+        }];
+        let lint_res =
+            build_preflight_gate_result(&lint_cmds, &artifacts, &failed_caps, ".vesper/gates.yaml");
+        assert_eq!(lint_res.status, STATUS_SKIPPED);
+        assert_eq!(lint_res.outcome, OUTCOME_NOT_APPLICABLE);
+        assert!(
+            lint_res
+                .summary
+                .contains("pre-flight capability check failed")
+        );
+        assert_eq!(lint_res.subcommands[0].status, STATUS_SKIPPED);
     }
 }

@@ -14,7 +14,7 @@
 //! - [`Runner::draft_pr_backup`]: without it no draft PR is opened before Tier 2, which is
 //!   best-effort anyway.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1471,6 +1471,217 @@ impl Tier2<'_> {
         )
     }
 
+    /// Pre-flight probes every non-artifact capability (`needs`) required by
+    /// matched, non-CI, uncached Tier 2 commands before launching any slow
+    /// build/lint/test pools. Returns the map of failed capabilities (`cap -> err`).
+    async fn preflight_capabilities(&self, p: &Policy) -> BTreeMap<String, String> {
+        let input = self.run.input;
+        let cmds = &self.resolved.config.commands;
+        let gates: [(bool, &str, &[CommandSpec]); 4] = [
+            (p.build, GATE_BUILD, &cmds.build),
+            (p.lint, GATE_LINT, &cmds.lint),
+            (
+                p.tests && !(input.draft && input.policy.is_draft_exempt()),
+                GATE_TESTS,
+                &cmds.tests,
+            ),
+            (p.codegen_sync, GATE_CODEGEN_SYNC, &cmds.codegen),
+        ];
+
+        let mut unique_caps: BTreeSet<String> = BTreeSet::new();
+        for (enabled, id, gate_cmds) in gates {
+            if !enabled || gate_cmds.is_empty() {
+                continue;
+            }
+            let matched = match_changed_commands(gate_cmds, self.changed_paths);
+            if matched.is_empty() {
+                continue;
+            }
+            let src = self
+                .resolved
+                .category_src
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
+            if self.can_use_tier2_cache {
+                let cache_key = pr_gate_tier2_command_key(
+                    &input.dir,
+                    &input.base_sha,
+                    &input.head_sha,
+                    id,
+                    &src,
+                    &matched,
+                    self.changed_paths,
+                );
+                if self
+                    .run
+                    .c
+                    .pr_gate_cache
+                    .as_deref()
+                    .and_then(|c| c.get(&cache_key))
+                    .is_some()
+                {
+                    continue;
+                }
+            }
+            for cmd in &matched {
+                if cmd.run_where.eq_ignore_ascii_case("ci") {
+                    continue;
+                }
+                if cmd.hermetic
+                    && self.can_use_persistent_cache
+                    && !cmd.run.trim().is_empty()
+                    && let Some(entries) = self.head_ls_tree().await
+                {
+                    let check_hash = super::pr_gates_v2::compute_check_hash(id, cmd);
+                    let tc_hash = self.toolchain_hash(&HashMap::new()).await;
+                    let tree_hash = super::pr_gates_v2::compute_input_tree_hash(&entries, cmd);
+                    if super::pr_gates_v2::lookup_persistent_gate_result(
+                        self.run.r,
+                        self.run.ctx,
+                        &self.repo_key,
+                        &check_hash,
+                        &tc_hash,
+                        &tree_hash,
+                    )
+                    .await
+                    .is_some()
+                    {
+                        continue;
+                    }
+                }
+                for cap in self.artifacts.required_capabilities_for_command(cmd) {
+                    unique_caps.insert(cap);
+                }
+            }
+        }
+        if unique_caps.is_empty() {
+            return BTreeMap::new();
+        }
+
+        let mut env = HashMap::new();
+        let mut networks = Vec::new();
+        if let Some(te) = &self.run.c.turn_env
+            && let Some((service_env, nets)) = te.service_env(self.run.ctx).await
+        {
+            env.extend(service_env);
+            networks = nets;
+        }
+        let run_id = self.run.c.run.id;
+        let caps: Vec<String> = unique_caps.into_iter().collect();
+        let results = join_all(caps.iter().map(|cap| async {
+            let res = self
+                .probes
+                .preflight_probe(self.run.r, self.run.ctx, run_id, cap, &env, &networks)
+                .await;
+            (cap.clone(), res)
+        }))
+        .await;
+        let mut failed = BTreeMap::new();
+        for (cap, res) in results {
+            if let Err(err) = res {
+                failed.insert(cap, err);
+            }
+        }
+        failed
+    }
+
+    /// Records the short-circuited result of a Tier 2 command gate when
+    /// pre-flight capability checks failed.
+    async fn record_preflight_failure(
+        &self,
+        enabled: bool,
+        id: &str,
+        name: &str,
+        cmds: &[CommandSpec],
+        failed_caps: &BTreeMap<String, String>,
+    ) {
+        if !enabled {
+            return;
+        }
+        let input = self.run.input;
+        let src = self
+            .resolved
+            .category_src
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        let matched = match_changed_commands(cmds, self.changed_paths);
+        let cmd_label = match matched.as_slice() {
+            [] => String::new(),
+            [one] => {
+                if one.run_where.eq_ignore_ascii_case("ci") {
+                    if one.ci_job.is_empty() {
+                        "where: ci".into()
+                    } else {
+                        format!("ci: {}", one.ci_job)
+                    }
+                } else {
+                    one.run.clone()
+                }
+            }
+            [first, ..] => format!("{} commands ({}, …)", matched.len(), first.name),
+        };
+        let check = async {
+            if cmds.is_empty() {
+                return GateResult {
+                    status: STATUS_SKIPPED.into(),
+                    outcome: OUTCOME_NOT_APPLICABLE.into(),
+                    summary: format!("No {id} command configured or inferred for this repo"),
+                    source: SOURCE_NONE.into(),
+                    ..GateResult::default()
+                };
+            }
+            if matched.is_empty() {
+                return GateResult {
+                    status: STATUS_SKIPPED.into(),
+                    outcome: OUTCOME_NOT_APPLICABLE.into(),
+                    summary: "No changed files matched when_changed filters".into(),
+                    source: src.clone(),
+                    ..GateResult::default()
+                };
+            }
+            if input.draft && input.policy.is_draft_exempt() && id == GATE_TESTS {
+                return GateResult {
+                    status: STATUS_SKIPPED.into(),
+                    outcome: OUTCOME_NOT_APPLICABLE.into(),
+                    summary: "Draft PR exempt from full test run".into(),
+                    source: src.clone(),
+                    ..GateResult::default()
+                };
+            }
+            super::pr_gates_v2::build_preflight_gate_result(
+                &matched,
+                self.artifacts.artifacts_map(),
+                failed_caps,
+                &src,
+            )
+        };
+        self.run
+            .run_check(id, name, 2, "verification", &src, &cmd_label, check)
+            .await;
+    }
+
+    async fn record_preflight_skip(
+        &self,
+        id: &str,
+        name: &str,
+        source: &str,
+        failed_caps: &BTreeMap<String, String>,
+    ) {
+        let summary = super::pr_gates_v2::format_preflight_skip_summary(failed_caps);
+        self.run
+            .run_check(id, name, 2, "verification", source, "", async move {
+                GateResult {
+                    status: STATUS_SKIPPED.into(),
+                    outcome: OUTCOME_NOT_APPLICABLE.into(),
+                    summary,
+                    ..GateResult::default()
+                }
+            })
+            .await;
+    }
+
     /// A Tier 2 command-based gate, run in the credential-free workspace.
     async fn run_cmd_gate(
         &self,
@@ -2454,58 +2665,107 @@ impl Runner {
             lane_locks: Mutex::new(HashMap::new()),
         };
 
-        // Independent Tier 2 gates run concurrently: build, lint, tests
-        // (waiting per lane for build) and unwired exports. Codegen sync runs
-        // afterwards on its own: generators can mutate files in place.
+        // Pre-flight check declared `needs` capabilities before launching slow
+        // Tier 2 pools so runs missing a required capability (such as `mac`
+        // when VESPER_MACOS!=1, `test-db`, or `toolchain`) fail fast instead
+        // of burning minutes on sibling pools first.
         let cmds = &resolved.config.commands;
-        let build = async {
-            if p.build {
-                t2.run_cmd_gate(
-                    true,
-                    GATE_BUILD,
-                    "Build / typecheck passes",
-                    &cmds.build,
-                    false,
-                    true,
-                )
-                .await;
-                t2.close_all_build_lanes();
-            }
-        };
-        let lint = async {
-            if p.lint {
-                t2.run_cmd_gate(
-                    true,
-                    GATE_LINT,
-                    "Lint & format clean",
-                    &cmds.lint,
-                    false,
-                    false,
-                )
-                .await;
-            }
-        };
-        let tests = async {
-            if p.tests {
-                t2.run_cmd_gate(true, GATE_TESTS, "Tests pass", &cmds.tests, true, false)
-                    .await;
-            }
-        };
-        let unwired = async {
+        let preflight_failures = t2.preflight_capabilities(p).await;
+        if !preflight_failures.is_empty() {
+            t2.record_preflight_failure(
+                p.build,
+                GATE_BUILD,
+                "Build / typecheck passes",
+                &cmds.build,
+                &preflight_failures,
+            )
+            .await;
+            t2.record_preflight_failure(
+                p.lint,
+                GATE_LINT,
+                "Lint & format clean",
+                &cmds.lint,
+                &preflight_failures,
+            )
+            .await;
+            t2.record_preflight_failure(
+                p.tests,
+                GATE_TESTS,
+                "Tests pass",
+                &cmds.tests,
+                &preflight_failures,
+            )
+            .await;
             if p.no_unwired_exports {
-                t2.run_unwired_exports().await;
+                t2.record_preflight_skip(
+                    GATE_NO_UNWIRED_EXPORTS,
+                    "No dead / unwired exports",
+                    "codegraph",
+                    &preflight_failures,
+                )
+                .await;
             }
-        };
-        tokio::join!(build, lint, tests, unwired);
-        t2.run_cmd_gate(
-            p.codegen_sync,
-            GATE_CODEGEN_SYNC,
-            "Codegen & lockfiles in sync",
-            &cmds.codegen,
-            false,
-            false,
-        )
-        .await;
+            t2.record_preflight_failure(
+                p.codegen_sync,
+                GATE_CODEGEN_SYNC,
+                "Codegen & lockfiles in sync",
+                &cmds.codegen,
+                &preflight_failures,
+            )
+            .await;
+        } else {
+            // Independent Tier 2 gates run concurrently: build, lint, tests
+            // (waiting per lane for build) and unwired exports. Codegen sync runs
+            // afterwards on its own: generators can mutate files in place.
+            let build = async {
+                if p.build {
+                    t2.run_cmd_gate(
+                        true,
+                        GATE_BUILD,
+                        "Build / typecheck passes",
+                        &cmds.build,
+                        false,
+                        true,
+                    )
+                    .await;
+                    t2.close_all_build_lanes();
+                }
+            };
+            let lint = async {
+                if p.lint {
+                    t2.run_cmd_gate(
+                        true,
+                        GATE_LINT,
+                        "Lint & format clean",
+                        &cmds.lint,
+                        false,
+                        false,
+                    )
+                    .await;
+                }
+            };
+            let tests = async {
+                if p.tests {
+                    t2.run_cmd_gate(true, GATE_TESTS, "Tests pass", &cmds.tests, true, false)
+                        .await;
+                }
+            };
+            let unwired = async {
+                if p.no_unwired_exports {
+                    t2.run_unwired_exports().await;
+                }
+            };
+            tokio::join!(build, lint, tests, unwired);
+            t2.run_cmd_gate(
+                p.codegen_sync,
+                GATE_CODEGEN_SYNC,
+                "Codegen & lockfiles in sync",
+                &cmds.codegen,
+                false,
+                false,
+            )
+            .await;
+        }
 
         // Confirm HEAD didn't move and the worktree stayed clean while Tier
         // 2 ran before exposing results to staging and later turns.
