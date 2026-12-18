@@ -422,6 +422,20 @@ fn cargo_all(parts: &[&str], tail: &[&str]) -> Step {
     Step::Cargo(a)
 }
 
+fn cargo_workspace_excluding(parts: &[&str], excludes: &BTreeSet<String>, tail: &[&str]) -> Step {
+    let mut a: Vec<String> = parts.iter().map(|s| s.to_string()).collect();
+    a.extend([
+        "--manifest-path".into(),
+        "rust/Cargo.toml".into(),
+        "--workspace".into(),
+    ]);
+    for p in excludes {
+        a.extend(["--exclude".into(), p.clone()]);
+    }
+    a.extend(tail.iter().map(|s| s.to_string()));
+    Step::Cargo(a)
+}
+
 /// Builds the plan for lint/test/bins. `doc_pkgs` holds packages whose sources
 /// contain doc-test fences (only consulted for directly changed lib packages).
 fn plan_mode(
@@ -477,23 +491,43 @@ fn plan_mode(
             });
         }
         Mode::Test => {
-            if nextest {
-                plan.steps.push(if all {
-                    cargo_all(
+            // Run directly changed packages before transitive reverse dependents
+            // so regressions in edited crates fail fast instead of waiting for
+            // hundreds or thousands of downstream workspace tests.
+            let nextest_tail = ["--no-tests=pass", "--retries", "1"];
+            let test_pkgs = |set: &BTreeSet<String>| {
+                if nextest {
+                    cargo(&["nextest", "run"], set, &nextest_tail)
+                } else {
+                    cargo(&["test"], set, &[])
+                }
+            };
+            if all {
+                if !plan.direct.is_empty() && plan.direct.len() < ws.pkgs.len() {
+                    plan.steps.push(test_pkgs(&plan.direct));
+                    plan.steps.push(if nextest {
+                        cargo_workspace_excluding(&["nextest", "run"], &plan.direct, &nextest_tail)
+                    } else {
+                        cargo_workspace_excluding(&["test"], &plan.direct, &[])
+                    });
+                } else if nextest {
+                    plan.steps.push(cargo_all(
                         &["nextest", "run"],
                         &["--workspace", "--no-tests=pass", "--retries", "1"],
-                    )
+                    ));
                 } else {
-                    cargo(
-                        &["nextest", "run"],
-                        pkgs,
-                        &["--no-tests=pass", "--retries", "1"],
-                    )
-                });
-                if all {
+                    plan.steps.push(cargo_all(&["test"], &["--workspace"]));
+                }
+                if nextest {
                     plan.steps
                         .push(cargo_all(&["test"], &["--workspace", "--doc"]));
-                } else {
+                }
+            } else {
+                let transitive: BTreeSet<String> = pkgs.difference(&plan.direct).cloned().collect();
+                if !plan.direct.is_empty() {
+                    plan.steps.push(test_pkgs(&plan.direct));
+                }
+                if nextest {
                     let docs: BTreeSet<String> = plan
                         .direct
                         .iter()
@@ -505,12 +539,9 @@ fn plan_mode(
                         plan.steps.push(cargo(&["test"], &docs, &["--doc"]));
                     }
                 }
-            } else {
-                plan.steps.push(if all {
-                    cargo_all(&["test"], &["--workspace"])
-                } else {
-                    cargo(&["test"], pkgs, &[])
-                });
+                if !transitive.is_empty() {
+                    plan.steps.push(test_pkgs(&transitive));
+                }
             }
         }
         Mode::Bins => {
@@ -1121,7 +1152,7 @@ mod tests {
 
     #[test]
     fn test_commands_and_doc_selection() {
-        // a changed: affected a,b,c,d,e; a is a lib with doc tests, d (not direct) has some too.
+        // a changed: direct={a}, transitive={b,c,d,e}; direct tests and docs run before transitive rdeps.
         let p = plan(
             Mode::Test,
             &["rust/crates/a/src/lib.rs"],
@@ -1132,11 +1163,18 @@ mod tests {
         assert_eq!(
             cargo_args(&p),
             vec![
-                "nextest run --manifest-path rust/Cargo.toml -p a -p b -p c -p d -p e --no-tests=pass --retries 1",
+                "nextest run --manifest-path rust/Cargo.toml -p a --no-tests=pass --retries 1",
                 "test --manifest-path rust/Cargo.toml -p a --doc",
+                "nextest run --manifest-path rust/Cargo.toml -p b -p c -p d -p e --no-tests=pass --retries 1",
             ]
         );
-        // no doc tests -> no doc step; bin-only direct pkg -> no doc step
+        // Leaf crate with no transitive dependents -> single nextest step (no empty second step).
+        let p = plan(Mode::Test, &["rust/crates/d/src/lib.rs"], false, true, &[]);
+        assert_eq!(
+            cargo_args(&p),
+            vec!["nextest run --manifest-path rust/Cargo.toml -p d --no-tests=pass --retries 1"]
+        );
+        // bin-only direct pkg -> no doc step, direct before transitive e.
         let p = plan(
             Mode::Test,
             &["rust/bins/c/src/main.rs"],
@@ -1144,7 +1182,14 @@ mod tests {
             true,
             &["c"],
         );
-        assert_eq!(cargo_args(&p).len(), 1);
+        assert_eq!(
+            cargo_args(&p),
+            vec![
+                "nextest run --manifest-path rust/Cargo.toml -p c --no-tests=pass --retries 1",
+                "nextest run --manifest-path rust/Cargo.toml -p e --no-tests=pass --retries 1",
+            ]
+        );
+        // cargo test fallback also runs direct packages before transitive dependents.
         let p = plan(
             Mode::Test,
             &["rust/crates/a/src/lib.rs"],
@@ -1154,13 +1199,33 @@ mod tests {
         );
         assert_eq!(
             cargo_args(&p),
-            vec!["test --manifest-path rust/Cargo.toml -p a -p b -p c -p d -p e"]
+            vec![
+                "test --manifest-path rust/Cargo.toml -p a",
+                "test --manifest-path rust/Cargo.toml -p b -p c -p d -p e",
+            ]
         );
+        // Full fallback with no directly-changed crate -> single workspace pass.
         let p = plan(Mode::Test, &["rust/Cargo.lock"], false, true, &[]);
         assert_eq!(
             cargo_args(&p),
             vec![
                 "nextest run --manifest-path rust/Cargo.toml --workspace --no-tests=pass --retries 1",
+                "test --manifest-path rust/Cargo.toml --workspace --doc",
+            ]
+        );
+        // Full fallback WITH a directly-changed crate -> direct runs first, then remaining workspace.
+        let p = plan(
+            Mode::Test,
+            &["rust/Cargo.lock", "rust/crates/d/src/lib.rs"],
+            false,
+            true,
+            &[],
+        );
+        assert_eq!(
+            cargo_args(&p),
+            vec![
+                "nextest run --manifest-path rust/Cargo.toml -p d --no-tests=pass --retries 1",
+                "nextest run --manifest-path rust/Cargo.toml --workspace --exclude d --no-tests=pass --retries 1",
                 "test --manifest-path rust/Cargo.toml --workspace --doc",
             ]
         );
