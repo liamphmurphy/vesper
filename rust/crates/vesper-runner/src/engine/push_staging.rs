@@ -241,9 +241,11 @@ fn push_bundle_script_with(
     // on push. A hidden ref (under CHECKPOINT_REF_PREFIX) runs none, so those
     // commits may wait there for the person; the marker tells staging to
     // hold the request for approval. Any other destination is refused before
-    // objects leave the host.
+    // objects leave the host. Use combined diff (`-c`) so clean merges of an
+    // updated base branch that touched workflows are not falsely blamed on
+    // this branch, while evil merges editing workflows are still caught.
     let dst_ref = checkpoint_refs(dest).swap_remove(0);
-    b.push_str("if [ -n \"$prereqs\" ]; then wf_changed=$(git log -m --name-only --pretty=format: refs/heads/stage --not $prereqs -- '.github/workflows' '.github/workflows/*'); else wf_changed=$(git ls-tree -r --name-only refs/heads/stage -- '.github/workflows'); fi\n");
+    b.push_str("if [ -n \"$prereqs\" ]; then wf_changed=$(git log -c --name-only --pretty=format: refs/heads/stage --not $prereqs -- '.github/workflows' '.github/workflows/*'); else wf_changed=$(git ls-tree -r --name-only refs/heads/stage -- '.github/workflows'); fi\n");
     if dst_ref.starts_with(CHECKPOINT_REF_PREFIX) {
         b.push_str(&format!(
             "if [ -n \"$wf_changed\" ]; then echo \"{WORKFLOWS_MARKER}\"; fi\n"
