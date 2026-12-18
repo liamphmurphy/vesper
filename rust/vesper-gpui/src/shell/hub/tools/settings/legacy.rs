@@ -93,12 +93,15 @@ impl Workspace {
                 }
             }
             "general" => {
-                d = d
+                let window_card = card()
                     .child(toggle("Show sidebar", "Keep navigation visible alongside the active page.", self.sidebar_open, cx, |s| {
                         s.sidebar_open ^= true
                     }))
                     .child(toggle("Show inspector", "Keep the inspector open for chats.", self.inspector, cx, |s| s.inspector ^= true))
-                    .when(self.desktop.preferences.is_null(), |d| d.child(toggle("Compact tabs", "Use narrower tab labels.", self.compact, cx, |s| s.compact ^= true)))
+                    .when(self.desktop.preferences.is_null(), |d| d.child(toggle("Compact tabs", "Use narrower tab labels.", self.compact, cx, |s| s.compact ^= true)));
+                return pref_body()
+                    .child(self.server_profiles_section(cx))
+                    .child(window_card);
             }
             "notifications" => {
                 d = d

@@ -1,71 +1,10 @@
 import AppKit
-import Security
 import SwiftUI
 import VesperCore
 
-// MARK: - Shared macOS Server Profile Store & Keychain Token Vault
+// MARK: - SettingsContext Helpers for MacServerProfilesController
 
-protocol ProfileKeychainVault: Sendable {
-    func read(service: String, account: String) throws -> Data?
-    func write(service: String, account: String, data: Data) throws
-    func delete(service: String, account: String)
-}
-
-struct SystemProfileKeychainVault: ProfileKeychainVault {
-    func read(service: String, account: String) throws -> Data? {
-        try SystemKeychain().read(service: service, account: account)
-    }
-
-    func write(service: String, account: String, data: Data) throws {
-        try SystemKeychain().write(service: service, account: account, data: data)
-    }
-
-    func delete(service: String, account: String) {
-        let dpQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecUseDataProtectionKeychain as String: true,
-        ]
-        _ = SecItemDelete(dpQuery as CFDictionary)
-
-        let legacyQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        _ = SecItemDelete(legacyQuery as CFDictionary)
-    }
-}
-
-@MainActor
-final class MacServerProfilesController {
-    static let shared = MacServerProfilesController()
-
-    static let keychainService = "com.vesper.desktop.server-profiles"
-    static let legacyMigrateAccountPrefix = "server-profile-token:"
-
-    private let keychain: any ProfileKeychainVault
-    private let isScratchRunOverride: Bool?
-    private var cachedStores: [String: VesperStore] = [:]
-    private var scratchTokensByDir: [String: [String: String]] = [:]
-
-    init(
-        keychain: any ProfileKeychainVault = SystemProfileKeychainVault(),
-        isScratchRunOverride: Bool? = nil
-    ) {
-        self.keychain = keychain
-        self.isScratchRunOverride = isScratchRunOverride
-    }
-
-    private var isScratchRun: Bool {
-        isScratchRunOverride ?? SettingsContext.isScratchRun
-    }
-
-    func store(dataDirectory: URL) -> VesperStore {
-        store(dataDirectory: dataDirectory, fallbackEmbeddedURL: nil)
-    }
-
+extension MacServerProfilesController {
     func store(for aux: SettingsContext) -> VesperStore {
         let baseDir = aux.app?.dataDirectory ?? StackController.defaultDataDirectory()
         return store(
@@ -74,53 +13,9 @@ final class MacServerProfilesController {
         )
     }
 
-    private func store(dataDirectory: URL, fallbackEmbeddedURL: String?) -> VesperStore {
-        let cacheDir = dataDirectory.standardizedFileURL.appendingPathComponent("cache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        let key = cacheDir.path
-        if let existing = cachedStores[key] {
-            existing.refreshState()
-            seedEmbeddedProfileIfNeeded(in: existing, fallbackURL: fallbackEmbeddedURL)
-            return existing
-        }
-        let created = VesperStore(storageDirectory: cacheDir, namespace: "local")
-        seedEmbeddedProfileIfNeeded(in: created, fallbackURL: fallbackEmbeddedURL)
-        cachedStores[key] = created
-        return created
-    }
-
-    func seedEmbeddedProfileIfNeeded(in store: VesperStore, aux: SettingsContext) {
-        seedEmbeddedProfileIfNeeded(in: store, fallbackURL: aux.connection?.baseURL.absoluteString)
-    }
-
-    func seedEmbeddedProfileIfNeeded(in store: VesperStore, fallbackURL: String?) {
-        let candidate = fallbackURL ?? "http://127.0.0.1:8000"
-        let embeddedURL = crIsLoopbackUrl(rawUrl: candidate) ? candidate : "http://127.0.0.1:8000"
-        if !store.profiles.contains(where: { $0.kind == .embeddedMac }) {
-            let embedded = crProfileEmbeddedDefault(baseUrl: embeddedURL)
-            let shouldActivate = store.activeProfile == nil
-            _ = try? store.upsertProfile(embedded, setActive: shouldActivate)
-        }
-    }
-
     func saveBearerToken(_ token: String, for profileId: String, aux: SettingsContext) throws {
         let baseDir = aux.app?.dataDirectory ?? StackController.defaultDataDirectory()
         try saveBearerToken(token, for: profileId, dataDirectory: baseDir)
-    }
-
-    func saveBearerToken(_ token: String, for profileId: String, dataDirectory: URL) throws {
-        guard !token.isEmpty else { return }
-        if isScratchRun {
-            var tokens = loadScratchTokens(dataDirectory: dataDirectory)
-            tokens[profileId] = token
-            persistScratchTokens(tokens, dataDirectory: dataDirectory)
-            return
-        }
-        try keychain.write(
-            service: Self.keychainService,
-            account: profileId,
-            data: Data(token.utf8)
-        )
     }
 
     func loadBearerToken(for profileId: String, aux: SettingsContext) -> String? {
@@ -128,111 +23,9 @@ final class MacServerProfilesController {
         return loadBearerToken(for: profileId, dataDirectory: baseDir)
     }
 
-    func loadBearerToken(for profileId: String, dataDirectory: URL) -> String? {
-        if isScratchRun {
-            return loadScratchTokens(dataDirectory: dataDirectory)[profileId]
-        }
-        if let data = try? keychain.read(service: Self.keychainService, account: profileId),
-           let token = String(data: data, encoding: .utf8),
-           !token.isEmpty
-        {
-            return token
-        }
-        // Fallback to Keychain entries written by the Instance Migration cutover wizard.
-        let fallbackAccount = "\(Self.legacyMigrateAccountPrefix)\(profileId)"
-        if let data = try? keychain.read(service: SecretsKeyStore.service, account: fallbackAccount),
-           let token = String(data: data, encoding: .utf8),
-           !token.isEmpty
-        {
-            return token
-        }
-        return nil
-    }
-
     func deleteBearerToken(for profileId: String, aux: SettingsContext) {
         let baseDir = aux.app?.dataDirectory ?? StackController.defaultDataDirectory()
         deleteBearerToken(for: profileId, dataDirectory: baseDir)
-    }
-
-    func deleteBearerToken(for profileId: String, dataDirectory: URL) {
-        if isScratchRun {
-            var tokens = loadScratchTokens(dataDirectory: dataDirectory)
-            tokens.removeValue(forKey: profileId)
-            persistScratchTokens(tokens, dataDirectory: dataDirectory)
-            return
-        }
-        keychain.delete(service: Self.keychainService, account: profileId)
-        keychain.delete(
-            service: SecretsKeyStore.service,
-            account: "\(Self.legacyMigrateAccountPrefix)\(profileId)"
-        )
-    }
-
-    static func resolveBootEndpointURL(for profile: ServerProfile) -> URL? {
-        let candidates = crCandidateEndpointsForProfile(profile: profile, bonjourLanHosts: [])
-        for candidate in candidates {
-            if let url = URL(string: candidate.url),
-               let scheme = url.scheme, !scheme.isEmpty,
-               let host = url.host, !host.isEmpty
-            {
-                return url
-            }
-        }
-        let trimmed = profile.url.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty,
-           let url = URL(string: trimmed),
-           let scheme = url.scheme, !scheme.isEmpty,
-           let host = url.host, !host.isEmpty
-        {
-            return url
-        }
-        return nil
-    }
-
-    static func inferredTransport(for url: URL) -> ServerTransportKind {
-        let host = url.host?.lowercased() ?? ""
-        if host == "127.0.0.1" || host == "localhost" || host == "::1" {
-            return .local
-        }
-        if host.hasSuffix(".ts.net") || host.hasPrefix("100.") {
-            return .tailscale
-        }
-        return .remote
-    }
-
-    private func scratchFileURL(dataDirectory: URL) -> URL {
-        dataDirectory.standardizedFileURL
-            .appendingPathComponent("cache", isDirectory: true)
-            .appendingPathComponent("profile-tokens-scratch.json", isDirectory: false)
-    }
-
-    private func loadScratchTokens(dataDirectory: URL) -> [String: String] {
-        let key = dataDirectory.standardizedFileURL.path
-        if let cached = scratchTokensByDir[key] {
-            return cached
-        }
-        let url = scratchFileURL(dataDirectory: dataDirectory)
-        if let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode([String: String].self, from: data)
-        {
-            scratchTokensByDir[key] = decoded
-            return decoded
-        }
-        return [:]
-    }
-
-    private func persistScratchTokens(_ tokens: [String: String], dataDirectory: URL) {
-        let key = dataDirectory.standardizedFileURL.path
-        scratchTokensByDir[key] = tokens
-        let url = scratchFileURL(dataDirectory: dataDirectory)
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        if let data = try? JSONEncoder().encode(tokens) {
-            try? data.write(to: url, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        }
     }
 }
 
@@ -1230,8 +1023,4 @@ private struct SettingsAddRemoteServerSheet: View {
         let lower = raw.lowercased()
         return lower.contains(".ts.net") || lower.contains("100.")
     }
-}
-
-func makeRemoteAPIClient(baseURL: URL, token: String, tlsPin: String?) -> APIClient {
-    makeRemoteAPIClient(baseURL: baseURL, auth: Connection.resolveAuth(for: token), tlsPin: tlsPin)
 }

@@ -156,11 +156,20 @@ impl Workspace {
         }
     }
     pub(super) fn general_pane(&self, cx: &Cx) -> Div {
-        let d = pref_body()
-            .child(self.pref_tabs(&["Windows & tabs", "Menu bar & Dock", "Login", "Chat"], cx));
+        let d = pref_body().child(self.pref_tabs(
+            &[
+                "Windows & tabs",
+                "Server profiles",
+                "Menu bar & Dock",
+                "Login",
+                "Chat",
+            ],
+            cx,
+        ));
         let tray = &self.desktop.preferences["tray"];
         match self.pref_tab() {
-            1 => d
+            1 => d.child(self.server_profiles_section(cx)),
+            2 => d
                 .child(section(
                     "Menu bar",
                     group([
@@ -184,7 +193,7 @@ impl Workspace {
                         cx,
                     ),
                 )),
-            2 => d.child(section(
+            3 => d.child(section(
                 "Login",
                 group([
                     self.mac_flag("login.openAtLogin", "Open Vesper at login", None, "", cx),
@@ -197,7 +206,7 @@ impl Workspace {
                     ),
                 ]),
             )),
-            3 => d.child(section(
+            4 => d.child(section(
                 "Chat",
                 group([
                     self.mac_flag(

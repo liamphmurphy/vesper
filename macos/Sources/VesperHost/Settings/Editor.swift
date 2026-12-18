@@ -136,16 +136,6 @@ private final class SettingsEditorWindow: NSWindow {
 }
 
 extension Services {
-    func updateActiveRemoteProfileMetadata(_ profile: ServerProfile) {
-        if activeRemoteProfile?.id == profile.id { activeRemoteProfile = profile }
-    }
-
-    func updateContributedRunnerSettings(profile: ServerProfile) async {
-        guard activeRemoteProfile?.id == profile.id else { return }
-        await contributedRunnerSupervisor.updateContributionSettings(profile: profile, client: client,
-            dataDirectory: directory, onBattery: power.onBattery)
-    }
-
     // Never rebind existing tabs, pending approvals or encrypted drafts to another server.
     func restartForProfileChange() async {
         let alert = NSAlert()

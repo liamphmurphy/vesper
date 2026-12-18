@@ -307,6 +307,9 @@ impl Workspace {
     }
     pub(super) fn settings_page(&mut self, page: &str, w: &mut Window, cx: &mut Cx) {
         self.hub.tools.prefs.select(page);
+        if self.hub.tools.prefs.page == "general" {
+            self.ensure_profiles_loaded();
+        }
         self.choose_tool(Route::Settings, w, cx)
     }
     pub(in crate::shell::hub) fn settings_link(&mut self, href: &str, w: &mut Window, cx: &mut Cx) {
@@ -352,6 +355,9 @@ impl Workspace {
                 .update(cx, |input, cx| input.set_value("", w, cx));
         }
         match prefs.page {
+            "general" if href.split(['?', '#']).next() == Some("/settings/server") => {
+                prefs.tabs.insert("general", 1);
+            }
             "memory" if target.memory_focus_id.is_some() => {
                 prefs.tabs.insert("memory", 1);
             }
@@ -368,6 +374,9 @@ impl Workspace {
         }
         prefs.destination = Some(href.to_owned());
         prefs.target = Some(target);
+        if prefs.page == "general" {
+            self.ensure_profiles_loaded();
+        }
         self.choose_tool(Route::Settings, w, cx);
     }
     fn pref_editor(&mut self, page: &str, cx: &mut Cx) {

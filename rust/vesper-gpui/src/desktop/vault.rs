@@ -71,6 +71,53 @@ pub fn forget() -> Result<()> {
     Ok(())
 }
 
+fn profile_key(profile_id: &str) -> String {
+    format!("server-profile-token:{profile_id}")
+}
+
+pub fn save_profile_token(profile_id: &str, token: &str) -> Result<()> {
+    if profile_id.is_empty() || token.is_empty() {
+        return Err(KEY_ERROR);
+    }
+    if let Some(path) = super::profiles::scratch_tokens_path() {
+        return super::profiles::write_scratch_token(&path, profile_id, token)
+            .map_err(|_| KEY_ERROR);
+    }
+    SecretToolStore::default()
+        .set(&profile_key(profile_id), token)
+        .map_err(|_| KEY_ERROR)
+}
+
+pub fn load_profile_token(profile_id: &str) -> Result<Option<String>> {
+    if profile_id.is_empty() {
+        return Ok(None);
+    }
+    if let Some(path) = super::profiles::scratch_tokens_path() {
+        return Ok(super::profiles::read_scratch_token(&path, profile_id));
+    }
+    SecretToolStore::default()
+        .get(&profile_key(profile_id))
+        .map(|opt| opt.filter(|s| !s.is_empty()))
+        .map_err(|_| KEY_ERROR)
+}
+
+pub fn delete_profile_token(profile_id: &str) -> Result<()> {
+    if profile_id.is_empty() {
+        return Ok(());
+    }
+    if let Some(path) = super::profiles::scratch_tokens_path() {
+        return super::profiles::remove_scratch_token(&path, profile_id).map_err(|_| KEY_ERROR);
+    }
+    let store = SecretToolStore::default();
+    let key = profile_key(profile_id);
+    if store.get(&key).map_err(|_| KEY_ERROR)?.is_some() {
+        store
+            .delete(&key)
+            .map_err(|_| "Unlock Secret Service and retry removing the profile.")?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

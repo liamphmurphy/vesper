@@ -39,6 +39,25 @@ import VesperCore
                 status["progress"] = min(1.0, Double(received) / Double(total))
                 status["bytes"] = "\(received / 1_000_000) of \(total / 1_000_000) MB"
             }
+            var runnerInfo: [String: Any] = [:]
+            if let profileId = services.contributedRunnerSupervisor.activeProfileId {
+                runnerInfo["profileId"] = profileId
+            }
+            switch services.contributedRunnerSupervisor.status {
+            case .stopped:
+                runnerInfo["state"] = "stopped"
+            case .enrolling:
+                runnerInfo["state"] = "enrolling"
+            case .running(let pid):
+                runnerInfo["state"] = "running"
+                runnerInfo["pid"] = Int(pid)
+            case .pausedOnBattery:
+                runnerInfo["state"] = "paused_on_battery"
+            case .error(let err):
+                runnerInfo["state"] = "error"
+                runnerInfo["error"] = err
+            }
+            status["contributedRunner"] = runnerInfo
             native["status"] = status
             native["quickActions"] = QuickActions.isInstalled(in: QuickActions.servicesDirectory())
             native["chat"] = ["suggest": ChatSuggestedPromptsPreference.readEnabled(),
@@ -55,6 +74,15 @@ import VesperCore
     static func handle(_ line: String, store: SettingsStore, services: Services?) {
         guard let request = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return }
         do {
+            if let profileReq = request["profile"] as? [String: Any] {
+                let dataDir = services?.directory ?? store.configURL.deletingLastPathComponent()
+                MacServerProfilesController.shared.handleIPC(
+                    profileReq,
+                    dataDirectory: dataDir,
+                    services: services
+                )
+                return
+            }
             if let page = request["editor"] as? String {
                 services?.openSettingsEditor(page, destination: request["destination"] as? String)
                 return

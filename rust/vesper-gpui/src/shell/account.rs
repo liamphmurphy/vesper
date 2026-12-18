@@ -283,6 +283,23 @@ impl Workspace {
             })
     }
 
+    pub(super) fn switch_server_profile(
+        &mut self,
+        profile: Profile,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.flush_desktop(cx) {
+            self.desktop.warning = Some("Save local drafts before switching servers.");
+            cx.notify();
+            return;
+        }
+        self.desktop.login = None;
+        self.desktop.embedded = false;
+        self.client = None;
+        self.begin(profile, false, w, cx);
+    }
+
     pub(super) fn begin(
         &mut self,
         profile: Profile,

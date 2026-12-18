@@ -7,6 +7,7 @@ use vesper_client_shell::settings::{
 };
 mod keys;
 mod maintenance;
+mod profiles;
 mod windows;
 pub(super) use keys::conflict;
 
@@ -14,6 +15,7 @@ pub(super) struct State {
     commands: Entity<InputState>,
     command: Entity<InputState>,
     application: Entity<InputState>,
+    profiles: profiles::ProfileState,
     pub(super) conflict: Option<String>,
     pub(super) revoke: Option<String>,
     restoring: bool,
@@ -24,12 +26,14 @@ impl State {
             commands: search("Find a command", w, cx),
             command: search("Command", w, cx),
             application: search("Application", w, cx),
+            profiles: profiles::ProfileState::new(w, cx),
             conflict: None,
             revoke: None,
             restoring: false,
         }
     }
     pub(super) fn reset(&mut self) {
+        self.profiles.reset_transient();
         self.conflict = None;
         self.revoke = None;
         self.restoring = false;
@@ -77,14 +81,22 @@ impl Workspace {
         if page == "companion" && self.desktop.embedded {
             return Some(pref_button(service("companion", "Pair iPhone  ↗", cx)));
         }
+        if page == "general" {
+            return Some(pref_button(
+                link(
+                    "profiles-add-header",
+                    "Add remote server…",
+                    cx,
+                    |s, _, cx| s.open_add_server_profile(cx),
+                )
+                .icon(Glyph::Plus),
+            ));
+        }
         if !self.desktop.preferences.is_object() {
             return None;
         }
         let status = &self.desktop.preferences["status"];
         Some(pref_button(match page {
-            "general" => link("profiles", "Server profiles  ↗", cx, |s, _, cx| {
-                s.preferences_request(json!({"editor":"general"}), cx)
-            }),
             "notifications" => system("test-notification", "Send test alert", cx),
             "power" => service("logs", "Open logs  ↗", cx),
             "backups" => {

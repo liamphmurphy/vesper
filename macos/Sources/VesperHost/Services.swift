@@ -178,6 +178,20 @@ final class Services {
             await self?.contributedRunnerSupervisor.handleBatteryStateChanged(onBattery: onBattery)
         }
     }
+
+    func updateActiveRemoteProfileMetadata(_ profile: ServerProfile) {
+        if activeRemoteProfile?.id == profile.id { activeRemoteProfile = profile }
+    }
+
+    func updateContributedRunnerSettings(profile: ServerProfile) async {
+        guard activeRemoteProfile?.id == profile.id else { return }
+        await contributedRunnerSupervisor.updateContributionSettings(
+            profile: profile,
+            client: client,
+            dataDirectory: directory,
+            onBattery: power.onBattery
+        )
+    }
     static func desktopPluginCredentials(for auth: APIAuth) -> (sessionCookie: String?, bearerToken: String?) {
         switch auth {
         case .cookie(let token):
