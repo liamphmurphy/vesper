@@ -261,8 +261,8 @@ fn thread_open_request(ws: &Workspace, t: &Turn) -> (&'static str, Value) {
     if !t.spec.model.is_empty() {
         params.insert("model".into(), Value::from(t.spec.model.clone()));
     }
-    let skip_dev_instructions = !t.session_id.is_empty()
-        && t.system_append.contains(crate::instructions::SECTION_START);
+    let skip_dev_instructions =
+        !t.session_id.is_empty() && t.system_append.contains(crate::instructions::SECTION_START);
     if !t.system_append.is_empty() && !skip_dev_instructions {
         params.insert(
             "developerInstructions".into(),

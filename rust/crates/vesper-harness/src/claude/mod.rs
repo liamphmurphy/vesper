@@ -16,11 +16,12 @@ use serde_json::{Value, json};
 
 use crate::agentdef::{self, HARNESS_CLAUDE_CODE, Mode, OPTION_NO_MCP, OPTION_NO_TOOLS};
 use crate::core::{
-    ActivityPhase, ActivityTracker, Event, EventBody, Harness, HarnessCapabilities, HarnessError,
-    ImageInputSupport, InlineImage, Invocation, Parser, PolicyHook, ReplyScanner, SteerMode,
-    TOOL_HOOK_PATH, TOOL_WEB_SEARCH, ToolCallEvent, ToolResultEvent, Turn, TurnResult, Usage,
-    UsageEvent, VESPER_MCP_SERVER, Workspace, anthropic_model, claude_tool_name, clip,
-    hook_environment, hook_files, scope_denied, search_result_links, thinking_event, usage_limit,
+    ActivityPhase, ActivityTracker, DEFAULT_MODEL_TOOL_OUTPUT_BYTES, Event, EventBody, Harness,
+    HarnessCapabilities, HarnessError, ImageInputSupport, InlineImage, Invocation, Parser,
+    PolicyHook, ReplyScanner, SteerMode, TOOL_HOOK_PATH, TOOL_WEB_SEARCH, ToolCallEvent,
+    ToolResultEvent, Turn, TurnResult, Usage, UsageEvent, VESPER_MCP_SERVER, Workspace,
+    anthropic_model, claude_tool_name, clip, hook_environment, hook_files, scope_denied,
+    search_result_links, thinking_event, usage_limit,
 };
 use crate::gocompat::null_default;
 use crate::session::{PersistentSessionHarness, SessionHarness, StrCallback};
@@ -106,6 +107,12 @@ fn build_config(
     for (k, v) in CLAUDE_PRIVACY_ENV {
         env.insert(k.to_string(), v.to_string());
     }
+    // Cap Bash output fed back into Claude Code's context window (default is
+    // 30,000 chars) so verbose build/test logs don't bloat long coding turns.
+    env.insert(
+        "BASH_MAX_OUTPUT_LENGTH".into(),
+        DEFAULT_MODEL_TOOL_OUTPUT_BYTES.to_string(),
+    );
     let mut servers: BTreeMap<String, McpEntry> = BTreeMap::new();
     if !no_mcp {
         // Claude Code reads its MCP tool-call timeout only from the environment.

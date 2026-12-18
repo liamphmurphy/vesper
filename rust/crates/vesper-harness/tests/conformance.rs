@@ -106,8 +106,7 @@ fn all_harnesses_capabilities_match_trait_objects() {
             "{name}: all adapters declare a steering mechanism"
         );
         assert_eq!(
-            caps.reports_context_tokens,
-            declared[name].reports_context_tokens,
+            caps.reports_context_tokens, declared[name].reports_context_tokens,
             "{name}: HarnessCapabilities::reports_context_tokens must match agentdef::caps_of"
         );
         assert!(
@@ -437,8 +436,12 @@ fn all_harnesses_report_context_tokens_in_parser() {
     // divides turn-cumulative input_tokens by 2 distinct model steps (not 3 tool calls).
     let mut p = codex.new_parser("gpt-5.4");
     p.line(br#"{"type":"thread.started","thread_id":"th-2"}"#);
-    p.line(br#"{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"ls"}}"#);
-    p.line(br#"{"type":"item.started","item":{"id":"c2","type":"command_execution","command":"pwd"}}"#);
+    p.line(
+        br#"{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"ls"}}"#,
+    );
+    p.line(
+        br#"{"type":"item.started","item":{"id":"c2","type":"command_execution","command":"pwd"}}"#,
+    );
     p.line(br#"{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"ls","exit_code":0,"aggregated_output":"a"}}"#);
     p.line(br#"{"type":"item.completed","item":{"id":"c2","type":"command_execution","command":"pwd","exit_code":0,"aggregated_output":"/w"}}"#);
     p.line(br#"{"type":"item.completed","item":{"id":"m2","type":"agent_message","text":"done"}}"#);
@@ -468,4 +471,59 @@ fn all_harnesses_report_context_tokens_in_parser() {
     let mut p = agy.new_parser("gemini-4-neon");
     p.line(br#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"hi","usage":{"input_tokens":5000,"output_tokens":100,"cache_read_tokens":40000}}}"#);
     assert_eq!(p.context_tokens(), 45000);
+}
+
+#[test]
+fn all_harnesses_cap_tool_output_and_track_shell_output_bytes() {
+    let ws = sample_workspace();
+    let turn_for = |harness: &str| Turn {
+        spec: sample_spec(harness, &[]),
+        prompt: "hi".into(),
+        ..Turn::default()
+    };
+    // 1. Claude Code sets BASH_MAX_OUTPUT_LENGTH to the shared cap.
+    let claude = for_name(HARNESS_CLAUDE_CODE).unwrap();
+    let claude_inv = claude
+        .invocation(&ws, &turn_for(HARNESS_CLAUDE_CODE))
+        .unwrap();
+    assert_eq!(
+        claude_inv
+            .env
+            .get("BASH_MAX_OUTPUT_LENGTH")
+            .map(String::as_str),
+        Some("16000")
+    );
+
+    // 2. Codex sets tool_output_token_limit=4000 in its -c overrides.
+    let codex = for_name(HARNESS_CODEX).unwrap();
+    let codex_inv = codex.invocation(&ws, &turn_for(HARNESS_CODEX)).unwrap();
+    assert!(
+        codex_inv
+            .argv
+            .iter()
+            .any(|a| a == "tool_output_token_limit=4000"),
+        "expected tool_output_token_limit=4000 in codex argv: {:?}",
+        codex_inv.argv
+    );
+
+    // 3. Every registered harness parser records shell_output_bytes on Bash results.
+    let mut p = claude.new_parser("sonnet-5.6");
+    p.line(br#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"echo hi"}}]}}"#);
+    p.line(br#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","content":"hello world"}]}}"#);
+    assert_eq!(p.result().usage.shell_output_bytes, 11);
+
+    let mut p = codex.new_parser("gpt-5.4");
+    p.line(br#"{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"echo hi","exit_code":0,"aggregated_output":"hello world"}}"#);
+    assert_eq!(p.result().usage.shell_output_bytes, 11);
+
+    let agy = for_name(HARNESS_ANTIGRAVITY).unwrap();
+    let mut p = agy.new_parser("gemini-4-neon");
+    p.line(br#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_info":{"name":"run_command","parameters":{"CommandLine":"echo hi"},"output":"hello world"}}}"#);
+    assert_eq!(p.result().usage.shell_output_bytes, 11);
+
+    let local = for_name(HARNESS_LOCAL).unwrap();
+    let mut p = local.new_parser("qwen2.5");
+    p.line(br#"{"type":"tool_call","tool_call_id":"tc1","tool_name":"Bash","tool_args":"{}"}"#);
+    p.line(br#"{"type":"tool_result","tool_call_id":"tc1","tool_name":"Bash","tool_output":"hello world"}"#);
+    assert_eq!(p.result().usage.shell_output_bytes, 11);
 }

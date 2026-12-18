@@ -301,6 +301,7 @@ impl AgyParser {
                         Some(e) => (e.message.clone(), true),
                         None => (raw_text(&info.output), false),
                     };
+                    self.res.usage.add_tool_output(&tool, output.len() as i64);
                     note_images(&mut self.res.images, &output);
                     let links = if tool == "WebSearch" && !is_err {
                         super::extract_search_urls(&output)

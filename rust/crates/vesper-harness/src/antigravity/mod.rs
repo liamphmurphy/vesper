@@ -355,8 +355,8 @@ fn image_note(images: &[&str]) -> String {
 /// leaks 15–20k tokens into conversation history on every turn.
 fn prompt_text(t: &Turn, no_tools: bool) -> String {
     let mut prompt = t.prompt.clone();
-    let skip_system_append = !t.session_id.is_empty()
-        && t.system_append.contains(crate::instructions::SECTION_START);
+    let skip_system_append =
+        !t.session_id.is_empty() && t.system_append.contains(crate::instructions::SECTION_START);
     if !t.system_append.is_empty() && !skip_system_append {
         prompt = if prompt.is_empty() {
             t.system_append.clone()

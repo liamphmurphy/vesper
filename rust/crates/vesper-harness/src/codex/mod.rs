@@ -34,6 +34,11 @@ use crate::skills::skill_files_for;
 /// The AGENTS.md budget Vesper gives Codex.
 pub const CODEX_PROJECT_DOC_MAX_BYTES: usize = 128 * 1024;
 
+/// Per-tool output token cap Vesper gives Codex (`-c tool_output_token_limit`,
+/// verified against codex-cli 0.177.4). Keeps noisy Bash/test logs from
+/// saturating long coding sessions (aligned with Claude/Local's 16 KB cap).
+pub const CODEX_TOOL_OUTPUT_TOKEN_LIMIT: usize = 4_000;
+
 /// Bounds a tool result in the event stream; the raw log keeps it all.
 const TOOL_OUTPUT_CLIP: usize = 4000;
 
@@ -167,6 +172,9 @@ fn build_codex_config(
         // that by itself (memory index, persona), so the repository's own
         // AGENTS.md at the end was cut off. Room for both (LAZYAGENTS-253).
         format!("project_doc_max_bytes={CODEX_PROJECT_DOC_MAX_BYTES}"),
+        // Cap per-tool outputs stored in Codex conversation history (default is
+        // 10k-12k tokens) so noisy shell/test runs do not saturate the window.
+        format!("tool_output_token_limit={CODEX_TOOL_OUTPUT_TOKEN_LIMIT}"),
     ];
     if !no_mcp {
         let tool_timeout = format!(
@@ -693,7 +701,11 @@ impl Parser for CodexParser {
                     .info
                     .and_then(|i| i.last_token_usage)
                     .or_else(|| l.token_usage.and_then(|tu| tu.last))
-                    .map(|u| u.context_tokens.or(u.last_input_tokens).unwrap_or(u.input_tokens))
+                    .map(|u| {
+                        u.context_tokens
+                            .or(u.last_input_tokens)
+                            .unwrap_or(u.input_tokens)
+                    })
                     .unwrap_or(0);
                 if last_input > 0 {
                     self.res.usage.context_tokens = last_input;
@@ -702,10 +714,7 @@ impl Parser for CodexParser {
             }
             "turn.completed" => {
                 if let Some(u) = l.usage {
-                    let explicit_ctx = u
-                        .context_tokens
-                        .or(u.last_input_tokens)
-                        .filter(|&n| n > 0);
+                    let explicit_ctx = u.context_tokens.or(u.last_input_tokens).filter(|&n| n > 0);
                     apply_session_totals(
                         &mut self.res.usage,
                         &self.baseline,
