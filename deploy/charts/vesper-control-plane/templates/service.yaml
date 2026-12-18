@@ -19,3 +19,4 @@ spec:
       protocol: TCP
   selector:
     {{- include "vesper-control-plane.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: control-plane

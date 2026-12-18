@@ -301,6 +301,7 @@ assert_contains "templates/deployment.yaml" "extraInitContainers" "extraInitCont
 assert_contains "templates/deployment.yaml" "extraContainers" "extraContainers hook"
 assert_contains "templates/deployment.yaml" "extraVolumes" "extraVolumes hook"
 assert_contains "templates/deployment.yaml" "extraVolumeMounts" "extraVolumeMounts hook"
+assert_contains "templates/service.yaml" "app.kubernetes.io/component: control-plane" "Service selector scopes to control-plane component"
 assert_not_contains "templates/serviceaccount.yaml" "eks.amazonaws.com" "no cloud-vendor hardcoding in ServiceAccount"
 assert_not_contains "templates/serviceaccount.yaml" "iam.gke.io" "no GKE hardcoding in ServiceAccount"
 assert_not_contains "templates/httproute.yaml" "GCPBackendPolicy" "no GKE CRD hardcoding in HTTPRoute"
@@ -367,6 +368,98 @@ if command -v helm >/dev/null 2>&1; then
     pass "helm template (postgresql.enabled=true) renders wait-for-postgresql + migrate initContainers"
   else
     fail "helm template (postgresql.enabled=true) check failed"
+  fi
+
+  # Control-plane Service and Deployment selectors must match control-plane pods and
+  # must NOT match bundled PostgreSQL pods (which share app.kubernetes.io/name + instance).
+  if printf '%s\n' "$BUNDLED_RENDER" | awk '
+    function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    function matches_all(sel, labels,    k, count) {
+      count = 0
+      for (k in sel) {
+        count++
+        if (!(k in labels) || labels[k] != sel[k]) return 0
+      }
+      return count > 0
+    }
+    /^---/ { kind = ""; name = ""; section = ""; next }
+    /^kind:[ \t]*/ { kind = trim(substr($0, 6)); next }
+    /^  name:[ \t]*/ && name == "" { name = trim(substr($0, 8)); next }
+    /^  selector:[ \t]*$/ {
+      if (kind == "Service" && name == "vesper-vesper-control-plane") section = "svc_sel"
+      else section = ""
+      next
+    }
+    /^    matchLabels:[ \t]*$/ {
+      if (kind == "Deployment" && name == "vesper-vesper-control-plane") section = "dep_sel"
+      else section = ""
+      next
+    }
+    /^      labels:[ \t]*$/ {
+      if (kind == "Deployment" && name == "vesper-vesper-control-plane") section = "cp_pod"
+      else if (kind == "StatefulSet" && name == "vesper-vesper-control-plane-postgresql") section = "pg_pod"
+      else section = ""
+      next
+    }
+    section == "svc_sel" {
+      if ($0 ~ /^    [^ \t][^:]*:/) {
+        idx = index($0, ":")
+        svc_sel[trim(substr($0, 1, idx - 1))] = trim(substr($0, idx + 1))
+      } else {
+        section = ""
+      }
+      next
+    }
+    section == "dep_sel" {
+      if ($0 ~ /^      [^ \t][^:]*:/) {
+        idx = index($0, ":")
+        dep_sel[trim(substr($0, 1, idx - 1))] = trim(substr($0, idx + 1))
+      } else {
+        section = ""
+      }
+      next
+    }
+    section == "cp_pod" {
+      if ($0 ~ /^        [^ \t][^:]*:/) {
+        idx = index($0, ":")
+        cp_pod[trim(substr($0, 1, idx - 1))] = trim(substr($0, idx + 1))
+      } else {
+        section = ""
+      }
+      next
+    }
+    section == "pg_pod" {
+      if ($0 ~ /^        [^ \t][^:]*:/) {
+        idx = index($0, ":")
+        pg_pod[trim(substr($0, 1, idx - 1))] = trim(substr($0, idx + 1))
+      } else {
+        section = ""
+      }
+      next
+    }
+    END {
+      if (!matches_all(svc_sel, cp_pod)) {
+        print "control-plane Service selector does not match control-plane pod labels" > "/dev/stderr"
+        exit 1
+      }
+      if (matches_all(svc_sel, pg_pod)) {
+        print "control-plane Service selector collides with bundled PostgreSQL pod labels" > "/dev/stderr"
+        exit 1
+      }
+      if (!matches_all(dep_sel, cp_pod)) {
+        print "control-plane Deployment selector does not match control-plane pod labels" > "/dev/stderr"
+        exit 1
+      }
+      if (matches_all(dep_sel, pg_pod)) {
+        print "control-plane Deployment selector collides with bundled PostgreSQL pod labels" > "/dev/stderr"
+        exit 1
+      }
+      exit 0
+    }
+  '; then
+    pass "helm template (postgresql.enabled=true) control-plane Service & Deployment selectors exclude bundled PostgreSQL pods"
+  else
+    fail "helm template (postgresql.enabled=true) control-plane Service or Deployment selector collides with bundled PostgreSQL pods"
   fi
 
   if helm template vesper "$CHART_DIR" \

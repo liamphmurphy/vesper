@@ -15,6 +15,7 @@ spec:
   selector:
     matchLabels:
       {{- include "vesper-control-plane.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: control-plane
   template:
     metadata:
       {{- with .Values.podAnnotations }}
