@@ -24,7 +24,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -54,6 +54,16 @@ pub struct CompanionRuntimeInfo {
     pub enabled: bool,
     pub port: u16,
     pub cert_fingerprint: String,
+}
+
+/// RAII guard tracking an active instance migration `/commit` transaction.
+/// Decrements the counter on drop (including early error returns or panics).
+pub struct MigrationCommitGuard(Arc<AtomicUsize>);
+
+impl Drop for MigrationCommitGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Callback invoked when the workspace's pinned nixpkgs revision changes.
@@ -100,6 +110,12 @@ pub struct AppState {
     pub pdf_fonts_dir: Option<PathBuf>,
     /// True while the desktop app's embedded runner is still booting.
     pub runner_starting: Arc<AtomicBool>,
+    /// Number of instance migration `/commit` transactions currently running.
+    /// While non-zero, `COPY` holds `ACCESS EXCLUSIVE` locks that can saturate
+    /// the shared Postgres pool via waiting background workers; `/api/v1/health`
+    /// treats `postgres` as busy-ok so Kubernetes liveness probes do not kill
+    /// the pod mid-commit.
+    pub migration_commits_in_flight: Arc<AtomicUsize>,
     /// Upstream nixpkgs channel resolver (defaults to Hydra when `None`).
     pub nixpkgs_resolver: Option<Arc<dyn vesper_runner::vmdeps::ChannelResolver>>,
     /// Optional scratch directory for custom-app Nix tool runs.
@@ -232,6 +248,7 @@ impl AppState {
             design_worker: None,
             pdf_fonts_dir: None,
             runner_starting: Arc::new(AtomicBool::new(false)),
+            migration_commits_in_flight: Arc::new(AtomicUsize::new(0)),
             nixpkgs_resolver: None,
             custom_app_nix_scratch_dir: None,
             custom_app_vm: Arc::new(tokio::sync::RwLock::new(None)),
@@ -248,6 +265,22 @@ impl AppState {
             logins: Arc::default(),
             api_routes: None,
         }
+    }
+
+    /// Marks an instance migration `/commit` as active until the returned guard
+    /// is dropped so `/api/v1/health` keeps Kubernetes liveness probes alive
+    /// while table-locking `COPY` runs.
+    #[must_use]
+    pub fn enter_migration_commit(&self) -> MigrationCommitGuard {
+        self.migration_commits_in_flight
+            .fetch_add(1, Ordering::AcqRel);
+        MigrationCommitGuard(Arc::clone(&self.migration_commits_in_flight))
+    }
+
+    /// True while at least one instance migration `/commit` is in progress.
+    #[must_use]
+    pub fn is_migration_commit_in_flight(&self) -> bool {
+        self.migration_commits_in_flight.load(Ordering::Acquire) > 0
     }
 
     #[must_use]

@@ -1491,6 +1491,7 @@ async fn handle_commit(
     let session_id = parse_session_id(&raw_session_id)?;
     let session = take_active_session(session_id, user.workspace_id).await?;
 
+    let _commit_guard = state.enter_migration_commit();
     let result = commit_session_inner(&state, &session).await;
     let _ = fs::remove_dir_all(&session.staging_dir).await;
     let out = result?;
