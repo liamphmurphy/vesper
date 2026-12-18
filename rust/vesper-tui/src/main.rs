@@ -448,7 +448,7 @@ async fn event_loop(
                     text,
                 } => {
                     match vesper_tui::api::send_mid_turn(
-                        &api,
+                        api,
                         &chat_id,
                         harness.as_deref(),
                         mode,
