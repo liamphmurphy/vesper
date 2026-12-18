@@ -480,7 +480,6 @@ jobs:
             --set publicUrl=http://localhost:8000 \
             --set dev.noSignin=true \
             --set dev.allowLoopbackNoSignin=true \
-            --set config.seed=true \
             --wait --timeout 180s
 
           cp_svc="$(kubectl -n "${ns}" get svc -l app.kubernetes.io/name=vesper-control-plane -o jsonpath='{.items[0].metadata.name}')"
