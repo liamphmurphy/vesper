@@ -1002,3 +1002,45 @@ fn discovery_argv_matches_go() {
     assert_eq!(discovery_argv(HARNESS_CLAUDE_CODE).unwrap()[0], "claude");
     assert!(discovery_argv("x").is_err());
 }
+
+#[test]
+fn default_listing_ttl_is_one_hour() {
+    assert_eq!(DEFAULT_LISTING_TTL, std::time::Duration::from_secs(3600));
+}
+
+#[tokio::test]
+async fn catalog_refresh_uses_refresh_local_models_loader() {
+    let normal_calls = Arc::new(AtomicUsize::new(0));
+    let refresh_calls = Arc::new(AtomicUsize::new(0));
+    let nc = normal_calls.clone();
+    let rc = refresh_calls.clone();
+    let catalog = Catalog {
+        discover: Some(discover_fn(|h, _| {
+            Ok(vec![model(&format!("{h}-m"), true, &["medium"])])
+        })),
+        local_models: Some(Arc::new(move |_| {
+            nc.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(vec![model("local-cached", true, &[])]) })
+        })),
+        refresh_local_models: Some(Arc::new(move |_| {
+            rc.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(vec![model("local-fresh", true, &[])]) })
+        })),
+        ..Catalog::default()
+    };
+    let ws = Uuid::new_v4();
+    let listed = catalog.list_waiting(None, ws).await.unwrap();
+    assert_eq!(normal_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
+    let local = listed.iter().find(|h| h.harness == HARNESS_LOCAL).unwrap();
+    assert_eq!(local.models[0].id, "local-cached");
+
+    let refreshed = catalog.refresh(None, ws).await.unwrap();
+    assert_eq!(normal_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+    let local = refreshed
+        .iter()
+        .find(|h| h.harness == HARNESS_LOCAL)
+        .unwrap();
+    assert_eq!(local.models[0].id, "local-fresh");
+}

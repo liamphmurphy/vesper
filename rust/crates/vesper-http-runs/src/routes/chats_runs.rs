@@ -119,6 +119,7 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("GET", "/chat-spaces/{id}/result-pins"),
     ("PUT", "/chat-spaces/{id}/result-pins"),
     ("GET", "/chat-models"),
+    ("POST", "/chat-models/refresh"),
     ("GET", "/chat-suggestions"),
     ("GET", "/chat-search"),
     ("POST", "/chat-attachments"),
@@ -169,6 +170,7 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/chat-models", get(list_chat_models))
+        .route("/api/v1/chat-models/refresh", post(refresh_chat_models))
         .route("/api/v1/chat-suggestions", get(list_chat_suggestions))
         .route("/api/v1/chat-search", get(search_chats))
         .route("/api/v1/chat-attachments", post(upload_chat_attachment))
@@ -2478,19 +2480,7 @@ async fn attach_chat_previews(pool: &PgPool, chats: &mut [ChatSessionDto]) -> Re
 // Chat handlers
 // ============================================================================
 
-async fn list_chat_models(State(state): State<AppState>, ext: Extensions) -> Handled {
-    let u = acting_user(&ext)?;
-    let mut conn = state
-        .pool
-        .acquire()
-        .await
-        .map_err(|e| db_err("acquire conn", e))?;
-    let list = state
-        .runs
-        .chat_catalog()
-        .list_waiting(Some(&mut conn), u.workspace_id)
-        .await
-        .map_err(ApiError::from)?;
+fn encode_chat_models(list: Vec<vesper_runner::chatmodels::Harness>) -> Vec<ChatHarnessModelsDto> {
     let mut out = Vec::with_capacity(list.len());
     for h in list {
         let caps = caps_of(&h.harness);
@@ -2524,7 +2514,39 @@ async fn list_chat_models(State(state): State<AppState>, ext: Extensions) -> Han
             models,
         });
     }
-    Ok(json_response(StatusCode::OK, &out))
+    out
+}
+
+async fn list_chat_models(State(state): State<AppState>, ext: Extensions) -> Handled {
+    let u = acting_user(&ext)?;
+    let mut conn = state
+        .pool
+        .acquire()
+        .await
+        .map_err(|e| db_err("acquire conn", e))?;
+    let list = state
+        .runs
+        .chat_catalog()
+        .list_waiting(Some(&mut conn), u.workspace_id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(json_response(StatusCode::OK, &encode_chat_models(list)))
+}
+
+async fn refresh_chat_models(State(state): State<AppState>, ext: Extensions) -> Handled {
+    let u = acting_user(&ext)?;
+    let mut conn = state
+        .pool
+        .acquire()
+        .await
+        .map_err(|e| db_err("acquire conn", e))?;
+    let list = state
+        .runs
+        .chat_catalog()
+        .refresh(Some(&mut conn), u.workspace_id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(json_response(StatusCode::OK, &encode_chat_models(list)))
 }
 
 #[derive(Deserialize, Default)]

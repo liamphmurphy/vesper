@@ -217,6 +217,13 @@ impl Hub {
     pub(in crate::shell) fn data(&self, key: &str) -> &Value {
         self.data.get(key).unwrap_or(&Value::Null)
     }
+    pub(in crate::shell) fn set_models_catalog(&mut self, models: Value, show_notice: bool) {
+        self.data.insert("Models", models);
+        self.failed.retain(|k| *k != "Models");
+        if show_notice {
+            self.notice = Some("Models refreshed.".into());
+        }
+    }
     fn rows(&self, key: &str, list: &str) -> &[Value] {
         array(self.data(key), list)
     }

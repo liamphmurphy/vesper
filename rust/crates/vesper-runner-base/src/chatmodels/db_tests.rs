@@ -175,6 +175,14 @@ impl Env {
             harness: CC.into(),
             wait,
             current_login_only: false,
+            force_refresh: false,
+        }
+    }
+
+    fn force(&self) -> PlanQuery {
+        PlanQuery {
+            force_refresh: true,
+            ..self.query(true)
         }
     }
 
@@ -649,7 +657,52 @@ async fn check_passes_current_login_only_to_plan_models() {
     let list = cat.list_waiting(Some(&mut conn), e.ws).await.unwrap();
     assert!(list[0].available);
     let q = seen.lock().unwrap()[1].clone();
-    assert!(q.wait && !q.current_login_only);
+    assert!(q.wait && !q.current_login_only && !q.force_refresh);
+    let refreshed = cat.refresh(Some(&mut conn), e.ws).await.unwrap();
+    assert!(refreshed[0].available);
+    let q = seen.lock().unwrap()[2].clone();
+    assert!(q.wait && !q.current_login_only && q.force_refresh);
+}
+
+#[tokio::test]
+async fn queued_listings_force_refresh_bypasses_fresh_cache_and_waits() {
+    let Some(e) = env().await else { return };
+    e.set_secret(key_secret(CC), TEST_OAUTH).await;
+    e.request().await;
+    e.runner(&opus(), "").await;
+    // Normal query returns the fresh cached listing immediately.
+    let cached = e.quick().models(&e.query(true)).await.unwrap();
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].id, "opus");
+
+    // Force refresh ignores the fresh TTL, queues a new listing, and waits for
+    // the runner's updated answer.
+    let pool = e.pool.clone();
+    let updated = vec![model("opus", true, &[]), model("helium", false, &["high"])];
+    let runner_models = serde_json::to_value(&updated).unwrap();
+    let runner = tokio::spawn(async move {
+        for _ in 0..40 {
+            if let Some(c) = store::claim_model_listing(&pool, Some("r")).await.unwrap() {
+                store::finish_model_listing(&pool, c.claim_id, &runner_models)
+                    .await
+                    .unwrap();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("expected force_refresh to queue a new model listing");
+    });
+
+    let got = e.quick().models(&e.force()).await.unwrap();
+    runner.await.unwrap();
+    let ids: Vec<&str> = got.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["opus", "helium"]);
+
+    // If the runner never answers a subsequent force refresh, cached models are
+    // still returned on timeout rather than blanking the picker.
+    let fallback = e.quick().models(&e.force()).await.unwrap();
+    let fallback_ids: Vec<&str> = fallback.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(fallback_ids, ["opus", "helium"]);
 }
 
 #[tokio::test]

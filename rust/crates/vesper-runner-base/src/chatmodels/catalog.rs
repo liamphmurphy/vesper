@@ -48,6 +48,9 @@ pub struct PlanQuery {
     /// earlier login's while it refreshes: Verify must not pass a new login
     /// on the strength of the old one.
     pub current_login_only: bool,
+    /// Ignore any fresh cache or failure backoff, queue a new listing, and
+    /// wait for the runner's answer (falling back to cached models on timeout).
+    pub force_refresh: bool,
 }
 
 /// Lists a plan login's models through a runner (see
@@ -82,6 +85,9 @@ pub struct Catalog {
     /// picker when unset or empty, so workspaces without local providers
     /// see no noise.
     pub local_models: Option<LocalModelsFn>,
+    /// Re-probes enabled local/offline providers before listing their models,
+    /// used by [`Catalog::refresh`]. Falls back to [`Catalog::local_models`].
+    pub refresh_local_models: Option<LocalModelsFn>,
 }
 
 impl std::fmt::Debug for Catalog {
@@ -92,6 +98,7 @@ impl std::fmt::Debug for Catalog {
             .field("discover", &self.discover.is_some())
             .field("plan_models", &self.plan_models.is_some())
             .field("local_models", &self.local_models.is_some())
+            .field("refresh_local_models", &self.refresh_local_models.is_some())
             .finish()
     }
 }
@@ -103,6 +110,37 @@ pub fn local_models_from_pool(pool: PgPool) -> LocalModelsFn {
     Arc::new(move |ws| {
         let svc = svc.clone();
         Box::pin(async move {
+            let items = svc.local_models_for_catalog(ws).await?;
+            Ok(local_catalog_to_models(&items))
+        })
+    })
+}
+
+/// Probes each enabled local provider concurrently (bounded to 5s each) before
+/// reading the updated catalog, so manual refresh picks up newly loaded local
+/// models without failing when an offline provider is unreachable.
+pub fn local_models_refresh_from_pool(pool: PgPool) -> LocalModelsFn {
+    let svc = Arc::new(Service::new(pool));
+    Arc::new(move |ws| {
+        let svc = svc.clone();
+        Box::pin(async move {
+            let providers = svc.list_providers(ws).await?;
+            let enabled: Vec<Uuid> = providers
+                .into_iter()
+                .filter(|p| p.enabled)
+                .map(|p| p.id)
+                .collect();
+            let _ = join_all(enabled.into_iter().map(|id| {
+                let svc = svc.clone();
+                async move {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        svc.probe_provider(ws, id),
+                    )
+                    .await;
+                }
+            }))
+            .await;
             let items = svc.local_models_for_catalog(ws).await?;
             Ok(local_catalog_to_models(&items))
         })
@@ -177,7 +215,7 @@ impl Catalog {
         db: Option<&mut PgConnection>,
         ws: Uuid,
     ) -> Result<Vec<Harness>, AppError> {
-        self.list_inner(db, ws, false).await
+        self.list_inner(db, ws, false, false).await
     }
 
     /// [`Catalog::list`] for callers outside any transaction: a plan login
@@ -187,7 +225,18 @@ impl Catalog {
         db: Option<&mut PgConnection>,
         ws: Uuid,
     ) -> Result<Vec<Harness>, AppError> {
-        self.list_inner(db, ws, true).await
+        self.list_inner(db, ws, true, false).await
+    }
+
+    /// Forces a fresh model/effort load across all supported harnesses (plan
+    /// logins, API keys, and enabled local providers), waiting for runners to
+    /// answer and falling back to cached listings on timeout.
+    pub async fn refresh(
+        &self,
+        db: Option<&mut PgConnection>,
+        ws: Uuid,
+    ) -> Result<Vec<Harness>, AppError> {
+        self.list_inner(db, ws, true, true).await
     }
 
     async fn list_inner(
@@ -195,6 +244,7 @@ impl Catalog {
         mut db: Option<&mut PgConnection>,
         ws: Uuid,
         wait: bool,
+        force_refresh: bool,
     ) -> Result<Vec<Harness>, AppError> {
         let mut out = Vec::with_capacity(CHAT_HARNESSES.len() + 1);
         if wait {
@@ -205,14 +255,28 @@ impl Catalog {
             for name in CHAT_HARNESSES {
                 steps.push(self.prepare(db.as_deref_mut(), ws, name).await?);
             }
-            out.extend(join_all(steps.into_iter().map(|s| self.finish(s, ws, true, false))).await);
+            out.extend(
+                join_all(
+                    steps
+                        .into_iter()
+                        .map(|s| self.finish(s, ws, true, false, force_refresh)),
+                )
+                .await,
+            );
         } else {
             for name in CHAT_HARNESSES {
                 let step = self.prepare(db.as_deref_mut(), ws, name).await?;
-                out.push(self.finish(step, ws, false, false).await);
+                out.push(self.finish(step, ws, false, false, force_refresh).await);
             }
         }
-        if let Some(local_models) = &self.local_models {
+        let local_loader = if force_refresh {
+            self.refresh_local_models
+                .as_ref()
+                .or(self.local_models.as_ref())
+        } else {
+            self.local_models.as_ref()
+        };
+        if let Some(local_models) = local_loader {
             let models = local_models(ws).await?;
             if !models.is_empty() {
                 out.push(Harness {
@@ -289,7 +353,7 @@ impl Catalog {
         current_login_only: bool,
     ) -> Result<Harness, AppError> {
         let step = self.prepare(db, ws, name).await?;
-        Ok(self.finish(step, ws, wait, current_login_only).await)
+        Ok(self.finish(step, ws, wait, current_login_only, false).await)
     }
 
     async fn prepare(
@@ -333,7 +397,14 @@ impl Catalog {
         Ok(Step::Discover { h, key })
     }
 
-    async fn finish(&self, step: Step, ws: Uuid, wait: bool, current_login_only: bool) -> Harness {
+    async fn finish(
+        &self,
+        step: Step,
+        ws: Uuid,
+        wait: bool,
+        current_login_only: bool,
+        force_refresh: bool,
+    ) -> Harness {
         let (mut h, key) = match step {
             Step::Done(h) => return h,
             Step::Discover { h, key } => (h, key),
@@ -351,6 +422,7 @@ impl Catalog {
                     harness: h.harness.clone(),
                     wait,
                     current_login_only,
+                    force_refresh,
                 })
                 .await
             }

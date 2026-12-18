@@ -3,6 +3,7 @@ use super::*;
 use crate::shell::style as hig;
 use gpui_base::Popover;
 use vesper_client_chat::chat::composer_modes::cc_chat_picker_effort_label;
+use vesper_transport::Method;
 
 struct Model<'a> {
     id: &'a str,
@@ -243,6 +244,39 @@ impl Workspace {
         self.pages[i].editor.update(cx, |s, cx| s.focus(w, cx));
         cx.notify()
     }
+
+    pub(in crate::shell) fn refresh_models(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.models_refreshing || self.client.is_none() {
+            return;
+        }
+        self.models_refreshing = true;
+        self.models_refresh_error = None;
+        cx.notify();
+        self.request(
+            Method::POST,
+            "/api/v1/chat-models/refresh".into(),
+            None,
+            w,
+            cx,
+            |ws, result, _, _| {
+                ws.models_refreshing = false;
+                match result {
+                    Ok(v) if v.is_array() => {
+                        ws.models = v.clone();
+                        ws.hub
+                            .set_models_catalog(v, ws.route() == Some(Route::Settings));
+                        ws.models_refresh_error = None;
+                    }
+                    Ok(_) => {
+                        ws.models_refresh_error = Some("Unexpected model catalog response.");
+                    }
+                    Err(err) => {
+                        ws.models_refresh_error = Some(err);
+                    }
+                }
+            },
+        );
+    }
     pub(super) fn model_button(&self, i: usize, small: bool, cx: &Context<Self>) -> Popover {
         let d = &self.pages[i];
         let opts = &d.options;
@@ -407,18 +441,54 @@ impl Workspace {
                 },
             ));
         }
+        let refresh_label = if self.models_refreshing {
+            "Refreshing models…"
+        } else {
+            "Refresh models"
+        };
+        let refresh_button = Button::new("refresh-models")
+            .debug_selector(|| "refresh-models".into())
+            .small()
+            .ghost()
+            .icon(style::icon(Glyph::RefreshCw, MUTED, 13.))
+            .tooltip(refresh_label)
+            .accessibility_label(refresh_label)
+            .disabled(self.models_refreshing || self.client.is_none())
+            .on_click(cx.listener(|s, _, w, cx| s.refresh_models(w, cx)));
+        let refresh_note = if self.models_refreshing {
+            Some(("Refreshing models…", MUTED))
+        } else {
+            self.models_refresh_error.map(|e| (e, hig::ORANGE))
+        };
         let hint = effort
             .or_else(|| current.and_then(|m| m.default))
             .and_then(effort_hint);
         let surface = div()
             .flex()
             .items_start()
-            .child(column(
-                "Model",
-                if small { 184. } else { 253. },
-                models,
-                None,
-            ))
+            .child(
+                column(
+                    "Model",
+                    if small { 184. } else { 253. },
+                    models,
+                    Some(refresh_button),
+                )
+                .when_some(refresh_note, |d, (text, color)| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "refresh-models-status".into())
+                            .mx_3()
+                            .mt_2()
+                            .pt_2()
+                            .pb_2()
+                            .border_t_1()
+                            .border_color(rgb(style::LINE))
+                            .text_size(px(12.))
+                            .text_color(rgb(color))
+                            .child(text),
+                    )
+                }),
+            )
             .child(
                 column(
                     "Effort",
@@ -567,5 +637,73 @@ mod tests {
             assert_eq!(d.editor.read(cx).value(), "Unsent draft");
             assert!(ws.model_picker.is_none());
         })
+    }
+
+    #[cfg(feature = "snapshots")]
+    #[gpui::test]
+    fn picker_refresh_button_reloads_models_and_preserves_draft(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let refreshed_catalog = serde_json::json!([
+            {
+                "harness": "antigravity",
+                "label": "Antigravity",
+                "available": true,
+                "models": [
+                    {"id": "gemini-4-neon", "label": "Gemini 4 Neon", "default": true, "efforts": ["low", "medium", "high"]},
+                    {"id": "gemini-helium", "label": "Gemini Helium", "default": false, "efforts": ["low", "medium", "high", "xhigh"]}
+                ]
+            }
+        ]);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = calls.clone();
+        let mut view = None;
+        let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(true, w, cx);
+                ws.pages[0]
+                    .editor
+                    .update(cx, |s, cx| s.set_value("Keep my draft", w, cx));
+                let updated = refreshed_catalog.clone();
+                let seen = seen.clone();
+                ws.client = Some(crate::live::settings_fixture(
+                    cx,
+                    move |method, path, _| match (method, path) {
+                        (Method::POST, "/api/v1/chat-models/refresh") => {
+                            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            updated.clone()
+                        }
+                        _ => panic!("Unexpected request to {path}"),
+                    },
+                ));
+                ws
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let view = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+
+        let trigger = ui.debug_bounds("picker-trigger").unwrap().center();
+        ui.simulate_click(trigger, Default::default());
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("option-Gemini Helium").is_none());
+
+        let refresh = ui
+            .debug_bounds("refresh-models")
+            .expect("refresh-models")
+            .center();
+        ui.simulate_click(refresh, Default::default());
+        ui.run_until_parked();
+
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(ui.debug_bounds("option-Gemini Helium").is_some());
+        cx.read(|cx| {
+            let ws = view.read(cx);
+            assert!(!ws.models_refreshing);
+            assert!(ws.models_refresh_error.is_none());
+            assert_eq!(ws.pages[0].editor.read(cx).value(), "Keep my draft");
+        });
     }
 }

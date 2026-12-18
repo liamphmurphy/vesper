@@ -841,6 +841,9 @@ impl Service {
             discover: self.model_discovery.clone(),
             plan_models: self.plan_models.clone(),
             local_models: Some(local_models_from_pool(self.pool.clone())),
+            refresh_local_models: Some(
+                vesper_runner_base::chatmodels::local_models_refresh_from_pool(self.pool.clone()),
+            ),
         }
     }
 

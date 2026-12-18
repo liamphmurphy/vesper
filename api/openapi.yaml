@@ -6889,11 +6889,27 @@ paths:
     get:
       operationId: listChatModels
       summary: Harnesses and models the chat picker offers
-      description: Live model catalog for all supported harnesses. Models are discovered from the provider APIs using the stored harness keys, or, for a saved plan login, by asking a runner. A harness is unavailable when discovery fails or no chat models are returned.
+      description: Live model catalog for all supported harnesses. Models are discovered from the provider APIs using the stored harness keys, or, for a saved plan login, by asking a runner (cached for 1 hour per login). A harness is unavailable when discovery fails or no chat models are returned.
       tags: [chats]
       responses:
         "200":
           description: Harnesses in display order
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ChatHarnessModels" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /chat-models/refresh:
+    post:
+      operationId: refreshChatModels
+      summary: Force a fresh reload of harness models and reasoning efforts
+      description: Bypasses the 1-hour plan-login cache, queues fresh model discovery on connected runners, re-probes enabled local model providers, and returns the updated catalog (falling back to cached models if a runner times out).
+      tags: [chats]
+      responses:
+        "200":
+          description: Refreshed harnesses in display order
           content:
             application/json:
               schema:
