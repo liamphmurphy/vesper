@@ -722,12 +722,12 @@ pub fn validate_workspace_read_path(raw: &str) -> Result<String, &'static str> {
     if parts[0] == ".git" {
         return Err("reading files inside .git is not permitted");
     }
-    if parts[0] == ".vesper-run" {
-        if parts.len() < 3 || !ALLOWED_VESPER_RUN_READ_DIRS.contains(&parts[1]) {
-            return Err(
-                "reading internal files inside .vesper-run is not permitted; place files in the workspace or .vesper-run/scratch/",
-            );
-        }
+    if parts[0] == ".vesper-run"
+        && (parts.len() < 3 || !ALLOWED_VESPER_RUN_READ_DIRS.contains(&parts[1]))
+    {
+        return Err(
+            "reading internal files inside .vesper-run is not permitted; place files in the workspace or .vesper-run/scratch/",
+        );
     }
     Ok(parts.join("/"))
 }

@@ -666,7 +666,8 @@ fn validate_loopback_server_url(server_url: &str) -> anyhow::Result<String> {
 }
 
 /// Attaches an in-process loopback [`NodeLinkClient`] over `127.0.0.1` / `localhost`
-/// with a caller-supplied [`TurnExecutor`].
+/// with a caller-supplied [`TurnExecutor`] (used by Golden Spine integration tests).
+#[cfg(test)]
 pub async fn spawn_loopback_node_link_with_executor(
     server_url: &str,
     node_token: &str,
@@ -687,8 +688,9 @@ pub async fn spawn_loopback_node_link_with_executor(
     .await
 }
 
-/// Same as [`spawn_loopback_node_link_with_executor`], attaching host job
-/// handlers, managed workload handlers, and runtime config callbacks.
+/// Attaches an in-process loopback [`NodeLinkClient`] over `127.0.0.1` / `localhost`
+/// with a caller-supplied [`TurnExecutor`], host job handlers, managed workload
+/// handlers, and runtime config callbacks.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_loopback_node_link_full(
     server_url: &str,
