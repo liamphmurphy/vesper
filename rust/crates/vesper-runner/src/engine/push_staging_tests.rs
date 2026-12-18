@@ -60,9 +60,11 @@ fn reads_github_urls() {
     ] {
         assert_eq!(parse_repo(u), Some(("acme".into(), "alpha".into())), "{u}");
         assert_eq!(https_url(u).as_deref(), Some(URL));
+        assert_eq!(ssh_url(u).as_deref(), Some("git@github.com:acme/alpha.git"));
     }
     assert_eq!(parse_repo("https://gitlab.com/acme/alpha"), None);
     assert_eq!(https_url("/tmp/x.git"), None);
+    assert_eq!(ssh_url("/tmp/x.git"), None);
     assert_eq!(
         parse_pr_url("https://github.com/acme/alpha/pull/12#discussion"),
         Some(("acme".into(), "alpha".into(), 12))
@@ -465,13 +467,18 @@ async fn coding_chat(e: &Env) -> (RunCtx, PathBuf, PathBuf) {
     qrepo::attach_chat_repository(&e.pool, chat.id, URL, "alpha")
         .await
         .unwrap();
-    // GitHub is the local origin, for this test's processes only.
-    e.setenv("GIT_CONFIG_COUNT", "1");
+    // GitHub is the local origin (both HTTPS and SSH), for this test's processes only.
+    e.setenv("GIT_CONFIG_COUNT", "2");
     e.setenv(
         "GIT_CONFIG_KEY_0",
         &format!("url.{}.insteadOf", bare.display()),
     );
     e.setenv("GIT_CONFIG_VALUE_0", URL);
+    e.setenv(
+        "GIT_CONFIG_KEY_1",
+        &format!("url.{}.insteadOf", bare.display()),
+    );
+    e.setenv("GIT_CONFIG_VALUE_1", "git@github.com:acme/alpha.git");
     (c, checkout, bare)
 }
 
@@ -648,4 +655,63 @@ async fn host_backend_staging_fails_the_gates_when_the_diff_holds_a_secret() {
     assert_eq!(r.state, "pending", "{:?}", r.error);
     assert!(report.gates_skipped);
     assert_eq!(report.status, "failed", "{report:?}");
+}
+
+#[tokio::test]
+async fn host_backend_prefers_ssh_for_bundle_push_and_falls_back_to_https() {
+    let Some(mut e) = setup().await else {
+        return;
+    };
+    e.use_host_backend();
+    with(&mut e, |r| r.secrets = Some(Arc::new(Token)));
+    let (c, checkout, bare) = coding_chat(&e).await;
+    let id_ssh = request(&e, &c, URL, "feat/x").await;
+    sqlx::query("UPDATE push_requests SET staging_ref = $2 WHERE id = $1")
+        .bind(id_ssh)
+        .bind(staging_branch(id_ssh))
+        .execute(&e.pool)
+        .await
+        .unwrap();
+
+    // 1. Only the SSH URL maps to the local bare repo; HTTPS is unmapped.
+    //    Host backend must stage via SSH without touching HTTPS.
+    e.setenv("GIT_CONFIG_COUNT", "1");
+    e.setenv(
+        "GIT_CONFIG_KEY_0",
+        &format!("url.{}.insteadOf", bare.display()),
+    );
+    e.setenv("GIT_CONFIG_VALUE_0", "git@github.com:acme/alpha.git");
+    let outcome = e
+        .runner
+        .stage_push_request_for_node(&e.ctx.cancel, c.run.id, id_ssh, None, None)
+        .await
+        .expect("stage over ssh");
+    assert_eq!(outcome.state, "pending", "{:?}", outcome.error);
+    let head = git(&checkout, &["rev-parse", "HEAD"]);
+    assert_eq!(outcome.head_sha.as_deref(), Some(head.as_str()));
+
+    // 2. SSH fails immediately (GIT_SSH_COMMAND=false), while HTTPS maps to the
+    //    local bare repo: host backend falls back cleanly to HTTPS + GH_TOKEN.
+    let id_fb = request(&e, &c, URL, "feat/x").await;
+    sqlx::query("UPDATE push_requests SET staging_ref = $2 WHERE id = $1")
+        .bind(id_fb)
+        .bind(staging_branch(id_fb))
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    e.setenv("GIT_SSH_COMMAND", "false");
+    e.setenv("GIT_CONFIG_COUNT", "1");
+    e.setenv(
+        "GIT_CONFIG_KEY_0",
+        &format!("url.{}.insteadOf", bare.display()),
+    );
+    e.setenv("GIT_CONFIG_VALUE_0", URL);
+    let outcome_fb = e
+        .runner
+        .stage_push_request_for_node(&e.ctx.cancel, c.run.id, id_fb, None, None)
+        .await
+        .expect("fallback to https");
+    assert_eq!(outcome_fb.state, "pending", "{:?}", outcome_fb.error);
+    assert_eq!(outcome_fb.head_sha.as_deref(), Some(head.as_str()));
+    e.finish().await;
 }

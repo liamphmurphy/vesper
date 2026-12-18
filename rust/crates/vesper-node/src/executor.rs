@@ -22,8 +22,8 @@ use vesper_harness::core::{
 };
 use vesper_harness::registry;
 use vesper_proto::runner_node::{
-    ISOLATION_CONTAINED, PreparedCredentialBundle, PreparedTurnSpec, RulesFileSpec, TurnJobKind,
-    TurnJobRequest, TurnJobResult, normalize_isolation,
+    ISOLATION_CONTAINED, ISOLATION_HOST, PreparedCredentialBundle, PreparedTurnSpec, RulesFileSpec,
+    TurnJobKind, TurnJobRequest, TurnJobResult, normalize_isolation,
 };
 use vesper_proto::runner_node::{RunnerTurnEvent, RunnerTurnUsage};
 
@@ -34,9 +34,9 @@ use crate::credentials::{
 use crate::error::NodeError;
 use crate::git::{
     capture_and_push_shadow_checkpoint, check_git_clean_worktree,
-    cleanup_isolated_subagent_worktree, ensure_local_exclude_patterns,
+    cleanup_isolated_subagent_worktree, ensure_local_exclude_patterns, host_ssh_configured,
     prepare_isolated_subagent_worktree, prepare_repo_checkouts, resolve_and_push_branch,
-    resolve_repo_target_dir, synthesize_and_cleanup_subagent_worktree,
+    resolve_host_repo_checkouts, resolve_repo_target_dir, synthesize_and_cleanup_subagent_worktree,
 };
 use crate::redact::{redactor_for_env, redactor_for_tokens};
 use crate::safe_fs;
@@ -2206,10 +2206,20 @@ impl TurnExecutor for ProcessTurnExecutor {
                 cred_bundle,
             )?;
 
+            let use_host_ssh = should_use_host_ssh(
+                &ctx.spec.isolation,
+                self.mode_for(&ctx.spec.isolation, &ctx.spec.run_id),
+                cred_guard.env(),
+                person_home().as_deref(),
+                std::env::var_os("SSH_AUTH_SOCK").as_deref(),
+            );
+
             if !ctx.spec.repo_checkouts.is_empty() {
+                let checkout_repos =
+                    resolve_host_repo_checkouts(&ctx.spec.repo_checkouts, use_host_ssh);
                 prepare_repo_checkouts(
                     &workspace_dir,
-                    &ctx.spec.repo_checkouts,
+                    &checkout_repos,
                     ctx.spec.hydrate_from_checkpoint,
                     ctx.spec.checkpoint_branch.as_deref(),
                     cred_guard.env(),
@@ -2405,5 +2415,74 @@ impl TurnExecutor for ProcessTurnExecutor {
                 TurnJobKind::PushStage => self.execute_push_stage_job(req, cancel).await,
             }
         })
+    }
+}
+
+fn should_use_host_ssh(
+    isolation: &str,
+    mode: NodeSandboxMode,
+    cred_env: &BTreeMap<String, String>,
+    home: Option<&Path>,
+    ssh_auth_sock: Option<&std::ffi::OsStr>,
+) -> bool {
+    normalize_isolation(isolation) == ISOLATION_HOST
+        && mode == NodeSandboxMode::Process
+        && host_ssh_configured(cred_env, home, ssh_auth_sock)
+}
+
+#[cfg(test)]
+mod host_ssh_tests {
+    use super::*;
+    use vesper_proto::runner_node::ISOLATION_MICROVM;
+
+    #[test]
+    fn host_ssh_only_enables_for_unsandboxed_host_isolation() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(tmp.path().join(".ssh")).expect("mkdir .ssh");
+        std::fs::write(tmp.path().join(".ssh/id_ed25519"), "fake").expect("write key");
+        let empty = BTreeMap::new();
+
+        assert!(should_use_host_ssh(
+            ISOLATION_HOST,
+            NodeSandboxMode::Process,
+            &empty,
+            Some(tmp.path()),
+            None,
+        ));
+        assert!(!should_use_host_ssh(
+            ISOLATION_CONTAINED,
+            NodeSandboxMode::Contained,
+            &empty,
+            Some(tmp.path()),
+            None,
+        ));
+        assert!(!should_use_host_ssh(
+            ISOLATION_CONTAINED,
+            NodeSandboxMode::Process,
+            &empty,
+            Some(tmp.path()),
+            None,
+        ));
+        assert!(!should_use_host_ssh(
+            ISOLATION_HOST,
+            NodeSandboxMode::Bwrap,
+            &empty,
+            Some(tmp.path()),
+            None,
+        ));
+        assert!(!should_use_host_ssh(
+            ISOLATION_MICROVM,
+            NodeSandboxMode::Process,
+            &empty,
+            Some(tmp.path()),
+            None,
+        ));
+        assert!(!should_use_host_ssh(
+            "",
+            NodeSandboxMode::Process,
+            &empty,
+            Some(tmp.path()),
+            None,
+        ));
     }
 }
