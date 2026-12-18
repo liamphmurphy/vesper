@@ -460,6 +460,10 @@ jobs:
               kill "${pf_pid}" >/dev/null 2>&1 || true
             fi
             kubectl -n "${ns}" get pods,svc,pvc -o wide || true
+            if [[ -f /tmp/vesper-pf.log ]]; then
+              echo "--- kubectl port-forward log ---"
+              cat /tmp/vesper-pf.log || true
+            fi
             kubectl -n "${ns}" logs -l app.kubernetes.io/name=vesper-control-plane --all-containers --tail=80 || true
             kubectl -n "${ns}" logs -l app.kubernetes.io/name=vesper-runner --all-containers --tail=80 || true
           }
@@ -482,7 +486,7 @@ jobs:
             --set dev.allowLoopbackNoSignin=true \
             --wait --timeout 180s
 
-          cp_svc="$(kubectl -n "${ns}" get svc -l app.kubernetes.io/name=vesper-control-plane -o jsonpath='{.items[0].metadata.name}')"
+          cp_svc="$(kubectl -n "${ns}" get svc -l app.kubernetes.io/name=vesper-control-plane,app.kubernetes.io/component=control-plane -o jsonpath='{.items[0].metadata.name}')"
           kubectl -n "${ns}" port-forward "svc/${cp_svc}" 18080:8000 >/tmp/vesper-pf.log 2>&1 &
           pf_pid="$!"
 
