@@ -180,7 +180,7 @@ kubectl -n vesper create secret generic vesper-runner-enroll \
   - `bwrap` (default): rootless bubblewrap (`RUNNER_BACKEND=bwrap`); requires unprivileged user namespaces (`CLONE_NEWUSER`) on the host kernel.
   - `host`: runs turns directly inside the pod container (`RUNNER_BACKEND=host`) when Kubernetes runtime isolation (e.g. gVisor/Kata/hardened pod) already isolates the container and restricts nested user namespaces.
   - `fake`: synthetic test harness mode (`RUNNER_BACKEND=fake`).
-  - `kvm`: reserves KVM device plugin resources and sets `RUNNER_BACKEND=microvm` (standalone `vesper runner` cannot run microVMs yet and exits with an error).
+  - `kvm`: reserves KVM device plugin resources and sets `RUNNER_BACKEND=microvm`. A standalone `vesper runner` runs microVMs only on macOS, so on Linux it exits with an error.
 - **NetworkPolicy:** Blocks all inbound traffic (`ingress: []`) and excludes link-local metadata `169.254.169.254/32` from `0.0.0.0/0` egress by default (`networkPolicy.egressExceptCidrs`).
 
 ### 4.2 Attaching External macOS (`vm:mac`) Nodes

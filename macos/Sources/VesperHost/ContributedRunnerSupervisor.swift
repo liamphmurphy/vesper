@@ -3,8 +3,30 @@ import Foundation
 import Observation
 import VesperCore
 
+/// One runner node this Mac contributes to a remote server. A node is either
+/// microVM-class or host-class (the server routes a chat's turns by its
+/// execution), so the Mac enrolls one of each, as `vesper app` runs a microVM
+/// node and a host node locally. Each chat's execution menu then works against
+/// a remote server just as it does locally.
+enum ContributedRunnerRole: String, CaseIterable, Sendable, Hashable {
+    case microvm
+    case host
+
+    /// `RUNNER_BACKEND` for `vesper runner connect`.
+    var backend: String { rawValue }
+
+    /// How Settings names this runner.
+    var label: String {
+        switch self {
+        case .microvm: "microVM"
+        case .host: "Host"
+        }
+    }
+}
+
 /// Launch parameters constructed by `ContributedRunnerSupervisor` for `vesper runner connect`.
 struct ContributedRunnerLaunchSpec: Sendable, Equatable {
+    let role: ContributedRunnerRole
     let executableURL: URL
     let arguments: [String]
     let environment: [String: String]
@@ -60,20 +82,10 @@ private struct PersistedRunnerNodeMetadata: Sendable, Decodable {
     let node_id: String?
 }
 
-private struct RemoteRunnerNodesListResponse: Sendable, Decodable {
-    let nodes: [RemoteRunnerNodeSummary]
-}
-
-private struct RemoteRunnerNodeSummary: Sendable, Decodable {
-    let id: String
-    let node_id: String?
-    let name: String
-    let hostname: String
-}
-
-/// Supervises an optional outbound zero-DB local microVM runner (`vesper runner connect`)
-/// contributed by this Mac to an active remote Vesper control-plane profile, pausing on battery
-/// when `profile.runnerAcOnly` is enabled and resuming automatically when AC power returns.
+/// Supervises the outbound zero-DB runners (`vesper runner connect`, one per
+/// `ContributedRunnerRole`) this Mac contributes to an active remote Vesper
+/// control-plane profile, pausing them on battery when `profile.runnerAcOnly`
+/// is enabled and resuming automatically when AC power returns.
 @MainActor
 @Observable
 final class ContributedRunnerSupervisor {
@@ -97,13 +109,32 @@ final class ContributedRunnerSupervisor {
         let onBattery: Bool
     }
 
+    /// One role's child process and restart bookkeeping.
+    private struct RoleState {
+        var process: (any ContributedRunnerProcessHandle)?
+        var config: RunningConfiguration?
+        var generation = 0
+        var stoppingIntentionally = false
+        /// Exits in a row without a run long enough to count as healthy.
+        var failures = 0
+        var launchedAt: ContinuousClock.Instant?
+        /// No automatic restart before this (backoff after repeated exits).
+        var retryAfter: ContinuousClock.Instant?
+        /// Where this launch's output starts in `runner.log`.
+        var logOffset: UInt64 = 0
+    }
+
+    /// Overall state: each role's, folded (see `roleStatuses`).
     private(set) var status: Status = .stopped
+    /// Each contributed runner's state.
+    private(set) var roleStatuses: [ContributedRunnerRole: Status] = [:]
     private(set) var activeProfileId: String?
-    private(set) var enrolledNodeId: String?
+    /// The node ids the runners enrolled as, by role.
+    private(set) var enrolledNodeIds: [ContributedRunnerRole: String] = [:]
     private(set) var onBattery: Bool
 
     var isProcessRunning: Bool {
-        activeProcess?.isRunning == true
+        roles.values.contains { $0.process?.isRunning == true }
     }
 
     @ObservationIgnored private let baseEnvironmentProvider: () -> [String: String]
@@ -111,14 +142,14 @@ final class ContributedRunnerSupervisor {
     @ObservationIgnored private let binaryLocator: () -> (vesperBin: URL, resources: BundledResources?)?
     @ObservationIgnored private let customLauncher: ProcessLauncher?
     @ObservationIgnored private let autoRestartDelay: Duration?
+    @ObservationIgnored private let maxRestartDelay: Duration
+    @ObservationIgnored private let healthyRunDuration: Duration
+    @ObservationIgnored private let enabledRoles: [ContributedRunnerRole]
 
     @ObservationIgnored private var desiredProfile: ServerProfile?
     @ObservationIgnored private var desiredClient: APIClient?
     @ObservationIgnored private var desiredDataDirectory: URL?
-    @ObservationIgnored private var activeProcess: (any ContributedRunnerProcessHandle)?
-    @ObservationIgnored private var runningConfig: RunningConfiguration?
-    @ObservationIgnored private var processGeneration: Int = 0
-    @ObservationIgnored private var stoppingIntentionally = false
+    @ObservationIgnored private var roles: [ContributedRunnerRole: RoleState] = [:]
     @ObservationIgnored private var pendingReconcileTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
 
@@ -131,13 +162,19 @@ final class ContributedRunnerSupervisor {
         },
         binaryLocator: (() -> (vesperBin: URL, resources: BundledResources?)?)? = nil,
         launcher: ProcessLauncher? = nil,
-        autoRestartDelay: Duration? = .seconds(5)
+        autoRestartDelay: Duration? = .seconds(5),
+        maxRestartDelay: Duration = .seconds(300),
+        healthyRunDuration: Duration = .seconds(60),
+        roles: [ContributedRunnerRole] = ContributedRunnerRole.allCases
     ) {
         self.onBattery = initialOnBattery ?? PowerController.isOnBattery()
         self.baseEnvironmentProvider = baseEnvironmentProvider
         self.hostNameProvider = hostNameProvider
         self.customLauncher = launcher
         self.autoRestartDelay = autoRestartDelay
+        self.maxRestartDelay = maxRestartDelay
+        self.healthyRunDuration = healthyRunDuration
+        self.enabledRoles = roles
         if let binaryLocator {
             self.binaryLocator = binaryLocator
         } else {
@@ -179,8 +216,62 @@ final class ContributedRunnerSupervisor {
             .appendingPathComponent(sanitizeProfileId(profileId), isDirectory: true)
     }
 
-    /// Reconciles the local contributed runner child process against the active profile,
-    /// remote `APIClient`, `dataDirectory`, and current AC/battery state.
+    /// Where `role`'s runner keeps its node key, metadata, workspaces and log.
+    static func stateDirectory(
+        dataDirectory: URL,
+        profileId: String,
+        role: ContributedRunnerRole
+    ) -> URL {
+        stateDirectory(dataDirectory: dataDirectory, profileId: profileId)
+            .appendingPathComponent(role.rawValue, isDirectory: true)
+    }
+
+    /// The node id `role`'s runner enrolls as: stable per Mac, distinct per
+    /// role (the CLI's default, `node-$HOSTNAME`, is the same for both, and
+    /// for every Mac whose app has no `HOSTNAME`).
+    static func nodeId(hostName: String, role: ContributedRunnerRole) -> String {
+        let slug = hostName.lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return "mac-\(slug.isEmpty ? "runner" : slug)-\(role.rawValue)"
+    }
+
+    /// The name the server shows for `role`'s runner. The host runner is the
+    /// Mac itself ("Switched to host · <name>").
+    static func nodeName(hostName: String, role: ContributedRunnerRole) -> String {
+        switch role {
+        case .host: hostName
+        case .microvm: "\(hostName) (microVM)"
+        }
+    }
+
+    /// The last error `vesper runner` logged after `offset` in `logURL` (its
+    /// JSON log lines carry `"level":"ERROR"` and the error in `err`).
+    nonisolated static func lastRunnerError(logURL: URL, offset: UInt64 = 0) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: logURL) else { return nil }
+        defer { try? handle.close() }
+        let end = (try? handle.seekToEnd()) ?? 0
+        let start = max(offset, end > 16_384 ? end - 16_384 : 0)
+        guard end > start else { return nil }
+        try? handle.seek(toOffset: start)
+        guard let data = try? handle.readToEnd(), let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        for line in text.split(separator: "\n").reversed() {
+            guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  (json["level"] as? String)?.uppercased() == "ERROR"
+            else { continue }
+            let message = (json["err"] as? String) ?? (json["error"] as? String) ?? (json["msg"] as? String)
+            guard let message = message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty
+            else { continue }
+            return message.count > 400 ? String(message.prefix(400)) + "…" : message
+        }
+        return nil
+    }
+
+    /// Reconciles the contributed runner child processes against the active profile,
+    /// remote `APIClient`, `dataDirectory`, and current AC/battery state. A person's
+    /// change retries failed runners now rather than after their backoff.
     func reconcile(
         profile: ServerProfile?,
         client: APIClient?,
@@ -195,13 +286,14 @@ final class ContributedRunnerSupervisor {
         if let onBattery {
             self.onBattery = onBattery
         }
+        resetBackoff()
         await enqueueReconcile()
     }
 
     /// Updates AC/battery state (called when `PowerController` observes an `IOPS` transition)
-    /// and reconciles the supervised runner immediately.
+    /// and reconciles the supervised runners immediately.
     func handleBatteryStateChanged(onBattery: Bool) async {
-        guard self.onBattery != onBattery || status == .pausedOnBattery || activeProcess != nil else {
+        guard self.onBattery != onBattery || status == .pausedOnBattery || isProcessRunning else {
             self.onBattery = onBattery
             return
         }
@@ -209,11 +301,12 @@ final class ContributedRunnerSupervisor {
         guard desiredDataDirectory != nil else { return }
         reconnectTask?.cancel()
         reconnectTask = nil
+        resetBackoff()
         await enqueueReconcile()
     }
 
-    /// Reconciles runner process supervision AND syncs `ac_only` onto the remote node record
-    /// via `PATCH /api/v1/runner-nodes/{id}` if the node has already enrolled.
+    /// Reconciles runner process supervision AND syncs `ac_only` onto the remote node records
+    /// via `PATCH /api/v1/runner-nodes/{id}` for the runners that have enrolled.
     func updateContributionSettings(
         profile: ServerProfile,
         client: APIClient?,
@@ -236,7 +329,7 @@ final class ContributedRunnerSupervisor {
         }
     }
 
-    /// Stops any running contributed runner child process and clears desired supervision state.
+    /// Stops every contributed runner child process and clears desired supervision state.
     func stop() async {
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -257,6 +350,44 @@ final class ContributedRunnerSupervisor {
         await task.value
     }
 
+    private func resetBackoff() {
+        for role in enabledRoles {
+            roles[role, default: RoleState()].failures = 0
+            roles[role, default: RoleState()].retryAfter = nil
+        }
+    }
+
+    private func setAll(_ status: Status) {
+        for role in enabledRoles {
+            roleStatuses[role] = status
+        }
+        self.status = status
+    }
+
+    /// Folds the roles' states into `status`: an error wins (naming its
+    /// runner), then enrolling, then running (with the first runner's pid).
+    private func refreshStatus() {
+        let states = enabledRoles.map { ($0, roleStatuses[$0] ?? .stopped) }
+        let errors = states.compactMap { role, state -> String? in
+            if case .error(let message) = state { return "\(role.label) runner: \(message)" }
+            return nil
+        }
+        if !errors.isEmpty {
+            status = .error(errors.joined(separator: " "))
+        } else if states.contains(where: { $0.1 == .pausedOnBattery }) {
+            status = .pausedOnBattery
+        } else if states.contains(where: { $0.1 == .enrolling }) {
+            status = .enrolling
+        } else if let pid = states.lazy.compactMap({ _, state -> Int32? in
+            if case .running(let pid) = state { return pid }
+            return nil
+        }).first {
+            status = .running(pid: pid)
+        } else {
+            status = .stopped
+        }
+    }
+
     private func performReconcileOnce() async {
         guard let profile = desiredProfile,
               let client = desiredClient,
@@ -264,26 +395,26 @@ final class ContributedRunnerSupervisor {
               profile.kind == .remoteServer,
               profile.contributeLocalRunner
         else {
-            await stopRunningProcess()
+            await stopAllProcesses()
             activeProfileId = nil
-            enrolledNodeId = nil
-            status = .stopped
+            enrolledNodeIds = [:]
+            setAll(.stopped)
             return
         }
 
         if let currentProfileId = activeProfileId, currentProfileId != profile.id {
-            await stopRunningProcess()
-            enrolledNodeId = nil
+            await stopAllProcesses()
+            enrolledNodeIds = [:]
         }
         activeProfileId = profile.id
 
         // Pause immediately when AC-only mode is enabled and the Mac switches to battery power.
         if profile.runnerAcOnly && onBattery {
-            if activeProcess != nil {
-                vlog("contributed runner: pausing runner for \(profile.id) on battery power")
-                await stopRunningProcess()
+            if isProcessRunning {
+                vlog("contributed runner: pausing runners for \(profile.id) on battery power")
             }
-            status = .pausedOnBattery
+            await stopAllProcesses()
+            setAll(.pausedOnBattery)
             return
         }
 
@@ -295,18 +426,6 @@ final class ContributedRunnerSupervisor {
             onBattery: onBattery
         )
 
-        if let existing = activeProcess, existing.isRunning {
-            if runningConfig == targetConfig {
-                status = .running(pid: existing.processIdentifier)
-                return
-            }
-            // Configuration or power state changed while running; restart with updated flags/env.
-            await stopRunningProcess()
-        } else {
-            activeProcess = nil
-            runningConfig = nil
-        }
-
         let located = binaryLocator()
         let executableURL: URL
         let bundledResources: BundledResources?
@@ -317,11 +436,59 @@ final class ContributedRunnerSupervisor {
             executableURL = URL(fileURLWithPath: "/usr/local/bin/vesper")
             bundledResources = nil
         } else {
-            status = .error("Bundled vesper binary wasn't found.")
+            await stopAllProcesses()
+            setAll(.error("Bundled vesper binary wasn't found."))
             return
         }
 
-        let stateDir = Self.stateDirectory(dataDirectory: dataDir, profileId: profile.id)
+        let rawHost = hostNameProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+        let hostName = rawHost.isEmpty ? "Vesper-Mac" : rawHost
+
+        for role in enabledRoles {
+            await reconcileRole(
+                role,
+                profile: profile,
+                client: client,
+                dataDirectory: dataDir,
+                targetConfig: targetConfig,
+                executableURL: executableURL,
+                resources: bundledResources,
+                hostName: hostName
+            )
+            refreshStatus()
+        }
+        refreshStatus()
+    }
+
+    private func reconcileRole(
+        _ role: ContributedRunnerRole,
+        profile: ServerProfile,
+        client: APIClient,
+        dataDirectory: URL,
+        targetConfig: RunningConfiguration,
+        executableURL: URL,
+        resources: BundledResources?,
+        hostName: String
+    ) async {
+        var state = roles[role, default: RoleState()]
+        if let existing = state.process, existing.isRunning {
+            if state.config == targetConfig {
+                roleStatuses[role] = .running(pid: existing.processIdentifier)
+                return
+            }
+            // Configuration or power state changed while running; restart with updated flags/env.
+            await stopProcess(role)
+            state = roles[role, default: RoleState()]
+        } else {
+            state.process = nil
+            state.config = nil
+        }
+        if let retryAfter = state.retryAfter, ContinuousClock.now < retryAfter {
+            roles[role] = state
+            return // Still backing off; the reconnect timer retries.
+        }
+
+        let stateDir = Self.stateDirectory(dataDirectory: dataDirectory, profileId: profile.id, role: role)
         do {
             try FileManager.default.createDirectory(
                 at: stateDir,
@@ -329,33 +496,34 @@ final class ContributedRunnerSupervisor {
                 attributes: [.posixPermissions: 0o700]
             )
         } catch {
-            status = .error("Couldn't create runner state directory: \(error.localizedDescription)")
+            roles[role] = state
+            roleStatuses[role] = .error("Couldn't create runner state directory: \(error.localizedDescription)")
             return
         }
 
-        loadPersistedNodeIdIfAvailable(in: stateDir)
+        loadPersistedNodeIdIfAvailable(role, in: stateDir)
 
-        let rawHost = hostNameProvider().trimmingCharacters(in: .whitespacesAndNewlines)
-        let hostName = rawHost.isEmpty ? "Vesper-Mac" : rawHost
         let nodeKeyURL = stateDir.appendingPathComponent("node.key", isDirectory: false)
-        let hasNodeKey = FileManager.default.fileExists(atPath: nodeKeyURL.path)
-
         var enrollmentToken: String?
-        if !hasNodeKey {
-            status = .enrolling
+        if !FileManager.default.fileExists(atPath: nodeKeyURL.path) {
+            roleStatuses[role] = .enrolling
+            refreshStatus()
             do {
-                enrollmentToken = try await mintEnrollmentToken(client: client, hostName: hostName)
+                enrollmentToken = try await mintEnrollmentToken(client: client, hostName: hostName, role: role)
             } catch {
                 let message = (error as? APIError)?.userMessage ?? error.localizedDescription
-                status = .error("Couldn't mint runner enrollment token: \(message)")
+                roles[role] = state
+                roleStatuses[role] = .error("Couldn't mint runner enrollment token: \(message)")
+                scheduleRestart(role)
                 return
             }
         }
 
         let spec = buildLaunchSpec(
+            role: role,
             executableURL: executableURL,
-            resources: bundledResources,
-            serverURL: normalizedServerURL,
+            resources: resources,
+            serverURL: targetConfig.serverURL,
             stateDirectory: stateDir,
             hostName: hostName,
             runnerAcOnly: profile.runnerAcOnly,
@@ -363,31 +531,38 @@ final class ContributedRunnerSupervisor {
             enrollmentToken: enrollmentToken
         )
 
-        processGeneration += 1
-        let gen = processGeneration
-        stoppingIntentionally = false
+        state.generation += 1
+        let gen = state.generation
+        state.stoppingIntentionally = false
+        let logURL = stateDir.appendingPathComponent("runner.log", isDirectory: false)
+        state.logOffset = (try? FileManager.default.attributesOfItem(atPath: logURL.path)[.size] as? UInt64) ?? 0
 
         do {
             let launcher = customLauncher ?? Self.launchSystemProcess
             let handle = try launcher(spec) { [weak self] exitCode in
                 Task { @MainActor [weak self] in
-                    self?.handleProcessExited(generation: gen, exitCode: exitCode, stateDir: stateDir)
+                    self?.handleProcessExited(role: role, generation: gen, exitCode: exitCode, stateDir: stateDir)
                 }
             }
-            activeProcess = handle
-            runningConfig = targetConfig
-            status = .running(pid: handle.processIdentifier)
-            loadPersistedNodeIdIfAvailable(in: stateDir)
+            state.process = handle
+            state.config = targetConfig
+            state.launchedAt = ContinuousClock.now
+            roles[role] = state
+            roleStatuses[role] = .running(pid: handle.processIdentifier)
+            loadPersistedNodeIdIfAvailable(role, in: stateDir)
         } catch {
-            activeProcess = nil
-            runningConfig = nil
-            status = .error("Couldn't launch local runner: \(error.localizedDescription)")
+            state.process = nil
+            state.config = nil
+            roles[role] = state
+            roleStatuses[role] = .error("Couldn't launch local runner: \(error.localizedDescription)")
+            scheduleRestart(role)
         }
     }
 
     // MARK: - Subprocess Launch & Teardown
 
     private func buildLaunchSpec(
+        role: ContributedRunnerRole,
         executableURL: URL,
         resources: BundledResources?,
         serverURL: String,
@@ -402,7 +577,8 @@ final class ContributedRunnerSupervisor {
             "connect",
             "--server-url", serverURL,
             "--data-dir", stateDirectory.path,
-            "--name", hostName,
+            "--node-id", Self.nodeId(hostName: hostName, role: role),
+            "--name", Self.nodeName(hostName: hostName, role: role),
         ]
         if runnerAcOnly {
             arguments.append("--ac-only")
@@ -414,11 +590,13 @@ final class ContributedRunnerSupervisor {
         env.removeValue(forKey: "SECRETS_KEY")
         env.removeValue(forKey: "VESPER_MIGRATE_TOKEN")
         env.removeValue(forKey: "RUNNER_ENROLL_TOKEN")
+        env.removeValue(forKey: "RUNNER_NODE_TOKEN")
 
         // Security invariant: enrollment token travels via child environment ONLY, never CLI argv!
         if let enrollmentToken, !enrollmentToken.isEmpty {
             env["RUNNER_ENROLL_TOKEN"] = enrollmentToken
         }
+        env["RUNNER_BACKEND"] = role.backend
         env["RUNNER_POWER_STATE"] = onBattery ? "battery" : "ac"
 
         if let resources {
@@ -436,6 +614,7 @@ final class ContributedRunnerSupervisor {
         }
 
         return ContributedRunnerLaunchSpec(
+            role: role,
             executableURL: executableURL,
             arguments: arguments,
             environment: env,
@@ -476,14 +655,23 @@ final class ContributedRunnerSupervisor {
         return SystemContributedRunnerProcess(process: proc)
     }
 
-    private func stopRunningProcess() async {
-        guard let handle = activeProcess else {
-            runningConfig = nil
+    private func stopAllProcesses() async {
+        for role in enabledRoles {
+            await stopProcess(role)
+        }
+    }
+
+    private func stopProcess(_ role: ContributedRunnerRole) async {
+        guard var state = roles[role] else { return }
+        guard let handle = state.process else {
+            state.config = nil
+            roles[role] = state
             return
         }
-        stoppingIntentionally = true
-        activeProcess = nil
-        runningConfig = nil
+        state.stoppingIntentionally = true
+        state.process = nil
+        state.config = nil
+        roles[role] = state
         if handle.isRunning {
             handle.terminate()
             for _ in 0..<60 where handle.isRunning {
@@ -495,32 +683,57 @@ final class ContributedRunnerSupervisor {
         }
     }
 
-    private func handleProcessExited(generation: Int, exitCode: Int32, stateDir: URL) {
-        guard generation == processGeneration else { return }
-        loadPersistedNodeIdIfAvailable(in: stateDir)
-        activeProcess = nil
-        runningConfig = nil
-        guard !stoppingIntentionally else { return }
+    private func handleProcessExited(role: ContributedRunnerRole, generation: Int, exitCode: Int32, stateDir: URL) {
+        guard var state = roles[role], generation == state.generation else { return }
+        loadPersistedNodeIdIfAvailable(role, in: stateDir)
+        state.process = nil
+        state.config = nil
+        roles[role] = state
+        guard !state.stoppingIntentionally else { return }
 
         guard let profile = desiredProfile,
               profile.kind == .remoteServer,
               profile.contributeLocalRunner,
               desiredClient != nil
         else {
-            status = .stopped
+            roleStatuses[role] = .stopped
+            refreshStatus()
             return
         }
 
         if profile.runnerAcOnly && onBattery {
-            status = .pausedOnBattery
+            roleStatuses[role] = .pausedOnBattery
+            refreshStatus()
             return
         }
 
-        status = .error("Contributed runner exited (status \(exitCode)).")
-        guard let delay = autoRestartDelay else { return }
+        if let launchedAt = state.launchedAt, ContinuousClock.now - launchedAt >= healthyRunDuration {
+            roles[role]?.failures = 0
+        }
+        let logURL = stateDir.appendingPathComponent("runner.log", isDirectory: false)
+        let detail = Self.lastRunnerError(logURL: logURL, offset: state.logOffset)
+            ?? "exited with status \(exitCode)"
+        roleStatuses[role] = .error(detail)
+        refreshStatus()
+        scheduleRestart(role)
+    }
+
+    /// Restarts `role` after its backoff: the base delay doubling with each
+    /// exit in a row, up to `maxRestartDelay`. A runner that can't start (no
+    /// microVM support, a refused enrollment) so doesn't spin, and doesn't
+    /// mint an enrollment token every few seconds.
+    private func scheduleRestart(_ role: ContributedRunnerRole) {
+        guard let base = autoRestartDelay else { return }
+        var state = roles[role, default: RoleState()]
+        let delay = min(base * (1 << min(state.failures, 16)), maxRestartDelay)
+        state.failures += 1
+        state.retryAfter = ContinuousClock.now + delay
+        roles[role] = state
+
+        let soonest = enabledRoles.compactMap { roles[$0]?.retryAfter }.min() ?? (ContinuousClock.now + delay)
         reconnectTask?.cancel()
         reconnectTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: delay)
+            try? await Task.sleep(until: soonest, clock: .continuous)
             guard !Task.isCancelled else { return }
             await self?.enqueueReconcile()
         }
@@ -528,9 +741,13 @@ final class ContributedRunnerSupervisor {
 
     // MARK: - Remote Runner Node REST Helpers
 
-    private func mintEnrollmentToken(client: APIClient, hostName: String) async throws -> String {
+    private func mintEnrollmentToken(
+        client: APIClient,
+        hostName: String,
+        role: ContributedRunnerRole
+    ) async throws -> String {
         let payload = MintEnrollmentTokenRequest(
-            label: "Mac Contributed Runner (\(hostName))",
+            label: "Mac Contributed Runner (\(hostName), \(role.label))",
             ttl_secs: 300
         )
         let body = try JSONEncoder().encode(payload)
@@ -548,45 +765,35 @@ final class ContributedRunnerSupervisor {
         return token
     }
 
+    /// Sets `ac_only` on every runner node this Mac enrolled for `profileId`.
     func syncRemoteAcOnlyPolicy(
         profileId: String,
         acOnly: Bool,
         client: APIClient,
         dataDirectory: URL
     ) async {
-        let stateDir = Self.stateDirectory(dataDirectory: dataDirectory, profileId: profileId)
-        loadPersistedNodeIdIfAvailable(in: stateDir)
-
-        var targetNodeId = enrolledNodeId
-        if targetNodeId == nil {
-            targetNodeId = await lookupEnrolledNodeId(client: client)
-            if let targetNodeId {
-                enrolledNodeId = targetNodeId
-            }
-        }
-
-        guard let nodeId = targetNodeId?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !nodeId.isEmpty
-        else {
+        guard let body = try? JSONEncoder().encode(PatchRunnerNodeAcOnlyRequest(ac_only: acOnly)) else {
             return
         }
-
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/")
-        guard let encodedId = nodeId.addingPercentEncoding(withAllowedCharacters: allowed),
-              let body = try? JSONEncoder().encode(PatchRunnerNodeAcOnlyRequest(ac_only: acOnly))
-        else {
-            return
+        for role in enabledRoles {
+            let stateDir = Self.stateDirectory(dataDirectory: dataDirectory, profileId: profileId, role: role)
+            loadPersistedNodeIdIfAvailable(role, in: stateDir)
+            guard let nodeId = enrolledNodeIds[role]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !nodeId.isEmpty,
+                  let encodedId = nodeId.addingPercentEncoding(withAllowedCharacters: allowed)
+            else { continue }
+            _ = try? await client.request(
+                "PATCH",
+                "/api/v1/runner-nodes/\(encodedId)",
+                body: body,
+                timeout: 10
+            )
         }
-        _ = try? await client.request(
-            "PATCH",
-            "/api/v1/runner-nodes/\(encodedId)",
-            body: body,
-            timeout: 10
-        )
     }
 
-    private func loadPersistedNodeIdIfAvailable(in stateDir: URL) {
+    private func loadPersistedNodeIdIfAvailable(_ role: ContributedRunnerRole, in stateDir: URL) {
         let metaURL = stateDir.appendingPathComponent("node.json", isDirectory: false)
         guard let data = try? Data(contentsOf: metaURL),
               let decoded = try? JSONDecoder().decode(PersistedRunnerNodeMetadata.self, from: data),
@@ -595,24 +802,7 @@ final class ContributedRunnerSupervisor {
         else {
             return
         }
-        enrolledNodeId = nodeId
-    }
-
-    private func lookupEnrolledNodeId(client: APIClient) async -> String? {
-        guard let data = try? await client.request("GET", "/api/v1/runner-nodes", timeout: 10),
-              let decoded = try? JSONDecoder().decode(RemoteRunnerNodesListResponse.self, from: data)
-        else {
-            return nil
-        }
-        let rawHost = hostNameProvider().trimmingCharacters(in: .whitespacesAndNewlines)
-        let hostName = rawHost.isEmpty ? "Vesper-Mac" : rawHost
-        let expectedDefaultId = "node-\(hostName)"
-        if let matched = decoded.nodes.first(where: {
-            $0.name == hostName || $0.hostname == hostName || $0.id == expectedDefaultId || $0.node_id == expectedDefaultId
-        }) {
-            return matched.id
-        }
-        return nil
+        enrolledNodeIds[role] = nodeId
     }
 
     private static func normalizedServerURLString(_ url: URL) -> String {

@@ -43,19 +43,14 @@ import VesperCore
             if let profileId = services.contributedRunnerSupervisor.activeProfileId {
                 runnerInfo["profileId"] = profileId
             }
-            switch services.contributedRunnerSupervisor.status {
-            case .stopped:
-                runnerInfo["state"] = "stopped"
-            case .enrolling:
-                runnerInfo["state"] = "enrolling"
-            case .running(let pid):
-                runnerInfo["state"] = "running"
-                runnerInfo["pid"] = Int(pid)
-            case .pausedOnBattery:
-                runnerInfo["state"] = "paused_on_battery"
-            case .error(let err):
-                runnerInfo["state"] = "error"
-                runnerInfo["error"] = err
+            let supervisor = services.contributedRunnerSupervisor
+            runnerInfo.merge(Self.contributedRunnerStatus(supervisor.status)) { _, new in new }
+            runnerInfo["runners"] = ContributedRunnerRole.allCases.compactMap { role -> [String: Any]? in
+                guard let roleStatus = supervisor.roleStatuses[role] else { return nil }
+                var entry = Self.contributedRunnerStatus(roleStatus)
+                entry["role"] = role.rawValue
+                entry["label"] = role.label
+                return entry
             }
             status["contributedRunner"] = runnerInfo
             let bridge = AppleFoundationBridge.shared
@@ -170,6 +165,22 @@ import VesperCore
                 store.update { $0.login = before.login }
                 throw error
             }
+        }
+    }
+
+    /// A contributed runner state as Settings reads it (`state`, plus `pid` or `error`).
+    static func contributedRunnerStatus(_ status: ContributedRunnerSupervisor.Status) -> [String: Any] {
+        switch status {
+        case .stopped:
+            ["state": "stopped"]
+        case .enrolling:
+            ["state": "enrolling"]
+        case .running(let pid):
+            ["state": "running", "pid": Int(pid)]
+        case .pausedOnBattery:
+            ["state": "paused_on_battery"]
+        case .error(let err):
+            ["state": "error", "error": err]
         }
     }
 }
