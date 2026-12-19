@@ -45,7 +45,7 @@ impl Route {
             Self::Reviews
                 | Self::Settings
                 | Self::War
-                | Self::Page(Scheduled | Recorder | Reports | Evals | Http | Desktops)
+                | Self::Page(Scheduled | Recorder | Reports | Evals | Http | Clusters | Desktops)
         )
     }
     pub(super) fn name(self) -> &'static str {
@@ -377,6 +377,9 @@ impl Workspace {
         }
         if r == Route::Page(Destination::Desktops) {
             self.init_desktop_search(w, cx);
+        }
+        if r == Route::Page(Destination::Clusters) {
+            self.init_cluster_search(w, cx);
         }
         let mut doc = Document::new(Page::chat(r.name()), false, w, cx);
         doc.route = Some(r);

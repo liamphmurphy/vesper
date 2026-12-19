@@ -33,7 +33,7 @@ pub(in crate::shell::hub) enum HomeTool {
     WarRoom,
     Page(Destination),
 }
-pub(in crate::shell::hub) const HOME_TOOLS: [HomeTool; 8] = [
+pub(in crate::shell::hub) const HOME_TOOLS: [HomeTool; 9] = [
     HomeTool::Reviews,
     HomeTool::Page(Destination::Scheduled),
     HomeTool::WarRoom,
@@ -41,6 +41,7 @@ pub(in crate::shell::hub) const HOME_TOOLS: [HomeTool; 8] = [
     HomeTool::Page(Destination::Reports),
     HomeTool::Page(Destination::Evals),
     HomeTool::Page(Destination::Http),
+    HomeTool::Page(Destination::Clusters),
     HomeTool::Page(Destination::Desktops),
 ];
 impl HomeTool {
