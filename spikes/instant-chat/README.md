@@ -1,5 +1,7 @@
 # Can Vesper answer at conversational speed?
 
+**Resuming in a new Vesper chat?** Start with the [handoff and restart commands](HANDOFF.md). The branch `spike/instant-plus` contains both experiments.
+
 On 18 December 2026, I measured live replies from four harnesses on an Apple Silicon Mac. The result supports continuing work on persistent sessions and an optional Instant profile. First messages still need work. The experiment runs in an explicitly selected test executor. Normal chat does not use it.
 
 [The Instant+ follow-up](INSTANT-PLUS.md) compares preopening, model configuration and a preparatory inference at two typing speeds. It also traces the first raw Antigravity word and measures wasted usage on abandoned chats.
