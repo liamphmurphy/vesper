@@ -52,8 +52,8 @@ enum Phase {
 }
 
 impl Phase {
-    fn motion(self, open: bool, still: bool) -> bool {
-        !still && !open && matches!(self, Self::Wait | Self::Tools)
+    fn motion(self, still: bool) -> bool {
+        !still && matches!(self, Self::Wait | Self::Tools)
     }
 }
 
@@ -134,7 +134,7 @@ impl Workspace {
         let d = &self.pages[i];
         let a = &d.activity;
         let label = a.disclosure();
-        let open = a.log.live_open && label.is_some();
+        let open = self.activity_visible(i) || a.log.live_open;
         let Some(s) = d.session.as_ref() else {
             return div();
         };
@@ -200,7 +200,7 @@ impl Workspace {
                 persona,
                 vesper_client_scenes::character::ScCharacterState::Idle,
             ));
-        let avatar = if phase.motion(open, still) {
+        let avatar = if phase.motion(still) {
             avatar
                 .with_animation(
                     ("orbit", i),
@@ -299,18 +299,22 @@ impl Workspace {
                         .small()
                         .accessibility_label(format!(
                             "{} work log, {label}",
-                            if open { "Close" } else { "Open" }
+                            if open { "Show current" } else { "Open" }
                         ))
                         .label(label)
                         .tooltip(if open {
-                            "Close work log".to_owned()
+                            "Show current activity".to_owned()
                         } else if let Some(call) = a.running_step() {
                             format!("Open work log · {}", call.live_detail())
                         } else {
                             "Open work log".to_owned()
                         })
                         .debug_selector(|| "orbit-steps".into())
-                        .on_click(cx.listener(move |ws, _, _, cx| {
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            if !ws.pages[i].dock_only && ws.nav.current() == i {
+                                ws.show_activity(i, w, cx);
+                                return;
+                            }
                             let a = &mut ws.pages[i].activity;
                             a.log.live_open = !open;
                             if !open && a.log.scroll.max_offset().y == px(0.) {
@@ -375,12 +379,11 @@ impl Element for Sticky {
 mod tests {
     use super::*;
     #[test]
-    fn orbit_animates_only_while_waiting_or_running_without_a_scene() {
+    fn orbit_motion_depends_only_on_phase_and_accessibility() {
         for phase in [Phase::Wait, Phase::Tools, Phase::Stream, Phase::Attention] {
-            assert!(!phase.motion(false, true));
-            assert!(!phase.motion(true, false));
+            assert!(!phase.motion(true));
             assert_eq!(
-                phase.motion(false, false),
+                phase.motion(false),
                 matches!(phase, Phase::Wait | Phase::Tools)
             );
         }
@@ -451,7 +454,22 @@ mod tests {
                 })
             });
             ui.run_until_parked();
-            let close = ui.debug_bounds("work-header-1").unwrap();
+            let click = |ui: &mut VisualTestContext, id: &'static str| {
+                let target = ui
+                    .debug_bounds(id)
+                    .unwrap_or_else(|| panic!("missing {id}"));
+                ui.simulate_click(target.center(), Default::default());
+                ui.run_until_parked();
+            };
+            click(&mut ui, "current-activity");
+            assert!(ui.debug_bounds("step-0").is_none());
+            click(&mut ui, "orbit-steps");
+            assert!(ui.debug_bounds("step-0").is_some());
+            click(&mut ui, "inspector-rail-Goals");
+            assert!(ui.debug_bounds("orbit-log").is_none());
+            click(&mut ui, "inspector-rail-Activity");
+            assert!(ui.debug_bounds("orbit-log").is_some());
+            let close = ui.debug_bounds("inspector-close").unwrap();
             ui.simulate_click(close.center(), Default::default());
             ui.run_until_parked();
             assert!(ui.debug_bounds("orbit-log").is_none());
@@ -464,5 +482,24 @@ mod tests {
             ui.run_until_parked();
             assert!(ui.debug_bounds("orbit-header").is_none());
         }
+        ui.update(|_, cx| {
+            view.update(cx, |ws, cx| {
+                let doc = &mut ws.pages[0];
+                doc.session.as_mut().unwrap().busy = false;
+                doc.activity.live = None;
+                cx.notify();
+            })
+        });
+        ui.run_until_parked();
+        let rail = ui.debug_bounds("inspector-rail-Activity").unwrap();
+        ui.simulate_click(rail.center(), Default::default());
+        ui.run_until_parked();
+        let row = ui
+            .debug_bounds("work-header-0")
+            .expect("finished turn remains available");
+        assert!(ui.debug_bounds("step-0").is_none());
+        ui.simulate_click(row.center(), Default::default());
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("step-0").is_some());
     }
 }

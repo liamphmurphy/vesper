@@ -2977,6 +2977,114 @@ pub async fn resolve_and_push_branch(
     Ok(head_sha)
 }
 
+/// Collect the review from the pinned commit, never from the mutable worktree.
+/// Keep the full diff until the control plane has scanned it.
+pub(super) async fn staged_review(
+    dir: &Path,
+    head: &str,
+    env: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> Result<serde_json::Value, NodeError> {
+    async fn checked(
+        dir: &Path,
+        env: &BTreeMap<String, String>,
+        cancel: &CancellationToken,
+        args: &[&str],
+    ) -> Result<Vec<u8>, NodeError> {
+        let out = run_git(dir, env, &[], args, Some(cancel)).await?;
+        if !out.success {
+            return Err(NodeError::Protocol(
+                out.error_detail("Could not read the staged review"),
+            ));
+        }
+        Ok(out.stdout)
+    }
+    let git = async |args: &[&str]| checked(dir, env, cancel, args).await;
+    let remote = git(&["ls-remote", "--symref", "origin", "HEAD"]).await?;
+    let remote = String::from_utf8_lossy(&remote);
+    let branch = remote
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("ref: refs/heads/")?
+                .strip_suffix("\tHEAD")
+        })
+        .ok_or_else(|| {
+            NodeError::Protocol("Set a default branch on origin before requesting a push.".into())
+        })?;
+    validate_git_ref_arg("base branch", branch)?;
+    git(&[
+        "fetch",
+        "--no-tags",
+        "origin",
+        &format!("refs/heads/{branch}"),
+    ])
+    .await?;
+    let tip = git(&["rev-parse", "--verify", "FETCH_HEAD^{commit}"]).await?;
+    let tip = String::from_utf8_lossy(&tip);
+    let tip = tip.trim();
+    let base = git(&["merge-base", tip, head]).await?;
+    let base = String::from_utf8_lossy(&base);
+    let base = base.trim();
+    let stats = git(&[
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        "--numstat",
+        "-z",
+        base,
+        head,
+        "--",
+    ])
+    .await?;
+    let patch = git(&[
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        "-p",
+        base,
+        head,
+        "--",
+    ])
+    .await?;
+    let commits = git(&[
+        "log",
+        "-100",
+        "--format=%H%x1f%s%x1e",
+        &format!("{base}..{head}"),
+        "--",
+    ])
+    .await?;
+    let mut config = Vec::new();
+    for path in [".vesper/gates.yaml", ".vesper/gates.yml"] {
+        if !git(&["ls-tree", tip, "--", path]).await?.is_empty() {
+            config = git(&["show", &format!("{tip}:{path}")]).await?;
+            break;
+        }
+    }
+    let files = vesper_proto::codechanges::parse_code_changes(
+        &stats,
+        &String::from_utf8_lossy(&patch),
+        false,
+    )
+    .map_err(|_| NodeError::Protocol("Incomplete staged diff. Request a fresh review.".into()))?;
+    let review = serde_json::json!({"base_branch":branch,"base_sha":base,"files":files,
+        "commits":String::from_utf8_lossy(&commits),"config":String::from_utf8_lossy(&config)});
+    let encoded = review.to_string();
+    if encoded.len() > 3 * 1024 * 1024 {
+        return Err(NodeError::Protocol(
+            "Review exceeds 3 MiB. Split the change and request another push.".into(),
+        ));
+    }
+    if redact_git_text(&encoded, env) != encoded {
+        return Err(NodeError::Protocol(
+            "The review contains a credential. Remove it before requesting a push.".into(),
+        ));
+    }
+    Ok(review)
+}
+
 #[cfg(test)]
 mod hardening_tests {
     use super::*;

@@ -157,7 +157,7 @@ impl RenderOnce for CodeLines {
     }
 }
 
-fn token_styles(
+pub(in crate::shell) fn token_styles(
     line: &str,
     styled: &HlHighlightedLine,
 ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {

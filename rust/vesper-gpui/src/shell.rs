@@ -89,6 +89,7 @@ struct Document {
     existing: Option<String>,
     // Companion sessions share the real transcript without becoming sidebar chats.
     dock_only: bool,
+    inspector_open: bool,
     dock_send: Option<String>,
     space_id: Option<String>,
     persona: Option<String>,
@@ -159,6 +160,7 @@ impl Document {
             session: None,
             existing: None,
             dock_only: false,
+            inspector_open: false,
             dock_send: None,
             space_id: None,
             persona: None,
@@ -471,6 +473,7 @@ impl Workspace {
             return;
         }
         self.pages[index].dock_only = false;
+        self.inspector = self.pages[index].inspector_open;
         if self.personal_destination(index) {
             self.personal_chat = Some(index);
         }
@@ -499,16 +502,8 @@ impl Workspace {
         {
             return self.chat_start(index, small, cx);
         }
-        let side_log = self.log_open(index)
-            && self.pane_width >= 740.
-            && self.interface_scale < 1.35
-            && self.hub.appearance.content_scale() < 1.35;
-        let transcript = if side_log {
-            self.transcript_list(index, cx).into_any_element()
-        } else {
-            self.history(index, cx).into_any_element()
-        };
-        let chat = div()
+        let transcript = self.history(index, cx);
+        div()
             .min_w_0()
             .flex()
             .flex_col()
@@ -522,20 +517,7 @@ impl Workspace {
             .child(self.permission_cards(index, cx))
             .child(self.live_voice_bar(index, cx))
             .child(self.rail(index, cx))
-            .when(!tab.deleted, |v| {
-                v.child(self.composer(index, small || (side_log && self.pane_width < 980.), cx))
-            });
-        if side_log {
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(chat)
-                .child(self.orbit_panel(index, cx).w(px(308.)).flex_none())
-        } else {
-            chat
-        }
+            .when(!tab.deleted, |v| v.child(self.composer(index, small, cx)))
     }
 }
 

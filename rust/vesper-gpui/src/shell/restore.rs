@@ -515,6 +515,7 @@ impl Workspace {
             })
         });
         self.nav = nav;
+        self.pages[self.nav.current()].inspector_open = saved.inspector;
         self.desktop.targets = saved.targets;
         self.set_locations(saved.locations);
         self.sync_split();

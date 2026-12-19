@@ -171,4 +171,6 @@ fn workflow_review_survives_skip_and_failed_staging_stops_running() {
     let gate = Gate::report(&req).unwrap();
     assert!(!gate.running());
     assert_eq!(gate.verdict().0, Tone::Failed);
+    req["state"] = json!("declined");
+    assert!(!Gate::report(&req).unwrap().running());
 }

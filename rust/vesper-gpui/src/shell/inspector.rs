@@ -27,6 +27,7 @@ enum Panel {
     Visual,
     Trace,
     Push,
+    WorkLog,
     Goals,
     Outline,
     Threads,
@@ -37,6 +38,7 @@ use Panel::*;
 impl Panel {
     fn title(self) -> &'static str {
         match self {
+            WorkLog => "Activity",
             Live => "Live",
             Branch => "Branch",
             Visual => "Visual",
@@ -58,7 +60,7 @@ impl Panel {
         match self {
             Live => &["code-review", "messages?limit=200", "steers"],
             Branch => &["code-review"],
-            Push => &[],
+            WorkLog | Push => &[],
             Visual => &["visual-captures", "playground", "canvases"],
             Trace => &[],
             Goals => &["goal"],
@@ -325,6 +327,9 @@ impl Workspace {
         let Some(doc) = self.pages.get_mut(index) else {
             return;
         };
+        if doc.review.panel == WorkLog {
+            return;
+        }
         let Some(chat) = doc
             .existing
             .clone()
@@ -583,6 +588,23 @@ impl Workspace {
     pub(super) fn show_threads(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.open_panel(Threads, w, cx)
     }
+    pub(super) fn activity_visible(&self, i: usize) -> bool {
+        self.inspector && self.nav.current() == i && self.pages[i].review.panel == WorkLog
+    }
+
+    pub(super) fn show_activity(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.nav.current() != i {
+            return;
+        }
+        self.open_panel(WorkLog, w, cx);
+        self.pages[i]
+            .review
+            .scrolls
+            .borrow_mut()
+            .remove(WorkLog.title());
+        self.pages[i].activity.expand_current();
+    }
+
     fn open_panel(&mut self, p: Panel, w: &mut Window, cx: &mut Context<Self>) {
         let i = self.nav.current();
         let doc = &mut self.pages[i];
@@ -594,6 +616,7 @@ impl Workspace {
                 ..Default::default()
             };
         }
+        doc.inspector_open = true;
         self.inspector = true;
         self.overlay_sidebar = false;
         self.select_panel(p, w, cx);
@@ -601,6 +624,7 @@ impl Workspace {
     }
 
     pub(super) fn close_inspector(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.pages[self.nav.current()].inspector_open = false;
         self.inspector = false;
         if let Some(origin) = self.inspector_origin.take() {
             w.focus(
@@ -686,14 +710,17 @@ impl Workspace {
             })
             .pl_2(),
         );
-        header = header.child(div().flex_1()).child(
-            tool(
-                "Refresh inspector",
-                style::icon(Glyph::RefreshCw, MUTED, 15.),
-            )
-            .disabled(self.client.is_none() || doc.existing.is_none() || r.sending)
-            .on_click(cx.listener(move |ws, _, w, cx| ws.refresh_inspector(i, w, cx))),
-        );
+        header = header.child(div().flex_1());
+        if p != WorkLog {
+            header = header.child(
+                tool(
+                    "Refresh inspector",
+                    style::icon(Glyph::RefreshCw, MUTED, 15.),
+                )
+                .disabled(self.client.is_none() || doc.existing.is_none() || r.sending)
+                .on_click(cx.listener(move |ws, _, w, cx| ws.refresh_inspector(i, w, cx))),
+            );
+        }
         header = header.child(
             tool("Close inspector", IconName::Close)
                 .debug_selector(|| "inspector-close".into())
@@ -714,7 +741,9 @@ impl Workspace {
                     })),
             );
         }
-        if !connected {
+        if p == WorkLog {
+            body = body.child(self.activity_history(i, cx));
+        } else if !connected {
             body = body.child(muted(if self.client.is_none() {
                 "Inspector unavailable offline."
             } else if doc.existing.is_none() {
@@ -754,6 +783,7 @@ impl Workspace {
                 Live | Branch | Push => {
                     r.changes(doc, self.hub.appearance.still || cx.reduce_motion(), cx)
                 }
+                WorkLog => unreachable!(),
                 Trace => r.trace(doc, cx),
                 Visual => r.visual(self, cx),
                 Goals => r.goals(cx),
@@ -913,7 +943,8 @@ impl Workspace {
             .iter()
             .any(|q| q["state"] == "pending");
         for (tab, name, icon) in [
-            (r.last_mode, "Turn workbench", Glyph::Activity),
+            (WorkLog, "Activity", Glyph::Activity),
+            (r.last_mode, "Turn workbench", Glyph::SquareTerminal),
             (Push, "Push review", Glyph::GitBranch),
             (Goals, "Goals", Glyph::Target),
             (Outline, "Outline", Glyph::ListTree),

@@ -633,6 +633,8 @@ impl Workspace {
                 && let (Some(current), Some(update)) = (row.as_object_mut(), v.as_object())
             {
                 current.extend(update.clone());
+                d.activity.update_gate_reports(&d.pushes, &d.scroll, cx);
+                d.scroll.invalidate();
             }
         }
         // Keep jobs and partial batches until the authoritative refresh.

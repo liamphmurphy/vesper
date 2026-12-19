@@ -528,6 +528,7 @@ impl Workspace {
                     self.close_inspector(w, cx);
                 } else {
                     self.inspector = true;
+                    self.pages[self.nav.current()].inspector_open=true;
                     self.overlay_sidebar = false;
                     let i = self.nav.current();
                     if self.route().is_none() && !matches!(i, NOTE | SPACES) {
