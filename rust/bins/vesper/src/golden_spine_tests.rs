@@ -62,6 +62,8 @@ use crate::runner_node_cmd::{
 };
 use crate::workers::{AppWorkers, WorkerDeps};
 
+mod instant;
+
 /// The whole spine must stay fast; a regression to lease-expiry dispatch
 /// (90s) or a stuck turn fails here long before CI times out.
 const TURN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -136,6 +138,7 @@ fn harness_wrapper(dir: &Path, hold: &Path, name: &str) -> PathBuf {
 }
 
 struct Spine {
+    hub: Hub,
     db: testdb::TestDb,
     pool: PgPool,
     blobs: Arc<blob::Store>,
@@ -221,6 +224,7 @@ impl Spine {
             },
         )
         .with_urls(base_url.as_str(), base_url.as_str());
+        let hub = state.hub.clone();
         let runs = Arc::clone(&state.runs);
         let node_leases = Arc::clone(&state.node_leases);
         let node_jobs = Arc::clone(&state.node_jobs);
@@ -284,6 +288,7 @@ impl Spine {
         .expect("loopback node connects");
 
         Some(Self {
+            hub,
             db,
             pool,
             blobs,
