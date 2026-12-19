@@ -628,6 +628,17 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
                     args.data_dir.join("workspaces"),
                 )),
             );
+            if mode.isolation == ISOLATION_HOST
+                || non_empty_env(vesper_node::RUNNER_KUBECTL_BIN_ENV).is_some()
+            {
+                let k8s_path = exec_cfg
+                    .extra_env
+                    .get("PATH")
+                    .cloned()
+                    .or_else(|| std::env::var("PATH").ok())
+                    .unwrap_or_default();
+                maybe_register_k8s_snapshot(&mut registry, &k8s_path);
+            }
             harness_caps = exec_cfg.harness_capabilities();
             if cfg!(target_os = "linux") {
                 // Plan-login model listings and usage checks, which otherwise
@@ -1021,6 +1032,12 @@ pub async fn spawn_local_loopback_node(
             data_dir.join("workspaces"),
         )),
     );
+    if sandbox_mode == vesper_node::NodeSandboxMode::Process {
+        let current_path = std::env::var("PATH").unwrap_or_default();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let k8s_path = fallback_host_path(&current_path, home.as_deref());
+        maybe_register_k8s_snapshot(&mut job_registry, &k8s_path);
+    }
     spawn_loopback_node_link_full(
         &base_url,
         node_token,
@@ -1047,9 +1064,16 @@ pub fn fallback_host_path(current: &str, home: Option<&Path>) -> String {
     let mut extra = vec![
         "/opt/homebrew/bin".to_string(),
         "/usr/local/bin".to_string(),
+        "/nix/var/nix/profiles/default/bin".to_string(),
+        "/run/current-system/sw/bin".to_string(),
     ];
     if let Some(home) = home {
-        for rel in [".local/bin", ".npm-global/bin", ".bun/bin"] {
+        for rel in [
+            ".nix-profile/bin",
+            ".local/bin",
+            ".npm-global/bin",
+            ".bun/bin",
+        ] {
             extra.push(home.join(rel).to_string_lossy().into_owned());
         }
     }
@@ -1062,8 +1086,17 @@ pub fn fallback_host_path(current: &str, home: Option<&Path>) -> String {
 }
 
 /// Asks the user's login shell for its `PATH` (`$SHELL -l -c 'printf %s "$PATH"'`,
-/// 5s timeout), falling back to [`fallback_host_path`].
+/// 5s timeout), falling back to [`fallback_host_path`]. Cached per process so
+/// repeated host-node startups never spawn redundant login shells.
 pub async fn resolve_login_shell_path() -> String {
+    static CACHED: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    CACHED
+        .get_or_init(resolve_login_shell_path_uncached)
+        .await
+        .clone()
+}
+
+async fn resolve_login_shell_path_uncached() -> String {
     let current = std::env::var("PATH").unwrap_or_default();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let fallback = || fallback_host_path(&current, home.as_deref());
@@ -1161,6 +1194,7 @@ pub async fn spawn_local_host_node(
             data_dir.join("workspaces"),
         )),
     );
+    maybe_register_k8s_snapshot(&mut job_registry, &path);
     spawn_loopback_node_link_full(
         &base_url,
         node_token,
@@ -1173,6 +1207,15 @@ pub async fn spawn_local_host_node(
         harness_caps,
     )
     .await
+}
+
+fn maybe_register_k8s_snapshot(registry: &mut vesper_node::NodeJobRegistry, path_env: &str) {
+    if let Some(handler) = vesper_node::KubectlSnapshotHandler::discover(path_env) {
+        registry.register(
+            vesper_node_proto::NodeJobKind::K8sSnapshot,
+            Arc::new(handler),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1548,8 +1591,29 @@ mod tests {
         assert_eq!(parts[0], "/usr/bin");
         assert_eq!(parts.iter().filter(|d| **d == "/usr/local/bin").count(), 1);
         assert!(parts.contains(&"/opt/homebrew/bin"));
+        assert!(parts.contains(&"/nix/var/nix/profiles/default/bin"));
+        assert!(parts.contains(&"/Users/x/.nix-profile/bin"));
         assert!(parts.contains(&"/Users/x/.bun/bin"));
         assert!(parts.contains(&"/Users/x/.npm-global/bin"));
         assert!(parts.contains(&"/Users/x/.local/bin"));
+    }
+
+    #[test]
+    fn k8s_snapshot_capability_is_advertised_only_when_kubectl_is_found() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if std::env::var_os(vesper_node::RUNNER_KUBECTL_BIN_ENV).is_some() {
+            return;
+        }
+        let empty_dir = tempfile::tempdir().unwrap();
+        let mut reg = vesper_node::NodeJobRegistry::new();
+        maybe_register_k8s_snapshot(&mut reg, &empty_dir.path().display().to_string());
+        assert!(!reg.capabilities().contains(&"job:k8s_snapshot".to_string()));
+
+        let bin_dir = tempfile::tempdir().unwrap();
+        let kubectl = bin_dir.path().join("kubectl");
+        std::fs::write(&kubectl, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        maybe_register_k8s_snapshot(&mut reg, &bin_dir.path().display().to_string());
+        assert!(reg.capabilities().contains(&"job:k8s_snapshot".to_string()));
     }
 }
