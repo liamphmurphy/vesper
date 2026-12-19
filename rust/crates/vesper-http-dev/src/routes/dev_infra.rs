@@ -1,7 +1,7 @@
 //! VM deps, repositories, PR gates, test environments, runner environment,
 //! codegraph explorer, and push requests routes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 use vesper_proto::error::ErrorCode;
+use vesper_realtime::node_lease::{
+    ConnectedNodeSnapshot, is_isolation_driver, normalize_backend_id,
+};
 use vesper_runner::chatmodels::{
     SubagentTierModels, SubagentTierRules, decode_subagent_tier_rules,
     normalize_subagent_tier_rules,
@@ -436,6 +439,95 @@ async fn set_chat_repository(
 // 2. Runner & Environment
 // ---------------------------------------------------------------------------
 
+struct RunnerEntry {
+    json: Value,
+    online: bool,
+    slots: i32,
+    busy: i32,
+}
+
+fn primary_node_backend(backends: &[String], capabilities: &[String]) -> String {
+    for raw in backends {
+        let norm = normalize_backend_id(raw);
+        if is_isolation_driver(&norm) {
+            return norm;
+        }
+    }
+    for raw in capabilities {
+        let norm = raw.trim().to_ascii_lowercase();
+        if let Some(driver) = norm
+            .strip_prefix("backend:")
+            .map(normalize_backend_id)
+            .filter(|d| !d.is_empty())
+        {
+            return driver;
+        }
+    }
+    backends
+        .iter()
+        .map(|raw| normalize_backend_id(raw))
+        .find(|norm| !norm.is_empty())
+        .unwrap_or_else(|| "node".into())
+}
+
+fn runner_node_entry(
+    row: &vesper_db::models::RunnerNode,
+    live: Option<&ConnectedNodeSnapshot>,
+) -> RunnerEntry {
+    let online = live.is_some();
+    let backends = live
+        .map(|s| s.backends.as_slice())
+        .filter(|b| !b.is_empty())
+        .unwrap_or(&row.backends);
+    let capabilities = live
+        .map(|s| s.capabilities.as_slice())
+        .filter(|c| !c.is_empty())
+        .unwrap_or(&row.capabilities);
+    let backend = primary_node_backend(backends, capabilities);
+    let max_concurrent = live
+        .map_or(row.slot_limit, |s| {
+            i32::try_from(s.slot_limit).unwrap_or(i32::MAX)
+        })
+        .max(0);
+    let running = if online {
+        i32::try_from(live.map_or(0, ConnectedNodeSnapshot::effective_active_slots))
+            .unwrap_or(i32::MAX)
+    } else {
+        0
+    };
+    let version = live
+        .map(|s| s.version.as_str())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(&row.version);
+    let heartbeat_at = match (row.last_heartbeat_at, live.map(|s| s.last_heartbeat_at)) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    // Omit `slot_limit`: on Node Link nodes `runner_nodes.slot_limit` is the node's
+    // configured capacity, not a temporary cap below `max_concurrent`. Sending it
+    // would make PowerController repeatedly call PUT /api/v1/runner/slot-limit null.
+    let mut info = serde_json::Map::new();
+    info.insert("id".into(), Value::String(row.id.clone()));
+    info.insert("backend".into(), Value::String(backend));
+    info.insert("max_concurrent".into(), json!(max_concurrent));
+    info.insert("running".into(), json!(running));
+    info.insert("online".into(), json!(online));
+    info.insert("version".into(), Value::String(version.to_owned()));
+    if let Some(ts) = heartbeat_at {
+        info.insert("heartbeat_at".into(), json!(ts));
+    }
+
+    RunnerEntry {
+        json: Value::Object(info),
+        online,
+        slots: if online { max_concurrent } else { 0 },
+        busy: running,
+    }
+}
+
 async fn build_runner_status(state: &AppState, ws: Uuid) -> Result<Value, ApiError> {
     let cfg = sqlx::query(
         "SELECT host_folder_workspaces, max_concurrent_subagents, subagent_tier_routing, \
@@ -485,8 +577,10 @@ async fn build_runner_status(state: &AppState, ws: Uuid) -> Result<Value, ApiErr
     .map_err(|e| ApiError::internal("live runners", e))?;
 
     let mut runners = Vec::with_capacity(runner_rows.len());
+    let mut seen_ids = HashSet::with_capacity(runner_rows.len());
     let mut total_slots: i32 = 0;
     let mut total_busy: i32 = 0;
+    let mut online = false;
     for r in &runner_rows {
         let id: String = r.try_get("id").unwrap_or_default();
         let backend: String = r.try_get("backend").unwrap_or_default();
@@ -497,11 +591,13 @@ async fn build_runner_status(state: &AppState, ws: Uuid) -> Result<Value, ApiErr
         let host_dir: String = r.try_get("host_workspaces_dir").unwrap_or_default();
         let slot_limit: Option<i32> = r.try_get("slot_limit").ok().flatten();
 
+        seen_ids.insert(id.clone());
         let mut info = serde_json::Map::new();
         info.insert("id".into(), Value::String(id));
         info.insert("backend".into(), Value::String(backend));
         info.insert("max_concurrent".into(), json!(max_concurrent));
         info.insert("running".into(), json!(running));
+        info.insert("online".into(), json!(true));
         info.insert("version".into(), Value::String(version));
         info.insert("heartbeat_at".into(), json!(heartbeat_at));
         if !host_dir.is_empty() {
@@ -512,12 +608,39 @@ async fn build_runner_status(state: &AppState, ws: Uuid) -> Result<Value, ApiErr
             info.insert("slot_limit".into(), json!(limit));
             slots = slots.min(limit);
         }
-        total_slots += slots;
-        total_busy += running;
+        total_slots = total_slots.saturating_add(slots);
+        total_busy = total_busy.saturating_add(running);
+        online = true;
         runners.push(Value::Object(info));
     }
 
-    let online = !runners.is_empty();
+    let node_rows = vesper_db::runner_nodes::list_workspace_runner_nodes(&state.pool, ws)
+        .await
+        .map_err(|e| ApiError::internal("workspace runner nodes", e))?;
+    let live_nodes: HashMap<String, ConnectedNodeSnapshot> = state
+        .node_leases
+        .connected_nodes(ws)
+        .into_iter()
+        .map(|snap| (snap.node_id.clone(), snap))
+        .collect();
+    let mut offline_nodes = Vec::new();
+    for node in &node_rows {
+        if !seen_ids.insert(node.id.clone()) {
+            continue;
+        }
+        let entry = runner_node_entry(node, live_nodes.get(&node.id));
+        if entry.online {
+            online = true;
+            total_slots = total_slots.saturating_add(entry.slots);
+            total_busy = total_busy.saturating_add(entry.busy);
+            runners.push(entry.json);
+        } else {
+            offline_nodes.push(entry.json);
+        }
+    }
+    // Keep online nodes ahead of offline ones so clients inspecting `runners[0]`
+    // (StackController, PowerController) select an online runner when one exists.
+    runners.extend(offline_nodes);
     let live: i32 = sqlx::query_scalar(
         "SELECT count(*)::int FROM runs \
          WHERE state IN ('starting', 'running') \
@@ -727,11 +850,30 @@ async fn set_runner_slot_limit(
         Some(n as i32)
     };
 
-    sqlx::query("UPDATE runners SET slot_limit = $1")
+    // `runner_nodes.slot_limit` is NOT NULL and overwritten by every Node Link
+    // heartbeat from the node's own config, and PATCH /api/v1/runner-nodes/{id}
+    // does not accept `slot_limit`. Refuse non-null caps when only Node Link
+    // runners exist so callers never see a silent no-op (or fake thermal easing).
+    let updated = sqlx::query("UPDATE runners SET slot_limit = $1")
         .bind(limit)
         .execute(&state.pool)
         .await
         .map_err(|e| ApiError::internal("set runner slot limit", e))?;
+
+    if limit.is_some() && updated.rows_affected() == 0 {
+        let has_node_runners =
+            !vesper_db::runner_nodes::list_workspace_runner_nodes(&state.pool, u.workspace_id)
+                .await
+                .map_err(|e| ApiError::internal("workspace runner nodes", e))?
+                .is_empty();
+        if has_node_runners {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                "temporary slot limits are not yet supported for Node Link runners; configure slot_limit on each runner process",
+            ));
+        }
+    }
 
     let st = build_runner_status(&state, u.workspace_id).await?;
     Ok(json_response(StatusCode::OK, &st))
@@ -2733,5 +2875,366 @@ mod tests {
         let err = parse_uuid("not-a-uuid", "id").unwrap_err();
         assert_eq!(err.status, StatusCode::BAD_REQUEST);
         assert_eq!(err.body.field.as_deref(), Some("id"));
+    }
+
+    fn sample_runner_node(
+        id: &str,
+        workspace_id: Uuid,
+        backends: Vec<&str>,
+        slot_limit: i32,
+        last_heartbeat_at: Option<DateTime<Utc>>,
+    ) -> vesper_db::models::RunnerNode {
+        vesper_db::models::RunnerNode {
+            id: id.into(),
+            workspace_id,
+            name: id.into(),
+            hostname: id.into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            backends: backends.into_iter().map(str::to_owned).collect(),
+            capabilities: Vec::new(),
+            slot_limit,
+            active_slots: 0,
+            power_state: "ac".into(),
+            ac_only: false,
+            state: "active".into(),
+            tailscale_addrs: Vec::new(),
+            disk_stats: json!({}),
+            version: "0.9.4".into(),
+            token_hash: vec![0; 32],
+            enrolled_at: Utc::now(),
+            last_heartbeat_at,
+            revoked_at: None,
+        }
+    }
+
+    #[test]
+    fn primary_node_backend_picks_isolation_driver_over_harnesses() {
+        assert_eq!(
+            primary_node_backend(
+                &[
+                    "claude-code".into(),
+                    "codex".into(),
+                    "antigravity".into(),
+                    "local".into(),
+                    "microvm".into(),
+                ],
+                &[]
+            ),
+            "microvm"
+        );
+        assert_eq!(
+            primary_node_backend(
+                &[
+                    "claude-code".into(),
+                    "codex".into(),
+                    "antigravity".into(),
+                    "local".into(),
+                    "host".into(),
+                ],
+                &[]
+            ),
+            "host"
+        );
+        assert_eq!(
+            primary_node_backend(
+                &["claude-code".into(), "local".into()],
+                &["desktop:port=9100".into(), "BACKEND:bwrap".into()],
+            ),
+            "bwrap"
+        );
+        assert_eq!(primary_node_backend(&[], &[]), "node");
+    }
+
+    #[test]
+    fn runner_node_entry_maps_online_offline_and_omits_slot_limit() {
+        let ws = Uuid::now_v7();
+        let older = DateTime::parse_from_rfc3339("2026-12-19T07:41:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let newer = DateTime::parse_from_rfc3339("2026-12-19T07:42:12Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let row = sample_runner_node(
+            "mac-liam-s-macbook-pro-microvm",
+            ws,
+            vec!["claude-code", "codex", "antigravity", "local", "microvm"],
+            4,
+            Some(older),
+        );
+        let snap = ConnectedNodeSnapshot {
+            node_id: row.id.clone(),
+            workspace_id: ws,
+            name: row.name.clone(),
+            hostname: row.hostname.clone(),
+            os: row.os.clone(),
+            arch: row.arch.clone(),
+            backends: row.backends.clone(),
+            capabilities: Vec::new(),
+            slot_limit: 4,
+            active_slots: 1,
+            leased_turns: 2,
+            power_state: vesper_node_proto::NodePowerState::Ac,
+            ac_only: false,
+            admin_state: vesper_node_proto::NodeAdminState::Active,
+            tailscale_addrs: Vec::new(),
+            disk_stats: vesper_node_proto::NodeDiskStats::default(),
+            version: "0.9.5".into(),
+            last_heartbeat_at: newer,
+            pinned_chat_id: None,
+        };
+
+        let online = runner_node_entry(&row, Some(&snap));
+        assert!(online.online);
+        assert_eq!(online.slots, 4);
+        assert_eq!(online.busy, 2);
+        assert_eq!(online.json["online"], true);
+        assert_eq!(online.json["backend"], "microvm");
+        assert_eq!(online.json["max_concurrent"], 4);
+        assert_eq!(online.json["running"], 2);
+        assert_eq!(online.json["version"], "0.9.5");
+        assert_eq!(online.json["heartbeat_at"], json!(newer));
+        assert!(online.json.get("slot_limit").is_none());
+
+        let offline_row = sample_runner_node("offline-node", ws, vec!["host"], 3, None);
+        let offline = runner_node_entry(&offline_row, None);
+        assert!(!offline.online);
+        assert_eq!(offline.slots, 0);
+        assert_eq!(offline.busy, 0);
+        assert_eq!(offline.json["online"], false);
+        assert_eq!(offline.json["running"], 0);
+        assert_eq!(offline.json["max_concurrent"], 3);
+        assert!(offline.json.get("heartbeat_at").is_none());
+        assert!(offline.json.get("slot_limit").is_none());
+    }
+
+    async fn enroll_test_node(
+        pool: &sqlx::PgPool,
+        ws: Uuid,
+        node_id: &str,
+        backends: &[&str],
+        slot_limit: i32,
+        version: &str,
+    ) {
+        let minted = vesper_db::runner_nodes::mint_enrollment_token(
+            pool,
+            &vesper_db::runner_nodes::MintEnrollmentTokenParams {
+                workspace_id: ws,
+                created_by_user_id: None,
+                label: node_id.into(),
+                ttl: None,
+            },
+        )
+        .await
+        .unwrap();
+        vesper_db::runner_nodes::redeem_enrollment_token(
+            pool,
+            &minted.plaintext_token,
+            &vesper_db::runner_nodes::RedeemEnrollmentParams {
+                node_id: node_id.into(),
+                name: node_id.into(),
+                hostname: node_id.into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: backends.iter().map(|s| (*s).to_owned()).collect(),
+                capabilities: Vec::new(),
+                slot_limit,
+                power_state: "ac".into(),
+                ac_only: false,
+                tailscale_addrs: Vec::new(),
+                disk_stats: json!({}),
+                version: version.into(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn runner_status_includes_node_link_nodes_and_slot_limit_rejects_node_only() {
+        let db = match vesper_db::testdb::new().await {
+            Ok(db) => db,
+            Err(e) if e.is_skip() => return,
+            Err(e) => panic!("{e}"),
+        };
+        vesper_db::seed::run(
+            &db.pool,
+            &vesper_db::seed::Options {
+                user_name: "Liam".into(),
+                ..Default::default()
+            },
+            vesper_core::auth::hash_password,
+        )
+        .await
+        .unwrap();
+        let ws: Uuid = sqlx::query_scalar("SELECT id FROM workspaces LIMIT 1")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        let other_ws: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (name, slug) VALUES ('Other', 'other-runner-test') RETURNING id",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = std::sync::Arc::new(vesper_core::blob::Store::with_dir(dir.path(), Vec::new()));
+        let state = AppState::new(
+            db.pool.clone(),
+            vesper_realtime::hub::Hub::new(),
+            blobs,
+            "test",
+        );
+
+        // Enroll 3 nodes in this workspace (1 disconnected, 2 connected) plus 1 in another workspace.
+        let all_harnesses_vm = ["claude-code", "codex", "antigravity", "local", "microvm"];
+        let all_harnesses_host = ["claude-code", "codex", "antigravity", "local", "host"];
+        enroll_test_node(&db.pool, ws, "offline-mac", &all_harnesses_host, 4, "0.9.4").await;
+        enroll_test_node(
+            &db.pool,
+            ws,
+            "mac-liam-s-macbook-pro-microvm",
+            &all_harnesses_vm,
+            4,
+            "0.9.4",
+        )
+        .await;
+        enroll_test_node(
+            &db.pool,
+            ws,
+            "vesper-runner-0",
+            &all_harnesses_host,
+            2,
+            "0.9.4",
+        )
+        .await;
+        enroll_test_node(
+            &db.pool,
+            other_ws,
+            "foreign-node",
+            &all_harnesses_host,
+            8,
+            "0.9.4",
+        )
+        .await;
+
+        // With zero connected nodes (and legacy `runners` empty), overall status stays offline.
+        let disconnected = build_runner_status(&state, ws).await.unwrap();
+        assert_eq!(disconnected["online"], false);
+        assert_eq!(disconnected["slots"], 0);
+        assert_eq!(disconnected["busy"], 0);
+        assert_eq!(disconnected["runners"].as_array().unwrap().len(), 3);
+        assert!(
+            disconnected["runners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["online"] == false)
+        );
+
+        // Connect two nodes via NodeLeaseCoordinator (one carrying 1 active slot).
+        let register = |ws_id: Uuid, node_id: &str, backends: &[&str], slots: u32, active: u32| {
+            let hello = vesper_node_proto::ClientFrame::NodeHello {
+                protocol_version: vesper_node_proto::RUNNER_NODE_PROTOCOL_VERSION,
+                node_id: node_id.into(),
+                name: node_id.into(),
+                hostname: node_id.into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                backends: backends.iter().map(|s| (*s).to_owned()).collect(),
+                capabilities: Vec::new(),
+                slot_limit: slots,
+                active_slots: active,
+                power_state: vesper_node_proto::NodePowerState::Ac,
+                ac_only: false,
+                tailscale_addrs: Vec::new(),
+                disk_stats: vesper_node_proto::NodeDiskStats::default(),
+                version: "0.9.5".into(),
+                pinned_chat_id: None,
+                running_leases: Vec::new(),
+            };
+            let reg = vesper_realtime::node_lease::NodeRegistration::from_hello(
+                ws_id,
+                vesper_node_proto::NodeAdminState::Active,
+                false,
+                &hello,
+            )
+            .unwrap();
+            state.node_leases.register_node(reg).unwrap()
+        };
+        let _h1 = register(
+            ws,
+            "mac-liam-s-macbook-pro-microvm",
+            &all_harnesses_vm,
+            4,
+            1,
+        );
+        let _h2 = register(ws, "vesper-runner-0", &all_harnesses_host, 2, 0);
+        let _h_other = register(other_ws, "foreign-node", &all_harnesses_host, 8, 3);
+
+        let status = build_runner_status(&state, ws).await.unwrap();
+        assert_eq!(status["online"], true);
+        assert_eq!(status["slots"], 6);
+        assert_eq!(status["busy"], 1);
+        let rows = status["runners"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        // Online nodes sort before offline nodes so runners[0] is online.
+        assert_eq!(rows[0]["id"], "mac-liam-s-macbook-pro-microvm");
+        assert_eq!(rows[0]["online"], true);
+        assert_eq!(rows[0]["backend"], "microvm");
+        assert_eq!(rows[0]["running"], 1);
+        assert_eq!(rows[0]["max_concurrent"], 4);
+        assert!(rows[0].get("slot_limit").is_none());
+        assert_eq!(rows[1]["id"], "vesper-runner-0");
+        assert_eq!(rows[1]["online"], true);
+        assert_eq!(rows[1]["backend"], "host");
+        assert_eq!(rows[1]["max_concurrent"], 2);
+        assert_eq!(rows[2]["id"], "offline-mac");
+        assert_eq!(rows[2]["online"], false);
+        assert_eq!(rows[2]["running"], 0);
+
+        // Non-null slot-limit on a Node Link-only workspace fails loudly with 409 Conflict;
+        // null stays an idempotent 200 OK.
+        let user = vesper_db::identity::get_local_user(&db.pool)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut ext = Extensions::new();
+        ext.insert(user.clone());
+        let err = set_runner_slot_limit(State(state.clone()), ext, Body::from(r#"{"limit":2}"#))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::CONFLICT);
+
+        let mut ext = Extensions::new();
+        ext.insert(user);
+        let resp =
+            set_runner_slot_limit(State(state.clone()), ext, Body::from(r#"{"limit":null}"#))
+                .await
+                .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // A legacy `runners` row sharing an id dedupes cleanly against `runner_nodes`.
+        sqlx::query(
+            "INSERT INTO runners (id, backend, max_concurrent, running, version, host_workspaces_dir, cache_stats, heartbeat_at) \
+             VALUES ('vesper-runner-0', 'microvm', 3, 1, 'legacy', '', '{}'::jsonb, now())",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let deduped = build_runner_status(&state, ws).await.unwrap();
+        let deduped_rows = deduped["runners"].as_array().unwrap();
+        assert_eq!(deduped_rows.len(), 3);
+        assert_eq!(
+            deduped_rows
+                .iter()
+                .filter(|r| r["id"] == "vesper-runner-0")
+                .count(),
+            1
+        );
+        assert_eq!(deduped["slots"], 7);
+        assert_eq!(deduped["busy"], 2);
     }
 }

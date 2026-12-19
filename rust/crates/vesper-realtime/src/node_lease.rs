@@ -361,11 +361,15 @@ impl ConnectedNodeSnapshot {
     }
 }
 
-fn normalize_backend_id(raw: &str) -> String {
+/// Normalizes a runner backend identifier for matching (trimmed, lowercase, `_` → `-`).
+#[must_use]
+pub fn normalize_backend_id(raw: &str) -> String {
     raw.trim().to_ascii_lowercase().replace('_', "-")
 }
 
-fn is_isolation_driver(norm: &str) -> bool {
+/// Reports whether a normalized backend identifier is an isolation driver rather than a harness.
+#[must_use]
+pub fn is_isolation_driver(norm: &str) -> bool {
     matches!(
         norm,
         "microvm" | "bwrap" | "fake" | "vz" | "docker" | "host-sandbox-mac" | "host"

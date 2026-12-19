@@ -41,5 +41,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+vesper-db = { workspace = true, features = ["testdb"] }
 vesper-guest-proto.workspace = true
 tower.workspace = true
