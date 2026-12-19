@@ -37,7 +37,7 @@ mod briefing;
 mod card;
 mod checks;
 mod controls;
-mod displays;
+pub(super) mod displays;
 pub(super) use displays::sparkline;
 mod embeds;
 mod everyday;

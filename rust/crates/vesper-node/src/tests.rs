@@ -2243,6 +2243,8 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
     .expect("write gates.yaml");
     git_sync(&ws, &["add", "."]);
     git_sync(&ws, &["commit", "-m", "init"]);
+    git_sync(&ws, &["push", "origin", "main"]);
+    git_sync(&bare_remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     git_sync(&ws, &["checkout", "-b", "feat/staged"]);
     std::fs::write(ws.join("hello.txt"), "hi\n").expect("write");
     git_sync(&ws, &["add", "."]);
@@ -2298,6 +2300,17 @@ async fn pr_gate_reads_gates_yaml_and_push_stage_honors_staging_ref() {
         )
         .await;
     assert!(push_res.ok, "push_stage failed: {:?}", push_res.error);
+    let review = &push_res.result["review"];
+    assert_eq!(review["base_branch"], "main");
+    assert_eq!(review["base_sha"], git_sync(&ws, &["rev-parse", "main"]));
+    assert_eq!(review["files"][0]["path"], "hello.txt");
+    assert!(
+        review["files"][0]["patch"]
+            .as_str()
+            .unwrap()
+            .contains("+hi")
+    );
+    assert!(review["config"].as_str().unwrap().contains("echo-ok"));
     let staged_sha = git_sync(&bare_remote, &["rev-parse", "refs/vesper/staging/test-123"]);
     assert_eq!(
         push_res.result["head_sha"].as_str(),

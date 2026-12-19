@@ -156,7 +156,7 @@ pub(in crate::shell) fn details(v: &Value, meta: &[Value]) -> Div {
             } else if inspector::push_overridable(v) {
                 "This push only (gate override)".into()
             } else {
-                "Approval unavailable".into()
+                "Review incomplete. Decline and request a fresh push with an updated runner.".into()
             },
         ),
     ] {

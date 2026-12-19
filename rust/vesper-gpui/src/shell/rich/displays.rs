@@ -12,7 +12,7 @@ fn bar(fraction: f64, color: u32) -> Div {
     )
 }
 
-mod code;
+pub(in crate::shell) mod code;
 mod diff;
 mod key_values;
 mod table_card;

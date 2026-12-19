@@ -129,7 +129,7 @@ impl Gate {
     }
 
     pub fn running(&self) -> bool {
-        self.push.as_deref() != Some("failed") && self.current.is_running()
+        !matches!(self.push.as_deref(), Some("failed" | "declined")) && self.current.is_running()
             || matches!(self.push.as_deref(), Some("staging" | "pushing"))
     }
 
@@ -285,7 +285,10 @@ impl Workspace {
             .chain(fallback)
             // A failed staging request can retain its initial running report.
             // It suppresses stale live events, but the failure card replaces it.
-            .filter(|g| !(g.push.as_deref() == Some("failed") && g.current.is_running()))
+            .filter(|g| {
+                !(matches!(g.push.as_deref(), Some("failed" | "declined"))
+                    && g.current.is_running())
+            })
             .map(|g| {
                 let key = format!(
                     "gates-{run}-{seq}-{:?}-{:?}",

@@ -14,6 +14,8 @@ pub(super) type Key = (String, u64);
 #[derive(Default)]
 pub(super) struct State {
     pub live_open: bool,
+    panel_expanded: HashSet<Key>,
+    collapsed: Option<Key>,
     pub scroll: ScrollHandle,
     folded: HashSet<usize>,
     notes: HashMap<usize, Vec<usize>>,
@@ -26,6 +28,9 @@ pub(super) struct State {
 }
 
 impl Activity {
+    pub(in crate::shell) fn expand_current(&mut self) {
+        self.log.collapsed = None;
+    }
     pub(in crate::shell) fn group_notes(&mut self, meta: &[Value]) {
         self.log.folded.clear();
         self.log.notes.clear();
@@ -103,6 +108,7 @@ struct Log<'a> {
     lanes: &'a [lanes::Lane],
     chapters: Vec<Chapter<'a>>,
     seconds: Option<u64>,
+    panel: bool,
     live: bool,
     row: usize,
 }
@@ -157,6 +163,7 @@ impl<'a> Log<'a> {
             lanes,
             chapters,
             seconds,
+            panel: false,
             live,
             row,
         }
@@ -254,6 +261,86 @@ impl Workspace {
                     .get(&seq)
                     .map(|c| c.view(i, id, seq, self.hub.appearance.still, true, cx)),
             )
+    }
+
+    pub(in crate::shell) fn activity_history(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let doc = &self.pages[i];
+        let a = &doc.activity;
+        let mut list = div().debug_selector(|| "orbit-log".into());
+        let mut seen = HashSet::new();
+        if let Some((id, seq, run)) = a.active() {
+            seen.insert((id, seq));
+            let mut log = Log::from_run(id, seq, Some(run), true, usize::MAX);
+            log.panel = true;
+            log.include_opening();
+            if log.chapters.is_empty() {
+                list = list.child("Waiting for activity…");
+            } else {
+                list = list.child(self.work_log(i, log, None, cx));
+            }
+        }
+        let turns = doc
+            .meta
+            .iter()
+            .rev()
+            .filter(|m| m["role"] == "assistant")
+            .filter_map(|m| {
+                Some((
+                    m["run_id"].as_str().filter(|id| valid(id))?,
+                    m["turn_seq"].as_u64()?,
+                ))
+            })
+            .collect::<Vec<_>>();
+        // A settled turn can precede the final assistant message, or end without one.
+        let mut cached = a
+            .runs
+            .iter()
+            .flat_map(|(id, r)| r.turns.keys().map(move |&seq| (id.as_str(), seq)))
+            .collect::<Vec<_>>();
+        cached.sort_by_key(|&(id, seq)| std::cmp::Reverse((a.runs[id].started.get(&seq), seq)));
+        let saved = turns.iter().copied().collect::<HashSet<_>>();
+        let missing = cached.into_iter().filter(|k| !saved.contains(k));
+        for (n, (id, seq)) in missing.chain(turns).enumerate() {
+            if !seen.insert((id, seq)) {
+                continue;
+            }
+            let run = a.runs.get(id);
+            if run.is_none_or(|r| r.failed || r.loading && !r.turns.contains_key(&seq)) {
+                let id = id.to_owned();
+                let loading = run.is_some_and(|r| r.loading);
+                let label = if loading {
+                    "Loading"
+                } else if run.is_some() {
+                    "Retry"
+                } else {
+                    "Load"
+                };
+                list = list.child(
+                    Button::new(("load-activity", n))
+                        .small()
+                        .ghost()
+                        .label(format!("{label} turn {seq} activity"))
+                        .disabled(loading)
+                        .on_click(cx.listener(move |ws, _, w, cx| {
+                            ws.pages[i]
+                                .activity
+                                .log
+                                .panel_expanded
+                                .insert((id.clone(), seq));
+                            ws.read_activity(i, id.clone(), w, cx);
+                        })),
+                );
+                continue;
+            }
+            let mut log = Log::from_run(id, seq, run, false, n);
+            log.panel = true;
+            log.include_opening();
+            list = list.child(self.work_log(i, log, None, cx));
+        }
+        if seen.is_empty() {
+            list = list.child("Activity will appear here when work begins.");
+        }
+        list
     }
 
     pub(super) fn log_panel(&self, i: usize, cx: &mut Context<Self>) -> Div {
@@ -362,29 +449,48 @@ impl Workspace {
         inline_recall: Option<Div>,
         cx: &mut Context<Self>,
     ) -> Div {
-        if log.chapters.is_empty() {
+        if log.chapters.is_empty() && !log.panel {
             return div();
         }
         let doc = &self.pages[i];
         let a = &doc.activity;
         let live = log.live;
-        let open = live || a.expanded.contains(&log.key);
+        let panel = log.panel;
+        let open = match (panel, live) {
+            (true, true) => a.log.collapsed.as_ref() != Some(&log.key),
+            (true, false) => a.log.panel_expanded.contains(&log.key),
+            _ => live || a.expanded.contains(&log.key),
+        };
         let show_housekeeping = a.log.housekeeping.contains(&log.key);
         let housekeeping = log.housekeeping();
-        let narrow = live
+        let narrow = panel
+            || live
             || (self.pane_width > 0. && self.pane_width < 580.)
             || self.split.is_some_and(|v| !v.vertical && !v.zoom)
             || self.interface_scale >= 1.35
             || self.hub.appearance.content_scale() >= 1.35;
         let key = log.key.clone();
         let still = self.hub.appearance.still || cx.reduce_motion();
-        let info = log.info(show_housekeeping).join(" · ");
+        let mut summary = log.info(show_housekeeping);
+        if panel {
+            let files = log
+                .calls
+                .iter()
+                .filter(|s| s.verb == steps::Verb::Edit)
+                .map(Step::touched)
+                .filter(|s| !s.is_empty())
+                .collect::<HashSet<_>>();
+            if !files.is_empty() {
+                summary.push(quantity(files.len(), "file"));
+            }
+        }
+        let info = summary.join(" · ");
         let failed = log.failed_count();
 
         let mut head = div()
             .id(("work-header", log.row))
             .role(Role::Button)
-            .aria_label(if live {
+            .aria_label(if live && !panel {
                 format!("Close work log, {}", log.header())
             } else {
                 log.header()
@@ -392,7 +498,13 @@ impl Workspace {
             .aria_expanded(open)
             .tab_index(0)
             .focus(|v| v.border_2().border_color(rgb(BLUE)))
-            .debug_selector(|| format!("work-header-{}", log.row))
+            .debug_selector(|| {
+                if panel && live {
+                    "current-activity".into()
+                } else {
+                    format!("work-header-{}", log.row)
+                }
+            })
             .when(!log.calls.is_empty(), |d| {
                 let tip = steps::summary(log.calls);
                 d.tooltip(move |w, cx| {
@@ -409,7 +521,16 @@ impl Workspace {
             .hover(|v| v.bg(rgb(HOVER)))
             .on_click(cx.listener(move |this, _, w, cx| {
                 let doc = &mut this.pages[i];
-                if live {
+                if panel {
+                    let state = &mut doc.activity.log;
+                    if live {
+                        state.collapsed = open.then(|| key.clone());
+                    } else if !state.panel_expanded.remove(&key) {
+                        state.panel_expanded.insert(key.clone());
+                    }
+                    cx.notify();
+                    return;
+                } else if live {
                     doc.activity.log.live_open = false
                 } else if !doc.activity.expanded.remove(&key) {
                     doc.activity.expanded.insert(key.clone());
@@ -422,7 +543,33 @@ impl Workspace {
             }));
 
         let has_recall = inline_recall.is_some();
-        if live {
+        if panel {
+            head = head
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(TEXT))
+                                .child(format!("Turn {} · {}", log.key.1, log.title())),
+                        )
+                        .child(div().text_size(px(12.)).child(info))
+                        .children(log.failed().map(|s| div().text_color(rgb(RED)).child(s))),
+                )
+                .child(icon(
+                    if open {
+                        Glyph::ChevronDown
+                    } else {
+                        Glyph::ChevronRight
+                    },
+                    SOFT,
+                    13.,
+                ));
+        } else if live {
             head = head
                 .flex_1()
                 .justify_between()
@@ -506,16 +653,20 @@ impl Workspace {
             row
         };
         base = base.child(header_row);
-        if live {
+        if live && open {
             let kind = log.active_scene();
-            base = base.flex().flex_col().min_h_0().flex_1().child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .justify_center()
-                    .py_1()
-                    .child(a.stage.view(i, kind, still || !a.tool_running())),
-            );
+            base = base
+                .flex()
+                .flex_col()
+                .when(!panel, |v| v.min_h_0().flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .py_1()
+                        .child(a.stage.view(i, kind, still || !a.tool_running())),
+                );
         }
         if !open {
             return base;
@@ -691,7 +842,7 @@ impl Workspace {
         let mut card = base.child(
             div()
                 .id(("log", log.row))
-                .when(live, |d| {
+                .when(live && !panel, |d| {
                     d.track_scroll(&a.log.scroll)
                         .flex_1()
                         .min_h_0()
@@ -1103,9 +1254,8 @@ mod tests {
         let steps = visual.debug_bounds("orbit-steps").expect("open log");
         visual.simulate_click(steps.center(), Default::default());
         visual.run_until_parked();
-        assert!(visual.debug_bounds("orbit-header").is_none());
         assert!(visual.debug_bounds("orbit-log").is_some());
-        let header = visual.debug_bounds("work-header-1").expect("close log");
+        let header = visual.debug_bounds("inspector-close").expect("close log");
         visual.simulate_click(header.center(), Default::default());
         visual.run_until_parked();
         assert!(visual.debug_bounds("orbit-log").is_none());

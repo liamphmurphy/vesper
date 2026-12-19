@@ -2020,18 +2020,28 @@ impl ProcessTurnExecutor {
             &cancel,
         )
         .await;
+        let result = match push_res {
+            Ok(sha) => {
+                let review = if payload.staging_ref.is_some() {
+                    crate::git::staged_review(&repo_dir, &sha, cred_guard.env(), &cancel).await
+                } else {
+                    Ok(serde_json::Value::Null)
+                };
+                review.map(
+                    |review| serde_json::json!({"branch":branch,"head_sha":sha,"review":review}),
+                )
+            }
+            Err(err) => Err(err),
+        };
         drop(cred_guard);
 
-        match push_res {
-            Ok(sha) => TurnJobResult {
+        match result {
+            Ok(result) => TurnJobResult {
                 job_id: req.job_id,
                 run_id: req.run_id,
                 kind: TurnJobKind::PushStage,
                 ok: true,
-                result: serde_json::json!({
-                    "branch": branch,
-                    "head_sha": sha,
-                }),
+                result,
                 error: None,
             },
             Err(err) => TurnJobResult {

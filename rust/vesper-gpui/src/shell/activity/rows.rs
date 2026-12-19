@@ -256,7 +256,7 @@ impl Row<'_> {
             let target = if is_group {
                 div().text_size(px(13.)).text_color(rgb(TEXT)).child(what)
             } else {
-                mono().text_color(rgb(TEXT)).child(what)
+                mono().truncate().text_color(rgb(TEXT)).child(what)
             };
             base.flex()
                 .flex_col()
@@ -345,19 +345,18 @@ impl Row<'_> {
 
     pub fn step(&self, ix: usize, step: &Step, divider: bool, cx: &Context<Workspace>) -> Div {
         let failed = step.done == Some(false);
-        let hidden = !step.request.is_empty() && step.request != step.subject;
+        let subject = if step.verb == Verb::Run {
+            compact_command(&step.subject).to_owned()
+        } else {
+            step.subject.clone()
+        };
+        let hidden = !step.request.is_empty()
+            && (step.request != subject || self.narrow || step.verb == Verb::Run);
         let more = failed || hidden || !step.output.is_empty();
         let open = more.then(|| self.open(ix, failed));
         div()
             .when(divider, |d| d.border_t_1().border_color(rgb(LINE)))
-            .child(self.line(
-                ix,
-                std::slice::from_ref(step),
-                step.subject.clone(),
-                false,
-                open,
-                cx,
-            ))
+            .child(self.line(ix, std::slice::from_ref(step), subject, false, open, cx))
             .when(open == Some(true), |d| d.child(detail(ix, step)))
     }
 
@@ -417,6 +416,55 @@ impl Row<'_> {
     }
 }
 
+fn compact_command(command: &str) -> &str {
+    let mut words = command.splitn(3, ' ');
+    let shell = words
+        .next()
+        .unwrap_or_default()
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    let flags = words.next();
+    if matches!(shell, "sh" | "bash" | "zsh" | "fish") && matches!(flags, Some("-lc" | "-c")) {
+        let body = words.next().unwrap_or(command);
+        for quote in ['\'', '"'] {
+            if let Some(inner) = body.strip_prefix(quote).and_then(|s| s.strip_suffix(quote)) {
+                return inner;
+            }
+        }
+        return body.strip_prefix(['\'', '"']).unwrap_or(body);
+    }
+    command
+}
+
+#[derive(IntoElement)]
+struct Highlighted {
+    text: String,
+    language: &'static str,
+}
+
+impl RenderOnce for Highlighted {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let Self { text, language } = self;
+        let mut hash = DefaultHasher::new();
+        (language, &text).hash(&mut hash);
+        let styled = window.use_keyed_state(("work-tokens", hash.finish() as usize), cx, |_, _| {
+            vesper_client_markdown::highlight::hl_highlight_code(text.clone(), language.into())
+        });
+        let Some(lines) = styled.read(cx).as_ref() else {
+            return div().child(text);
+        };
+        div().children(text.split('\n').enumerate().map(|(i, line)| {
+            let spans = lines
+                .get(i)
+                .map(|tokens| rich::displays::code::token_styles(line, tokens))
+                .unwrap_or_default();
+            div().child(StyledText::new(line.to_owned()).with_highlights(spans))
+        }))
+    }
+}
+
 /// The whole command or path, then the whole answer — errors get the semantic negative wash.
 fn detail(ix: usize, step: &Step) -> Div {
     let failed = step.done == Some(false);
@@ -464,7 +512,21 @@ fn detail(ix: usize, step: &Step) -> Div {
                     .max_h(px(240.))
                     .overflow_y_scroll()
                     .text_color(rgb(ink))
-                    .child(text),
+                    .child(if name == "request" && step.verb == Verb::Run {
+                        div().child(Highlighted {
+                            text: compact_command(&text).to_owned(),
+                            language: "shellscript",
+                        })
+                    } else if text.trim_start().starts_with(['{', '['])
+                        && serde_json::from_str::<Value>(&text).is_ok()
+                    {
+                        div().child(Highlighted {
+                            text,
+                            language: "json",
+                        })
+                    } else {
+                        div().child(text)
+                    }),
             )
     };
     let request = Some(step.request.clone()).filter(|s| !s.is_empty());
@@ -516,6 +578,19 @@ mod tests {
         let mut step = Step::new(&json!({"tool":tool,"input":input}));
         step.done = Some(ok);
         step
+    }
+
+    #[test]
+    fn shell_summary_drops_only_a_known_launcher() {
+        assert_eq!(
+            compact_command("/bin/zsh -lc 'git status --short'"),
+            "git status --short"
+        );
+        assert_eq!(
+            compact_command("cargo test -p example"),
+            "cargo test -p example"
+        );
+        assert_eq!(compact_command("bash script.sh"), "bash script.sh");
     }
 
     #[test]

@@ -1295,6 +1295,15 @@ struct DecidePushRequestBody {
     override_gates: Option<bool>,
 }
 
+fn push_report_ready(report: &Value, head: Option<&str>) -> bool {
+    matches!(
+        report["status"].as_str(),
+        Some("passed" | "skipped" | "failed")
+    ) && report["head_sha"]
+        .as_str()
+        .is_none_or(|sha| sha.is_empty() || Some(sha) == head)
+}
+
 async fn decide_push_request(
     State(state): State<AppState>,
     ext: Extensions,
@@ -1394,6 +1403,13 @@ async fn decide_push_request(
     let always = req.decision == "always";
     if let Ok(Some(rep)) = cur.try_get::<Option<Value>, _>("gate_report") {
         let status = rep.get("status").and_then(Value::as_str).unwrap_or("");
+        if !push_report_ready(&rep, cur.try_get::<String, _>("head_sha").ok().as_deref()) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                "Incomplete or outdated gate report. Decline and request a fresh push.",
+            ));
+        }
         let require_override = rep
             .get("require_override")
             .and_then(Value::as_bool)
@@ -2650,6 +2666,19 @@ async fn codegraph_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_report_must_be_finished_and_current_even_with_override() {
+        let head = Some("reviewed");
+        let mut report =
+            serde_json::json!({"status":"running","gates_skipped":true,"head_sha":"reviewed"});
+        assert!(!push_report_ready(&report, head));
+        for status in ["passed", "skipped", "failed"] {
+            report["status"] = Value::from(status);
+            assert!(push_report_ready(&report, head));
+            assert!(!push_report_ready(&report, Some("moved")));
+        }
+    }
 
     #[test]
     fn runner_threshold_distinguishes_untouched_inherited_and_disabled() {

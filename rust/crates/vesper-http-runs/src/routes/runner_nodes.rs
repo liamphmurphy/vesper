@@ -1,6 +1,8 @@
 //! Compute runner node enrollment, outbound WebSocket link (`/api/v1/runner-nodes/{ws,connect}`),
 //! and owner mesh management REST routes.
 
+mod remote_review;
+
 use std::str::FromStr as _;
 use std::time::Duration;
 
@@ -2276,30 +2278,14 @@ async fn settle_turn_job_result(pool: &PgPool, workspace_id: Uuid, res: &TurnJob
             {
                 return;
             }
-            if res.ok {
-                let head_sha = res
-                    .result
-                    .get("head_sha")
-                    .or_else(|| res.result.get("commit_sha"))
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                // Only a request still being staged moves (or takes a head).
-                let res = sqlx::query(
-                    "UPDATE push_requests \
-                     SET head_sha = coalesce(nullif($2, ''), head_sha), \
-                         state = 'pending' \
-                     WHERE id = $1 AND workspace_id = $3 AND state = 'staging'",
-                )
-                .bind(job_uuid)
-                .bind(head_sha)
-                .bind(workspace_id)
-                .execute(pool)
-                .await;
-                if let Err(err) = res {
-                    tracing::error!(push_request = %job_uuid, %err, "settle push stage");
-                }
+            let failure = if res.ok {
+                remote_review::settle(pool, workspace_id, job_uuid, &res.result)
+                    .await
+                    .err()
             } else {
-                let err_msg = res.error.as_deref().unwrap_or("push stage failed");
+                Some(res.error.as_deref().unwrap_or("push stage failed"))
+            };
+            if let Some(err_msg) = failure {
                 let res = sqlx::query(
                     "UPDATE push_requests \
                      SET error = $2, \
@@ -4020,6 +4006,11 @@ mod tests {
         .await
         .unwrap();
 
+        sqlx::query("UPDATE push_requests SET gate_report=$2 WHERE id=$1")
+            .bind(push_req_id)
+            .bind(json!({"status":"running","gates_skipped":true,"checks":[{"id":"no_secrets_and_patterns","status":"pending"}]}))
+            .execute(&env.db.pool).await.unwrap();
+
         for job_frame in [
             ClientFrame::TurnJobEvent(TurnJobEvent {
                 job_id: subagent_job_id.to_string(),
@@ -4069,7 +4060,10 @@ mod tests {
                 run_id: run.id.to_string(),
                 kind: TurnJobKind::PushStage,
                 ok: true,
-                result: json!({"head_sha": "deadbeef42"}),
+                result: json!({"branch":"feat/tun","head_sha":"b".repeat(40),"review":{
+                    "base_branch":"main","base_sha":"a".repeat(40),"config":"",
+                    "commits":format!("{}\x1ffield fix\x1e","b".repeat(40)),
+                    "files":[{"path":"app.rs","status":"added","additions":1,"deletions":0,"binary":false,"truncated":false,"patch":"@@ -0,0 +1 @@\n+hello\n"}]}}),
                 error: None,
             }),
         ] {
@@ -4104,9 +4098,19 @@ mod tests {
 
                 if sa_status == "completed"
                     && gate_status == "completed"
-                    && head_sha.as_deref() == Some("deadbeef42")
+                    && head_sha == Some("b".repeat(40))
                     && push_state == "pending"
                 {
+                    let (files, report): (serde_json::Value, serde_json::Value) =
+                        sqlx::query_as("SELECT files,gate_report FROM push_requests WHERE id=$1")
+                            .bind(push_req_id)
+                            .fetch_one(&env.db.pool)
+                            .await
+                            .unwrap();
+                    assert_eq!(files[0]["path"], "app.rs");
+                    assert_eq!(report["status"], "skipped");
+                    assert_eq!(report["passed_count"], 1);
+                    assert_eq!(report["head_sha"], "b".repeat(40));
                     assert_eq!(sa_text, "Found 3 tunnel endpoints");
                     assert_eq!(sa_in, 140);
                     break;
@@ -4737,6 +4741,35 @@ mod tests {
             pr_url.as_deref(),
             Some("https://github.com/acme/repo/pull/9")
         );
+
+        // An older process runner only supplied a SHA. Never expose a
+        // pending decision with no review and a permanently queued scan.
+        sqlx::query("UPDATE push_requests SET state='staging', pr_url=NULL WHERE id=$1")
+            .bind(pr_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+        settle_turn_job_result(
+            &env.db.pool,
+            env.user.workspace_id,
+            &TurnJobResult {
+                job_id: pr_id.to_string(),
+                run_id: Uuid::new_v4().to_string(),
+                kind: TurnJobKind::PushStage,
+                ok: true,
+                result: json!({"branch":"feat/x","head_sha":"a".repeat(40)}),
+                error: None,
+            },
+        )
+        .await;
+        let (state, error): (String, String) =
+            sqlx::query_as("SELECT state,error FROM push_requests WHERE id=$1")
+                .bind(pr_id)
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "failed");
+        assert!(error.contains("Update the runner"));
 
         env.db.close().await;
     }
