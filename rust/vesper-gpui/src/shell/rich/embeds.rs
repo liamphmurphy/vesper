@@ -721,7 +721,8 @@ impl Review {
                         .gap_1()
                         .items_center()
                         .w_full()
-                        .child(
+                        .child(style::contain_scroll(
+                            "scroll-mockup-preview",
                             frame.h(px(height)).overflow_scroll().child(
                                 div()
                                     .flex_none()
@@ -732,7 +733,7 @@ impl Review {
                                     .h(px(height.max(intrinsic * ratio / drawing.ratio)))
                                     .child(sheet),
                             ),
-                        )
+                        ))
                         .child(viewer::zoom_controls(self.zoom, fit, move |zoom, w, cx| {
                             target.update(cx, |s, cx| {
                                 s.zoom = zoom;

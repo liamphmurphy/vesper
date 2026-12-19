@@ -504,7 +504,8 @@ fn detail(ix: usize, step: &Step) -> Div {
                         text.clone(),
                     )),
             )
-            .child(
+            .child(style::contain_scroll(
+                SharedString::from(format!("scroll-{name}-{ix}")),
                 mono()
                     .id((name, ix))
                     .w_full()
@@ -527,7 +528,7 @@ fn detail(ix: usize, step: &Step) -> Div {
                     } else {
                         div().child(text)
                     }),
-            )
+            ))
     };
     let request = Some(step.request.clone()).filter(|s| !s.is_empty());
     let divided = request.is_some();

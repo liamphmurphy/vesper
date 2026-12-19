@@ -145,13 +145,16 @@ fn footer() -> Div {
         .pt_3()
 }
 
-fn viewport(plot: Div, min_width: f32) -> Stateful<Div> {
-    div()
-        .id("diagram-viewport")
-        .w_full()
-        .min_w_0()
-        .overflow_x_scroll()
-        .child(plot.min_w(px(min_width)))
+fn viewport(plot: Div, min_width: f32) -> style::ScrollContained {
+    style::contain_scroll(
+        "scroll-diagram-viewport",
+        div()
+            .id("diagram-viewport")
+            .w_full()
+            .min_w_0()
+            .overflow_x_scroll()
+            .child(plot.min_w(px(min_width))),
+    )
 }
 
 fn svg(body: &str, isolate: Option<usize>) -> Arc<Image> {

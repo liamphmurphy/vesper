@@ -40,7 +40,8 @@ pub(in crate::shell::rich) fn diff(
             } else {
                 code_panel().px(px(10.))
             };
-            panel.child(
+            panel.child(style::contain_scroll(
+                "scroll-diff-words",
                 div()
                     .id("diff-words")
                     .max_h(px(410.))
@@ -51,7 +52,7 @@ pub(in crate::shell::rich) fn diff(
                             .min_h(px(if prose_words { 37. } else { 22. }))
                             .child(StyledText::new(text).with_highlights(styles))
                     })),
-            )
+            ))
         }
         1 => {
             let pairs = rb_diff_side_by_side_pairs(v.lines.clone());
@@ -62,7 +63,12 @@ pub(in crate::shell::rich) fn diff(
                     .min_w(px(175.))
                     .max_w_full()
                     .child(muted(name.to_owned()).px(px(16.)).py(px(12.)))
-                    .child(
+                    .child(style::contain_scroll(
+                        if after {
+                            "scroll-diff-after"
+                        } else {
+                            "scroll-diff-before"
+                        },
                         div()
                             .id(if after { "diff-after" } else { "diff-before" })
                             .overflow_x_scroll()
@@ -77,9 +83,10 @@ pub(in crate::shell::rich) fn diff(
                                 };
                                 line_row(line, if after { Gutter::New } else { Gutter::Old }, prose)
                             })),
-                    )
+                    ))
             };
-            div().child(
+            div().child(style::contain_scroll(
+                "scroll-diff-split",
                 div()
                     .id("diff-split")
                     .max_h(px(410.))
@@ -90,9 +97,10 @@ pub(in crate::shell::rich) fn diff(
                     .gap(px(7.))
                     .child(panel("Before", false))
                     .child(panel("After", true)),
-            )
+            ))
         }
-        _ => code_panel().child(
+        _ => code_panel().child(style::contain_scroll(
+            "scroll-diff-unified",
             div()
                 .id("diff-unified")
                 .max_h(px(410.))
@@ -102,7 +110,7 @@ pub(in crate::shell::rich) fn diff(
                         .iter()
                         .map(|line| line_row(Some(line), Gutter::Both, false)),
                 ),
-        ),
+        )),
     };
     base.child(header).child(body).child(
         card_footer()

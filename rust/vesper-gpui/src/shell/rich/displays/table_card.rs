@@ -65,7 +65,8 @@ pub(in crate::shell::rich) fn data_table(
         Some(subtitle),
     )
     .when(!statuses.is_empty(), |header| {
-        header.child(
+        header.child(style::contain_scroll(
+            "scroll-status-filters",
             div()
                 .id("status-filters")
                 .max_w_full()
@@ -96,7 +97,7 @@ pub(in crate::shell::rich) fn data_table(
                             )
                         })),
                 ),
-        )
+        ))
     });
     let column = |i: usize| {
         div()
@@ -155,7 +156,8 @@ pub(in crate::shell::rich) fn data_table(
             }))
     });
     base.child(header)
-        .child(
+        .child(style::contain_scroll(
+            "scroll-data-table",
             div()
                 .id("data-table")
                 .overflow_x_scroll()
@@ -166,7 +168,7 @@ pub(in crate::shell::rich) fn data_table(
                         .child(column_headers)
                         .children(rows),
                 ),
-        )
+        ))
         .child(
             card_footer()
                 .child(div().flex_1())

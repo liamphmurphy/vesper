@@ -137,13 +137,14 @@ pub(super) fn run(base: Div, v: &eng::RbRun, state: &Entity<State>, s: &State) -
                     .child(copy(("output", i), "Copy output", output.clone())),
             );
             if open {
-                item = item.child(
+                item = item.child(style::contain_scroll(
+                    ("scroll-output-text", i),
                     div()
                         .id(("output-text", i))
                         .max_h(px(240.))
                         .overflow_y_scroll()
                         .child(mono(output.clone())),
-                );
+                ));
             }
         }
         item
@@ -288,32 +289,35 @@ pub(super) fn logs(base: Div, v: &eng::RbLogs, state: &Entity<State>, s: &State)
             "Copy visible lines",
             v.plain_text(indices.iter().map(|i| *i as i64).collect()),
         ));
-    title(base, &v.title).child(tags).child(
-        stack()
-            .gap_1()
-            .id(("log-lines", s.index))
-            .max_h(px(275.))
-            .overflow_y_scroll()
-            .children(indices.into_iter().map(|i| {
-                use eng::RbLogLevel::*;
-                let l = &v.lines[i];
-                let color = match l.level {
-                    Some(Error | Fatal) => RED,
-                    Some(Warn) => GOLD,
-                    Some(Info) => BLUE,
-                    _ => MUTED,
-                };
-                row()
-                    .items_start()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(rgb(hig::LINE))
-                    .children(l.time.clone().map(mono))
-                    .children(l.level.map(|t| pill(t.label(), color)))
-                    .children(l.source.clone().map(muted))
-                    .child(mono(l.message.clone()).flex_1())
-            })),
-    )
+    title(base, &v.title)
+        .child(tags)
+        .child(style::contain_scroll(
+            ("scroll-log-lines", s.index),
+            stack()
+                .gap_1()
+                .id(("log-lines", s.index))
+                .max_h(px(275.))
+                .overflow_y_scroll()
+                .children(indices.into_iter().map(|i| {
+                    use eng::RbLogLevel::*;
+                    let l = &v.lines[i];
+                    let color = match l.level {
+                        Some(Error | Fatal) => RED,
+                        Some(Warn) => GOLD,
+                        Some(Info) => BLUE,
+                        _ => MUTED,
+                    };
+                    row()
+                        .items_start()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(rgb(hig::LINE))
+                        .children(l.time.clone().map(mono))
+                        .children(l.level.map(|t| pill(t.label(), color)))
+                        .children(l.source.clone().map(muted))
+                        .child(mono(l.message.clone()).flex_1())
+                })),
+        ))
 }
 pub(super) fn tour(base: Div, v: &eng::RbCodeTour, state: &Entity<State>, s: &State) -> Div {
     let mut base = title(base, &v.title).child(
@@ -341,7 +345,8 @@ pub(super) fn tour(base: Div, v: &eng::RbCodeTour, state: &Entity<State>, s: &St
     );
     let start = (step.first_line - 3).max(v.start_line);
     let end = (step.last_line + 3).min(v.end_line());
-    base.child(
+    base.child(style::contain_scroll(
+        ("scroll-snippet", s.index),
         stack()
             .gap_0()
             .bg(rgb(hig::SUNKEN))
@@ -368,7 +373,7 @@ pub(super) fn tour(base: Div, v: &eng::RbCodeTour, state: &Entity<State>, s: &St
                         })
                     }),
             ),
-    )
+    ))
 }
 pub(super) fn flame(base: Div, v: &eng::RbFlame, state: &Entity<State>, s: &State) -> Div {
     let id = s.index as i64;
@@ -421,13 +426,14 @@ pub(super) fn flame(base: Div, v: &eng::RbFlame, state: &Entity<State>, s: &Stat
                 .child(strong(target.name))
                 .child(pill(v.format_value(target.value), GOLD)),
         )
-        .child(
+        .child(style::contain_scroll(
+            "scroll-flame-chart",
             div()
                 .id("flame-chart")
                 .max_h(px(260.))
                 .overflow_y_scroll()
                 .child(layers),
-        )
+        ))
         .child(muted("Self time".into()))
         .children(v.top_self_time(5).into_iter().map(|n| {
             row()

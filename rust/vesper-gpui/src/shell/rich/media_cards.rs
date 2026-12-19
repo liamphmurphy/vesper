@@ -602,7 +602,8 @@ pub(super) fn products(
             .when(width < 480., |d| d.flex_none().w_full()),
         )
         .child(switches);
-    base.child(header).child(list)
+    base.child(header)
+        .child(style::contain_scroll("scroll-product-strip", list))
         .child(footer().child(prices).when(saved>0, |d| d.child(muted(format!("{saved} saved")))))
         .when(notes, |d| d.child(muted("Prices and MSRP are from this reply. Check the retailer for current pricing and availability.".into())))
 }
