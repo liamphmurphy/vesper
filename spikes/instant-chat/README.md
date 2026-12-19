@@ -2,6 +2,8 @@
 
 On 18 December 2026, I measured live replies from four harnesses on an Apple Silicon Mac. The result supports continuing work on persistent sessions and an optional Instant profile. First messages still need work. The experiment runs in an explicitly selected test executor. Normal chat does not use it.
 
+[The Instant+ follow-up](INSTANT-PLUS.md) compares preopening, model configuration and a preparatory inference at two typing speeds. It also traces the first raw Antigravity word and measures wasted usage on abandoned chats.
+
 ## Results
 
 The following times are **median seconds to a complete first word on follow-ups**. The targets were 1–3 seconds with persistence and 0.5–1.5 seconds with Instant. Faster replies count as hits. Each profile used two four-turn conversations, giving six follow-ups per harness. A failed turn counts as a miss and has no latency sample.
