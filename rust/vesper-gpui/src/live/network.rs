@@ -454,8 +454,18 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
 }
 
 async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
-    let mut events = app.subscribe_sse();
+    watch_stream(app, app.subscribe_sse(), tx, super::DISCONNECT_GRACE).await;
+}
+
+pub(super) async fn watch_stream(
+    app: &VesperAppRuntime,
+    mut events: tokio::sync::broadcast::Receiver<SseEvent>,
+    tx: Sender<Change>,
+    disconnect_grace: Duration,
+) {
     let mut disconnected = false;
+    let mut reported_offline = false;
+    let mut offline_at: Option<tokio::time::Instant> = None;
     let mut dirty = false;
     let mut hub_dirty = true;
     let mut cards_dirty = std::collections::HashSet::new();
@@ -472,12 +482,33 @@ async fn watch(app: &VesperAppRuntime, tx: Sender<Change>) {
             _=check.tick(),if disconnected=>{
                 if matches!(request(app,Method::GET,"/api/v1/me",None).await,Err(EXPIRED)){Some(Change::Expired)}else{None}
             }
+            _=tokio::time::sleep_until(offline_at.unwrap_or_else(tokio::time::Instant::now)), if offline_at.is_some() => {
+                offline_at = None;
+                reported_offline = true;
+                Some(Change::Online(false))
+            }
             _=card_tick.tick(),if !cards_dirty.is_empty()=>{Some(Change::Cards(cards_dirty.drain().collect()))}
             _=hub_tick.tick(),if hub_dirty=>{hub_dirty=false;Some(Change::Hub)}
             _=next.tick(), if dirty=>{dirty=false;Some(Change::Knowledge)}
             event=events.recv()=>match event {
-                Ok(SseEvent::Disconnected{..})=>{disconnected=true;Some(Change::Online(false))}
-                Ok(SseEvent::Connected{reconnected})=>{disconnected=false;dirty|=reconnected;hub_dirty|=reconnected;if reconnected{cards_dirty.insert("reset");}Some(Change::Online(true))}
+                Ok(SseEvent::Disconnected{..})=>{
+                    disconnected = true;
+                    if !reported_offline && offline_at.is_none() {
+                        offline_at = Some(tokio::time::Instant::now() + disconnect_grace);
+                    }
+                    None
+                }
+                Ok(SseEvent::Connected{reconnected})=>{
+                    disconnected = false;
+                    offline_at = None;
+                    reported_offline = false;
+                    dirty |= reconnected;
+                    hub_dirty |= reconnected;
+                    if reconnected {
+                        cards_dirty.insert("reset");
+                    }
+                    Some(Change::Online(true))
+                }
                 Ok(SseEvent::Server(ev))=>{
                     if let Some(topic)=["reset","push","skill","vm_dep","connector","api_secret","persona","pr_gate","calendar","workflow","chat_audio","chat_video","goal"].into_iter().find(|prefix| ev.event_type.starts_with(prefix)){
                         cards_dirty.insert(topic);

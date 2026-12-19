@@ -2,12 +2,18 @@ use super::*;
 use gpui_kit_assets::IconName as Glyph;
 use vesper_client_store::turn_activity::events::{self, TaStatusInfo};
 
+/// Grace window before showing `"Queued"` on a newly pending turn without
+/// `process_started_at`. Absorbs the normal sub-second Node Link dispatch
+/// handshake so remote polling does not flash slot-wait copy.
+pub(super) const QUEUED_GRACE_MS: i64 = 2_000;
+
 #[derive(Default)]
 pub(in crate::shell) struct Run {
     pub cursor: u64,
     pub(super) cards: HashMap<u64, progress::TurnCards>,
     pub active: Option<u64>,
     pub queued: bool,
+    pub queued_since: Option<jiff::Timestamp>,
     pub reply: Option<(u64, TaStatusInfo)>,
     pub started: HashMap<u64, i64>,
     pub notes: HashMap<u64, Vec<Note>>,
@@ -433,6 +439,18 @@ fn instant(raw: &str) -> (&str, u32) {
 }
 
 impl Run {
+    /// Whether the live activity card should show `"Queued"` at `now`.
+    /// Stays `false` during the short dispatch grace window after `queued_since`.
+    pub fn show_queued(&self, now: jiff::Timestamp) -> bool {
+        if !self.queued {
+            return false;
+        }
+        let Some(since) = self.queued_since else {
+            return true;
+        };
+        now.as_millisecond().saturating_sub(since.as_millisecond()) >= QUEUED_GRACE_MS
+    }
+
     pub fn ingest(&mut self, data: &Value) {
         self.failed = false;
         for turn in data["turns"].as_array().into_iter().flatten() {
@@ -457,11 +475,13 @@ impl Run {
             .into_iter()
             .flatten()
             .filter_map(|t| {
+                let raw_start = t["started_at"].as_str()?;
                 Some((
-                    instant(t["started_at"].as_str()?),
+                    instant(raw_start),
                     t["seq"].as_u64()?,
                     t["status"].as_str(),
                     t["process_started_at"].is_string(),
+                    raw_start.parse::<jiff::Timestamp>().ok(),
                 ))
             })
             .collect::<Vec<_>>();
@@ -471,8 +491,18 @@ impl Run {
             .rev()
             .find(|t| matches!(t.2, Some("running" | "pending")));
         self.active = active_turn.map(|t| t.1);
-        self.queued = active_turn.is_some_and(|t| t.2 == Some("pending") && !t.3)
+        let queued_turn = active_turn.filter(|t| t.2 == Some("pending") && !t.3);
+        self.queued = queued_turn.is_some()
             || (active_turn.is_none() && data["run"]["state"].as_str() == Some("queued"));
+        self.queued_since = if let Some(turn) = queued_turn {
+            turn.4
+        } else if self.queued {
+            data["run"]["started_at"]
+                .as_str()
+                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+        } else {
+            None
+        };
         for e in data["events"].as_array().into_iter().flatten() {
             let Some(seq) = e["seq"].as_u64().filter(|s| *s > self.cursor) else {
                 continue;

@@ -22,18 +22,20 @@ use steps::{Run, Step};
 
 /// Copy shown on the live activity card when no tool calls or reply text have
 /// arrived yet: distinguishes a queued turn waiting for an open runner slot
-/// from a running turn that is actively thinking.
+/// from a running turn that is actively thinking. Only attributes a `host`
+/// backend to `"This Mac"` when talking to the embedded local server.
 fn waiting_status(
     queued: bool,
     backend: Option<&str>,
+    embedded: bool,
 ) -> (&'static str, &'static str, Option<&'static str>) {
     if !queued {
         return ("thinking", "Thinking", None);
     }
-    let detail = match backend {
-        Some("host") => "Waiting for an open slot on This Mac",
-        Some("contained") => "Waiting for an open contained host slot",
-        Some("microvm") => "Waiting for an open microVM slot",
+    let detail = match (embedded, backend) {
+        (true, Some("host")) => "Waiting for an open slot on This Mac",
+        (_, Some("contained")) => "Waiting for an open contained host slot",
+        (_, Some("microvm")) => "Waiting for an open microVM slot",
         _ => "Waiting for an open runner slot",
     };
     ("thinking", "Queued", Some(detail))
@@ -333,7 +335,7 @@ impl Workspace {
             .and_then(|run| run.turns.get(&run.active?))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let queued = live_run.is_some_and(|run| run.queued);
+        let queued = live_run.is_some_and(|run| run.show_queued(jiff::Timestamp::now()));
         #[cfg(target_os = "macos")]
         if self.desktop.embedded
             && !a.has_steps()
@@ -376,8 +378,11 @@ impl Workspace {
         } else if !calls.is_empty() {
             ("next-step", "Planning the next step")
         } else {
-            let (kind, label, wait_detail) =
-                waiting_status(queued, d.extra["execution_backend"].as_str());
+            let (kind, label, wait_detail) = waiting_status(
+                queued,
+                d.extra["execution_backend"].as_str(),
+                self.desktop.embedded,
+            );
             detail = wait_detail.map(str::to_owned);
             (kind, label)
         };
@@ -413,6 +418,7 @@ impl Workspace {
                     .truncate()
                     .text_xs()
                     .text_color(rgb(MUTED))
+                    .debug_selector(|| "activity-strip-detail".into())
                     .child(detail),
             );
         }
