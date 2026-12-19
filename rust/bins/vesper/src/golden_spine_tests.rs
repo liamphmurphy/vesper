@@ -138,6 +138,7 @@ fn harness_wrapper(dir: &Path, hold: &Path, name: &str) -> PathBuf {
 }
 
 struct Spine {
+    base_url: String,
     hub: Hub,
     db: testdb::TestDb,
     pool: PgPool,
@@ -203,7 +204,7 @@ impl Spine {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let base_url = format!("http://{}", listener.local_addr().expect("local addr"));
-        let state = AppState::with_runs(
+        let mut state = AppState::with_runs(
             pool.clone(),
             Hub::new(),
             Arc::clone(&blobs),
@@ -232,6 +233,8 @@ impl Spine {
             },
         )
         .with_urls(base_url.as_str(), base_url.as_str());
+        // The disposable loopback router accepts GPUI requests for this test.
+        state.anonymous_api = instant;
         let hub = state.hub.clone();
         let runs = Arc::clone(&state.runs);
         let node_leases = Arc::clone(&state.node_leases);
@@ -296,6 +299,7 @@ impl Spine {
         .expect("loopback node connects");
 
         Some(Self {
+            base_url,
             hub,
             db,
             pool,
@@ -1361,10 +1365,13 @@ async fn golden_spine_instant_chat_reuses_only_a_live_authorized_session() {
     std::fs::write(spine._dir.path().join("harness-env"), r#"
 [ -z "$VESPER_TURN_PROMPT" ] || exit 10
 read -r init || exit 11
+touch "$FAKE_HARNESS_HOLD.started"
 echo '{"type":"control_response","response":{"request_id":"init-1","subtype":"success"}}'
 n=0
 while read -r prompt; do
     n=$((n + 1))
+    echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"answer "}}}'
+    while [ ! -f "$FAKE_HARNESS_HOLD" ]; do sleep 0.02; done
     echo '{"type":"control_request","request_id":"permit","request":{"subtype":"can_use_tool","tool_name":"mcp__vesper__whoami","input":{}}}'
     read -r verdict || exit 12
     case "$verdict" in *'"behavior":"allow"'*) ;; *) exit 13 ;; esac
@@ -1373,9 +1380,107 @@ while read -r prompt; do
 done
 exit 0
 "#).unwrap();
-    let chat = spine.new_chat("Instant session").await;
+    use futures_util::StreamExt as _;
+    let mut stream = spine.hub.subscribe().unwrap();
+    let input = ChatInput::default();
+    use serde_json::{Value, json};
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/v1/chats", spine.base_url);
+    let invalid = client
+        .post(format!("{url}/prepare"))
+        .json(&json!({"message":"unsent"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(invalid.status().is_client_error());
+    let reserved: Value = client
+        .post(format!("{url}/prepare"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let chat: Uuid = serde_json::from_value(reserved["chat_id"].clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !spine.hold.with_extension("started").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("empty handshake before Send");
+    let run = spine.run_id(chat).await;
+    assert!(
+        vesper_runner::store::runs::list_turns(&spine.pool, run)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let dormant: bool =
+        sqlx::query_scalar("SELECT preparation_only FROM agent_tokens WHERE run_id=$1")
+            .bind(run)
+            .fetch_one(&spine.pool)
+            .await
+            .unwrap();
+    assert!(dormant);
+    assert!(
+        spine
+            .runs
+            .claim_prepared_chat(
+                spine.workspace_id,
+                spine.user_id,
+                chat,
+                &ChatInput {
+                    temporary: true,
+                    ..Default::default()
+                }
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let claimed: Value = client
+        .post(&url)
+        .json(&json!({"prepared_chat_id":chat,"title":"Instant session"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(claimed["id"], chat.to_string());
+    assert_eq!(claimed["title"], "Instant session");
+    assert!(
+        spine
+            .runs
+            .claim_prepared_chat(spine.workspace_id, spine.user_id, chat, &input)
+            .await
+            .unwrap()
+            .is_none()
+    );
     spine.post(chat, "first").await;
     let run = spine.run_id(chat).await;
+    // The CLI cannot finish until the first chunk reaches the SSE hub.
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let frame = stream.next().await.unwrap();
+            if let Some(data) = frame.strip_prefix("data:") {
+                let ev: serde_json::Value = serde_json::from_str(data.trim()).unwrap();
+                if ev["type"] == "chat.delta" && ev["chat_id"] == chat.to_string() {
+                    assert_eq!(ev["delta"], "answer ");
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("streamed text before completion");
+    std::fs::write(&spine.hold, "").unwrap();
     for (seq, expected) in [(1, "answer 1"), (2, "answer 2"), (3, "answer 1")] {
         if seq == 3 {
             sqlx::query("UPDATE agent_tokens SET revoked_at=now() WHERE run_id=$1")
@@ -1392,7 +1497,10 @@ exit 0
         let timing: serde_json::Value = sqlx::query_scalar(
             "SELECT payload FROM run_events WHERE run_id=$1 AND type='lifecycle' AND payload->>'state'='turn_timing' ORDER BY seq DESC LIMIT 1"
         ).bind(run).fetch_one(&spine.pool).await.unwrap();
-        assert_eq!(timing["warm_session"], seq == 2, "turn {seq}: {timing}");
+        assert_eq!(timing["warm_session"], seq != 3, "turn {seq}: {timing}");
+        if seq == 1 {
+            assert_eq!(timing["session_mode"], "prepared");
+        }
         assert_eq!(spine.reply(turn.id).await.trim(), expected);
     }
     // Simulate the scheduler moving a follow-up to a node without
@@ -1419,5 +1527,50 @@ exit 0
     assert!(spec.warm_prompt.is_none());
     assert!(spec.prompt.contains("answer 1"));
     assert!(!spec.prompt.contains("answer 2"));
+    spine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_instant_expiry_only_removes_abandoned_reservations() {
+    let Some(spine) = Spine::configured(None, None, true).await else {
+        return;
+    };
+    let reserved = spine
+        .runs
+        .reserve_chat(spine.workspace_id, spine.user_id, ChatInput::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let chat = spine.new_chat("Keep me").await;
+    sqlx::query(
+        "UPDATE chat_sessions SET preparation_expires_at=now()-interval '1 minute' WHERE id=$1",
+    )
+    .bind(reserved.id)
+    .execute(&spine.pool)
+    .await
+    .unwrap();
+    assert!(
+        spine
+            .runs
+            .claim_prepared_chat(
+                spine.workspace_id,
+                spine.user_id,
+                reserved.id,
+                &ChatInput::default()
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    spine.runs.sweep_prepared_chats().await.unwrap();
+    for (id, keep) in [(chat, true), (reserved.id, false)] {
+        assert_eq!(
+            vesper_runner::store::chat::get_chat_session(&spine.pool, id, spine.workspace_id)
+                .await
+                .unwrap()
+                .is_some(),
+            keep
+        );
+    }
     spine.stop().await;
 }

@@ -697,6 +697,7 @@ fn match_local_provider_for_model<'a>(
 type SessionTokens = std::sync::Mutex<HashMap<Uuid, SessionToken>>;
 struct SessionToken {
     scope: [u8; 32],
+    last_used: tokio::time::Instant,
     token: zeroize::Zeroizing<String>,
     expires: tokio::time::Instant,
 }
@@ -811,6 +812,30 @@ impl TurnCompiler {
         self.compile_with_versions(input, turn.as_ref().map(|t| t.trigger.as_str()))
             .await
             .map(|(spec, _)| spec)
+    }
+
+    /// Same authority and workspace as dispatch, without a submitted turn,
+    /// retrieval, attachments, or a prompt.
+    pub async fn prepare_chat(
+        &self,
+        input: CompileTurnInput,
+    ) -> Result<PreparedTurnSpec, TurnCompileError> {
+        // An already warm run should keep its live process and grant.
+        if self.instant.as_ref().is_none_or(|cache| {
+            cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&input.run_id)
+                .is_some_and(|e| e.last_used.elapsed().as_secs() < 120)
+        }) {
+            return Err(AppError::conflict("chat is already warm"));
+        }
+        let (mut spec, _) = self
+            .compile_with_versions(input, Some("prepare_chat"))
+            .await?;
+        spec.prompt.clear();
+        spec.warm_prompt = None;
+        Ok(spec)
     }
 
     /// Keep delivered page versions on the control plane until assignment succeeds.
@@ -1136,7 +1161,9 @@ impl TurnCompiler {
             .await?;
         // 5a. Auto-RAG: the person's relevant memories and pages for this
         // message, appended to the prompt like the legacy runner did.
-        if let (Some(recall), Some(trigger)) = (&self.recall, trigger) {
+        if let (Some(recall), Some(trigger)) = (&self.recall, trigger)
+            && trigger != "prepare_chat"
+        {
             self.append_auto_rag(recall.as_ref(), &mut input, &run_purpose, trigger)
                 .await;
         }
@@ -1258,16 +1285,18 @@ impl TurnCompiler {
             self.instant.is_some()
                 && chat
                 && run.purpose == PURPOSE_CHAT
-                && trigger == Some("comment")
+                && matches!(trigger, Some("comment" | "prepare_chat"))
                 && !run.rollover_requested
                 && run.assigned_node_id.is_some()
-                && spec.isolation != ISOLATION_CONTAINED
                 && vesper_harness::registry::for_name(&spec.backend)
                     .is_ok_and(|a| a.capabilities().persistent_sessions)
         });
-        let assignment = instant_run
+        let streaming = instant_run
             .filter(|_| !spec.hydrate_from_checkpoint && spec.attachment_digests.is_empty());
-        spec.instant_chat = assignment.is_some();
+        spec.instant_chat = streaming.is_some();
+        // Contained turns get bidirectional streaming, but their proxy and
+        // login files are turn-scoped. Never reuse their bearer.
+        let assignment = streaming.filter(|_| spec.isolation != ISOLATION_CONTAINED);
         if instant_run.is_some()
             && spec.seq > 1
             && spec.resume_session_id.is_some()
@@ -1313,8 +1342,15 @@ impl TurnCompiler {
             }
         }
         spec.mcp_token = Some(
-            self.run_grant(&spec, assignment, input.run_id, agent_id, user)
-                .await?,
+            self.run_grant(
+                &spec,
+                assignment,
+                input.run_id,
+                agent_id,
+                user,
+                trigger == Some("prepare_chat"),
+            )
+            .await?,
         );
         Ok((spec, context_versions))
     }
@@ -1326,6 +1362,7 @@ impl TurnCompiler {
         run_id: Uuid,
         agent: Uuid,
         user: Option<Uuid>,
+        preparing: bool,
     ) -> Result<String, TurnCompileError> {
         use sha2::{Digest as _, Sha256};
         use tokio::time::{Duration, Instant};
@@ -1356,22 +1393,37 @@ impl TurnCompiler {
         } else {
             None
         };
-        let previous = self.instant.as_ref().and_then(|cache| {
-            cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&run_id)
-        });
-        if let (Some(cache), Some(scope), Some(entry)) = (&self.instant, scope, previous)
+        use crate::agents::tokens::{TOKEN_KIND_PREPARATION, resolve_discovery_token};
+        if preparing
+            && (scope.is_none()
+                || spec.isolation != ISOLATION_MICROVM
+                || !spec.repo_checkouts.is_empty())
+        {
+            return Err(AppError::conflict("chat cannot be prepared"));
+        }
+        let previous = self
+            .instant
+            .as_ref()
+            .filter(|_| !preparing)
+            .and_then(|cache| {
+                cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&run_id)
+            });
+        if let (Some(cache), Some(scope), Some(mut entry)) = (&self.instant, scope, previous)
             && entry.scope == scope
             && entry.expires > Instant::now()
-            && spec.resume_session_id.is_some()
-            && crate::agents::tokens::resolve_token(&mut conn, &entry.token)
-                .await
-                .is_ok_and(|c| {
-                    c.agent.id == agent && c.kind == TOKEN_KIND_RUN && c.run_id == Some(run_id)
-                })
+            && (spec.resume_session_id.is_some() || spec.seq == 1)
+            && let Ok(c) = resolve_discovery_token(&mut conn, &entry.token).await
+            && c.agent.id == agent && c.run_id == Some(run_id)
+            && (c.kind == TOKEN_KIND_RUN || (c.kind == TOKEN_KIND_PREPARATION &&
+                sqlx::query("UPDATE agent_tokens SET preparation_only=false, kind='run', expires_at=now()+interval '24 hours'
+                        WHERE id=$1 AND kind='policy' AND preparation_only AND created_at > now()-interval '2 minutes' AND revoked_at IS NULL AND expires_at > now() AND EXISTS (SELECT 1 FROM run_turns WHERE id=$2 AND run_id=$3)")
+                    .bind(c.token_id).bind(Uuid::parse_str(&spec.turn_id).map_err(AppError::internal)?).bind(run_id)
+                    .execute(&mut *conn).await.map_err(db)?.rows_affected() == 1))
         {
+            entry.last_used = Instant::now();
             let token = entry.token.to_string();
             cache
                 .lock()
@@ -1380,16 +1432,39 @@ impl TurnCompiler {
             return Ok(token);
         }
         let label = format!("run {} turn {}", short_id(run_id), spec.seq);
-        let (token, _) = issue_token(
-            &mut conn,
+        use sqlx::Acquire as _;
+        let mut tx = conn.begin().await.map_err(db)?;
+        let (token, row) = issue_token(
+            &mut tx,
             agent,
-            TOKEN_KIND_RUN,
+            // A server from before chat preparation rejects policy tokens
+            // at every tool execution endpoint during a rolling upgrade.
+            if preparing {
+                crate::agents::tokens::TOKEN_KIND_POLICY
+            } else {
+                TOKEN_KIND_RUN
+            },
             &label,
             Some(run_id),
             user,
-            Some(Utc::now() + chrono::Duration::hours(24)),
+            Some(
+                Utc::now()
+                    + if preparing {
+                        chrono::Duration::minutes(2)
+                    } else {
+                        chrono::Duration::hours(24)
+                    },
+            ),
         )
         .await?;
+        if preparing {
+            sqlx::query("UPDATE agent_tokens SET preparation_only=true WHERE id=$1")
+                .bind(row.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        tx.commit().await.map_err(db)?;
         if let (Some(cache), Some(scope)) = (&self.instant, scope) {
             let expires = Instant::now() + Duration::from_secs(900);
             let mut entries = cache
@@ -1400,6 +1475,7 @@ impl TurnCompiler {
                     run_id,
                     SessionToken {
                         scope,
+                        last_used: Instant::now(),
                         token: zeroize::Zeroizing::new(token.clone()),
                         expires,
                     },

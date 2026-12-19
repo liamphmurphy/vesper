@@ -15,7 +15,8 @@ use vesper_core::pageview;
 use vesper_harness::agentdef::RESERVED_MCP_NAME;
 use vesper_runner::agents::assistant::KIND_ASSISTANT;
 use vesper_runner::agents::tokens::{
-    Caller, TOKEN_KIND_POLICY, TokenError, resolve_policy_token, resolve_token,
+    Caller, TOKEN_KIND_POLICY, TOKEN_KIND_PREPARATION, TokenError, resolve_discovery_token,
+    resolve_policy_token, resolve_token,
 };
 use vesper_runner::runs::chat_steer::ClaimedSteer;
 use vesper_runner::runs::learning::PURPOSE_LEARNING;
@@ -319,6 +320,15 @@ pub(crate) async fn authenticate(
     headers: &HeaderMap,
     allow_policy: bool,
 ) -> Result<Caller, Response> {
+    authenticate_request(deps, headers, allow_policy, false).await
+}
+
+async fn authenticate_request(
+    deps: &Deps,
+    headers: &HeaderMap,
+    allow_policy: bool,
+    discovery: bool,
+) -> Result<Caller, Response> {
     let token = extract_bearer(headers)?;
     let mut conn = match deps.pool.acquire().await {
         Ok(c) => c,
@@ -327,7 +337,9 @@ pub(crate) async fn authenticate(
             return Err(McpError::internal(err.to_string()).into_response());
         }
     };
-    let resolved = if allow_policy {
+    let resolved = if discovery {
+        resolve_discovery_token(&mut conn, token).await
+    } else if allow_policy {
         resolve_policy_token(&mut conn, token).await
     } else {
         resolve_token(&mut conn, token).await
@@ -411,7 +423,7 @@ pub(crate) fn jsonrpc_err(id: Value, code: i64, message: impl Into<String>) -> V
 }
 
 async fn mcp_post(State(deps): State<Deps>, headers: HeaderMap, body: Bytes) -> Response {
-    let caller = match authenticate(&deps, &headers, false).await {
+    let caller = match authenticate_request(&deps, &headers, false, true).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
@@ -475,6 +487,16 @@ async fn handle_mcp_item(deps: &Deps, caller: &Caller, raw: Value) -> Option<Val
     // Notifications carry no `id` and expect no JSON-RPC response body.
     let id = req.id?;
 
+    // Checked per item, including mixed batches. Handshakes may discover
+    // tools but never dispatch them before an authorized Send.
+    if caller.kind == TOKEN_KIND_PREPARATION
+        && !matches!(
+            req.method.as_str(),
+            "initialize" | "notifications/initialized" | "ping" | "tools/list"
+        )
+    {
+        return Some(jsonrpc_err(id, -32601, "chat has no active turn"));
+    }
     let reply = match req.method.as_str() {
         "initialize" => handle_initialize(deps, caller, id).await,
         "notifications/initialized" => jsonrpc_ok(id, json!({})),

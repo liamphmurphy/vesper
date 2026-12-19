@@ -595,7 +595,7 @@ impl Workspace {
         let page = Self::new_chat(&mut self.pages, w, cx);
         // Set the scope before resolving the persona or remembering the personal draft.
         self.pages[page].space_id = space_id;
-        self.attach_chat(page, w, cx);
+        self.attach_conversation(page, true, w, cx);
         self.nav.open(page);
         self.focus_document(w, cx);
     }

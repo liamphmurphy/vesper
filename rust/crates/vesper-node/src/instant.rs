@@ -33,6 +33,7 @@ struct Live {
 }
 
 struct Idle {
+    prepared: bool,
     live: Live,
     key: [u8; 32],
     session_id: String,
@@ -51,6 +52,9 @@ impl std::fmt::Debug for SessionPool {
 
 pub struct SessionTurn<'a> {
     pub spec: &'a PreparedTurnSpec,
+    /// False for turn-scoped mounts, credentials or network grants.
+    pub reusable: bool,
+    pub prepare_only: bool,
     pub adapter: &'a dyn Harness,
     pub ws: &'a Workspace,
     pub turn: &'a Turn,
@@ -76,6 +80,14 @@ enum Update {
 }
 
 impl SessionPool {
+    pub fn has_idle(&self, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .is_some_and(|i| i.expires > Instant::now())
+    }
+
     pub fn clear(&self) {
         self.0
             .lock()
@@ -139,6 +151,8 @@ impl SessionPool {
     {
         let SessionTurn {
             spec,
+            reusable,
+            prepare_only,
             adapter,
             ws,
             turn,
@@ -149,6 +163,9 @@ impl SessionPool {
             tx,
             steer,
         } = input;
+        if prepare_only && (!reusable || !turn.prompt.is_empty() || spec.warm_prompt.is_some()) {
+            return Ok(None);
+        }
         let idle = self
             .0
             .lock()
@@ -206,19 +223,19 @@ impl SessionPool {
         let deadline = Instant::now() + timeout;
         let mut warm = None;
         // Drop an incompatible guest before starting another in the same workspace.
-        let reusable = idle.and_then(|mut idle| {
+        let hit = idle.filter(|_| reusable).and_then(|mut idle| {
             (idle.key == key
                 && idle.seq.checked_add(1) == Some(spec.seq)
-                && !idle.session_id.is_empty()
+                && (!idle.session_id.is_empty() || idle.seq == 0)
                 && idle.session_id == turn.session_id
                 && idle.expires > Instant::now()
                 && idle.live.session.alive()
                 && idle.live.guard.alive())
-            .then_some(idle.live)
+            .then_some((idle.live, idle.prepared))
         });
-        let mut live = if let Some(live) = reusable {
-            timer.session_mode("reused");
-            if let Some(prompt) = &spec.warm_prompt {
+        let mut live = if let Some((live, prepared)) = hit {
+            timer.session_mode(if prepared { "prepared" } else { "reused" });
+            if !prepared && let Some(prompt) = &spec.warm_prompt {
                 warm = Some(Turn {
                     prompt: prompt.clone(),
                     ..turn.clone()
@@ -270,9 +287,27 @@ impl SessionPool {
                 });
                 return Ok(None);
             };
-            timer.session_mode("opened");
+            timer.session_mode(if reusable { "opened" } else { "stream_only" });
             live
         };
+        if prepare_only {
+            if !cancel.is_cancelled() {
+                self.park(
+                    spec.run_id.clone(),
+                    Idle {
+                        prepared: true,
+                        live,
+                        key,
+                        session_id: turn.session_id.clone(),
+                        seq: spec.seq - 1,
+                        expires: Instant::now() + IDLE,
+                    },
+                    cancel.clone(),
+                );
+            }
+            // No callbacks, control channel, or run_turn for a preparation.
+            return Ok(None);
+        }
         timer.harness_started();
         if cancel.is_cancelled() {
             return Err(NodeError::Cancelled);
@@ -364,7 +399,8 @@ impl SessionPool {
         if pump.session_result(&mut result, tx) {
             timer.first_text();
         }
-        if !result.is_error
+        if reusable
+            && !result.is_error
             && !result.usage_limited
             && !result.session_id.is_empty()
             && live.session.alive()
@@ -373,6 +409,7 @@ impl SessionPool {
             self.park(
                 spec.run_id.clone(),
                 Idle {
+                    prepared: false,
                     live,
                     key,
                     session_id: result.session_id.clone(),

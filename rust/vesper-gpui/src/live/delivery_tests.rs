@@ -101,7 +101,11 @@ async fn attachment_retry_posts_once_with_original_options_for_every_harness() {
             }),
         };
         let mut id = Some("demo".to_string());
-        assert!(run(&app, &mut id, send(vec![]), &events).await.is_err());
+        assert!(
+            run(&app, &mut id, send(vec![]), &events, None)
+                .await
+                .is_err()
+        );
         let mut receipts = Vec::new();
         let mut progress = false;
         while let Ok(update) = rx.try_recv() {
@@ -113,7 +117,11 @@ async fn attachment_retry_posts_once_with_original_options_for_every_harness() {
         }
         assert!(progress);
         assert_eq!(receipts, ["a"]);
-        assert!(run(&app, &mut id, send(receipts), &events).await.is_err());
+        assert!(
+            run(&app, &mut id, send(receipts), &events, None)
+                .await
+                .is_err()
+        );
         let payload = server.join().unwrap();
         let mut expected = json!({
             "body":"check", "harness":harness, "model":model,
@@ -130,9 +138,15 @@ async fn attachment_retry_posts_once_with_original_options_for_every_harness() {
         assert!(rejected);
         stop.try_send(()).unwrap();
         assert_eq!(
-            run(&app, &mut id, send(vec!["a".into(), "b".into()]), &events)
-                .await
-                .map(|_| ()),
+            run(
+                &app,
+                &mut id,
+                send(vec!["a".into(), "b".into()]),
+                &events,
+                None
+            )
+            .await
+            .map(|_| ()),
             Err("Send canceled")
         );
     }
@@ -430,5 +444,21 @@ async fn observe_drains_buffered_sse_deltas_before_emitting_settled() {
     assert!(
         text_idx < settled_idx,
         "trailing delta must arrive before Settled"
+    );
+}
+
+#[test]
+fn preparing_a_chat_sends_only_the_selection() {
+    let options = Choices {
+        context_refs: vec![json!({"content":"unsent"})],
+        repo: Some("private".into()),
+        expected_tail: Some(vec![("old".into(), "reply".into())]),
+        research: true,
+        model: Some("chosen".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        options.preparation(Some("space".into())),
+        json!({"space_id":"space","model":"chosen"})
     );
 }

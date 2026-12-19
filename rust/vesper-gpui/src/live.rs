@@ -37,6 +37,20 @@ pub struct Choices {
 }
 
 impl Choices {
+    // Strict allowlist. Never serialize a draft or attachment for preparation.
+    pub(crate) fn preparation(&self, space: Option<String>) -> Value {
+        Self {
+            space,
+            persona: self.persona.clone(),
+            harness: self.harness.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            temporary: self.temporary,
+            ..Default::default()
+        }
+        .options(true)
+    }
+
     fn options(&self, create: bool) -> Value {
         let mut data = json!({});
         for (name, value) in [
@@ -146,6 +160,7 @@ pub enum Update {
 
 type Result<T> = std::result::Result<T, &'static str>;
 struct Conversation {
+    prepare: Option<Value>,
     existing: Option<String>,
     commands: Receiver<Intent>,
     events: Sender<Update>,
@@ -470,11 +485,16 @@ impl Client {
     pub fn reconnect(&self) -> bool {
         self.0.try_send(Work::Reconnect).is_ok()
     }
-    pub fn conversation(&self, existing: Option<String>) -> (Sender<Intent>, Receiver<Update>) {
+    pub fn conversation(
+        &self,
+        existing: Option<String>,
+        prepare: Option<Value>,
+    ) -> (Sender<Intent>, Receiver<Update>) {
         let (tx, commands) = async_channel::bounded(1);
         let (events, rx) = async_channel::bounded(32);
         let _ = self.0.try_send(Work::Open(Conversation {
             existing,
+            prepare,
             commands,
             events,
         }));
@@ -491,6 +511,7 @@ pub(super) const DISCONNECT_GRACE: Duration = Duration::from_millis(2_000);
 async fn conversation(
     app: &VesperAppRuntime,
     mut id: Option<String>,
+    prepare: Option<Value>,
     commands: Receiver<Intent>,
     events: &Sender<Update>,
 ) -> Result<()> {
@@ -505,6 +526,16 @@ async fn conversation(
         }
     }
     let mut online = false;
+    // Poll alongside input. A fast Send never waits on this optional request.
+    let preparing = prepare.is_some() && active.is_none();
+    let mut reservation = None;
+    let prepare = prepare.unwrap_or(Value::Null);
+    let mut request_preparation = preparing.then(|| {
+        Box::pin(timeout(
+            Duration::from_secs(5),
+            request(app, Method::POST, "/api/v1/chats/prepare", Some(&prepare)),
+        ))
+    });
     let mut connected_once = false;
     let mut hints = app.subscribe_sse();
     // Coalesce hints, but don't let a stream of events from unrelated chats
@@ -560,6 +591,14 @@ async fn conversation(
                     }
                     continue;
                 }
+                result = async { request_preparation.as_mut().expect("guarded").await },
+                    if request_preparation.is_some() && online => {
+                    request_preparation = None;
+                    if id.is_none() && let Ok(Ok(value)) = result {
+                        reservation = value["chat_id"].as_str().map(str::to_owned);
+                    }
+                    continue;
+                }
                 change = hints.recv(), if id.is_some() => {
                     let stale=match change {
                         Ok(SseEvent::Server(e)) => e.event_type=="reset" || (
@@ -595,7 +634,10 @@ async fn conversation(
             continue;
         }
         refresh_at = None;
-        let result = run(app, &mut id, command, events).await;
+        request_preparation = None;
+        let reserved = reservation.take().filter(|_| matches!(&command, Intent::Send {options, ..}
+            if options.options(true) == prepare && options.files.is_empty() && options.context_refs.is_empty()));
+        let result = run(app, &mut id, command, events, reserved).await;
         // A settled turn already includes the changes that arrived during execution.
         hints = app.subscribe_sse();
         let connected = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
@@ -660,6 +702,7 @@ async fn run(
     id: &mut Option<String>,
     command: Intent,
     events: &Sender<Update>,
+    reservation: Option<String>,
 ) -> Result<Observation> {
     if let Intent::Send {
         text,
@@ -670,6 +713,9 @@ async fn run(
         && id.is_none()
     {
         let mut payload = options.options(true);
+        if let Some(id) = reservation {
+            payload["prepared_chat_id"] = json!(id);
+        }
         payload["title"] = json!(
             text.trim()
                 .lines()

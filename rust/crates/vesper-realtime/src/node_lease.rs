@@ -530,6 +530,7 @@ fn normalize_blob_sha(raw: &str) -> Option<String> {
 
 #[derive(Debug, Default)]
 struct State {
+    preparations: Option<mpsc::Sender<(Uuid, Uuid)>>,
     nodes: HashMap<String, ConnectedNodeEntry>,
     /// Active turn leases keyed by `turn_id`.
     leases: HashMap<String, ActiveTurnLease>,
@@ -566,6 +567,32 @@ impl NodeLeaseCoordinator {
             next_conn_id: Arc::new(AtomicU64::new(1)),
             heartbeat_interval,
             lease_ttl,
+        }
+    }
+
+    #[must_use]
+    pub fn listen_for_preparations(&self) -> mpsc::Receiver<(Uuid, Uuid)> {
+        let (tx, rx) = mpsc::channel(16);
+        self.lock().preparations = Some(tx);
+        rx
+    }
+
+    pub fn can_prepare_chat(&self, workspace: Uuid) -> bool {
+        let enabled = self.lock().preparations.is_some();
+        enabled
+            && self.connected_nodes(workspace).iter().any(|n| {
+                n.pinned_chat_id.is_none()
+                    && n.can_accept_turn("", false)
+                    && n.effective_active_slots() == 0
+                    && n.capabilities
+                        .iter()
+                        .any(|s| s == vesper_node_proto::NODE_FEATURE_PREPARE_CHAT)
+            })
+    }
+
+    pub fn prepare_chat(&self, workspace: Uuid, chat: Uuid) {
+        if let Some(tx) = &self.lock().preparations {
+            let _ = tx.try_send((workspace, chat));
         }
     }
 

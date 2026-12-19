@@ -146,6 +146,10 @@ pub trait TurnExecutor: Send + Sync + 'static {
     /// Link's existing lease recovery and event replay protocol.
     fn clear_idle_sessions(&self) {}
 
+    fn prepare_chat<'a>(&'a self, _ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
+        Box::pin(async { Ok(TurnSettlement::default()) })
+    }
+
     fn execute_turn<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a>;
 
     fn execute_turn_job<'a>(
@@ -333,6 +337,7 @@ impl Drop for ContainedRunGuard {
 }
 
 struct HarnessProcessInput<'a> {
+    prepare_only: bool,
     workspace_dir: &'a Path,
     /// More directories the sandbox mounts read-write (an isolated
     /// subagent's parent checkout, whose `.git` its worktree writes to).
@@ -603,6 +608,7 @@ impl ProcessTurnExecutor {
         event_tx: &mpsc::UnboundedSender<RunnerTurnEvent>,
     ) -> Result<(TurnSettlement, Vec<u8>), NodeError> {
         let HarnessProcessInput {
+            prepare_only,
             workspace_dir,
             extra_rw_dirs,
             turn_scratch,
@@ -662,6 +668,99 @@ impl ProcessTurnExecutor {
         }
 
         let effective_custom = custom_command_override.or(self.cfg.custom_command.as_deref());
+        // Contained: a per-turn egress proxy in this (unsandboxed) process;
+        // the child may reach only it and Vesper's MCP endpoint.
+        let mut contained_env = BTreeMap::new();
+        let mut net = ContainedNet::default();
+        let mut session = None;
+        let mut harness_home = None;
+        let login_keychain = crate::contained::LoginKeychain::system();
+        let harness_kind = effective_custom
+            .is_none()
+            .then(|| resolve_harness_kind(&spec.backend))
+            .flatten();
+        if mode == NodeSandboxMode::Contained {
+            contained_preflight().await?;
+            let mcp = spec
+                .mcp_url
+                .as_deref()
+                .unwrap_or("http://127.0.0.1:8000/mcp");
+            let s = crate::contained::ContainedSession::start(Some(mcp)).await?;
+            redactor = redactor.token(Some(s.token()));
+            contained_env.extend(s.env());
+            // The run's own $HOME, with the person's harness logins copied in
+            // (written back after the turn); their harness config stays
+            // out of reach.
+            let person_home = person_home();
+            let mut hh = crate::contained::HarnessHome::prepare(
+                cache_dir.join("home"),
+                person_home.as_deref(),
+            )?;
+            // macOS logins live in the Keychain, which the sandbox can't
+            // reach: this turn's harness gets a copy of its own as a file.
+            if let (Some(keychain), Some(kind)) = (&login_keychain, harness_kind) {
+                hh.seed_from_keychain(keychain, kind).await?;
+                for c in hh.keychain_contents() {
+                    redactor = redactor.file_content(&c);
+                }
+            }
+            if let Some(kind) = harness_kind
+                && let Some(why) = crate::contained::missing_login(
+                    kind,
+                    &hh.dir,
+                    &crate::sandbox::sandbox_child_env(&launch_env),
+                    cfg!(target_os = "macos"),
+                )
+            {
+                return Err(NodeError::Auth(why));
+            }
+            contained_env.extend(crate::contained::home_env(person_home.as_deref(), &hh.dir));
+            harness_home = Some(hh);
+            // A private tmp inside the run's cache (macOS shares /tmp).
+            let tmp = cache_dir.join("tmp");
+            fs::create_dir_all(&tmp).await?;
+            // Canonical, like the grant that covers it (macOS `/var` is a
+            // symlink to `/private/var`).
+            let tmp = fs::canonicalize(&tmp).await?;
+            let tmp = tmp.to_string_lossy().into_owned();
+            for var in vesper_harness::core::TEMP_DIR_ENV_VARS {
+                contained_env.insert((*var).to_string(), tmp.clone());
+            }
+            launch_env.extend(contained_env.clone());
+            net = s.net.clone();
+            session = Some(s);
+        }
+
+        let mut rw = vec![workspace_dir.to_path_buf()];
+        rw.extend(extra_rw_dirs.iter().cloned());
+        rw.push(cache_dir.clone());
+        let binds = SandboxBinds {
+            chdir: workspace_dir.to_path_buf(),
+            rw,
+            ro: vec![turn_scratch.to_path_buf()],
+        };
+        let finish_contained = || async {
+            if let Some(hh) = &harness_home {
+                let synced = hh.sync_back();
+                if !synced.is_empty() {
+                    tracing::info!(run_id = %spec.run_id, ?synced, "contained turn: refreshed harness logins written back");
+                }
+                if let Some(keychain) = &login_keychain {
+                    let synced = hh.sync_back_keychain(keychain).await;
+                    if !synced.is_empty() {
+                        tracing::info!(run_id = %spec.run_id, ?synced, "contained turn: refreshed Keychain logins written back");
+                    }
+                }
+            }
+            // Refused hosts are logged for now (follow-up: surface them to the
+            // agent and offer an approval card).
+            if let Some(s) = &session {
+                let denied = s.drain_denials();
+                if !denied.is_empty() {
+                    tracing::info!(run_id = %spec.run_id, ?denied, "contained turn: egress refused");
+                }
+            }
+        };
         let (raw_argv, mut parser_opt) = if let Some(custom) = effective_custom {
             if custom.is_empty() {
                 return Err(NodeError::InvalidInput(
@@ -754,14 +853,16 @@ impl ProcessTurnExecutor {
 
             if spec.instant_chat
                 && subagent.is_none()
-                && mode != NodeSandboxMode::Contained
-                && !launch_env_base
-                    .values()
-                    .any(|v| v.contains(turn_scratch.to_string_lossy().as_ref()))
                 && let Some(timer) = timer.as_deref_mut()
             {
+                let reusable = mode != NodeSandboxMode::Contained
+                    && !launch_env_base
+                        .values()
+                        .any(|v| v.contains(turn_scratch.to_string_lossy().as_ref()));
                 let input = crate::instant::SessionTurn {
                     spec,
+                    reusable,
+                    prepare_only,
                     adapter: adapter.as_ref(),
                     ws: &ws,
                     turn: &turn,
@@ -772,10 +873,22 @@ impl ProcessTurnExecutor {
                     tx: event_tx,
                     steer: steer_rx,
                 };
-                let cache_dir = cache_dir.clone();
+                let session_binds = SandboxBinds {
+                    chdir: binds.chdir.clone(),
+                    rw: binds.rw.clone(),
+                    ro: if reusable {
+                        Vec::new()
+                    } else {
+                        binds.ro.clone()
+                    },
+                };
+                let session_net = &net;
+                let protected = &contained_env;
+                let home_dir = harness_home.as_ref().map(|h| h.dir.as_path());
                 let session = self
                     .sessions
-                    .run(input, |inv, env| async move {
+                    .run(input, |inv, mut env| async move {
+                        env.extend(protected.clone());
                         for (path, content) in inv.files {
                             let rel = validate_safe_relative_path(&path)?;
                             safe_fs::write_file_in_root(workspace_dir, &rel, &content, 0o600)?;
@@ -788,17 +901,12 @@ impl ProcessTurnExecutor {
                         {
                             *program = bin.to_string_lossy().into_owned();
                         }
-                        let binds = SandboxBinds {
-                            chdir: workspace_dir.to_owned(),
-                            rw: vec![workspace_dir.to_owned(), cache_dir.clone()],
-                            ro: Vec::new(),
-                        };
                         let argv = self.wrap_command_argv(
                             mode,
-                            &binds,
+                            &session_binds,
                             argv,
-                            &ContainedNet::default(),
-                            None,
+                            session_net,
+                            home_dir,
                         )?;
                         let mut cmd = Command::new(&argv[0]);
                         cmd.args(&argv[1..])
@@ -825,6 +933,7 @@ impl ProcessTurnExecutor {
                     timed_out,
                 }) = session
                 {
+                    finish_contained().await;
                     return Ok((
                         TurnSettlement {
                             session_id: settled_session_id(
@@ -846,6 +955,10 @@ impl ProcessTurnExecutor {
                 }
             }
 
+            if prepare_only {
+                // A declined or failed handshake must never fall through to exec.
+                return Ok((TurnSettlement::default(), Vec::new()));
+            }
             let inv = adapter
                 .invocation(&ws, &turn)
                 .map_err(|e| NodeError::Protocol(e.to_string()))?;
@@ -875,79 +988,12 @@ impl ProcessTurnExecutor {
             (argv, Some(parser))
         };
 
-        // Contained: a per-turn egress proxy in this (unsandboxed) process;
-        // the child may reach only it and Vesper's MCP endpoint.
-        let mut net = ContainedNet::default();
-        let mut session = None;
-        let mut harness_home = None;
-        let login_keychain = crate::contained::LoginKeychain::system();
-        let harness_kind = effective_custom
-            .is_none()
-            .then(|| resolve_harness_kind(&spec.backend))
-            .flatten();
-        if mode == NodeSandboxMode::Contained {
-            contained_preflight().await?;
-            let mcp = spec
-                .mcp_url
-                .as_deref()
-                .unwrap_or("http://127.0.0.1:8000/mcp");
-            let s = crate::contained::ContainedSession::start(Some(mcp)).await?;
-            redactor = redactor.token(Some(s.token()));
-            launch_env.extend(s.env());
-            // The run's own $HOME, with the person's harness logins copied in
-            // (written back after the turn); their harness config stays
-            // out of reach.
-            let person_home = person_home();
-            let mut hh = crate::contained::HarnessHome::prepare(
-                cache_dir.join("home"),
-                person_home.as_deref(),
-            )?;
-            // macOS logins live in the Keychain, which the sandbox can't
-            // reach: this turn's harness gets a copy of its own as a file.
-            if let (Some(keychain), Some(kind)) = (&login_keychain, harness_kind) {
-                hh.seed_from_keychain(keychain, kind).await?;
-                for c in hh.keychain_contents() {
-                    redactor = redactor.file_content(&c);
-                }
-            }
-            if let Some(kind) = harness_kind
-                && let Some(why) = crate::contained::missing_login(
-                    kind,
-                    &hh.dir,
-                    &crate::sandbox::sandbox_child_env(&launch_env),
-                    cfg!(target_os = "macos"),
-                )
-            {
-                return Err(NodeError::Auth(why));
-            }
-            launch_env.extend(crate::contained::home_env(person_home.as_deref(), &hh.dir));
-            harness_home = Some(hh);
-            // A private tmp inside the run's cache (macOS shares /tmp).
-            let tmp = cache_dir.join("tmp");
-            fs::create_dir_all(&tmp).await?;
-            // Canonical, like the grant that covers it (macOS `/var` is a
-            // symlink to `/private/var`).
-            let tmp = fs::canonicalize(&tmp).await?;
-            let tmp = tmp.to_string_lossy().into_owned();
-            for var in vesper_harness::core::TEMP_DIR_ENV_VARS {
-                launch_env.insert((*var).to_string(), tmp.clone());
-            }
-            net = s.net.clone();
-            session = Some(s);
-        }
-
+        // Sandbox home, temp and egress settings take priority over adapter env.
+        launch_env.extend(contained_env);
         // Finished only now: the harness invocation adds env of its own
         // (e.g. a local model API key).
         let redactor = redactor.build();
 
-        let mut rw = vec![workspace_dir.to_path_buf()];
-        rw.extend(extra_rw_dirs.iter().cloned());
-        rw.push(cache_dir.clone());
-        let binds = SandboxBinds {
-            chdir: workspace_dir.to_path_buf(),
-            rw,
-            ro: vec![turn_scratch.to_path_buf()],
-        };
         let argv = self.wrap_command_argv(
             mode,
             &binds,
@@ -1222,27 +1268,7 @@ impl ProcessTurnExecutor {
             }
         };
 
-        if let Some(hh) = &harness_home {
-            let synced = hh.sync_back();
-            if !synced.is_empty() {
-                tracing::info!(run_id = %spec.run_id, ?synced, "contained turn: refreshed harness logins written back");
-            }
-            if let Some(keychain) = &login_keychain {
-                let synced = hh.sync_back_keychain(keychain).await;
-                if !synced.is_empty() {
-                    tracing::info!(run_id = %spec.run_id, ?synced, "contained turn: refreshed Keychain logins written back");
-                }
-            }
-        }
-        // Refused hosts are logged for now (follow-up: surface them to the
-        // agent and offer an approval card).
-        if let Some(s) = session {
-            let denied = s.drain_denials();
-            if !denied.is_empty() {
-                tracing::info!(run_id = %spec.run_id, ?denied, "contained turn: egress refused");
-            }
-        }
-
+        finish_contained().await;
         Ok((settlement, pump.into_transcript()))
     }
 
@@ -1417,6 +1443,7 @@ impl ProcessTurnExecutor {
         let run_res = self
             .run_harness_process(
                 HarnessProcessInput {
+                    prepare_only: false,
                     workspace_dir: &exec_dir,
                     extra_rw_dirs: if isolated_wt.is_some() {
                         vec![workspace_dir.clone()]
@@ -2329,13 +2356,21 @@ fn resolve_harness_kind(backend: &str) -> Option<HarnessKind> {
     }
 }
 
-impl TurnExecutor for ProcessTurnExecutor {
-    fn clear_idle_sessions(&self) {
-        self.sessions.clear();
-    }
-
-    fn execute_turn<'a>(&'a self, mut ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
+impl ProcessTurnExecutor {
+    fn run_main<'a>(
+        &'a self,
+        mut ctx: TurnExecutionContext,
+        prepare_only: bool,
+    ) -> BoxTurnFuture<'a> {
         Box::pin(async move {
+            if prepare_only
+                && (self.cfg.custom_command.is_some()
+                    || self.sessions.has_idle(&ctx.spec.run_id)
+                    || self.mode_for(&ctx.spec.isolation, &ctx.spec.run_id)
+                        == NodeSandboxMode::Contained)
+            {
+                return Ok(TurnSettlement::default());
+            }
             if !ctx.spec.instant_chat || ctx.cancel.is_cancelled() {
                 self.sessions.invalidate(&ctx.spec.run_id);
             }
@@ -2435,6 +2470,7 @@ impl TurnExecutor for ProcessTurnExecutor {
             let run_res = self
                 .run_harness_process(
                     HarnessProcessInput {
+                        prepare_only,
                         workspace_dir: &workspace_dir,
                         extra_rw_dirs: Vec::new(),
                         turn_scratch: cred_guard.scratch_dir(),
@@ -2451,6 +2487,9 @@ impl TurnExecutor for ProcessTurnExecutor {
                     &ctx.event_tx,
                 )
                 .await;
+            if prepare_only {
+                return run_res.map(|_| TurnSettlement::default());
+            }
             if run_res.is_ok() {
                 let _ = ctx.event_tx.send(timer.run_event(&ctx.spec));
             }
@@ -2554,7 +2593,20 @@ impl TurnExecutor for ProcessTurnExecutor {
             Ok(settlement)
         })
     }
+}
 
+impl TurnExecutor for ProcessTurnExecutor {
+    fn clear_idle_sessions(&self) {
+        self.sessions.clear();
+    }
+
+    fn execute_turn<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
+        self.run_main(ctx, false)
+    }
+
+    fn prepare_chat<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
+        self.run_main(ctx, true)
+    }
     fn execute_turn_job<'a>(
         &'a self,
         req: TurnJobRequest,

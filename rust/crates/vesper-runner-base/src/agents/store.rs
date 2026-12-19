@@ -389,12 +389,13 @@ pub async fn resolve_agent_token<'e>(
     token_hash: &[u8],
 ) -> sqlx::Result<Option<ResolveAgentTokenRow>> {
     sqlx::query_as(
-        "SELECT agents.*, agent_tokens.id AS token_id, agent_tokens.kind AS token_kind,
+        "SELECT agents.*, agent_tokens.id AS token_id, CASE WHEN agent_tokens.preparation_only THEN 'preparation' ELSE agent_tokens.kind END AS token_kind,
                 agent_tokens.run_id AS token_run_id, agent_tokens.last_used_at AS token_last_used_at
          FROM agent_tokens JOIN agents ON agents.id = agent_tokens.agent_id
          WHERE agent_tokens.token_hash = $1
            AND agents.archived_at IS NULL
            AND agent_tokens.revoked_at IS NULL
+           AND (NOT agent_tokens.preparation_only OR agent_tokens.created_at > now()-interval '2 minutes')
            AND (agent_tokens.expires_at IS NULL OR agent_tokens.expires_at > now())",
     )
     .bind(token_hash)

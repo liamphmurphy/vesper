@@ -31,6 +31,8 @@ use vesper_harness::agentdef::{
     SECRETS_MCP_NAME, Source, caps_of, code_mode_on, mode_for,
 };
 
+mod preparation;
+
 use super::chat_checklists;
 use super::chat_compact::{
     HANDOFF_FETCH_CHARS, HANDOFF_ROWS, effective_chat_auto_rollover_with_workspace, handoff_message,
@@ -1058,16 +1060,13 @@ impl Service {
         })
     }
 
-    /// Creates a chat in the caller's transaction, returning its first
-    /// message when `input` carries one.
-    pub(crate) async fn start_chat_with_message(
+    async fn resolve_new_chat(
         &self,
         conn: &mut PgConnection,
         ws: Uuid,
         user: Uuid,
-        mut input: ChatInput,
-    ) -> Result<(ChatSession, Option<ChatMessage>), AppError> {
-        let space = chat_space(conn, ws, user, &mut input).await?;
+        input: &ChatInput,
+    ) -> Result<(Agent, Option<Persona>, Selection), AppError> {
         let a = ensure_assistant(conn, ws).await?;
         let spec = resolve(conn, &a).await?;
         let persona = match input.persona_id {
@@ -1117,6 +1116,20 @@ impl Service {
             .chat_catalog()
             .resolve(Some(&mut *conn), ws, &base, &req)
             .await?;
+        Ok((a, persona, sel))
+    }
+
+    /// Creates a chat in the caller's transaction, returning its first
+    /// message when `input` carries one.
+    pub(crate) async fn start_chat_with_message(
+        &self,
+        conn: &mut PgConnection,
+        ws: Uuid,
+        user: Uuid,
+        mut input: ChatInput,
+    ) -> Result<(ChatSession, Option<ChatMessage>), AppError> {
+        let space = chat_space(conn, ws, user, &mut input).await?;
+        let (a, persona, sel) = self.resolve_new_chat(conn, ws, user, &input).await?;
         // Passed explicitly so the default can't change between the lookup
         // above and the insert.
         let persona_id = persona.as_ref().map(|p| p.id);
@@ -1820,7 +1833,18 @@ impl Service {
         }
         let trigger = opts.trigger_override.unwrap_or("comment");
         let run = match current.filter(|_| !fresh) {
-            Some(run) => run,
+            Some(run) => {
+                // A reserved segment has never sent its first prompt.
+                if chat.last_message_at.is_none()
+                    && !relay
+                    && chat.parent_chat_id.is_none()
+                    && !opts.skip_first_turn_note
+                    && one(qc::count_chat_history(&mut *conn, chat.id).await)? == 0
+                {
+                    prompt.push_str(FIRST_TURN_NOTE);
+                }
+                run
+            }
             None => {
                 self.start_chat_segment(
                     conn,

@@ -50,7 +50,37 @@ impl Document {
     }
 }
 
+// The paint callback runs after Markdown layout. A per-send handle keeps
+// a late paint from being attributed to the next message in this tab.
+#[derive(Clone)]
+pub(super) struct ReplyTiming {
+    sent: std::time::Instant,
+    first_delta: std::cell::Cell<Option<std::time::Duration>>,
+    painted: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl ReplyTiming {
+    fn start() -> Self {
+        Self {
+            sent: std::time::Instant::now(),
+            first_delta: Default::default(),
+            painted: Default::default(),
+        }
+    }
+
+    pub(super) fn painted(&self) {
+        if !self.painted.replace(true) {
+            eprintln!(
+                "chat_timing send_to_first_paint_ms={} send_to_first_delta_ms={}",
+                self.sent.elapsed().as_millis(),
+                self.first_delta.get().unwrap_or_default().as_millis()
+            );
+        }
+    }
+}
+
 pub(super) struct Session {
+    pub(super) timing: Option<ReplyTiming>,
     commands: async_channel::Sender<Intent>,
     online: bool,
     syncing: bool,
@@ -76,6 +106,7 @@ impl Session {
             proposal: None,
             partial: None,
             stream: CsStreamStore::new(),
+            timing: None,
             partial_run: None,
             live_cards: None,
         }
@@ -145,7 +176,11 @@ impl Session {
     // Home send now. The transport checks connectivity and never retries it.
     pub(super) fn enqueue(&mut self, command: Intent) {
         let syncing = matches!(command, Intent::Refresh | Intent::Check(_));
+        let sending = matches!(command, Intent::Send { .. });
         let queued = self.commands.try_send(command).is_ok();
+        if sending && queued {
+            self.timing = Some(ReplyTiming::start());
+        }
         self.busy = queued && !syncing;
         self.syncing = queued && syncing;
         self.error = (!queued).then_some("Session closed");
@@ -275,11 +310,31 @@ impl Workspace {
     }
 
     pub(super) fn attach_chat(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.attach_conversation(page, false, window, cx);
+    }
+
+    pub(super) fn attach_conversation(
+        &mut self,
+        page: usize,
+        new_chat: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(client) = &self.client else {
             return;
         };
         let epoch = self.account.epoch;
-        let (commands, updates) = client.conversation(self.pages[page].existing.clone());
+        let tab = &self.pages[page];
+        let prepare = if self.account.demo {
+            None
+        } else if let Some(id) = &tab.existing {
+            Some(serde_json::json!({"chat_id": id}))
+        } else if new_chat && tab.options.repo.is_none() {
+            Some(tab.options.preparation(tab.space_id.clone()))
+        } else {
+            None
+        };
+        let (commands, updates) = client.conversation(tab.existing.clone(), prepare);
         let tab = &mut self.pages[page];
         if self.account.demo && tab.existing.is_none() {
             tab.options.harness = Some("claude-code".into());
@@ -308,6 +363,7 @@ impl Workspace {
             proposal: None,
             partial: None,
             stream: CsStreamStore::new(),
+            timing: None,
             partial_run: None,
             live_cards: None,
         });
@@ -477,6 +533,12 @@ impl Workspace {
                 } else {
                     return;
                 }
+                if let Some(timing) = &session.timing
+                    && timing.first_delta.get().is_none()
+                    && !chunk.trim().is_empty()
+                {
+                    timing.first_delta.set(Some(timing.sent.elapsed()));
+                }
                 session.partial_run = Some(turn.run_id);
                 // GPUI coalesces notifications into the next display frame. A
                 // detached reader never needs to lay out the offscreen tail.
@@ -533,6 +595,14 @@ impl Workspace {
                 tab.running = session.busy;
                 session.proposal = proposal;
                 if !session.busy {
+                    if let Some(timing) = session.timing.take()
+                        && !timing.painted.get()
+                    {
+                        eprintln!(
+                            "chat_timing settled_before_live_paint=true received_text={}",
+                            timing.first_delta.get().is_some()
+                        );
+                    }
                     tab.interruptions
                         .settle(session.partial.as_deref(), &messages.items);
                 }
@@ -573,6 +643,7 @@ impl Workspace {
                 tab.rebuild();
             }
             Update::Failed(error) => {
+                session.timing = None;
                 if let Some(o) = tab.outgoing.as_mut().filter(|o| o.waiting()) {
                     o.fail(error);
                     session.error = None;

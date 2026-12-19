@@ -651,7 +651,7 @@ impl AppWorkers {
         self.with_node_leases_and_instant(
             leases,
             public_url,
-            std::env::var("VESPER_INSTANT_CHAT").as_deref() == Ok("1"),
+            std::env::var_os("VESPER_INSTANT_CHAT").is_none_or(|v| v == "1"),
         )
     }
 
@@ -697,6 +697,27 @@ impl AppWorkers {
                     pool: ctx.pool.clone(),
                     semantic,
                 }));
+            }
+            if instant_chat {
+                let mut requests = leases.listen_for_preparations();
+                let cancel = self.cancel.clone();
+                let leases = leases.clone();
+                let compiler = compiler.clone();
+                let pool = ctx.pool.clone();
+                self.tasks.push((
+                    "chat-preparation",
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                () = cancel.cancelled() => break,
+                                request = requests.recv() => {
+                                    let Some((ws,id)) = request else {break};
+                                    let _ = prepare_chat(&pool, &compiler, &leases, ws, id).await;
+                                }
+                            }
+                        }
+                    }),
+                ));
             }
             let cancel = self.cancel.clone();
             self.tasks.push((
@@ -1167,6 +1188,9 @@ async fn sweep_chat_and_blobs_once(
 ) {
     // 1. Expired temporary chats (runs first so any detached media/uploads are
     // eligible for cleanup immediately below).
+    if let Err(err) = runs.sweep_prepared_chats().await {
+        tracing::warn!(%err, "sweeping abandoned chat preparations");
+    }
     let temp_cutoff = ago(TEMPORARY_CHAT_TTL);
     let temp_rows = tokio::select! {
         () = cancel.cancelled() => return,
@@ -1359,6 +1383,108 @@ pub(crate) enum ControlPlaneJobMeta {
         workspace_id: Uuid,
         model_used: String,
     },
+}
+
+// No lease, turn, retry, or sticky-node migration for a best-effort hint.
+async fn prepare_chat(
+    pool: &PgPool,
+    compiler: &TurnCompiler,
+    leases: &NodeLeaseCoordinator,
+    ws: Uuid,
+    id: Uuid,
+) -> Option<()> {
+    let chat = qc::get_chat_session(pool, id, ws).await.ok()??;
+    let run_id = chat.current_run_id?;
+    let run = qruns::get_run(pool, run_id, ws).await.ok()??;
+    if chat.state != "idle"
+        || chat.archived
+        || chat.repo_url.is_some()
+        || chat.compact_pending
+        || run.state != "waiting"
+        || run.purpose != "chat"
+        || run.rollover_requested
+        || run.dispatched_by_user_id != Some(chat.created_by)
+        || vesper_runner::engine::turn_compiler::turn_execution(&run.resolved_spec).0
+            != vesper_node_proto::ISOLATION_MICROVM
+    {
+        return None;
+    }
+    let ids: Vec<_> = leases
+        .connected_nodes(ws)
+        .into_iter()
+        .filter(|n| {
+            n.pinned_chat_id.is_none()
+                && n.can_accept_turn("", false)
+                && n.effective_active_slots() == 0
+                && n.capabilities
+                    .iter()
+                    .any(|s| s == vesper_node_proto::NODE_FEATURE_PREPARE_CHAT)
+                && run
+                    .assigned_node_id
+                    .as_ref()
+                    .is_none_or(|id| id == &n.node_id)
+        })
+        .map(|n| n.node_id)
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let seq: i32 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(seq),0)+1 FROM run_turns WHERE run_id=$1")
+            .bind(run_id)
+            .fetch_one(pool)
+            .await
+            .ok()?;
+    if seq > 1 && (run.assigned_node_id.is_none() || run.harness_session_id.is_none()) {
+        return None;
+    }
+    let node = select_runner_node_for_turn(
+        pool,
+        run_id,
+        &NodeScheduleRequirements::new().with_allowed_node_ids(ids),
+    )
+    .await
+    .ok()??
+    .node;
+    let spec = compiler
+        .prepare_chat(CompileTurnInput {
+            workspace_id: ws,
+            run_id,
+            chat_id: Some(id),
+            seq,
+            effort: Some(if chat.effort.is_empty() {
+                "low".into()
+            } else {
+                chat.effort
+            }),
+            ..Default::default()
+        })
+        .await
+        .ok()?;
+    if !spec.instant_chat
+        || !spec.repo_checkouts.is_empty()
+        || spec.hydrate_from_checkpoint
+        || spec.isolation != vesper_node_proto::ISOLATION_MICROVM
+        || spec.chat_id.as_deref() != Some(&id.to_string())
+    {
+        return None;
+    }
+    let current = qruns::get_run(pool, run_id, ws).await.ok()??;
+    if current.state != "waiting"
+        || current.assigned_node_id.as_ref() != Some(&node.id)
+        || current.harness_session_id != run.harness_session_id
+        || leases.node_holds_run(&node.id, &run_id.to_string())
+    {
+        return None;
+    }
+    leases
+        .try_send_frame(
+            &node.id,
+            ServerFrame::PrepareChat {
+                spec: Box::new(spec),
+            },
+        )
+        .ok()
 }
 
 async fn run_node_dispatcher_worker(

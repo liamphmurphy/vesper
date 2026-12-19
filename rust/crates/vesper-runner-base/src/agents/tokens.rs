@@ -20,6 +20,7 @@ pub const TOKEN_PREFIX: &str = "vsp_";
 /// until they expire or are revoked; new ones use [`TOKEN_PREFIX`].
 pub const LEGACY_TOKEN_PREFIX: &str = "la_";
 
+pub const TOKEN_KIND_PREPARATION: &str = "preparation";
 pub const TOKEN_KIND_RUN: &str = "run";
 pub const TOKEN_KIND_UNMANAGED: &str = "unmanaged";
 /// A narrowly scoped token accepted only by the tool-policy check endpoint
@@ -79,7 +80,7 @@ pub async fn issue_token(
 pub struct Caller {
     pub agent: Agent,
     pub token_id: Uuid,
-    /// run | unmanaged | policy
+    /// run | unmanaged | policy | preparation
     pub kind: String,
     /// Set for managed-run and policy tokens.
     pub run_id: Option<Uuid>,
@@ -112,7 +113,7 @@ async fn resolve_any(conn: &mut PgConnection, token: &str) -> Result<Caller, Tok
 /// parent MCP or agentapi tools.
 pub async fn resolve_token(conn: &mut PgConnection, token: &str) -> Result<Caller, TokenError> {
     let c = resolve_any(conn, token).await?;
-    if c.kind == TOKEN_KIND_POLICY {
+    if c.kind == TOKEN_KIND_POLICY || c.kind == TOKEN_KIND_PREPARATION {
         return Err(TokenError::BadToken);
     }
     Ok(c)
@@ -124,7 +125,23 @@ pub async fn resolve_policy_token(
     conn: &mut PgConnection,
     token: &str,
 ) -> Result<Caller, TokenError> {
-    resolve_any(conn, token).await
+    let c = resolve_any(conn, token).await?;
+    if c.kind == TOKEN_KIND_PREPARATION {
+        return Err(TokenError::BadToken);
+    }
+    Ok(c)
+}
+
+/// For MCP discovery only. Never authorize tool execution with this result.
+pub async fn resolve_discovery_token(
+    conn: &mut PgConnection,
+    token: &str,
+) -> Result<Caller, TokenError> {
+    let c = resolve_any(conn, token).await?;
+    if c.kind == TOKEN_KIND_POLICY {
+        return Err(TokenError::BadToken);
+    }
+    Ok(c)
 }
 
 /// Stops a token from working immediately.
