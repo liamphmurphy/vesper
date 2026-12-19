@@ -42,7 +42,7 @@ api: ## Run the Rust server API
 	export PUBLIC_URL=$${PUBLIC_URL:-http://localhost:8000} WEB_URL=$${WEB_URL:-http://localhost:$(API_PORT)}; \
 	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- serve
 
-runner: ## Run a zero-DB runner node on the host (enroll first: RUNNER_ENROLL_TOKEN + RUNNER_SERVER_URL; never DATABASE_URL). RUNNER_BACKEND: auto|bwrap (Linux sandbox, default auto) or host (unsandboxed host node)
+runner: ## Run a zero-DB runner node on the host (enroll first: RUNNER_ENROLL_TOKEN + RUNNER_SERVER_URL; never DATABASE_URL). RUNNER_BACKEND: auto|bwrap (Linux sandbox, default auto), host (unsandboxed host node) or microvm (macOS)
 	env -u DATABASE_URL -u SECRETS_KEY RUNNER_BACKEND=$${RUNNER_BACKEND:-auto} RUNNER_SERVER_URL=$${RUNNER_SERVER_URL:-http://localhost:$(API_PORT)} \
 	  cargo run --manifest-path rust/Cargo.toml -p vesper --bin vesper -- runner connect
 

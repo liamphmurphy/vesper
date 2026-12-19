@@ -164,6 +164,19 @@ pub trait TurnExecutor: Send + Sync + 'static {
     }
 }
 
+/// Finds `name` in the `:`-separated `path` (first executable regular file wins).
+#[must_use]
+pub fn find_executable_on_path(name: &str, path: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    path.split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| Path::new(d).join(name))
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+
 /// Configuration for [`ProcessTurnExecutor`].
 #[derive(Debug, Clone)]
 pub struct ProcessTurnExecutorConfig {
@@ -181,6 +194,35 @@ pub struct ProcessTurnExecutorConfig {
 }
 
 impl ProcessTurnExecutorConfig {
+    /// The `harness:*` capabilities this node advertises: each registered
+    /// harness whose CLI its turns would find (a binary override, else the
+    /// turn's `PATH`), and any harness that runs in `vesper` itself.
+    #[must_use]
+    pub fn harness_capabilities(&self) -> Vec<String> {
+        let path = self
+            .extra_env
+            .get("PATH")
+            .cloned()
+            .or_else(|| std::env::var("PATH").ok())
+            .unwrap_or_default();
+        vesper_harness::agentdef::HARNESSES
+            .iter()
+            .filter(|name| {
+                let Ok(adapter) = registry::for_name(name) else {
+                    return false;
+                };
+                match adapter.capabilities().cli {
+                    None => true,
+                    Some(cli) => match self.binary_overrides.get(cli) {
+                        Some(bin) => bin.is_file(),
+                        None => find_executable_on_path(cli, &path).is_some(),
+                    },
+                }
+            })
+            .map(|name| vesper_node_proto::harness_caps::harness_capability(name))
+            .collect()
+    }
+
     /// Builds a config rooted at `data_dir`, reading `RUNNER_CLAUDE_BIN`,
     /// `RUNNER_CODEX_BIN`, `RUNNER_ANTIGRAVITY_BIN`, `RUNNER_BACKEND`, and
     /// `VESPER_RUNNER_PROFILE` from the environment.

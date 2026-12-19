@@ -216,6 +216,10 @@ pub struct HarnessCapabilities {
     /// `AGENTS.md` or `.agents/rules/vesper-*.md`), so the turn compiler does
     /// not need to duplicate `instructions_markdown` into `system_append`.
     pub loads_workspace_rules: bool,
+    /// The program this harness's turns start, found on the runner's `PATH`
+    /// (`None` when the harness runs inside `vesper` itself). A process
+    /// runner advertises the harness only when it finds this program.
+    pub cli: Option<&'static str>,
 }
 
 /// What the runner executes.

@@ -230,11 +230,20 @@ async fn resolve_enrolled_credentials(
     })
 }
 
+/// What runs a standalone `vesper runner`'s turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunnerExecutorKind {
+    /// Harness processes on this machine: `Bwrap` wraps them, `Process` runs
+    /// them directly.
+    Process(NodeSandboxMode),
+    /// Each run in its own microVM (macOS Virtualization.framework).
+    MicroVm,
+}
+
 /// How a standalone `vesper runner` executes turns, resolved from `RUNNER_BACKEND`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunnerConnectMode {
-    /// Executor sandbox: `Bwrap` wraps harness processes, `Process` runs them directly.
-    pub sandbox: NodeSandboxMode,
+    pub executor: RunnerExecutorKind,
     /// Isolation the node serves (`ISOLATION_MICROVM` or `ISOLATION_HOST`).
     pub isolation: &'static str,
     /// Driver advertised in `backends` and as `backend:<driver>` in capabilities.
@@ -245,6 +254,10 @@ impl RunnerConnectMode {
     /// `(backends, capabilities)` advertised to the control plane.
     #[must_use]
     pub fn profile(&self) -> (Vec<String>, Vec<String>) {
+        if self.executor == RunnerExecutorKind::MicroVm {
+            // The same profile `vesper app`'s microVM node advertises.
+            return loopback_app_node_profile("microvm");
+        }
         let mut backends = vesper_node::default_node_backends();
         if !backends.iter().any(|b| b.eq_ignore_ascii_case(self.driver)) {
             backends.push(self.driver.to_string());
@@ -257,32 +270,48 @@ impl RunnerConnectMode {
 /// Maps `RUNNER_BACKEND` to the mode a standalone `vesper runner` runs in.
 ///
 /// `bwrap_on_path` says whether `bwrap` can be found; `fake_bins_set` whether both
-/// `RUNNER_CLAUDE_BIN` and `RUNNER_CODEX_BIN` are set (required for `fake`).
-/// Unset/`microvm` is refused: a standalone runner cannot run microVMs yet.
+/// `RUNNER_CLAUDE_BIN` and `RUNNER_CODEX_BIN` are set (required for `fake`);
+/// `microvm_supported` whether this machine runs microVMs (macOS). `microvm`
+/// must be asked for: unset is refused, so a server box never boots VMs by
+/// accident.
 pub fn resolve_runner_connect_mode(
     backend_env: &str,
     bwrap_on_path: bool,
     fake_bins_set: bool,
+    microvm_supported: bool,
 ) -> anyhow::Result<RunnerConnectMode> {
     let norm = backend_env.trim().to_ascii_lowercase();
+    let microvm_hint = if microvm_supported {
+        "RUNNER_BACKEND=microvm (a microVM per run)"
+    } else {
+        "RUNNER_BACKEND=microvm on a Mac"
+    };
     match norm.as_str() {
         "bwrap" => Ok(RunnerConnectMode {
-            sandbox: NodeSandboxMode::Bwrap,
+            executor: RunnerExecutorKind::Process(NodeSandboxMode::Bwrap),
             isolation: ISOLATION_MICROVM,
             driver: "bwrap",
         }),
         "auto" if bwrap_on_path => Ok(RunnerConnectMode {
-            sandbox: NodeSandboxMode::Bwrap,
+            executor: RunnerExecutorKind::Process(NodeSandboxMode::Bwrap),
             isolation: ISOLATION_MICROVM,
             driver: "bwrap",
         }),
         "auto" => bail!(
-            "RUNNER_BACKEND=auto found no `bwrap` on PATH, and a standalone `vesper runner` \
-             cannot run microVMs yet. Install bubblewrap, set RUNNER_BACKEND=host to run turns \
-             directly on this machine, or run microVM turns through `vesper app`"
+            "RUNNER_BACKEND=auto found no `bwrap` on PATH. Install bubblewrap, set \
+             RUNNER_BACKEND=host to run turns directly on this machine, or use {microvm_hint}"
+        ),
+        "microvm" if microvm_supported => Ok(RunnerConnectMode {
+            executor: RunnerExecutorKind::MicroVm,
+            isolation: ISOLATION_MICROVM,
+            driver: "microvm",
+        }),
+        "microvm" => bail!(
+            "a standalone `vesper runner` runs microVMs only on macOS. Set RUNNER_BACKEND=bwrap \
+             (Linux sandbox) or RUNNER_BACKEND=host (run turns directly on this machine)"
         ),
         "host" => Ok(RunnerConnectMode {
-            sandbox: NodeSandboxMode::Process,
+            executor: RunnerExecutorKind::Process(NodeSandboxMode::Process),
             isolation: ISOLATION_HOST,
             driver: "host",
         }),
@@ -294,35 +323,24 @@ pub fn resolve_runner_connect_mode(
                 );
             }
             Ok(RunnerConnectMode {
-                sandbox: NodeSandboxMode::Process,
+                executor: RunnerExecutorKind::Process(NodeSandboxMode::Process),
                 isolation: ISOLATION_MICROVM,
                 driver: "fake",
             })
         }
-        "" | "microvm" => bail!(
-            "a standalone `vesper runner` cannot run microVMs yet (RUNNER_BACKEND is {}). Set \
-             RUNNER_BACKEND=bwrap (Linux sandbox) or RUNNER_BACKEND=host (run turns directly on \
-             this machine), or run microVM turns through `vesper app`",
-            if norm.is_empty() { "unset" } else { "microvm" }
+        "" => bail!(
+            "RUNNER_BACKEND is unset: choose how `vesper runner` runs turns. Set \
+             RUNNER_BACKEND=bwrap (Linux sandbox), RUNNER_BACKEND=host (run turns directly on \
+             this machine) or {microvm_hint}"
         ),
         other => bail!(
-            "unsupported RUNNER_BACKEND {other:?} for `vesper runner`; use bwrap, auto, host or fake"
+            "unsupported RUNNER_BACKEND {other:?} for `vesper runner`; use bwrap, auto, host, \
+             microvm or fake"
         ),
     }
 }
 
-/// Finds `name` in the `:`-separated `path` (first executable regular file wins).
-#[must_use]
-pub fn find_executable_on_path(name: &str, path: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
-    path.split(':')
-        .filter(|d| !d.is_empty())
-        .map(|d| Path::new(d).join(name))
-        .find(|candidate| {
-            std::fs::metadata(candidate)
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-}
+pub use vesper_node::executor::find_executable_on_path;
 
 fn resolve_runner_connect_mode_from_env() -> anyhow::Result<RunnerConnectMode> {
     let path = std::env::var("PATH").unwrap_or_default();
@@ -334,6 +352,7 @@ fn resolve_runner_connect_mode_from_env() -> anyhow::Result<RunnerConnectMode> {
         &non_empty_env("RUNNER_BACKEND").unwrap_or_default(),
         bwrap_on_path,
         fake_bins_set,
+        cfg!(target_os = "macos"),
     )
 }
 
@@ -490,10 +509,65 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
         ))
         .context("initialize CAS blob client")?,
     );
-    let executor = Arc::new(ProcessTurnExecutor::new(
-        ProcessTurnExecutorConfig::from_env(&args.data_dir).with_sandbox_mode(mode.sandbox),
-        Some(blob_client),
-    ));
+    let cancel = shutdown_to_token(shutdown);
+    let mut registry = vesper_node::NodeJobRegistry::new();
+    let mut workload_handler = None;
+    let mut config_handler = None;
+    let mut microvm = None;
+    // A process node lists the harnesses it can run; a microVM node's image
+    // carries them all, so it lists none (any harness).
+    let mut harness_caps = Vec::new();
+    let executor: Arc<dyn TurnExecutor> = match mode.executor {
+        RunnerExecutorKind::MicroVm => {
+            let node = crate::subcommands::build_remote_microvm_node(
+                &args.data_dir,
+                &creds.server_url,
+                blob_client,
+                cancel.clone(),
+            )
+            .await
+            .context("start the microVM backend")?;
+            let mut node = node;
+            registry = std::mem::take(&mut node.job_registry);
+            workload_handler = Some(Arc::clone(&node.workload_handler));
+            config_handler = Some(Arc::clone(&node.config_handler));
+            let executor = Arc::clone(&node.executor);
+            microvm = Some(node);
+            executor
+        }
+        RunnerExecutorKind::Process(sandbox) => {
+            let mut exec_cfg =
+                ProcessTurnExecutorConfig::from_env(&args.data_dir).with_sandbox_mode(sandbox);
+            if mode.isolation == ISOLATION_HOST && cfg!(target_os = "macos") {
+                // Host turns on a Mac get the person's login-shell PATH, as
+                // `vesper app`'s host node does: a runner the Mac app starts
+                // inherits launchd's minimal PATH, with no `claude` or `codex`.
+                let path = resolve_login_shell_path().await;
+                let (extra_env, overrides) =
+                    host_node_exec_settings(&path, &exec_cfg.binary_overrides);
+                exec_cfg = exec_cfg.with_extra_env(extra_env);
+                exec_cfg.binary_overrides = overrides;
+            }
+            registry.register(
+                vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
+                Arc::new(vesper_node::ProcessReadWorkspaceFileHandler::new(
+                    args.data_dir.join("workspaces"),
+                )),
+            );
+            harness_caps = exec_cfg.harness_capabilities();
+            if cfg!(target_os = "linux") {
+                // Plan-login model listings and usage checks, which otherwise
+                // only a microVM node answers. Not on a Mac host node: there
+                // Claude Code reads its login from the person's Keychain.
+                Arc::new(crate::node_jobs::process_utility::ProcessUtilityCli::new(
+                    &args.data_dir,
+                    &exec_cfg,
+                ))
+                .register(&mut registry);
+            }
+            Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)))
+        }
+    };
 
     let mut link_cfg = NodeLinkConfig::new(&creds.server_url, &creds.node_token, &creds.node_id)
         .with_slot_limit(slot_limit);
@@ -511,31 +585,35 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     let (backends, capabilities) = mode.profile();
     link_cfg.backends = backends;
     link_cfg.capabilities.extend(capabilities);
+    link_cfg.capabilities.extend(harness_caps);
     link_cfg.isolation = mode.isolation.to_string();
 
-    let mut registry = vesper_node::NodeJobRegistry::new();
-    registry.register(
-        vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
-        Arc::new(vesper_node::ProcessReadWorkspaceFileHandler::new(
-            args.data_dir.join("workspaces"),
-        )),
-    );
     mesh::configure(&mut link_cfg, &mut registry)?;
-    let client = NodeLinkClient::new(link_cfg, executor)
+    let mut client = NodeLinkClient::new(link_cfg, executor)
         .context("build NodeLinkClient")?
         .with_job_registry(registry);
+    if let Some(wh) = workload_handler {
+        client = client.with_workload_handler(wh);
+    }
+    if let Some(ch) = config_handler {
+        client = client.with_config_handler(ch);
+    }
     tracing::info!(
         node_id = %creds.node_id,
         ws_url = %client.ws_url(),
         slot_limit,
+        backend = mode.driver,
         "starting zero-DB runner Node Link client"
     );
 
-    let cancel = shutdown_to_token(shutdown);
-    client
+    let res = client
         .run_until_shutdown(cancel)
         .await
-        .context("zero-DB Node Link session terminated with error")
+        .context("zero-DB Node Link session terminated with error");
+    if let Some(node) = microvm {
+        node.close().await;
+    }
+    res
 }
 
 /// Handle to an in-process loopback [`NodeLinkClient`] spawned via
@@ -684,6 +762,7 @@ pub async fn spawn_loopback_node_link_with_executor(
         vesper_node::NodeJobRegistry::new(),
         None,
         None,
+        Vec::new(),
     )
     .await
 }
@@ -701,6 +780,7 @@ pub async fn spawn_loopback_node_link_full(
     job_registry: vesper_node::NodeJobRegistry,
     workload_handler: Option<Arc<dyn vesper_node::WorkloadHandler>>,
     config_handler: Option<vesper_node::NodeConfigHandler>,
+    extra_capabilities: Vec<String>,
 ) -> anyhow::Result<LoopbackNodeLinkHandle> {
     let base_url = validate_loopback_server_url(server_url)?;
     let mut cfg = NodeLinkConfig::new(&base_url, node_token, node_id)
@@ -720,6 +800,7 @@ pub async fn spawn_loopback_node_link_full(
         cfg.capabilities = capabilities;
         cfg.isolation = ISOLATION_HOST.to_string();
     }
+    cfg.capabilities.extend(extra_capabilities);
     let mut job_registry = job_registry;
     mesh::configure(&mut cfg, &mut job_registry)?;
     let mut client = NodeLinkClient::new(cfg, executor)
@@ -856,6 +937,7 @@ pub async fn spawn_local_loopback_node(
             .context("create loopback NodeCasBlobClient")?,
     );
     let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir).with_sandbox_mode(sandbox_mode);
+    let harness_caps = exec_cfg.harness_capabilities();
     let executor: Arc<dyn TurnExecutor> =
         Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
     let mut job_registry = vesper_node::NodeJobRegistry::new();
@@ -874,6 +956,7 @@ pub async fn spawn_local_loopback_node(
         job_registry,
         None,
         None,
+        harness_caps,
     )
     .await
 }
@@ -992,6 +1075,7 @@ pub async fn spawn_local_host_node(
     let (extra_env, overrides) = host_node_exec_settings(&path, &base.binary_overrides);
     let mut exec_cfg = base.with_extra_env(extra_env.clone());
     exec_cfg.binary_overrides = overrides;
+    let harness_caps = exec_cfg.harness_capabilities();
     let executor = wrap(
         Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))),
         extra_env,
@@ -1012,6 +1096,7 @@ pub async fn spawn_local_host_node(
         job_registry,
         None,
         None,
+        harness_caps,
     )
     .await
 }
@@ -1263,17 +1348,19 @@ mod tests {
 
     #[test]
     fn runner_connect_mode_resolution() {
-        let bwrap = resolve_runner_connect_mode("bwrap", false, false).unwrap();
-        assert_eq!(bwrap.sandbox, NodeSandboxMode::Bwrap);
+        use RunnerExecutorKind::{MicroVm, Process};
+
+        let bwrap = resolve_runner_connect_mode("bwrap", false, false, false).unwrap();
+        assert_eq!(bwrap.executor, Process(NodeSandboxMode::Bwrap));
         assert_eq!(bwrap.isolation, ISOLATION_MICROVM);
         assert_eq!(bwrap.driver, "bwrap");
 
-        let auto = resolve_runner_connect_mode("auto", true, false).unwrap();
-        assert_eq!(auto.sandbox, NodeSandboxMode::Bwrap);
-        assert!(resolve_runner_connect_mode("auto", false, false).is_err());
+        let auto = resolve_runner_connect_mode("auto", true, false, false).unwrap();
+        assert_eq!(auto.executor, Process(NodeSandboxMode::Bwrap));
+        assert!(resolve_runner_connect_mode("auto", false, false, false).is_err());
 
-        let host = resolve_runner_connect_mode(" Host ", false, false).unwrap();
-        assert_eq!(host.sandbox, NodeSandboxMode::Process);
+        let host = resolve_runner_connect_mode(" Host ", false, false, false).unwrap();
+        assert_eq!(host.executor, Process(NodeSandboxMode::Process));
         assert_eq!(host.isolation, ISOLATION_HOST);
         let (backends, caps) = host.profile();
         assert!(backends.iter().any(|b| b == "host"));
@@ -1281,16 +1368,32 @@ mod tests {
         assert!(backends.len() > 1, "{backends:?}");
         assert_eq!(caps, vec!["host", "backend:host"]);
 
-        let fake = resolve_runner_connect_mode("fake", false, true).unwrap();
+        let fake = resolve_runner_connect_mode("fake", false, true, false).unwrap();
         assert_eq!(fake.isolation, ISOLATION_MICROVM);
         assert_eq!(fake.driver, "fake");
-        assert!(resolve_runner_connect_mode("fake", false, false).is_err());
+        assert!(resolve_runner_connect_mode("fake", false, false, false).is_err());
 
-        for raw in ["", "microvm"] {
-            let err = resolve_runner_connect_mode(raw, true, true).unwrap_err();
-            assert!(err.to_string().contains("cannot run microVMs"), "{err}");
+        // microVM runs where the machine supports it (macOS), and advertises
+        // what `vesper app`'s microVM node does, so it is microVM-class.
+        let mv = resolve_runner_connect_mode(" MicroVM ", false, false, true).unwrap();
+        assert_eq!(mv.executor, MicroVm);
+        assert_eq!(mv.isolation, ISOLATION_MICROVM);
+        let (backends, caps) = mv.profile();
+        assert_eq!(
+            (backends.clone(), caps.clone()),
+            loopback_app_node_profile("microvm")
+        );
+        assert!(!backends.iter().any(|b| b == "host"), "{backends:?}");
+        assert!(caps.iter().any(|c| c == "backend:microvm"), "{caps:?}");
+        let err = resolve_runner_connect_mode("microvm", true, true, false).unwrap_err();
+        assert!(err.to_string().contains("only on macOS"), "{err}");
+
+        // Unset is refused everywhere: a server never boots VMs by accident.
+        for supported in [false, true] {
+            let err = resolve_runner_connect_mode("", true, true, supported).unwrap_err();
+            assert!(err.to_string().contains("RUNNER_BACKEND is unset"), "{err}");
         }
-        assert!(resolve_runner_connect_mode("nonsense", true, true).is_err());
+        assert!(resolve_runner_connect_mode("nonsense", true, true, true).is_err());
     }
 
     #[test]

@@ -180,7 +180,8 @@ kubectl -n vesper create secret generic vesper-runner-enroll \
   - `bwrap` (default): rootless bubblewrap (`RUNNER_BACKEND=bwrap`); requires unprivileged user namespaces (`CLONE_NEWUSER`) on the host kernel.
   - `host`: runs turns directly inside the pod container (`RUNNER_BACKEND=host`) when Kubernetes runtime isolation (e.g. gVisor/Kata/hardened pod) already isolates the container and restricts nested user namespaces.
   - `fake`: synthetic test harness mode (`RUNNER_BACKEND=fake`).
-  - `kvm`: reserves KVM device plugin resources and sets `RUNNER_BACKEND=microvm` (standalone `vesper runner` cannot run microVMs yet and exits with an error).
+  - `kvm`: reserves KVM device plugin resources and sets `RUNNER_BACKEND=microvm`. A standalone `vesper runner` runs microVMs only on macOS, so on Linux it exits with an error.
+- **Harness CLIs:** the `vesper-runner` image is built on `agent-base` (`deploy/agent-base/Dockerfile`), the image microVM turns boot, so `bwrap` and `host` turns get the same pinned `claude`, `codex` and `agy`, plus `git`, `gh`, Nix and Playwright's browser. The image build fails if any of the three CLIs doesn't start. Nix installs during a turn (`nix profile install …`) need the Nix daemon, which runner pods don't run, so they work only on microVM nodes for now.
 - **NetworkPolicy:** Blocks all inbound traffic (`ingress: []`) and excludes link-local metadata `169.254.169.254/32` from `0.0.0.0/0` egress by default (`networkPolicy.egressExceptCidrs`).
 
 ### 4.2 Attaching External macOS (`vm:mac`) Nodes
@@ -221,7 +222,8 @@ sh deploy/charts/vesper/tests/verify-chart.sh
 
 ```bash
 docker build -f deploy/docker/vesper.Dockerfile -t vesper:kind .
-docker build -f deploy/docker/vesper-runner.Dockerfile -t vesper-runner:kind .
+# vesper-runner is built on agent-base, so build it with Bake (it builds agent-base too):
+docker buildx bake -f deploy/docker/docker-bake.hcl vesper-runner --set vesper-runner.tags=vesper-runner:kind --load
 kind create cluster --name vesper-local
 kind load docker-image vesper:kind --name vesper-local
 kind load docker-image vesper-runner:kind --name vesper-local

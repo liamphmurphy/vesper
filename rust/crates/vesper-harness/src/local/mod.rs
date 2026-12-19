@@ -162,6 +162,7 @@ impl Harness for LocalHarness {
             images: ImageInputSupport::None,
             reports_context_tokens: true,
             loads_workspace_rules: false,
+            cli: None,
         }
     }
 

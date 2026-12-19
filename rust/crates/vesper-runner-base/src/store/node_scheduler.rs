@@ -12,6 +12,8 @@ use vesper_db::models::RunnerNode;
 pub use vesper_db::runner_nodes::NODE_HEARTBEAT_STALE_SECS;
 
 use super::models::RunTurn;
+use vesper_node_proto::harness_caps::harness_compatible;
+
 use crate::execution::{
     is_host_class, isolation_class, node_isolation, run_host_node, run_isolation,
 };
@@ -70,6 +72,13 @@ pub struct NodeScheduleRequirements {
     /// Pins the turn to one node (a host chat's chosen machine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_node_id: Option<String>,
+    /// The run's harness. A node that advertises `harness:*` capabilities
+    /// only takes runs of a harness it lists; one that advertises none takes
+    /// any (see [`vesper_node_proto::harness_caps`]). Dropped when no live
+    /// node could run it, so the turn fails with the CLI's error instead of
+    /// waiting forever.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_harness: Option<String>,
 }
 
 const fn default_true() -> bool {
@@ -90,6 +99,7 @@ impl Default for NodeScheduleRequirements {
             failover_when_full: false,
             required_isolation: None,
             pinned_node_id: None,
+            required_harness: None,
         }
     }
 }
@@ -181,6 +191,18 @@ impl NodeScheduleRequirements {
         let i = isolation.into();
         if !i.trim().is_empty() {
             self.required_isolation = Some(i);
+        }
+        self
+    }
+
+    /// Requires a node that can run `harness` (see
+    /// [`NodeScheduleRequirements::required_harness`]).
+    #[must_use]
+    pub fn with_harness(mut self, harness: impl Into<String>) -> Self {
+        let h = harness.into();
+        let h = h.trim();
+        if !h.is_empty() {
+            self.required_harness = Some(h.to_owned());
         }
         self
     }
@@ -480,9 +502,44 @@ pub fn node_satisfies_requirements(node: &RunnerNode, reqs: &NodeScheduleRequire
         return false;
     }
 
+    if let Some(harness) = reqs.required_harness.as_deref()
+        && !harness_compatible(&node.capabilities, harness)
+    {
+        return false;
+    }
+
     reqs.required_capabilities
         .iter()
         .all(|cap| node_matches_capability(node, cap))
+}
+
+/// `reqs` without its harness requirement when no live node that meets the
+/// rest of `reqs` could run the harness: the turn then goes where it would
+/// have before harness capabilities, and a missing CLI fails it with its own
+/// error rather than leaving it queued.
+fn relax_unservable_harness<'a>(
+    nodes: &[RunnerNode],
+    reqs: &'a NodeScheduleRequirements,
+    now: DateTime<Utc>,
+) -> std::borrow::Cow<'a, NodeScheduleRequirements> {
+    let Some(harness) = reqs.required_harness.as_deref() else {
+        return std::borrow::Cow::Borrowed(reqs);
+    };
+    let mut without = reqs.clone();
+    without.required_harness = None;
+    let servable = nodes.iter().any(|n| {
+        is_node_id_allowed(&n.id, &without)
+            && n.revoked_at.is_none()
+            && n.state.trim() != "draining"
+            && is_node_heartbeat_fresh(n, now)
+            && node_satisfies_requirements(n, &without)
+            && harness_compatible(&n.capabilities, harness)
+    });
+    if servable {
+        std::borrow::Cow::Borrowed(reqs)
+    } else {
+        std::borrow::Cow::Owned(without)
+    }
 }
 
 /// Computes the headroom and platform-affinity score for `node`.
@@ -556,6 +613,7 @@ pub fn evaluate_schedule_decision(
     reqs: &NodeScheduleRequirements,
     now: DateTime<Utc>,
 ) -> Option<ScheduleDecision> {
+    let reqs = &*relax_unservable_harness(nodes, reqs, now);
     let assigned = assigned_node_id.map(str::trim).filter(|s| !s.is_empty());
 
     if let Some(prev_id) = assigned {
@@ -622,6 +680,9 @@ pub fn evaluate_schedule_decision(
     })
 }
 
+/// A run's workspace, assigned node, spec, harness and the database's clock.
+type RunPlacementRow = (Uuid, Option<String>, Value, String, DateTime<Utc>);
+
 /// Selects an eligible [`RunnerNode`] for `run_id` and atomically updates
 /// `runs.assigned_node_id` on initial placement or cold checkpoint failover.
 pub async fn select_runner_node_for_turn(
@@ -631,19 +692,21 @@ pub async fn select_runner_node_for_turn(
 ) -> sqlx::Result<Option<ScheduleDecision>> {
     let mut tx = pool.begin().await?;
 
-    let run_row: Option<(Uuid, Option<String>, Value, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT workspace_id, assigned_node_id, resolved_spec, now() \
+    let run_row: Option<RunPlacementRow> = sqlx::query_as(
+        "SELECT workspace_id, assigned_node_id, resolved_spec, COALESCE(harness, ''), now() \
          FROM runs WHERE id = $1 FOR UPDATE",
     )
     .bind(run_id)
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some((workspace_id, assigned_node_id, resolved_spec, db_now)) = run_row else {
+    let Some((workspace_id, assigned_node_id, resolved_spec, harness, db_now)) = run_row else {
         return Ok(None);
     };
 
-    let effective_reqs = reqs.merged_with_resolved_spec(&resolved_spec);
+    let effective_reqs = reqs
+        .merged_with_resolved_spec(&resolved_spec)
+        .with_harness(harness);
     let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
          WHERE workspace_id = $1 ORDER BY id FOR UPDATE"
@@ -684,6 +747,7 @@ struct PendingTurnCandidate {
     assigned_node_id: Option<String>,
     checkpoint_branch: Option<String>,
     resolved_spec: Value,
+    harness: String,
     db_now: DateTime<Utc>,
 }
 
@@ -713,6 +777,7 @@ pub async fn claim_turn_for_eligible_node(
                   r.assigned_node_id,
                   r.checkpoint_branch,
                   r.resolved_spec,
+                  COALESCE(r.harness, '') AS harness,
                   now() AS db_now
            FROM run_turns t
            JOIN runs r ON r.id = t.run_id
@@ -748,7 +813,9 @@ pub async fn claim_turn_for_eligible_node(
 
         for candidate in candidates {
             seen.push(candidate.turn_id);
-            let effective_reqs = reqs.merged_with_resolved_spec(&candidate.resolved_spec);
+            let effective_reqs = reqs
+                .merged_with_resolved_spec(&candidate.resolved_spec)
+                .with_harness(candidate.harness.as_str());
             let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
                  WHERE workspace_id = $1 ORDER BY id FOR UPDATE"
@@ -1142,6 +1209,53 @@ mod tests {
             "inference:ollama:llama3.3:70b"
         ));
         assert!(!node_matches_capability(&linux_node, "inference:ollama:*"));
+    }
+
+    #[test]
+    fn harness_requirement_prefers_nodes_that_list_the_harness() {
+        let now = Utc::now();
+        // A pod with only claude, a pod with only codex, and an older node
+        // that lists no harnesses (it may run anything).
+        let mut claude_pod = sample_node("a-claude", now);
+        claude_pod.capabilities = vec!["harness:claude-code".into(), "harness:local".into()];
+        let mut codex_pod = sample_node("b-codex", now);
+        codex_pod.capabilities = vec!["harness:codex".into(), "harness:local".into()];
+        codex_pod.active_slots = 3;
+        let unlisted = sample_node("c-unlisted", now);
+        let reqs = NodeScheduleRequirements::new().with_harness("codex");
+
+        // The busier codex pod still wins over the idle claude-only pod.
+        let pick =
+            evaluate_schedule_decision(&[claude_pod.clone(), codex_pod.clone()], None, &reqs, now)
+                .expect("codex pod");
+        assert_eq!(pick.node.id, "b-codex");
+
+        // A full codex pod leaves the turn queued for it, not on the claude pod.
+        let mut full_codex = codex_pod.clone();
+        full_codex.active_slots = full_codex.slot_limit;
+        assert!(
+            evaluate_schedule_decision(&[claude_pod.clone(), full_codex.clone()], None, &reqs, now)
+                .is_none()
+        );
+
+        // A node listing no harnesses may run codex.
+        let pick =
+            evaluate_schedule_decision(&[claude_pod.clone(), unlisted.clone()], None, &reqs, now)
+                .expect("unlisted node");
+        assert_eq!(pick.node.id, "c-unlisted");
+
+        // No live node can run codex: the requirement is dropped, so the turn
+        // runs (and fails with the CLI's own error) instead of waiting forever.
+        let pick = evaluate_schedule_decision(std::slice::from_ref(&claude_pod), None, &reqs, now)
+            .expect("requirement relaxed");
+        assert_eq!(pick.node.id, "a-claude");
+
+        // A stale codex pod doesn't count as able to serve it.
+        let mut stale_codex = codex_pod;
+        stale_codex.last_heartbeat_at = Some(now - Duration::minutes(5));
+        let pick = evaluate_schedule_decision(&[claude_pod, stale_codex], None, &reqs, now)
+            .expect("stale node ignored");
+        assert_eq!(pick.node.id, "a-claude");
     }
 
     #[test]

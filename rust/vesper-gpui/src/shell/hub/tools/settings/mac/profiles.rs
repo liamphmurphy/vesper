@@ -754,7 +754,7 @@ impl Workspace {
                 option(
                     Some(Glyph::Cpu),
                     "Contribute this Mac’s local runner",
-                    "Enrolls and supervises a local microVM runner connected outbound to this remote Vesper server.",
+                    "Runs this server’s turns on this Mac, in a microVM or on the host, as each chat’s execution chooses. Connects outbound; nothing listens.",
                 )
                 .child(
                     pref_switch(
@@ -802,29 +802,9 @@ impl Workspace {
 
                 let runner_status = &self.desktop.preferences["status"]["contributedRunner"];
                 if runner_status["profileId"].as_str() == Some(profile.id.as_str()) {
-                    let status_line = match runner_status["state"].as_str() {
-                        Some("paused_on_battery") => Some((
-                            "Paused on battery power — resumes automatically when connected to AC."
-                                .to_owned(),
-                            MUTED,
-                        )),
-                        Some("enrolling") => Some((
-                            format!("Enrolling local runner with {}…", profile.name),
-                            MUTED,
-                        )),
-                        Some("running") => Some((
-                            format!(
-                                "Local runner connected (PID {}).",
-                                runner_status["pid"].as_i64().unwrap_or_default()
-                            ),
-                            GREEN,
-                        )),
-                        Some("error") => runner_status["error"]
-                            .as_str()
-                            .map(|err| (err.to_owned(), RED)),
-                        _ => None,
-                    };
-                    if let Some((text, color)) = status_line {
+                    for (text, color) in
+                        contributed_runner_status_lines(runner_status, &profile.name)
+                    {
                         ac_row = ac_row.child(div().px_5().pb_3().child(pref_hint(text, color)));
                     }
                 }
@@ -1295,6 +1275,103 @@ impl Workspace {
     }
 }
 
+/// The status lines under the contributed runner toggle: one per runner (its
+/// role named) when the host reports them, else the overall state.
+fn contributed_runner_status_lines(status: &Value, server: &str) -> Vec<(String, u32)> {
+    let line = |state: &Value, label: &str| -> Option<(String, u32)> {
+        let named = |text: &str| format!("{label} runner: {text}");
+        match state["state"].as_str() {
+            Some("paused_on_battery") => Some((
+                named("paused on battery power. Resumes automatically when connected to AC."),
+                MUTED,
+            )),
+            Some("enrolling") => Some((named(&format!("enrolling with {server}…")), MUTED)),
+            Some("starting") => Some((
+                named(&format!(
+                    "started (PID {}), waiting for {server} to confirm the connection…",
+                    state["pid"].as_i64().unwrap_or_default()
+                )),
+                MUTED,
+            )),
+            Some("running") => Some((
+                named(&format!(
+                    "connected (PID {}).",
+                    state["pid"].as_i64().unwrap_or_default()
+                )),
+                GREEN,
+            )),
+            Some("error") => state["error"].as_str().map(|err| (named(err), RED)),
+            _ => None,
+        }
+    };
+    match status["runners"].as_array() {
+        Some(runners) if !runners.is_empty() => runners
+            .iter()
+            .filter_map(|r| line(r, r["label"].as_str().unwrap_or("Local")))
+            .collect(),
+        _ => line(status, "Local").into_iter().collect(),
+    }
+}
+
+#[cfg(test)]
+mod runner_status_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn status_lines_name_each_runner_and_show_its_error() {
+        let status = json!({
+            "profileId": "remote",
+            "state": "error",
+            "error": "microVM runner: kernel not found",
+            "runners": [
+                {"role": "microvm", "label": "microVM", "state": "error", "error": "kernel not found"},
+                {"role": "host", "label": "Host", "state": "running", "pid": 42},
+            ],
+        });
+        assert_eq!(
+            contributed_runner_status_lines(&status, "gke"),
+            vec![
+                ("microVM runner: kernel not found".to_owned(), RED),
+                ("Host runner: connected (PID 42).".to_owned(), GREEN),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_launched_runner_reads_as_connected_only_once_the_server_confirms() {
+        let status = json!({
+            "state": "starting",
+            "pid": 7,
+            "runners": [
+                {"role": "microvm", "label": "microVM", "state": "starting", "pid": 7},
+                {"role": "host", "label": "Host", "state": "running", "pid": 8},
+            ],
+        });
+        assert_eq!(
+            contributed_runner_status_lines(&status, "gke"),
+            vec![
+                (
+                    "microVM runner: started (PID 7), waiting for gke to confirm the connection…"
+                        .to_owned(),
+                    MUTED
+                ),
+                ("Host runner: connected (PID 8).".to_owned(), GREEN),
+            ]
+        );
+    }
+
+    #[test]
+    fn status_lines_fall_back_to_the_overall_state() {
+        let status = json!({"profileId": "remote", "state": "enrolling"});
+        assert_eq!(
+            contributed_runner_status_lines(&status, "gke"),
+            vec![("Local runner: enrolling with gke…".to_owned(), MUTED)]
+        );
+        assert!(contributed_runner_status_lines(&json!({"state": "stopped"}), "gke").is_empty());
+    }
+}
+
 #[cfg(all(test, feature = "snapshots"))]
 mod tests {
     use super::*;
@@ -1340,7 +1417,11 @@ mod tests {
                     "contributedRunner": {
                         "profileId": "remote-studio",
                         "state": "running",
-                        "pid": 4242
+                        "pid": 4242,
+                        "runners": [
+                            {"role": "microvm", "label": "microVM", "state": "running", "pid": 4242},
+                            {"role": "host", "label": "Host", "state": "error", "error": "exited with status 1"}
+                        ]
                     }
                 });
                 s.apply_preferences(prefs, w, cx);
