@@ -1302,3 +1302,43 @@ async fn golden_spine_standing_goal_wakes_on_events_and_parks() {
 mod control_plane;
 mod image_inputs;
 mod workflow_images;
+
+#[test]
+fn golden_spine_local_completion_preserves_one_copy_of_streamed_text() {
+    use serde_json::json;
+    use vesper_node::{HarnessOutputPump, TurnRedactor};
+    use vesper_node_proto::RunnerTurnEvent;
+
+    for (partial, final_text) in [
+        ("", "Hello world"),
+        ("Hello ", "Hello world"),
+        ("Hello world", "Hello world"),
+        ("Hello world", ""),
+    ] {
+        let mut parser = vesper_harness::local::LocalParser::new("test");
+        let mut pump = HarnessOutputPump::new(TurnRedactor::default(), true);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for line in [
+            json!({"type":"text_delta","text":partial}),
+            json!({"type":"done","text":final_text}),
+        ] {
+            pump.harness_line(&mut parser, &line.to_string(), &tx);
+        }
+        let mut live = String::new();
+        let mut stored = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                RunnerTurnEvent::TextDelta { delta } => live.push_str(&delta),
+                RunnerTurnEvent::RunEvent {
+                    event_type,
+                    payload,
+                } if event_type == "message" => {
+                    stored.push(payload["text"].clone());
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(live, "Hello world", "partial {partial:?}");
+        assert_eq!(stored, [json!("Hello world")]);
+    }
+}

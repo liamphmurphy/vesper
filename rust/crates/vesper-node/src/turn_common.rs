@@ -161,6 +161,8 @@ pub struct HarnessOutputPump {
     transcript: TranscriptBuffer,
     context: ContextTracker,
     record_context: bool,
+    /// Redacted text already delivered for this assistant message.
+    streamed: String,
 }
 
 impl HarnessOutputPump {
@@ -172,6 +174,7 @@ impl HarnessOutputPump {
             transcript: TranscriptBuffer::new(MAX_TRANSCRIPT_BYTES),
             context: ContextTracker::default(),
             record_context,
+            streamed: String::new(),
         }
     }
 
@@ -205,7 +208,7 @@ impl HarnessOutputPump {
             if let Some(stored) = stored_run_event(&ev, &[]) {
                 let _ = event_tx.send(stored);
             }
-            if let Some(mapped) = map_harness_event(&ev) {
+            if let Some(mapped) = map_with_stream(&ev, &mut self.streamed) {
                 sent_text |= matches!(mapped, RunnerTurnEvent::TextDelta { .. });
                 let _ = event_tx.send(mapped);
             }
@@ -328,23 +331,46 @@ pub async fn upload_transcript(
 
 /// The control-plane event for a parsed harness event, when it has one.
 pub fn map_harness_event(ev: &Event) -> Option<RunnerTurnEvent> {
+    map_with_stream(ev, &mut String::new())
+}
+
+fn map_with_stream(ev: &Event, streamed: &mut String) -> Option<RunnerTurnEvent> {
     match ev.as_body()? {
         EventBody::AssistantMessage {
             text,
             delta,
-            streaming: _,
+            streaming,
         } => {
-            let chunk = delta.unwrap_or(text);
+            let chunk = if streaming {
+                let chunk = delta.unwrap_or(text);
+                streamed.push_str(&chunk);
+                chunk
+            } else if streamed.is_empty() {
+                delta.unwrap_or(text)
+            } else {
+                // The stored event still carries the full message. Append only
+                // a missing suffix live. A revised answer replaces the preview
+                // when the client reconciles the settled message.
+                let suffix = text
+                    .strip_prefix(streamed.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                streamed.clear();
+                suffix
+            };
             (!chunk.is_empty()).then_some(RunnerTurnEvent::TextDelta { delta: chunk })
         }
         EventBody::Thinking { text } => {
             (!text.is_empty()).then_some(RunnerTurnEvent::ThinkingDelta { delta: text })
         }
-        EventBody::ToolCall(tc) => Some(RunnerTurnEvent::ToolCall {
-            call_id: tc.id,
-            tool: tc.tool,
-            input: tc.input,
-        }),
+        EventBody::ToolCall(tc) => {
+            streamed.clear();
+            Some(RunnerTurnEvent::ToolCall {
+                call_id: tc.id,
+                tool: tc.tool,
+                input: tc.input,
+            })
+        }
         EventBody::ToolResult(tr) => Some(RunnerTurnEvent::ToolResult {
             call_id: tr.id,
             tool: tr.tool,
@@ -436,6 +462,30 @@ mod tests {
         assert!(!out.contains("filesecret"), "{out}");
         assert!(!out.contains("mcp-token"), "{out}");
         assert!(!out.contains("sshsecret"), "{out}");
+    }
+
+    #[test]
+    fn live_prefix_ends_at_a_correction_or_tool_call() {
+        use vesper_harness::core::ToolCallEvent;
+        let mut prefix = String::new();
+        let message = |body: &str, streaming| {
+            EventBody::AssistantMessage {
+                text: body.into(),
+                delta: None,
+                streaming,
+            }
+            .into_event()
+        };
+        assert!(map_with_stream(&message("draft", true), &mut prefix).is_some());
+        assert!(map_with_stream(&message("revised", false), &mut prefix).is_none());
+        assert!(prefix.is_empty());
+        let _ = map_with_stream(&message("checking", true), &mut prefix);
+        let tool = EventBody::ToolCall(ToolCallEvent::default()).into_event();
+        let _ = map_with_stream(&tool, &mut prefix);
+        assert!(matches!(
+            map_with_stream(&message("answer", false), &mut prefix),
+            Some(RunnerTurnEvent::TextDelta { delta }) if delta == "answer"
+        ));
     }
 
     #[test]
