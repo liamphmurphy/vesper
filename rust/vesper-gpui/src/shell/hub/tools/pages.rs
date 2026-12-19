@@ -2,6 +2,7 @@
 //! document must not apply outstanding writes or a previous detail to the new page.
 use super::*;
 mod agenda;
+mod clusters;
 mod console;
 mod desktops;
 pub(in crate::shell) mod documents;
@@ -42,12 +43,14 @@ destinations! {
  Sheets,"sheets","Sheets",Table,"Sheets","sheets","workbooks";
  Evals,"evals","Eval Studio",Target,"Suites","evals/suites","suites";
  Http,"http","HTTP Client",Braces,"HTTP workspaces","http/workspaces","workspaces";
+ Clusters,"clusters","Clusters",Network,"Clusters","k8s/snapshot","";
  Desktops,"desktops","Desktops",Cpu,"Desktops","desktops","desktops";
 }
 #[derive(Default)]
 pub(in crate::shell) struct State {
     selected: HashMap<Destination, String>,
     pub(super) filters: HashMap<Destination, Entity<InputState>>,
+    clusters: clusters::ClusterViewState,
     canvas_editor: Option<Entity<TextareaState>>,
     canvas_history: bool,
     edit_new_canvas: bool,
@@ -317,7 +320,10 @@ impl Workspace {
         if p == Evals && !same {
             state.eval_case = None;
         }
-        if p != Desktops && (!matches!(p, Learn | Evals | Scheduled) || !same && p != Scheduled) {
+        if p != Desktops
+            && p != Clusters
+            && (!matches!(p, Learn | Evals | Scheduled) || !same && p != Scheduled)
+        {
             state.section.remove(&p);
         }
         state.feedback = None;
@@ -354,6 +360,10 @@ impl Workspace {
         let mut keys = vec![(key, path.to_owned())];
         if p == Calendar && self.section(p) == 4 {
             keys[0].1 = self.hub.tools.pages.week.path();
+        }
+        if p == Clusters {
+            keys[0].1 = self.hub.tools.pages.clusters.query_path();
+            return keys;
         }
         let id = self.selected(p);
         match p {
@@ -559,6 +569,9 @@ impl Workspace {
         }
         if p == Calendar {
             return self.destination_links(p, cx);
+        }
+        if p == Clusters {
+            return self.clusters_side(cx);
         }
         nav = nav.child(
             side_item(
@@ -982,6 +995,7 @@ impl Workspace {
             Evals => self.evals_page(cx),
             Recorder => self.record_page(cx),
             Http => self.http_page(cx),
+            Clusters => self.clusters_page(width, cx),
             Desktops => self.desktops_page(width, cx),
             Sheets => self.spreadsheets_page(width, cx),
             _ => self.document_page(p, width, cx),
@@ -1105,6 +1119,7 @@ impl Workspace {
                     {"id":"two","name":"Build machine","os":"linux","state":"stopped","default_mode":"terminal","cpus":4,"memory_mb":8192}
                 ]})
             }
+            Clusters => clusters::sample_snapshot(),
             Recorder => {
                 json!({"recordings":[{"id":"one","title":"Weekly team sync","status":"ready","summary":"Review the latest milestones and choose the next release date."}]})
             }
@@ -1137,7 +1152,7 @@ fn visible_destination_links() -> Vec<(Option<&'static str>, Destination)> {
     for &p in Destination::ALL {
         let next_group = match p {
             Scheduled | Reports | Recorder | Learn => Some("Personal"),
-            Evals | Http | Desktops => Some("Developer"),
+            Evals | Http | Clusters | Desktops => Some("Developer"),
             Calendar => None,
             Artifacts | Canvases | Slides | Designs | Sheets => continue,
         };

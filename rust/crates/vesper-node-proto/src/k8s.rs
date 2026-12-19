@@ -16,6 +16,12 @@ pub const MAX_K8S_SNAPSHOT_PODS: usize = 2_000;
 /// `replica_sets`, `services`, `ingresses`) included in a single snapshot.
 pub const MAX_K8S_SNAPSHOT_ITEMS_PER_KIND: usize = 1_000;
 
+/// Maximum number of warning messages retained in a single snapshot.
+pub const MAX_K8S_SNAPSHOT_WARNINGS: usize = 16;
+
+/// Maximum byte length of each warning message before truncation.
+pub const MAX_K8S_SNAPSHOT_WARNING_CHARS: usize = 256;
+
 /// Payload sent in [`super::NodeJobRequest::payload`] for
 /// [`super::NodeJobKind::K8sSnapshot`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +277,49 @@ pub fn validate_k8s_namespace(raw: &str) -> Result<String, &'static str> {
     Ok(trimmed.to_owned())
 }
 
+/// Validates an optional workspace runner `node_id` query or tool argument.
+pub fn validate_k8s_node_id(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+        return Err("must be 1..=128 printable characters");
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Bounds all collection lengths and warning strings on a [`K8sClusterSnapshot`]
+/// received from a runner node so Plane 1 never trusts the node to bound its
+/// own reply.
+#[must_use]
+pub fn sanitize_cluster_snapshot(mut snap: K8sClusterSnapshot) -> K8sClusterSnapshot {
+    if snap.pods.len() > MAX_K8S_SNAPSHOT_PODS {
+        snap.total_pods = snap.total_pods.max(snap.pods.len());
+        snap.pods.truncate(MAX_K8S_SNAPSHOT_PODS);
+        snap.truncated = true;
+    } else {
+        snap.total_pods = snap.total_pods.max(snap.pods.len());
+    }
+    snap.contexts.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
+    snap.nodes.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
+    snap.deployments.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
+    snap.replica_sets.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
+    snap.services.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
+    snap.ingresses.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
+    snap.regions.truncate(128);
+    snap.zones.truncate(256);
+    snap.warnings.truncate(MAX_K8S_SNAPSHOT_WARNINGS);
+    for w in &mut snap.warnings {
+        if w.len() > MAX_K8S_SNAPSHOT_WARNING_CHARS {
+            let mut end = MAX_K8S_SNAPSHOT_WARNING_CHARS;
+            while !w.is_char_boundary(end) {
+                end -= 1;
+            }
+            w.truncate(end);
+            w.push('…');
+        }
+    }
+    snap
+}
+
 /// Classifies a cluster or node's cloud/runtime provider without any cloud SDK,
 /// checking `node.spec.providerID` first, then API `server_url`, then `context_name`.
 #[must_use]
@@ -461,5 +510,32 @@ mod tests {
             classify_k8s_provider(None, Some("https://10.0.0.10:6443"), Some("homelab")),
             "unknown"
         );
+    }
+
+    #[test]
+    fn node_id_validator_and_sanitizer_bound_untrusted_payloads() {
+        assert_eq!(validate_k8s_node_id("  macbook-1 ").unwrap(), "macbook-1");
+        assert!(validate_k8s_node_id("").is_err());
+        assert!(validate_k8s_node_id("node\n1").is_err());
+        assert!(validate_k8s_node_id(&"a".repeat(129)).is_err());
+
+        let pods = (0..(MAX_K8S_SNAPSHOT_PODS + 5))
+            .map(|i| K8sPodSummary {
+                namespace: "default".into(),
+                name: format!("p-{i}"),
+                phase: "Running".into(),
+                ..Default::default()
+            })
+            .collect();
+        let snap = sanitize_cluster_snapshot(K8sClusterSnapshot {
+            provider: "gcp".into(),
+            pods,
+            warnings: vec!["é".repeat(MAX_K8S_SNAPSHOT_WARNING_CHARS + 40)],
+            ..Default::default()
+        });
+        assert_eq!(snap.pods.len(), MAX_K8S_SNAPSHOT_PODS);
+        assert_eq!(snap.total_pods, MAX_K8S_SNAPSHOT_PODS + 5);
+        assert!(snap.truncated);
+        assert!(snap.warnings[0].len() <= MAX_K8S_SNAPSHOT_WARNING_CHARS + 4);
     }
 }

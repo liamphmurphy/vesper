@@ -1,0 +1,429 @@
+//! Read-only Kubernetes cluster snapshot endpoint (`GET /api/v1/k8s/snapshot`).
+//!
+//! Plane 1 holds no kubeconfig or cluster credentials: it validates optional
+//! `context`, `namespace`, and `node_id` query parameters, selects a connected
+//! workspace runner node that explicitly advertises `job:k8s_snapshot`,
+//! dispatches [`NodeJobKind::K8sSnapshot`], re-parses and bounds the returned
+//! [`K8sClusterSnapshot`], and marks the payload `tainted: true`.
+
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::{Query, State};
+use axum::http::{Extensions, StatusCode};
+use axum::response::Response;
+use axum::routing::get;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use vesper_node_proto::{
+    K8sClusterSnapshot, K8sSnapshotRequest, NodeJobKind, NodeJobRequest, sanitize_cluster_snapshot,
+    validate_k8s_context_name, validate_k8s_namespace, validate_k8s_node_id,
+};
+use vesper_proto::error::ErrorCode;
+
+use crate::error::{ApiError, json_response};
+use crate::{AppState, CompanionAuth, acting_user};
+
+/// OpenAPI-relative `(METHOD, path)` entries mounted by this module (paths relative to `/api/v1`).
+pub const OPENAPI_ROUTES: &[(&str, &str)] = &[("GET", "/k8s/snapshot")];
+
+const SNAPSHOT_DISPATCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+type Handled = Result<Response, ApiError>;
+
+#[derive(Debug, Default, Deserialize)]
+struct K8sSnapshotQuery {
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    node_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct CapableRunnerNode {
+    node_id: String,
+    name: String,
+    hostname: String,
+    os: String,
+    arch: String,
+}
+
+#[derive(Debug, Serialize)]
+struct K8sSnapshotResponse {
+    available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    runner_node_id: Option<String>,
+    runner_node_name: Option<String>,
+    capable_runner_nodes: Vec<CapableRunnerNode>,
+    tainted: bool,
+    snapshot: Option<K8sClusterSnapshot>,
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new().route("/api/v1/k8s/snapshot", get(get_k8s_snapshot))
+}
+
+fn opt_trimmed(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+async fn get_k8s_snapshot(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Query(query): Query<K8sSnapshotQuery>,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    if ext.get::<CompanionAuth>().is_some_and(|c| !c.owner_scope) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden,
+            "companion devices are not permitted to access this endpoint",
+        ));
+    }
+
+    let context = match opt_trimmed(query.context.as_deref()) {
+        Some(raw) => Some(validate_k8s_context_name(raw).map_err(|msg| {
+            ApiError::with_field(StatusCode::BAD_REQUEST, ErrorCode::Invalid, msg, "context")
+        })?),
+        None => None,
+    };
+    let namespace = match opt_trimmed(query.namespace.as_deref()) {
+        Some(raw) => Some(validate_k8s_namespace(raw).map_err(|msg| {
+            ApiError::with_field(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::Invalid,
+                msg,
+                "namespace",
+            )
+        })?),
+        None => None,
+    };
+    let requested_node = match opt_trimmed(query.node_id.as_deref()) {
+        Some(raw) => Some(validate_k8s_node_id(raw).map_err(|msg| {
+            ApiError::with_field(StatusCode::BAD_REQUEST, ErrorCode::Invalid, msg, "node_id")
+        })?),
+        None => None,
+    };
+
+    let now = chrono::Utc::now();
+    let stale_cutoff =
+        chrono::Duration::seconds(vesper_db::runner_nodes::NODE_HEARTBEAT_STALE_SECS);
+    let capable: Vec<_> = state
+        .node_jobs
+        .explicit_capable_nodes(user.workspace_id, NodeJobKind::K8sSnapshot)
+        .into_iter()
+        .filter(|node| now - node.last_heartbeat_at < stale_cutoff)
+        .collect();
+
+    if capable.is_empty() {
+        return Ok(json_response(
+            StatusCode::OK,
+            &K8sSnapshotResponse {
+                available: false,
+                reason: Some(
+                    "No connected runner node advertises job:k8s_snapshot (install kubectl on a host or process runner node to inspect Kubernetes clusters)."
+                        .to_owned(),
+                ),
+                runner_node_id: None,
+                runner_node_name: None,
+                capable_runner_nodes: Vec::new(),
+                tainted: true,
+                snapshot: None,
+            },
+        ));
+    }
+
+    let chosen = match &requested_node {
+        Some(want_id) => capable.iter().find(|n| &n.node_id == want_id).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                format!(
+                    "Runner node '{want_id}' is not connected or does not advertise job:k8s_snapshot in this workspace"
+                ),
+            )
+        })?,
+        None => &capable[0],
+    };
+
+    let payload = serde_json::to_value(K8sSnapshotRequest { context, namespace })
+        .map_err(|err| ApiError::internal("encode k8s_snapshot request", err))?;
+
+    let req = NodeJobRequest {
+        job_id: Uuid::now_v7().to_string(),
+        workspace_id: user.workspace_id.to_string(),
+        kind: NodeJobKind::K8sSnapshot,
+        payload,
+        secrets: Default::default(),
+    };
+
+    let result = state
+        .node_jobs
+        .dispatch_to_node(&chosen.node_id, req, None, SNAPSHOT_DISPATCH_TIMEOUT)
+        .await
+        .map_err(|err| ApiError::new(StatusCode::CONFLICT, ErrorCode::Conflict, err.to_string()))?;
+
+    if !result.ok || result.kind != NodeJobKind::K8sSnapshot {
+        let reason = result
+            .error
+            .unwrap_or_else(|| "Kubernetes snapshot failed on runner node".to_owned());
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            reason,
+        ));
+    }
+
+    let raw_snapshot: K8sClusterSnapshot = serde_json::from_value(result.output).map_err(|_| {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "Runner node returned malformed k8s_snapshot payload",
+        )
+    })?;
+    let snapshot = sanitize_cluster_snapshot(raw_snapshot);
+
+    let capable_runner_nodes = capable
+        .iter()
+        .map(|n| CapableRunnerNode {
+            node_id: n.node_id.clone(),
+            name: n.name.clone(),
+            hostname: n.hostname.clone(),
+            os: n.os.clone(),
+            arch: n.arch.clone(),
+        })
+        .collect();
+
+    Ok(json_response(
+        StatusCode::OK,
+        &K8sSnapshotResponse {
+            available: true,
+            reason: None,
+            runner_node_id: Some(chosen.node_id.clone()),
+            runner_node_name: Some(chosen.name.clone()),
+            capable_runner_nodes,
+            tainted: true,
+            snapshot: Some(snapshot),
+        },
+    ))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use serde_json::{Value, json};
+    use sqlx::postgres::PgPoolOptions;
+    use std::sync::Arc;
+    use tower::ServiceExt as _;
+    use vesper_core::blob;
+    use vesper_db::identity::User;
+    use vesper_node_proto::{
+        NodeAdminState, NodeDiskStats, NodeJobResult, NodePowerState, ServerFrame,
+    };
+    use vesper_realtime::hub::Hub;
+    use vesper_realtime::node_lease::{NodeConnectionHandle, NodeRegistration};
+
+    fn test_state() -> AppState {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let blobs = Arc::new(blob::Store::with_dir(
+            std::env::temp_dir().join("vesper-k8s-test"),
+            Vec::new(),
+        ));
+        AppState::new(pool, Hub::new(), blobs, "test")
+    }
+
+    fn test_user(ws: Uuid) -> User {
+        let now = chrono::Utc::now();
+        User {
+            id: Uuid::now_v7(),
+            workspace_id: ws,
+            name: "Owner".into(),
+            email: "owner@example.com".into(),
+            initials: "OW".into(),
+            role_title: "Owner".into(),
+            avatar_color: None,
+            password_hash: String::new(),
+            created_at: now,
+            updated_at: now,
+            avatar_key: None,
+            avatar_content_type: None,
+            extra_emails: Vec::new(),
+            login: None,
+            password_set_at: None,
+            claimed_at: None,
+            onboarded_at: None,
+        }
+    }
+
+    fn register_node(
+        state: &AppState,
+        ws: Uuid,
+        node_id: &str,
+        caps: Vec<&str>,
+    ) -> NodeConnectionHandle {
+        state
+            .node_leases
+            .register_node(NodeRegistration {
+                node_id: node_id.to_owned(),
+                workspace_id: ws,
+                name: format!("Runner {node_id}"),
+                hostname: "host.local".into(),
+                os: "macos".into(),
+                arch: "arm64".into(),
+                backends: vec!["process".into()],
+                capabilities: caps.into_iter().map(str::to_owned).collect(),
+                slot_limit: 4,
+                active_slots: 0,
+                power_state: NodePowerState::Ac,
+                ac_only: false,
+                admin_state: NodeAdminState::Active,
+                tailscale_addrs: Vec::new(),
+                disk_stats: NodeDiskStats::default(),
+                version: "test".into(),
+                running_turn_ids: Vec::new(),
+                pinned_chat_id: None,
+            })
+            .expect("register node")
+    }
+
+    async fn call_route(
+        state: AppState,
+        uri: &str,
+        user: User,
+        companion: Option<CompanionAuth>,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        req.extensions_mut().insert(user);
+        if let Some(c) = companion {
+            req.extensions_mut().insert(c);
+        }
+        let resp = router().with_state(state).oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        (status, body)
+    }
+
+    #[test]
+    fn openapi_routes_cover_the_k8s_contract() {
+        assert_eq!(OPENAPI_ROUTES, &[("GET", "/k8s/snapshot")]);
+    }
+
+    #[tokio::test]
+    async fn validates_query_params_and_denies_non_owner_companion() {
+        let ws = Uuid::now_v7();
+        let (status, _) = call_route(
+            test_state(),
+            "/api/v1/k8s/snapshot",
+            test_user(ws),
+            Some(CompanionAuth {
+                device_id: Uuid::now_v7(),
+                owner_scope: false,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        for uri in [
+            "/api/v1/k8s/snapshot?context=--token=bad",
+            "/api/v1/k8s/snapshot?namespace=Invalid_NS",
+            "/api/v1/k8s/snapshot?node_id=bad%0Anode",
+        ] {
+            let (status, _) = call_route(test_state(), uri, test_user(ws), None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "expected 400 for {uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unavailable_when_only_wildcard_or_foreign_nodes_exist() {
+        let ws = Uuid::now_v7();
+        let other_ws = Uuid::now_v7();
+        let state = test_state();
+        let _rx_wild = register_node(&state, ws, "wildcard-node", vec!["job:*"]);
+        let _rx_other = register_node(&state, other_ws, "foreign-node", vec!["job:k8s_snapshot"]);
+
+        let (status, body) = call_route(state, "/api/v1/k8s/snapshot", test_user(ws), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["available"], json!(false));
+        assert_eq!(body["tainted"], json!(true));
+        assert_eq!(body["capable_runner_nodes"], json!([]));
+        assert!(body["snapshot"].is_null());
+    }
+
+    #[tokio::test]
+    async fn dispatches_to_explicit_capable_node_and_strips_extra_fields() {
+        let ws = Uuid::now_v7();
+        let state = test_state();
+        let mut conn = register_node(&state, ws, "host-1", vec!["job:k8s_snapshot"]);
+
+        let (status, _) = call_route(
+            state.clone(),
+            "/api/v1/k8s/snapshot?node_id=missing",
+            test_user(ws),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let jobs = Arc::clone(&state.node_jobs);
+        let responder = tokio::spawn(async move {
+            let frame = conn.rx.recv().await.expect("expected job frame");
+            let ServerFrame::NodeJobRequest(req) = frame else {
+                panic!("expected NodeJobRequest frame");
+            };
+            assert_eq!(req.kind, NodeJobKind::K8sSnapshot);
+            assert_eq!(req.payload["context"], json!("gke_vesper"));
+            assert_eq!(req.payload["namespace"], json!("vesper"));
+            assert!(req.secrets.is_empty());
+            jobs.handle_result(
+                "host-1",
+                NodeJobResult {
+                    job_id: req.job_id,
+                    kind: NodeJobKind::K8sSnapshot,
+                    ok: true,
+                    output: json!({
+                        "provider": "gcp",
+                        "active_context": "gke_vesper",
+                        "collected_at": "2026-12-19T23:00:00Z",
+                        "elapsed_ms": 120,
+                        "total_pods": 0,
+                        "truncated": false,
+                        "rogue_secret": "should-be-dropped",
+                        "contexts": [],
+                        "nodes": [],
+                        "deployments": [],
+                        "replica_sets": [],
+                        "pods": [],
+                        "services": [],
+                        "ingresses": []
+                    }),
+                    error: None,
+                },
+            );
+        });
+
+        let (status, body) = call_route(
+            state,
+            "/api/v1/k8s/snapshot?context=gke_vesper&namespace=vesper&node_id=host-1",
+            test_user(ws),
+            None,
+        )
+        .await;
+        responder.await.unwrap();
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["available"], json!(true));
+        assert_eq!(body["tainted"], json!(true));
+        assert_eq!(body["runner_node_id"], json!("host-1"));
+        assert_eq!(body["snapshot"]["provider"], json!("gcp"));
+        assert!(body["snapshot"].get("rogue_secret").is_none());
+    }
+}
