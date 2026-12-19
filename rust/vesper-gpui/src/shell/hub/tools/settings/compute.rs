@@ -394,10 +394,14 @@ impl Workspace {
         }
         body = body.child(envs_card);
 
-        if array(v, "runners").is_empty() {
+        let online_runners: Vec<&Value> = array(v, "runners")
+            .iter()
+            .filter(|r| r["online"] != false)
+            .collect();
+        if online_runners.is_empty() {
             return body.child(meta("No online runners reported."));
         }
-        for r in array(v, "runners") {
+        for r in online_runners {
             let id = field(r, "id");
             let snapshot = snapshots.iter().find(|s| s["runner_id"] == id);
             let storage = storage
@@ -605,38 +609,57 @@ impl Workspace {
             )
         }
         for (i, r) in array(v, "runners").iter().enumerate() {
+            let id = field(r, "id");
+            let id_sel = id.to_owned();
             let capacity = slots(r);
             let used = n(r, "running");
             let online = r["online"] != false;
+            let health_id = id_sel.clone();
             let health = if online {
                 pref_status("Online", GREEN)
             } else {
                 pref_status("Offline", GOLD)
-            };
+            }
+            .debug_selector(move || {
+                format!(
+                    "runner-health-{}-{health_id}",
+                    if online { "online" } else { "offline" }
+                )
+            });
             let mut load = row().child(label(if online {
                 format!("{used} / {capacity}")
             } else {
                 "—".into()
             }));
             if online && capacity <= 10 {
-                load = load.child(row().gap(px(4.)).children((0..capacity).map(|j| {
-                    div().size(px(12.)).rounded(px(3.)).bg(rgb(if j < used {
-                        BLUE
-                    } else {
-                        BORDER
-                    }))
-                })))
+                let bar_id = id_sel.clone();
+                load = load.child(
+                    row()
+                        .gap(px(4.))
+                        .debug_selector(move || format!("runner-load-bar-{bar_id}"))
+                        .children((0..capacity).map(|j| {
+                            div().size(px(12.)).rounded(px(3.)).bg(rgb(if j < used {
+                                BLUE
+                            } else {
+                                BORDER
+                            }))
+                        })),
+                )
             }
             let backend = match field(r, "backend") {
                 "microvm" => "MicroVM",
+                "host" => "Host",
+                "bwrap" => "Bubblewrap",
+                "fake" => "Fake",
                 k => k,
             };
             let report = last_report(field(r, "heartbeat_at"));
             list = list.when(i > 0, |p| p.child(rule())).child(
                 pref_row()
                     .min_h(px(60.))
+                    .debug_selector(move || format!("runner-row-{id_sel}"))
                     .child(hig::icon(Glyph::Monitor, MUTED, 18.))
-                    .child(setting(field(r, "id"), backend.to_owned()))
+                    .child(setting(id, backend.to_owned()))
                     .child(health.when(wide, |h| h.w(rems(10.))))
                     .child(load.when(wide, |l| l.w(rems(13.))))
                     .child(meta(report).when(wide, |m| m.w(rems(10.)))),
@@ -744,5 +767,75 @@ mod tests {
             seen.iter()
                 .any(|(m, p)| *m == Method::POST && p == "/api/v1/vm-deps/pin/refresh")
         );
+    }
+
+    #[gpui::test]
+    fn runners_overview_renders_node_link_runners_online_with_load_bars(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let mut view = None;
+        let handle = cx.open_window(size(px(1100.), px(900.)), |w, cx| {
+            let ws = cx.new(|cx| {
+                let mut s = Workspace::new(w, cx);
+                s.client = Some(crate::live::settings_fixture(cx, move |_, path, _| {
+                    match path {
+                        "/api/v1/runner" => json!({
+                            "online": true,
+                            "slots": 10,
+                            "busy": 1,
+                            "queued": 0,
+                            "runners": [
+                                {"id":"mac-liam-s-macbook-pro-microvm","backend":"microvm","max_concurrent":4,"running":1,"online":true,"version":"0.9.4","heartbeat_at":"2026-12-19T07:42:12Z"},
+                                {"id":"vesper-runner-0","backend":"host","max_concurrent":2,"running":0,"online":true,"version":"0.9.4","heartbeat_at":"2026-12-19T07:41:58Z"},
+                                {"id":"mac-liam-s-macbook-pro-host","backend":"host","max_concurrent":4,"running":0,"online":true,"version":"0.9.4","heartbeat_at":"2026-12-19T07:42:12Z"},
+                                {"id":"offline-node","backend":"host","max_concurrent":2,"running":0,"online":false,"version":"0.9.4"}
+                            ]
+                        }),
+                        _ => json!({}),
+                    }
+                }));
+                s
+            });
+            view = Some(ws.clone());
+            gpui_component::Root::new(ws, w, cx)
+        });
+        let ws = view.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+
+        ui.update(|w, cx| ws.update(cx, |s, cx| s.settings_page("runners", w, cx)));
+        ui.run_until_parked();
+
+        for (row_sel, health_sel, bar_sel) in [
+            (
+                "runner-row-mac-liam-s-macbook-pro-microvm",
+                "runner-health-online-mac-liam-s-macbook-pro-microvm",
+                "runner-load-bar-mac-liam-s-macbook-pro-microvm",
+            ),
+            (
+                "runner-row-vesper-runner-0",
+                "runner-health-online-vesper-runner-0",
+                "runner-load-bar-vesper-runner-0",
+            ),
+            (
+                "runner-row-mac-liam-s-macbook-pro-host",
+                "runner-health-online-mac-liam-s-macbook-pro-host",
+                "runner-load-bar-mac-liam-s-macbook-pro-host",
+            ),
+        ] {
+            assert!(ui.debug_bounds(row_sel).is_some(), "missing row {row_sel}");
+            assert!(
+                ui.debug_bounds(health_sel).is_some(),
+                "missing Online badge {health_sel}"
+            );
+            assert!(
+                ui.debug_bounds(bar_sel).is_some(),
+                "missing load bar {bar_sel}"
+            );
+        }
+        assert!(ui.debug_bounds("runner-row-offline-node").is_some());
+        assert!(
+            ui.debug_bounds("runner-health-offline-offline-node")
+                .is_some()
+        );
+        assert!(ui.debug_bounds("runner-load-bar-offline-node").is_none());
     }
 }

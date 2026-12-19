@@ -217,16 +217,7 @@ impl Workspace {
                 .collect(),
             v["online"] == true,
             v["starting"] == true,
-            array(v, "runners")
-                .iter()
-                .map(|r| ShSetRunnerSlotInput {
-                    backend: string(r, "backend"),
-                    max_concurrent: r["slot_limit"]
-                        .as_i64()
-                        .unwrap_or(i64::MAX)
-                        .min(n(r, "max_concurrent")),
-                })
-                .collect(),
+            online_runner_slots(v),
         );
         let ready = checklist.iter().filter(|s| s.done).count();
         let total = checklist.len();
@@ -613,6 +604,38 @@ impl Workspace {
         }
         section
     }
+}
+
+fn online_runner_slots(v: &Value) -> Vec<ShSetRunnerSlotInput> {
+    array(v, "runners")
+        .iter()
+        .filter(|r| r["online"] != false)
+        .map(|r| ShSetRunnerSlotInput {
+            backend: string(r, "backend"),
+            max_concurrent: r["slot_limit"]
+                .as_i64()
+                .unwrap_or(i64::MAX)
+                .min(n(r, "max_concurrent")),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn setup_checklist_excludes_offline_runners() {
+    let v = json!({
+        "runners": [
+            {"id": "live-1", "backend": "microvm", "max_concurrent": 4, "online": true},
+            {"id": "live-legacy", "backend": "fake", "max_concurrent": 2, "slot_limit": 1},
+            {"id": "down-1", "backend": "host", "max_concurrent": 8, "online": false}
+        ]
+    });
+    let slots = online_runner_slots(&v);
+    assert_eq!(slots.len(), 2);
+    assert_eq!(slots[0].backend, "microvm");
+    assert_eq!(slots[0].max_concurrent, 4);
+    assert_eq!(slots[1].backend, "fake");
+    assert_eq!(slots[1].max_concurrent, 1);
 }
 
 #[cfg(all(test, feature = "snapshots"))]
