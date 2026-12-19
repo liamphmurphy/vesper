@@ -601,6 +601,27 @@ async fn download_with_resume(
     Ok(())
 }
 
+/// The longest Unix socket path `vesper-vz` can bind: macOS's
+/// `sockaddr_un.sun_path` holds 104 bytes, the terminating NUL included.
+const MAX_UNIX_SOCKET_PATH: usize = 103;
+
+/// Where `vesper-vz` listens for the VMs under `vm_dir`: `vm_dir/vesper-vz.sock`
+/// when that fits a Unix socket path, otherwise a short name in the per-user
+/// temp directory keyed by `vm_dir`. A runner the Mac app contributes keeps
+/// its VMs under `contributed-runners/<profile>/microvm/vm`, which is too long.
+pub fn vz_socket_path(vm_dir: &Path) -> PathBuf {
+    vz_socket_path_in(vm_dir, &std::env::temp_dir())
+}
+
+fn vz_socket_path_in(vm_dir: &Path, temp_dir: &Path) -> PathBuf {
+    let preferred = vm_dir.join("vesper-vz.sock");
+    if preferred.as_os_str().len() <= MAX_UNIX_SOCKET_PATH {
+        return preferred;
+    }
+    let digest = Sha256::digest(vm_dir.as_os_str().as_encoded_bytes());
+    temp_dir.join(format!("vesper-vz-{}.sock", &hex::encode(digest)[..16]))
+}
+
 /// Supervised `vesper-vz` helper process listening on a Unix domain socket.
 pub struct VzProcess {
     child: Child,
@@ -669,6 +690,27 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "#!/bin/sh\n").unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn vz_socket_path_moves_long_vm_dirs_to_temp() {
+        let tmp = Path::new("/var/folders/ab/abcdefghijklmnopqrstuvwxyz0000gn/T");
+        let short = Path::new("/Users/me/Library/Application Support/vesper-desktop/vm");
+        assert_eq!(vz_socket_path_in(short, tmp), short.join("vesper-vz.sock"));
+
+        let long = Path::new(
+            "/Users/someone/Library/Application Support/vesper-desktop/contributed-runners/remote-00000000-0000-0000-0000-000000000000/microvm/vm",
+        );
+        let sock = vz_socket_path_in(long, tmp);
+        assert_eq!(sock.parent(), Some(tmp));
+        assert!(
+            sock.as_os_str().len() <= MAX_UNIX_SOCKET_PATH,
+            "{}",
+            sock.display()
+        );
+        assert_eq!(sock, vz_socket_path_in(long, tmp), "stable per VM dir");
+        let other = long.parent().unwrap().join("vm2");
+        assert_ne!(sock, vz_socket_path_in(&other, tmp), "distinct per VM dir");
     }
 
     #[test]

@@ -460,7 +460,7 @@ async fn build_microvm_backend_with_rootfs(
                             )
                         },
                     )?;
-                let sock = vm_dir.join("vesper-vz.sock");
+                let sock = vz::vz_socket_path(vm_dir);
                 let proc = VzProcess::spawn(&vz_bin, sock.clone()).await?;
                 (sock, Some(proc))
             };
