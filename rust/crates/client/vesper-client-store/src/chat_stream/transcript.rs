@@ -321,9 +321,15 @@ pub fn cs_split_streaming_source_list(markdown: String) -> CsStreamingSourcesRes
         };
     };
 
-    let mut listed = line_sources(&remainder);
+    let mut listed = if is_incomplete_streaming_source_line(&remainder) {
+        Vec::new()
+    } else {
+        line_sources(&remainder)
+    };
     for tail in &lines[idx + 1..] {
-        listed.extend(line_sources(tail));
+        if !is_incomplete_streaming_source_line(tail) {
+            listed.extend(line_sources(tail));
+        }
     }
 
     let mut end = idx;
@@ -1266,6 +1272,26 @@ fn match_sources_heading(line: &str) -> Option<(bool, String)> {
         return None;
     }
     Some((has_colon, rest.to_string()))
+}
+
+fn is_incomplete_streaming_source_line(line: &str) -> bool {
+    let mut rest = line;
+    while let Some(pos) = rest.find("](") {
+        let after = &rest[pos + 2..];
+        let Some(close) = after.find(')') else {
+            return true;
+        };
+        rest = &after[close + 1..];
+    }
+    let mut rest = line;
+    while let Some(pos) = rest.find("[[") {
+        let after = &rest[pos + 2..];
+        let Some(close) = after.find("]]") else {
+            return true;
+        };
+        rest = &after[close + 2..];
+    }
+    false
 }
 
 fn line_sources(line: &str) -> Vec<CsListedSource> {

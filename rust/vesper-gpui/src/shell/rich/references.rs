@@ -412,7 +412,7 @@ pub(super) fn strip(
         let titles: Vec<(Option<i64>, String)> =
             refs.into_iter().map(|r| (r.number, r.title)).collect();
         return Some((
-            div().my_1().flex().items_start().child(bubble::Sources {
+            Some(div().my_1().flex().items_start().child(bubble::Sources {
                 citation: Some(preview.clone()),
                 id: format!("sources-stream-{id}"),
                 count,
@@ -430,7 +430,7 @@ pub(super) fn strip(
                     }
                     list
                 },
-            }),
+            })),
             preview,
         ));
     }
