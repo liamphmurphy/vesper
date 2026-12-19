@@ -10,10 +10,16 @@
 //! in the turn's events and settlement, which `persist_turn_completion` stores.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Instant;
 
 use tokio_util::sync::CancellationToken;
+use vesper_harness::login_files::is_login_file;
 use vesper_node::turn_code::TurnCode;
-use vesper_node_proto::{PreparedTurnSpec, TurnJobRequest, TurnJobResult};
+use vesper_node::{
+    MAX_GATE_CHECK_OUTPUT_BYTES, PrGateJobPayload, PushStageJobPayload,
+    parse_checks_from_gates_yaml, zeroize_bundle, zeroize_string,
+};
+use vesper_node_proto::{PreparedTurnSpec, TurnJobKind, TurnJobRequest, TurnJobResult};
 use vesper_runner::engine::backend::{ExecSpec, shell_quote};
 use vesper_runner::engine::checkpoint::{
     CHECKPOINT_LOGIN_IN_HISTORY, CHECKPOINT_PUSHED, checkpoint_commit_script,
@@ -33,11 +39,14 @@ const BASE_CONFIG: &str = "vesper.base";
 const GIT_STEP_TIMEOUT_SECS: u64 = 120;
 const REMOTE_REFS_MARKER: &str = "--vesper-remote-refs--";
 const RECORDED_BRANCHES_MARKER: &str = "--vesper-recorded-branches--";
-
-/// The error a zero-DB microVM node returns for PR gate and push staging jobs.
-pub(super) const ZERO_DB_JOB_UNSUPPORTED: &str = "PR gates and push staging don't run on a \
-     remote microVM runner yet. Switch this chat to Host to run them on this Mac, or push \
-     from the turn with git";
+const PUSH_HEAD_MARKER: &str = "--vesper-push-head--";
+const REVIEW_BASE_BRANCH_MARKER: &str = "--vesper-review-base-branch--";
+const REVIEW_BASE_SHA_MARKER: &str = "--vesper-review-base-sha--";
+const REVIEW_STATS_MARKER: &str = "--vesper-review-stats--";
+const REVIEW_PATCH_MARKER: &str = "--vesper-review-patch--";
+const REVIEW_COMMITS_MARKER: &str = "--vesper-review-commits--";
+const REVIEW_CONFIG_MARKER: &str = "--vesper-review-config--";
+const REVIEW_END_MARKER: &str = "--vesper-review-end--";
 
 /// The checkpoint a zero-DB turn pushed, or why it couldn't.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -181,14 +190,193 @@ fn redact_env(sensitive: &[String]) -> HashMap<String, String> {
         .collect()
 }
 
-pub(super) fn unsupported_job(req: TurnJobRequest) -> TurnJobResult {
+fn validate_git_ref(label: &str, value: &str) -> Result<(), String> {
+    let v = value.trim();
+    if v.is_empty()
+        || v.starts_with('-')
+        || v.contains("..")
+        || v.contains("//")
+        || v.ends_with(".lock")
+        || v.bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(format!("invalid {label}: {value:?}"));
+    }
+    Ok(())
+}
+
+/// Filters `git status --porcelain` lines, ignoring Vesper runtime directories
+/// and harness login files (mirroring `vesper_node::git::check_git_clean_worktree`).
+pub(super) fn filter_dirty_worktree_lines(raw: &str) -> Vec<&str> {
+    raw.lines()
+        .filter(|line| {
+            if line.len() < 4 {
+                return !line.trim().is_empty();
+            }
+            let path_part = line[3..].trim().trim_matches('"');
+            !(path_part == ".vesper-run"
+                || path_part.starts_with(".vesper-run/")
+                || path_part == ".lazyagents"
+                || path_part.starts_with(".lazyagents/")
+                || is_login_file(path_part))
+        })
+        .collect()
+}
+
+/// Builds the guest-VM script that resolves `branch`, pushes it to `origin`
+/// (optionally to `staging_ref` with `--force-with-lease` when `force` is set),
+/// and optionally prints the staged review fields delimited by markers.
+pub(super) fn push_stage_script(
+    dir: &str,
+    branch: &str,
+    staging_ref: Option<&str>,
+    force: bool,
+) -> String {
+    let cd_target = if dir.is_empty() { "." } else { dir };
+    let target_ref = staging_ref.map(str::trim).filter(|s| !s.is_empty());
+    let push_flags = if force {
+        "--no-verify --force-with-lease"
+    } else {
+        "--no-verify"
+    };
+    let mut script = format!(
+        "set -eu\n\
+         cd -- {}\n\
+         git remote get-url origin >/dev/null 2>&1 || {{ echo 'refusing to push: the checkout has no origin remote' >&2; exit 2; }}\n\
+         head_sha=$(git rev-parse --verify {})\n\
+         [ -n \"$head_sha\" ] || {{ echo 'git rev-parse returned empty SHA' >&2; exit 2; }}\n",
+        shell_quote(cd_target),
+        shell_quote(branch),
+    );
+    match target_ref {
+        Some(sr) => {
+            script.push_str(&format!(
+                "refspec=\"${{head_sha}}:{sr}\"\n\
+                 git push {push_flags} origin \"$refspec\"\n\
+                 printf '%s\\n%s\\n' '{PUSH_HEAD_MARKER}' \"$head_sha\"\n"
+            ));
+        }
+        None => {
+            script.push_str(&format!(
+                "if [ {} = 'HEAD' ]; then\n\
+                   dest=$(git symbolic-ref --quiet --short HEAD) || {{ echo 'refusing to push a detached HEAD without a staging ref' >&2; exit 2; }}\n\
+                 else\n\
+                   dest={}\n\
+                 fi\n\
+                 case \"$dest\" in refs/*) refspec=\"${{head_sha}}:$dest\" ;; *) refspec=\"${{head_sha}}:refs/heads/$dest\" ;; esac\n\
+                 git push {push_flags} origin \"$refspec\"\n\
+                 printf '%s\\n%s\\n' '{PUSH_HEAD_MARKER}' \"$head_sha\"\n",
+                shell_quote(branch),
+                shell_quote(branch),
+            ));
+        }
+    }
+    if target_ref.is_some() {
+        script.push_str(&format!(
+            "base_branch=$(git ls-remote --symref origin HEAD | sed -n 's|^ref: refs/heads/\\(.*\\)\\tHEAD$|\\1|p' | head -n 1)\n\
+             [ -n \"$base_branch\" ] || {{ echo 'Set a default branch on origin before requesting a push.' >&2; exit 3; }}\n\
+             git fetch --no-tags origin \"refs/heads/$base_branch\"\n\
+             tip=$(git rev-parse --verify 'FETCH_HEAD^{{commit}}')\n\
+             base_sha=$(git merge-base \"$tip\" \"$head_sha\")\n\
+             printf '%s\\n%s\\n' '{REVIEW_BASE_BRANCH_MARKER}' \"$base_branch\"\n\
+             printf '%s\\n%s\\n' '{REVIEW_BASE_SHA_MARKER}' \"$base_sha\"\n\
+             printf '%s\\n' '{REVIEW_STATS_MARKER}'\n\
+             git diff --no-ext-diff --no-textconv -M --numstat -z \"$base_sha\" \"$head_sha\" --\n\
+             printf '\\n%s\\n' '{REVIEW_PATCH_MARKER}'\n\
+             git diff --no-ext-diff --no-textconv -M -p \"$base_sha\" \"$head_sha\" --\n\
+             printf '\\n%s\\n' '{REVIEW_COMMITS_MARKER}'\n\
+             git log -100 --format='%H%x1f%s%x1e' \"$base_sha..$head_sha\" --\n\
+             printf '\\n%s\\n' '{REVIEW_CONFIG_MARKER}'\n\
+             if [ -n \"$(git ls-tree \"$tip\" -- .vesper/gates.yaml)\" ]; then\n\
+               git show \"$tip:.vesper/gates.yaml\"\n\
+             elif [ -n \"$(git ls-tree \"$tip\" -- .vesper/gates.yml)\" ]; then\n\
+               git show \"$tip:.vesper/gates.yml\"\n\
+             fi\n\
+             printf '\\n%s\\n' '{REVIEW_END_MARKER}'\n"
+        ));
+    }
+    script
+}
+
+fn between_markers<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let start_line = format!("{start}\n");
+    let (_, rest) = text.split_once(&start_line)?;
+    let (body, _) = rest.split_once(end)?;
+    Some(body)
+}
+
+/// Parses stdout from [`push_stage_script`] into `(head_sha, review)`.
+pub(super) fn parse_push_stage_output(
+    out: &str,
+    collect_review: bool,
+) -> Result<(String, serde_json::Value), String> {
+    let (_, after_head) = out
+        .split_once(&format!("{PUSH_HEAD_MARKER}\n"))
+        .ok_or_else(|| "push stage output missing head SHA".to_string())?;
+    let head_sha = after_head
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .ok_or_else(|| "push stage returned empty head SHA".to_string())?
+        .to_string();
+    if !collect_review {
+        return Ok((head_sha, serde_json::Value::Null));
+    }
+    let base_branch = between_markers(out, REVIEW_BASE_BRANCH_MARKER, REVIEW_BASE_SHA_MARKER)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "staged review missing base branch".to_string())?;
+    let base_sha = between_markers(out, REVIEW_BASE_SHA_MARKER, REVIEW_STATS_MARKER)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "staged review missing base SHA".to_string())?;
+    let stats = between_markers(out, REVIEW_STATS_MARKER, REVIEW_PATCH_MARKER)
+        .ok_or_else(|| "staged review missing diff stats".to_string())?
+        .trim_end_matches('\n')
+        .as_bytes();
+    let patch = between_markers(out, REVIEW_PATCH_MARKER, REVIEW_COMMITS_MARKER)
+        .ok_or_else(|| "staged review missing diff patch".to_string())?
+        .trim_end_matches('\n');
+    let commits = between_markers(out, REVIEW_COMMITS_MARKER, REVIEW_CONFIG_MARKER)
+        .ok_or_else(|| "staged review missing commits".to_string())?
+        .trim_end_matches('\n');
+    let config = between_markers(out, REVIEW_CONFIG_MARKER, REVIEW_END_MARKER)
+        .ok_or_else(|| "staged review missing gate config".to_string())?
+        .trim_end_matches('\n');
+    let files = vesper_runner::engine::codechanges::parse_code_changes(stats, patch, false)
+        .map_err(|_| "Incomplete staged diff. Request a fresh review.".to_string())?;
+    let review = serde_json::json!({
+        "base_branch": base_branch,
+        "base_sha": base_sha,
+        "files": files,
+        "commits": commits,
+        "config": config,
+    });
+    if review.to_string().len() > 3 * 1024 * 1024 {
+        return Err("Review exceeds 3 MiB. Split the change and request another push.".to_string());
+    }
+    Ok((head_sha, review))
+}
+
+fn gate_fail_result(req: &TurnJobRequest, error: String) -> TurnJobResult {
     TurnJobResult {
-        job_id: req.job_id,
-        run_id: req.run_id,
-        kind: req.kind,
+        job_id: req.job_id.clone(),
+        run_id: req.run_id.clone(),
+        kind: TurnJobKind::PrGate,
         ok: false,
         result: serde_json::Value::Null,
-        error: Some(ZERO_DB_JOB_UNSUPPORTED.to_string()),
+        error: Some(error),
+    }
+}
+
+fn push_fail_result(req: &TurnJobRequest, error: String) -> TurnJobResult {
+    TurnJobResult {
+        job_id: req.job_id.clone(),
+        run_id: req.run_id.clone(),
+        kind: TurnJobKind::PushStage,
+        ok: false,
+        result: serde_json::Value::Null,
+        error: Some(error),
     }
 }
 
@@ -390,6 +578,365 @@ impl MicroVmNodeTurnExecutor {
         }
         out
     }
+
+    /// Executes a zero-DB `PrGate` job inside the run's guest VM, mirroring
+    /// `ProcessTurnExecutor::execute_pr_gate_job`.
+    pub(super) async fn execute_pr_gate_job(
+        &self,
+        req: TurnJobRequest,
+        cancel: CancellationToken,
+    ) -> TurnJobResult {
+        let payload: PrGateJobPayload = match serde_json::from_value(req.payload.clone()) {
+            Ok(p) => p,
+            Err(err) => {
+                return gate_fail_result(&req, format!("invalid pr_gate job payload: {err}"));
+            }
+        };
+
+        let repo_dir = match payload
+            .directory
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty() && *d != ".")
+        {
+            Some(dir) => match checkout_dir(dir) {
+                Some(d) => d,
+                None => {
+                    return gate_fail_result(
+                        &req,
+                        format!("unsafe gate directory outside workspace: {dir:?}"),
+                    );
+                }
+            },
+            None => String::new(),
+        };
+
+        let sensitive: Vec<String> = payload.env.values().cloned().collect();
+        let redact_map = redact_env(&sensitive);
+        let gate_env: HashMap<String, String> = payload.env.into_iter().collect();
+
+        let checks = if payload.checks.is_empty() && payload.op.as_deref() != Some("infer") {
+            let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
+            let read_script = format!(
+                "cd -- {} 2>/dev/null || exit 0\n\
+                 if [ -f .vesper/gates.yaml ]; then cat .vesper/gates.yaml\n\
+                 elif [ -f .vesper/gates.yml ]; then cat .vesper/gates.yml\n\
+                 fi\n",
+                shell_quote(cd_target)
+            );
+            match self
+                .git_step(
+                    &cancel,
+                    &req.run_id,
+                    "vesper-pr-gate-config",
+                    read_script,
+                    HashMap::new(),
+                )
+                .await
+            {
+                Ok((0, raw)) => parse_checks_from_gates_yaml(&raw),
+                Ok(_) | Err(_) => Vec::new(),
+            }
+        } else {
+            payload.checks
+        };
+
+        let mut receipts = Vec::new();
+        let mut failed_names = Vec::new();
+
+        if payload.clean_worktree {
+            let started = Instant::now();
+            let cd_target = if repo_dir.is_empty() { "." } else { &repo_dir };
+            let script = format!(
+                "cd -- {} && git status --porcelain --ignore-submodules=dirty",
+                shell_quote(cd_target)
+            );
+            match self
+                .git_step(
+                    &cancel,
+                    &req.run_id,
+                    "vesper-pr-gate-clean",
+                    script,
+                    gate_env.clone(),
+                )
+                .await
+            {
+                Ok((code, out)) => {
+                    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                    let dirty = if code == 0 {
+                        filter_dirty_worktree_lines(&out)
+                    } else {
+                        Vec::new()
+                    };
+                    let passed = code == 0 && dirty.is_empty();
+                    if !passed {
+                        failed_names.push("clean_worktree".to_string());
+                    }
+                    let output = if code == 0 {
+                        dirty.join("\n")
+                    } else {
+                        redact(out.trim(), &redact_map)
+                    };
+                    receipts.push(serde_json::json!({
+                        "name": "clean_worktree",
+                        "passed": passed,
+                        "exit_code": code,
+                        "duration_ms": duration_ms,
+                        "output": output,
+                    }));
+                }
+                Err(err) => {
+                    if cancel.is_cancelled() {
+                        return gate_fail_result(&req, "cancelled".to_string());
+                    }
+                    return gate_fail_result(&req, redact(&err, &redact_map));
+                }
+            }
+        }
+
+        for check in checks {
+            if cancel.is_cancelled() {
+                return gate_fail_result(&req, "cancelled".to_string());
+            }
+            let started = Instant::now();
+            let timeout_secs = check
+                .timeout_secs
+                .or(payload.timeout_secs)
+                .filter(|&s| s > 0);
+            let spec = ExecSpec {
+                name: format!("vesper-pr-gate-{}", req.job_id),
+                argv: vec!["sh".to_string(), "-lc".to_string(), check.command.clone()],
+                env: gate_env.clone(),
+                dir: repo_dir.clone(),
+                files: HashMap::new(),
+                networks: Vec::new(),
+            };
+            match self
+                .run_exec_capture(&cancel, &req.run_id, spec, timeout_secs)
+                .await
+            {
+                Ok((code, out)) => {
+                    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                    let passed = code == 0;
+                    if !passed {
+                        failed_names.push(check.name.clone());
+                    }
+                    let mut combined = redact(&out, &redact_map);
+                    if combined.len() > MAX_GATE_CHECK_OUTPUT_BYTES {
+                        combined
+                            .truncate(combined.floor_char_boundary(MAX_GATE_CHECK_OUTPUT_BYTES));
+                    }
+                    receipts.push(serde_json::json!({
+                        "name": check.name,
+                        "command": check.command,
+                        "passed": passed,
+                        "exit_code": code,
+                        "duration_ms": duration_ms,
+                        "output": if code == 124 && combined.trim().is_empty() {
+                            "check timed out".to_string()
+                        } else {
+                            combined.trim().to_string()
+                        },
+                    }));
+                }
+                Err(_) if cancel.is_cancelled() => {
+                    return gate_fail_result(&req, "cancelled".to_string());
+                }
+                Err(err) => {
+                    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+                    failed_names.push(check.name.clone());
+                    receipts.push(serde_json::json!({
+                        "name": check.name,
+                        "command": check.command,
+                        "passed": false,
+                        "exit_code": serde_json::Value::Null,
+                        "duration_ms": duration_ms,
+                        "output": redact(&err.to_string(), &redact_map),
+                    }));
+                }
+            }
+        }
+
+        let all_passed = failed_names.is_empty();
+        let error = (!all_passed).then(|| format!("PR gates failed: {}", failed_names.join(", ")));
+        TurnJobResult {
+            job_id: req.job_id,
+            run_id: req.run_id,
+            kind: TurnJobKind::PrGate,
+            ok: all_passed,
+            result: serde_json::json!({
+                "passed": all_passed,
+                "checks": receipts,
+            }),
+            error,
+        }
+    }
+
+    /// Executes a zero-DB `PushStage` job inside the run's guest VM, mirroring
+    /// `ProcessTurnExecutor::execute_push_stage_job`.
+    pub(super) async fn execute_push_stage_job(
+        &self,
+        req: TurnJobRequest,
+        cancel: CancellationToken,
+    ) -> TurnJobResult {
+        let mut payload: PushStageJobPayload = match serde_json::from_value(req.payload.clone()) {
+            Ok(p) => p,
+            Err(err) => {
+                return push_fail_result(&req, format!("invalid push_stage job payload: {err}"));
+            }
+        };
+
+        let branch = payload.branch.trim().to_string();
+        if let Err(err) = validate_git_ref("branch", &branch) {
+            zeroize_bundle(&mut payload.credentials);
+            return push_fail_result(&req, err);
+        }
+
+        let remote = payload
+            .remote
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("origin")
+            .to_string();
+        if remote != "origin" {
+            zeroize_bundle(&mut payload.credentials);
+            return push_fail_result(
+                &req,
+                format!("refusing to push to remote {remote:?}: only origin may be pushed to"),
+            );
+        }
+
+        let staging_ref = payload
+            .staging_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        if let Some(ref sr) = staging_ref
+            && let Err(err) = validate_git_ref("staging_ref", sr)
+        {
+            zeroize_bundle(&mut payload.credentials);
+            return push_fail_result(&req, err);
+        }
+
+        let repo_dir = match payload
+            .target_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty() && *d != ".")
+        {
+            Some(dir) => match checkout_dir(dir) {
+                Some(d) => d,
+                None => {
+                    zeroize_bundle(&mut payload.credentials);
+                    return push_fail_result(
+                        &req,
+                        format!("unsafe target_dir outside workspace: {dir:?}"),
+                    );
+                }
+            },
+            None => String::new(),
+        };
+
+        let mut git_env: HashMap<String, String> = payload.env.into_iter().collect();
+        for (k, v) in &payload.credentials.env {
+            git_env.insert(k.clone(), v.clone());
+        }
+        if let Some(name) = payload
+            .credentials
+            .git_author_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            git_env
+                .entry("GIT_AUTHOR_NAME".to_string())
+                .or_insert_with(|| name.to_string());
+            git_env
+                .entry("GIT_COMMITTER_NAME".to_string())
+                .or_insert_with(|| name.to_string());
+        }
+        if let Some(email) = payload
+            .credentials
+            .git_author_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            git_env
+                .entry("GIT_AUTHOR_EMAIL".to_string())
+                .or_insert_with(|| email.to_string());
+            git_env
+                .entry("GIT_COMMITTER_EMAIL".to_string())
+                .or_insert_with(|| email.to_string());
+        }
+
+        let mut sensitive: Vec<String> = payload.credentials.env.values().cloned().collect();
+        if let Some(ref key) = payload.credentials.ssh_private_key {
+            sensitive.push(key.clone());
+        }
+        let redact_map = redact_env(&sensitive);
+        zeroize_bundle(&mut payload.credentials);
+
+        let script = push_stage_script(&repo_dir, &branch, staging_ref.as_deref(), payload.force);
+        let step_res = self
+            .git_step(
+                &cancel,
+                &req.run_id,
+                "vesper-push-stage",
+                script,
+                git_env.clone(),
+            )
+            .await;
+        for value in git_env.values_mut() {
+            zeroize_string(value);
+        }
+
+        let (code, text) = match step_res {
+            Ok(pair) => pair,
+            Err(err) => {
+                if cancel.is_cancelled() {
+                    return push_fail_result(&req, "cancelled".to_string());
+                }
+                return push_fail_result(&req, redact(&err, &redact_map));
+            }
+        };
+        if code != 0 {
+            return push_fail_result(
+                &req,
+                format!(
+                    "git push {remote} {branch} failed (exit {code}): {}",
+                    redact(text.trim(), &redact_map)
+                ),
+            );
+        }
+
+        let (head_sha, review) = match parse_push_stage_output(&text, staging_ref.is_some()) {
+            Ok(parsed) => parsed,
+            Err(err) => return push_fail_result(&req, err),
+        };
+        let encoded_review = review.to_string();
+        if staging_ref.is_some() && redact(&encoded_review, &redact_map) != encoded_review {
+            return push_fail_result(
+                &req,
+                "The review contains a credential. Remove it before requesting a push.".to_string(),
+            );
+        }
+
+        TurnJobResult {
+            job_id: req.job_id,
+            run_id: req.run_id,
+            kind: TurnJobKind::PushStage,
+            ok: true,
+            result: serde_json::json!({
+                "branch": branch,
+                "head_sha": head_sha,
+                "review": review,
+            }),
+            error: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -556,5 +1103,95 @@ mod tests {
             &checkpoint_push_script("missing", "refs/vesper/checkpoints/x"),
         );
         assert!(!out.contains(CHECKPOINT_PUSHED));
+    }
+
+    #[test]
+    fn filter_dirty_worktree_lines_ignores_runtime_and_login_files() {
+        let raw = "?? .vesper-run/tmp\n?? .lazyagents/state\n M .claude.json\n M src/main.rs\n";
+        assert_eq!(filter_dirty_worktree_lines(raw), vec![" M src/main.rs"]);
+        assert!(filter_dirty_worktree_lines("?? .vesper-run/a\n").is_empty());
+    }
+
+    #[test]
+    fn validate_git_ref_accepts_normal_refs_and_rejects_bad_ones() {
+        assert!(validate_git_ref("branch", "feat/microvm-remote").is_ok());
+        assert!(validate_git_ref("staging_ref", "refs/vesper/staging/abc").is_ok());
+        for bad in ["", "-x", "a..b", "a//b", "a.lock", "a b", "a\nb"] {
+            assert!(validate_git_ref("branch", bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn push_stage_script_pushes_branch_and_collects_staged_review() {
+        use std::path::Path;
+        use std::process::Command;
+
+        fn ok(dir: &Path, script: &str) -> String {
+            let out = Command::new("sh")
+                .args(["-c", script])
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "Tester")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Tester")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("run sh");
+            assert!(
+                out.status.success(),
+                "{script} failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        ok(
+            root,
+            "git init -q --bare origin.git && git -C origin.git symbolic-ref HEAD refs/heads/main",
+        );
+        ok(
+            root,
+            "git init -q -b main app && cd app && echo one > a.txt && git add a.txt && \
+             git commit -qm one && git remote add origin ../origin.git && git push -q origin main",
+        );
+        ok(
+            root,
+            "cd app && git checkout -qb feat/stage && echo two >> a.txt && git commit -qam two",
+        );
+        let expected_sha = ok(root, "git -C app rev-parse feat/stage")
+            .trim()
+            .to_string();
+
+        // Direct push without staging_ref returns null review.
+        let out = ok(root, &push_stage_script("app", "feat/stage", None, false));
+        let (head, review) = parse_push_stage_output(&out, false).expect("parse direct push");
+        assert_eq!(head, expected_sha);
+        assert!(review.is_null());
+        assert_eq!(
+            ok(root, "git -C origin.git rev-parse refs/heads/feat/stage").trim(),
+            expected_sha
+        );
+
+        // Staged push collects base_branch, base_sha, files, and commits.
+        let staging_ref = "refs/vesper/staging/job-1";
+        let out = ok(
+            root,
+            &push_stage_script("app", "feat/stage", Some(staging_ref), false),
+        );
+        let (head, review) = parse_push_stage_output(&out, true).expect("parse staged push");
+        assert_eq!(head, expected_sha);
+        assert_eq!(
+            ok(root, &format!("git -C origin.git rev-parse {staging_ref}")).trim(),
+            expected_sha
+        );
+        assert_eq!(review["base_branch"], "main");
+        assert_eq!(review["files"].as_array().map(Vec::len), Some(1));
+        assert!(
+            review["commits"]
+                .as_str()
+                .is_some_and(|c| c.contains(&expected_sha))
+        );
     }
 }
