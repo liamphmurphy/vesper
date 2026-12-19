@@ -292,13 +292,14 @@ pub async fn ended_runs_with_workspace<'e>(
     db: impl PgExecutor<'e>,
     skip: &[Uuid],
 ) -> sqlx::Result<Vec<Uuid>> {
-    let rows = ended_runs_with_workspace_policy(db, skip, None, None).await?;
+    let rows = ended_runs_with_workspace_policy(db, skip, None, None, None).await?;
     Ok(rows.into_iter().map(|r| r.id).collect())
 }
 
 /// Like [`ended_runs_with_workspace`], plus optional bounded retention for
-/// failed/cancelled non-chat runs (`failed_before`) and a retry cap for stuck
-/// checkpoints (`checkpoint_abandon_before`). It doesn't require
+/// failed/cancelled non-chat runs (`failed_before`), a retry cap for stuck
+/// checkpoints (`checkpoint_abandon_before`) and a recheck of workspaces
+/// kept before `kept_recheck_before`. It doesn't require
 /// `runs.workspace_volume` (Node Link microVM runs never set it): the sweeper
 /// asks the backend whether each run still has a workspace.
 pub async fn ended_runs_with_workspace_policy<'e>(
@@ -306,9 +307,17 @@ pub async fn ended_runs_with_workspace_policy<'e>(
     skip: &[Uuid],
     failed_before: Option<DateTime<Utc>>,
     checkpoint_abandon_before: Option<DateTime<Utc>>,
+    kept_recheck_before: Option<DateTime<Utc>>,
 ) -> sqlx::Result<Vec<EndedRunWorkspace>> {
-    ended_runs_with_workspace_filtered(db, skip, None, failed_before, checkpoint_abandon_before)
-        .await
+    ended_runs_with_workspace_filtered(
+        db,
+        skip,
+        None,
+        failed_before,
+        checkpoint_abandon_before,
+        kept_recheck_before,
+    )
+    .await
 }
 
 /// Like [`ended_runs_with_workspace_policy`], limited to `on_disk`: the run
@@ -322,6 +331,7 @@ pub async fn ended_runs_with_workspace_on_disk<'e>(
     on_disk: &[Uuid],
     failed_before: Option<DateTime<Utc>>,
     checkpoint_abandon_before: Option<DateTime<Utc>>,
+    kept_recheck_before: Option<DateTime<Utc>>,
 ) -> sqlx::Result<Vec<EndedRunWorkspace>> {
     ended_runs_with_workspace_filtered(
         db,
@@ -329,6 +339,7 @@ pub async fn ended_runs_with_workspace_on_disk<'e>(
         Some(on_disk),
         failed_before,
         checkpoint_abandon_before,
+        kept_recheck_before,
     )
     .await
 }
@@ -339,6 +350,7 @@ async fn ended_runs_with_workspace_filtered<'e>(
     on_disk: Option<&[Uuid]>,
     failed_before: Option<DateTime<Utc>>,
     checkpoint_abandon_before: Option<DateTime<Utc>>,
+    kept_recheck_before: Option<DateTime<Utc>>,
 ) -> sqlx::Result<Vec<EndedRunWorkspace>> {
     sqlx::query_as(
         r#"SELECT r.id,
@@ -361,12 +373,14 @@ WHERE (
   AND r.id <> ALL($1::uuid[]) -- workspaces on another backend
   AND ($4::uuid[] IS NULL OR r.id = ANY($4::uuid[])) -- only what this host holds
   -- A checkpoint that kept the workspace (files it can't save) keeps it until
-  -- the next turn: retrying would only log `workspace_kept` again. One kept
-  -- only for `lost+found` (an ext4 disk's root, which the stray-file check
-  -- now ignores) is retried, so the disks it pinned are reclaimed.
+  -- the next turn, or until it is rechecked ($5): by then its commits may
+  -- have been pushed, or its pull request merged. One kept only for
+  -- `lost+found` (an ext4 disk's root, which the stray-file check now
+  -- ignores) is retried, so the disks it pinned are reclaimed.
   AND NOT EXISTS (SELECT 1 FROM run_events e
     WHERE e.run_id = r.id AND e.type = 'lifecycle' AND e.payload->>'state' = 'workspace_kept'
       AND e.payload->'files' IS DISTINCT FROM '["lost+found"]'::jsonb
+      AND ($5::timestamptz IS NULL OR e.at > $5::timestamptz)
       AND e.at > coalesce((SELECT max(t.started_at) FROM run_turns t WHERE t.run_id = r.id), '-infinity'))
   -- Work too big to checkpoint fails the same way until it changes: wait for
   -- a turn after the last failure (engine::checkpoint::CHECKPOINT_TOO_LARGE),
@@ -390,6 +404,76 @@ LIMIT 100
     .bind(failed_before)
     .bind(checkpoint_abandon_before)
     .bind(on_disk)
+    .bind(kept_recheck_before)
+    .fetch_all(db)
+    .await
+}
+
+/// An ended run whose workspace is on a node that frees it itself once the
+/// control plane says so (`NodeJobKind::WorkspaceRelease`).
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct NodeWorkspaceRelease {
+    pub run_id: Uuid,
+    pub workspace_id: Uuid,
+    pub node_id: String,
+}
+
+/// Ended runs whose workspace one of `node_ids` holds and hasn't released or
+/// kept since the run's last turn: the same runs `ended_runs_with_workspace`
+/// gives a host that sweeps itself. A kept workspace comes back once its
+/// `workspace_kept` is older than `kept_recheck_before`; a failed or
+/// cancelled run that isn't a chat only once it ended before
+/// `failed_before`. Oldest first.
+pub async fn node_workspaces_to_release<'e>(
+    db: impl PgExecutor<'e>,
+    node_ids: &[String],
+    kept_recheck_before: DateTime<Utc>,
+    failed_before: DateTime<Utc>,
+    limit: i64,
+) -> sqlx::Result<Vec<NodeWorkspaceRelease>> {
+    sqlx::query_as(
+        r#"SELECT r.id AS run_id, r.workspace_id, r.assigned_node_id AS node_id
+FROM runs r
+WHERE r.assigned_node_id = ANY($1::text[])
+  AND (
+    r.state = 'completed'
+    OR (r.purpose IN ('chat', 'space_coordinator') AND r.state IN ('failed', 'cancelled'))
+    OR (r.state IN ('failed', 'cancelled')
+        AND coalesce(r.ended_at, r.updated_at, r.created_at) <= $3::timestamptz)
+  )
+  AND EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id)
+  AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status IN ('pending', 'running'))
+  AND NOT EXISTS (SELECT 1 FROM run_events e
+    WHERE e.run_id = r.id AND e.type = 'lifecycle'
+      AND (e.payload->>'state' = 'workspace_released'
+        OR (e.payload->>'state' = 'workspace_kept' AND e.at > $2::timestamptz))
+      AND e.at > coalesce((SELECT max(t.started_at) FROM run_turns t WHERE t.run_id = r.id), '-infinity'))
+ORDER BY coalesce(r.ended_at, r.updated_at)
+LIMIT $4"#,
+    )
+    .bind(node_ids)
+    .bind(kept_recheck_before)
+    .bind(failed_before)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+/// Head commits of the pull requests Vesper pushed for `run_id`'s chat. They
+/// are on the remote even when a checkout's remote-tracking refs say
+/// otherwise: pushes go out from a staging repository.
+pub async fn chat_pushed_commits<'e>(
+    db: impl PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        r#"SELECT DISTINCT p.head_sha FROM push_requests p
+WHERE p.state = 'pushed' AND p.head_sha IS NOT NULL AND p.head_sha <> ''
+  AND (p.run_id = $1
+    OR p.chat_id = (SELECT m.session_id FROM chat_messages m WHERE m.run_id = $1 LIMIT 1))
+LIMIT 200"#,
+    )
+    .bind(run_id)
     .fetch_all(db)
     .await
 }
@@ -556,19 +640,34 @@ pub async fn host_folder_workspaces<'e>(
 
 /// IdleChatRuns: chat segments waiting on the person with no activity since
 /// the cutoff and no turn queued or running; the runner ends them so their
-/// workspace is freed.
+/// workspace is freed. With `merged_cutoff`, a segment idle since then whose
+/// pull requests have all merged or closed (and that has none still being
+/// pushed) ends too.
 pub async fn idle_chat_runs<'e>(
     db: impl PgExecutor<'e>,
     cutoff: DateTime<Utc>,
+    merged_cutoff: Option<DateTime<Utc>>,
 ) -> sqlx::Result<Vec<RunWorkspaceRow>> {
     sqlx::query_as(
         "SELECT r.id, r.workspace_id FROM runs r
-WHERE r.purpose IN ('chat', 'space_coordinator') AND r.state = 'waiting' AND r.updated_at < $1::timestamptz
+WHERE r.purpose IN ('chat', 'space_coordinator') AND r.state = 'waiting'
+  AND (r.updated_at < $1::timestamptz
+    -- A segment whose pull requests have all merged (or closed) is done
+    -- sooner: what it was for has landed.
+    OR ($2::timestamptz IS NOT NULL AND r.updated_at < $2::timestamptz
+      AND EXISTS (SELECT 1 FROM push_requests p
+        WHERE p.run_id = r.id AND p.state = 'pushed' AND p.pr_url IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM push_requests p
+        WHERE p.run_id = r.id
+          AND (p.state IN ('staging', 'pending', 'pushing')
+            OR (p.state = 'pushed' AND p.pr_url IS NOT NULL
+              AND coalesce(p.pr_state, 'open') NOT IN ('merged', 'closed'))))))
   AND NOT EXISTS (SELECT 1 FROM run_turns t WHERE t.run_id = r.id AND t.status IN ('pending', 'running'))
 ORDER BY r.updated_at
 LIMIT 20",
     )
     .bind(cutoff)
+    .bind(merged_cutoff)
     .fetch_all(db)
     .await
 }

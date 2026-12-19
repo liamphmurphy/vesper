@@ -13,7 +13,8 @@ use uuid::Uuid;
 use super::execution::Ctx;
 use super::runner_lifecycle::Runner;
 use super::storage::{
-    DEFAULT_CHECKPOINT_RETRY_TTL, DEFAULT_FAILED_WORKSPACE_TTL, ORPHAN_DIR_GRACE,
+    DEFAULT_CHECKPOINT_RETRY_TTL, DEFAULT_FAILED_WORKSPACE_TTL, KEPT_WORKSPACE_RECHECK,
+    ORPHAN_DIR_GRACE, checkpoint_retry_delay,
 };
 use crate::store::{chat as qc, runner as qr};
 
@@ -79,6 +80,7 @@ impl Runner {
             .checkpoint_retry_ttl
             .unwrap_or(DEFAULT_CHECKPOINT_RETRY_TTL);
         let checkpoint_abandon_before = (!ckpt_retry_ttl.is_zero()).then(|| ago(ckpt_retry_ttl));
+        let kept_recheck_before = Some(ago(KEPT_WORKSPACE_RECHECK));
         // With storage to list, only runs whose directory is on this host are
         // candidates: Node Link runs never set `runs.workspace_volume`, so
         // nothing else bounds the query to workspaces that still exist.
@@ -102,6 +104,7 @@ impl Runner {
                     &on_disk,
                     failed_before,
                     checkpoint_abandon_before,
+                    kept_recheck_before,
                 )
                 .await
             }
@@ -120,6 +123,7 @@ impl Runner {
                         &on_disk,
                         failed_before,
                         checkpoint_abandon_before,
+                        kept_recheck_before,
                     )
                     .await
                 }
@@ -129,6 +133,7 @@ impl Runner {
                         &skip,
                         failed_before,
                         checkpoint_abandon_before,
+                        kept_recheck_before,
                     )
                     .await
                 }
@@ -146,6 +151,9 @@ impl Runner {
                 return;
             }
             let id = row.id;
+            if !self.checkpoint_retry_due(id) {
+                continue;
+            }
             // Only the backend holding a workspace can save and remove it.
             if let Ok(false) = self
                 .backend
@@ -161,6 +169,37 @@ impl Runner {
             self.cleanup_with_policy(ctx, id, row.checkpoint_abandoned)
                 .await;
         }
+    }
+
+    /// Whether the sweep may try `id`'s checkpoint now: not while a run whose
+    /// checkpoint keeps failing waits out [`checkpoint_retry_delay`].
+    pub(crate) fn checkpoint_retry_due(&self, id: Uuid) -> bool {
+        self.checkpoint_retries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .is_none_or(|(_, next)| std::time::Instant::now() >= *next)
+    }
+
+    /// Records a failed checkpoint before cleanup; returns the failures in a row.
+    pub(crate) fn note_checkpoint_failure(&self, id: Uuid) -> u32 {
+        let mut retries = self
+            .checkpoint_retries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = retries
+            .entry(id)
+            .or_insert((0, std::time::Instant::now()));
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = std::time::Instant::now() + checkpoint_retry_delay(entry.0);
+        entry.0
+    }
+
+    pub(crate) fn clear_checkpoint_retry(&self, id: Uuid) {
+        self.checkpoint_retries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
     }
 
     /// The minute pass of [`Runner::run_host_sweeps`]: ends idle chat

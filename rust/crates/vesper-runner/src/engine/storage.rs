@@ -23,6 +23,19 @@ pub const DEFAULT_FAILED_WORKSPACE_TTL: Duration = Duration::from_secs(72 * 3600
 /// workspace disk can be reclaimed.
 pub const DEFAULT_CHECKPOINT_RETRY_TTL: Duration = Duration::from_secs(24 * 3600);
 
+/// How long a workspace kept for unsaved work waits before the sweep checks
+/// it again: by then its commits may have been pushed, or its pull request
+/// merged.
+pub const KEPT_WORKSPACE_RECHECK: Duration = Duration::from_secs(12 * 3600);
+
+/// How long the sweep waits before retrying a run whose checkpoint failed
+/// `failures` times in a row: a minute, doubling to at most an hour.
+#[must_use]
+pub fn checkpoint_retry_delay(failures: u32) -> Duration {
+    let exp = failures.saturating_sub(1).min(6);
+    Duration::from_secs(60u64 << exp).min(Duration::from_secs(3600))
+}
+
 /// Default soft physical disk cap for `StateDir/runs/` (100 GiB).
 pub const DEFAULT_MAX_RUNS_DISK_BYTES: u64 = 100 * 1024 * 1024 * 1024;
 

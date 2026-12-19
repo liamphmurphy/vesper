@@ -357,6 +357,10 @@ pub struct Runner {
     /// Ended runs whose workspace is on the other backend, so they don't
     /// crowd this runner's sweeps. Only a sweep touches it (one at a time).
     pub(crate) other_backend: Mutex<Vec<Uuid>>,
+    /// Ended runs whose checkpoint before cleanup failed: how many times in a
+    /// row, and when the sweep may try again (see
+    /// [`super::storage::checkpoint_retry_delay`]).
+    pub(crate) checkpoint_retries: Mutex<HashMap<Uuid, (u32, std::time::Instant)>>,
     pub(crate) wg: WaitGroup,
     /// Serialises worktree creation, merges and removal per workspace within
     /// this process (`wt_lock`).
@@ -485,6 +489,7 @@ impl Runner {
             usage_checks: AtomicI32::new(0),
             war_rooms: AtomicI32::new(0),
             other_backend: Mutex::new(Vec::new()),
+            checkpoint_retries: Mutex::new(HashMap::new()),
             wg: WaitGroup::default(),
             wt_locks: Default::default(),
             pr_gate_hist: PrGateCommandCache::default(),
@@ -1037,7 +1042,8 @@ impl Runner {
     pub async fn cleanup_with_policy(&self, ctx: &Ctx, run_id: Uuid, abandon_checkpoint: bool) {
         if let Err(err) = self.checkpoint(ctx, run_id).await {
             if !abandon_checkpoint {
-                tracing::warn!(run = %run_id, %err, "checkpoint before discarding workspace");
+                let failures = self.note_checkpoint_failure(run_id);
+                tracing::warn!(run = %run_id, %err, failures, "checkpoint before discarding workspace");
                 return;
             }
             if self.backend.holds_only_copy() {
@@ -1082,6 +1088,7 @@ impl Runner {
             tracing::warn!(run = %run_id, %err, "remove workspace");
             return;
         }
+        self.clear_checkpoint_retry(run_id);
         let _ = cancellable(ctx, async {
             qr::set_run_workspace(&self.pool, run_id, None)
                 .await

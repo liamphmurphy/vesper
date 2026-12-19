@@ -299,6 +299,8 @@ pub struct ProcessTurnExecutor {
     /// Runs with a live `contained` turn on this node (count of turns): its
     /// subagent and gate jobs run contained too.
     contained_runs: Arc<std::sync::Mutex<BTreeMap<String, usize>>>,
+    /// Runs with any turn executing here: storage reclaim leaves them be.
+    active_runs: crate::storage::ActiveRuns,
 }
 
 struct ChatChild(tokio::process::Child);
@@ -372,6 +374,7 @@ impl ProcessTurnExecutor {
             cfg,
             blobs,
             contained_runs: Arc::default(),
+            active_runs: crate::storage::ActiveRuns::default(),
             sessions: Default::default(),
         };
         crate::sandbox::make_process_undumpable();
@@ -387,6 +390,13 @@ impl ProcessTurnExecutor {
             tracing::warn!(removed, "removed stale turn credential scratch dirs");
         }
         removed
+    }
+
+    /// Runs with a turn executing on this node, for the storage janitor and
+    /// workspace release handler.
+    #[must_use]
+    pub fn active_runs(&self) -> crate::storage::ActiveRuns {
+        self.active_runs.clone()
     }
 
     /// Resolves the per-run workspace path `<data_dir>/workspaces/<run_id>`.
@@ -2388,6 +2398,7 @@ impl ProcessTurnExecutor {
                 return Err(NodeError::Cancelled);
             }
 
+            let _active = self.active_runs.enter(&ctx.spec.run_id);
             let mut timer = TurnTimer::start();
             // A contained turn's processes (and its subagent and gate jobs)
             // run sandboxed; refuse early where that can't be enforced.

@@ -588,6 +588,16 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     let mut workload_handler = None;
     let mut config_handler = None;
     let mut microvm = None;
+    // Reported in the heartbeat; a process node's janitor also reclaims its
+    // idle workspaces' build output (a microVM node's live in VM disks).
+    let disk_stats = vesper_node::SharedDiskStats::default();
+    let mut janitor = vesper_node::StorageJanitorConfig {
+        data_dir: args.data_dir.clone(),
+        workspaces_dir: None,
+        active: vesper_node::ActiveRuns::default(),
+        stats: Arc::clone(&disk_stats),
+        idle_reclaim_after: vesper_node::storage::DEFAULT_IDLE_RECLAIM_AFTER,
+    };
     // A process node lists the harnesses it can run; a microVM node's image
     // carries them all, so it lists none (any harness).
     let mut harness_caps = Vec::new();
@@ -639,13 +649,26 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
                 ))
                 .register(&mut registry);
             }
-            Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)))
+            let process = Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+            let workspaces_dir = args.data_dir.join("workspaces");
+            registry.register(
+                vesper_node_proto::NodeJobKind::WorkspaceRelease,
+                Arc::new(vesper_node::ProcessWorkspaceReleaseHandler::new(
+                    workspaces_dir.clone(),
+                    process.active_runs(),
+                )),
+            );
+            janitor.workspaces_dir = Some(workspaces_dir);
+            janitor.active = process.active_runs();
+            process
         }
     };
+    tokio::spawn(vesper_node::run_storage_janitor(janitor, cancel.clone()));
 
     let mut link_cfg = NodeLinkConfig::new(&creds.server_url, &creds.node_token, &creds.node_id)
         .with_slot_limit(slot_limit);
     link_cfg.ac_only = ac_only;
+    link_cfg.disk_stats_source = Some(disk_stats);
     if let Some(name) = args
         .name
         .as_deref()
@@ -837,13 +860,15 @@ pub async fn spawn_loopback_node_link_with_executor(
         None,
         None,
         Vec::new(),
+        None,
     )
     .await
 }
 
 /// Attaches an in-process loopback [`NodeLinkClient`] over `127.0.0.1` / `localhost`
 /// with a caller-supplied [`TurnExecutor`], host job handlers, managed workload
-/// handlers, and runtime config callbacks.
+/// handlers, and runtime config callbacks. With `storage`, the node reports
+/// its disk figures and runs the storage janitor until it shuts down.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_loopback_node_link_full(
     server_url: &str,
@@ -855,6 +880,7 @@ pub async fn spawn_loopback_node_link_full(
     workload_handler: Option<Arc<dyn vesper_node::WorkloadHandler>>,
     config_handler: Option<vesper_node::NodeConfigHandler>,
     extra_capabilities: Vec<String>,
+    storage: Option<vesper_node::StorageJanitorConfig>,
 ) -> anyhow::Result<LoopbackNodeLinkHandle> {
     let base_url = validate_loopback_server_url(server_url)?;
     let mut cfg = NodeLinkConfig::new(&base_url, node_token, node_id)
@@ -875,6 +901,7 @@ pub async fn spawn_loopback_node_link_full(
         cfg.isolation = ISOLATION_HOST.to_string();
     }
     cfg.capabilities.extend(extra_capabilities);
+    cfg.disk_stats_source = storage.as_ref().map(|j| Arc::clone(&j.stats));
     let mut job_registry = job_registry;
     mesh::configure(&mut cfg, &mut job_registry)?;
     let mut client = NodeLinkClient::new(cfg, executor)
@@ -890,6 +917,9 @@ pub async fn spawn_loopback_node_link_full(
     let active_slots_rx = client.subscribe_active_slots();
     let drained_rx = client.subscribe_drained();
     let cancel = CancellationToken::new();
+    if let Some(janitor) = storage {
+        tokio::spawn(vesper_node::run_storage_janitor(janitor, cancel.clone()));
+    }
     let task_cancel = cancel.clone();
     let join_handle = tokio::spawn(async move { client.run_until_shutdown(task_cancel).await });
 
@@ -1012,27 +1042,54 @@ pub async fn spawn_local_loopback_node(
     );
     let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir).with_sandbox_mode(sandbox_mode);
     let harness_caps = exec_cfg.harness_capabilities();
-    let executor: Arc<dyn TurnExecutor> =
-        Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+    let process = Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+    let workspaces_dir = data_dir.join("workspaces");
     let mut job_registry = vesper_node::NodeJobRegistry::new();
     job_registry.register(
         vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
         Arc::new(vesper_node::ProcessReadWorkspaceFileHandler::new(
-            data_dir.join("workspaces"),
+            workspaces_dir.clone(),
         )),
     );
+    // Nothing else in `vesper serve` sweeps this node's workspaces: the
+    // control plane releases ended runs' and the janitor keeps build output
+    // off a full disk.
+    job_registry.register(
+        vesper_node_proto::NodeJobKind::WorkspaceRelease,
+        Arc::new(vesper_node::ProcessWorkspaceReleaseHandler::new(
+            workspaces_dir.clone(),
+            process.active_runs(),
+        )),
+    );
+    let storage = process_node_janitor(&data_dir, workspaces_dir, &process);
     spawn_loopback_node_link_full(
         &base_url,
         node_token,
         LOOPBACK_APP_NODE_ID,
         slot_limit,
-        executor,
+        process,
         job_registry,
         None,
         None,
         harness_caps,
+        Some(storage),
     )
     .await
+}
+
+/// The storage janitor of a process node with workspaces under `workspaces_dir`.
+fn process_node_janitor(
+    data_dir: &Path,
+    workspaces_dir: PathBuf,
+    process: &ProcessTurnExecutor,
+) -> vesper_node::StorageJanitorConfig {
+    vesper_node::StorageJanitorConfig {
+        data_dir: data_dir.to_path_buf(),
+        workspaces_dir: Some(workspaces_dir),
+        active: process.active_runs(),
+        stats: vesper_node::SharedDiskStats::default(),
+        idle_reclaim_after: vesper_node::storage::DEFAULT_IDLE_RECLAIM_AFTER,
+    }
 }
 
 /// Directories searched when the login shell cannot report a `PATH` (an app launched
@@ -1150,10 +1207,12 @@ pub async fn spawn_local_host_node(
     let mut exec_cfg = base.with_extra_env(extra_env.clone());
     exec_cfg.binary_overrides = overrides;
     let harness_caps = exec_cfg.harness_capabilities();
-    let executor = wrap(
-        Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))),
-        extra_env,
-    );
+    let process = Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
+    // `vesper app`'s control Runner checkpoints and removes ended runs'
+    // workspaces here (`host_control_executor`), so this node takes no
+    // release jobs; the janitor still drops idle build output.
+    let storage = process_node_janitor(&data_dir, data_dir.join("workspaces"), &process);
+    let executor = wrap(process, extra_env);
     let mut job_registry = vesper_node::NodeJobRegistry::new();
     job_registry.register(
         vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
@@ -1171,6 +1230,7 @@ pub async fn spawn_local_host_node(
         None,
         None,
         harness_caps,
+        Some(storage),
     )
     .await
 }

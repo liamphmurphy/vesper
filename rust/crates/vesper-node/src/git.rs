@@ -49,10 +49,10 @@ pub struct SubagentWorktreeMergeOutcome {
     pub conflict_files: Vec<String>,
 }
 
-struct GitCmdOutput {
+pub(crate) struct GitCmdOutput {
     status_code: Option<i32>,
-    success: bool,
-    stdout: Vec<u8>,
+    pub(crate) success: bool,
+    pub(crate) stdout: Vec<u8>,
     /// Already redacted (see [`redact_git_text`]).
     stderr: String,
     /// Credential values to redact from anything quoted in an error.
@@ -60,12 +60,12 @@ struct GitCmdOutput {
 }
 
 impl GitCmdOutput {
-    fn stdout_trimmed(&self) -> String {
+    pub(crate) fn stdout_trimmed(&self) -> String {
         String::from_utf8_lossy(&self.stdout).trim().to_string()
     }
 
     /// NUL-separated stdout records (`-z` output), lossily decoded, empty ones dropped.
-    fn stdout_records(&self) -> Vec<String> {
+    pub(crate) fn stdout_records(&self) -> Vec<String> {
         self.stdout
             .split(|b| *b == 0)
             .map(|rec| String::from_utf8_lossy(rec).trim_matches('\n').to_string())
@@ -73,7 +73,7 @@ impl GitCmdOutput {
             .collect()
     }
 
-    fn error_detail(&self, context: &str) -> String {
+    pub(crate) fn error_detail(&self, context: &str) -> String {
         let stderr = self.stderr.trim();
         let stdout = redact_with(&self.stdout_trimmed(), &self.secrets);
         let code = self
@@ -428,7 +428,7 @@ pub fn redact_git_text(text: &str, cred_env: &BTreeMap<String, String>) -> Strin
     redact_with(text, &secret_values(cred_env))
 }
 
-async fn run_git(
+pub(crate) async fn run_git(
     cwd: &Path,
     cred_env: &BTreeMap<String, String>,
     extra_env: &[(&str, &OsStr)],
@@ -495,7 +495,7 @@ async fn run_git_input(
 
 /// Where a checkout's git metadata lives, verified to stay under a trusted root.
 #[derive(Debug, Clone)]
-struct RepoGitPaths {
+pub(crate) struct RepoGitPaths {
     /// Per-worktree git dir (`.git`, or `<common>/worktrees/<id>`).
     git_dir: PathBuf,
     /// Shared git dir (holds `config`, `objects`, `info/exclude`).
@@ -728,7 +728,7 @@ async fn scrub_config_file(file: &Path) -> Result<(), NodeError> {
 /// Makes an agent-written checkout safe for host-side git: verifies its git
 /// metadata stays under `root` and scrubs every repo-local config file of
 /// program-running keys. Call before any git command in such a checkout.
-async fn harden_repo(repo_dir: &Path, root: &Path) -> Result<RepoGitPaths, NodeError> {
+pub(crate) async fn harden_repo(repo_dir: &Path, root: &Path) -> Result<RepoGitPaths, NodeError> {
     let paths = resolve_repo_git_paths(repo_dir, root)?;
     let mut files = vec![
         paths.common_dir.join("config"),

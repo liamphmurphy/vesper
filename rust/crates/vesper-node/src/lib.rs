@@ -14,6 +14,7 @@ pub mod link;
 mod redact;
 mod safe_fs;
 mod sandbox;
+pub mod storage;
 pub mod timing;
 pub mod turn_code;
 pub mod turn_common;
@@ -48,6 +49,10 @@ pub use link::{
     TurnExecutionContext, TurnExecutor, TurnSettlement, WorkloadEntry, WorkloadRegistry,
     build_node_ws_url, decode_tunnel_binary_frame, detect_host_power_state,
     encode_tunnel_binary_frame, is_loopback_target_host,
+};
+pub use storage::{
+    ActiveRuns, ProcessWorkspaceReleaseHandler, SharedDiskStats, StorageJanitorConfig,
+    run_storage_janitor,
 };
 pub use timing::TurnTimer;
 pub use turn_common::{

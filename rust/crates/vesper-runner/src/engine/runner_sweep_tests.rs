@@ -306,6 +306,7 @@ async fn failed_non_chat_runs_expire_after_ttl_and_stuck_checkpoints_abandon() {
         &[],
         Some(now - chrono::Duration::hours(72)),
         Some(now - chrono::Duration::hours(24)),
+        None,
     )
     .await
     .expect("query ended runs with policy");

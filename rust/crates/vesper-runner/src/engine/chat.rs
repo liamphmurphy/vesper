@@ -91,6 +91,84 @@ pub async fn idle_chat(
 /// configured otherwise.
 pub const DEFAULT_CHAT_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(4 * 3600);
 
+/// How long a chat segment whose pull requests have all merged or closed
+/// stays open after its last activity.
+pub const MERGED_CHAT_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// Ends a batch of idle chat segments (see `idle_chat_runs`): idle for `ttl`
+/// ([`DEFAULT_CHAT_IDLE_TTL`] when zero), or for [`MERGED_CHAT_IDLE_TTL`]
+/// once their pull requests have all merged. Ending one completes its run,
+/// which lets the host holding its workspace free it; the chat's next
+/// message starts a new segment.
+pub async fn expire_idle_chat_segments(pool: &sqlx::PgPool, ttl: std::time::Duration) {
+    let ttl = if ttl.is_zero() {
+        DEFAULT_CHAT_IDLE_TTL
+    } else {
+        ttl
+    };
+    let now = Utc::now();
+    let cutoff = now - chrono::Duration::from_std(ttl).unwrap_or_default();
+    let merged_cutoff =
+        now - chrono::Duration::from_std(MERGED_CHAT_IDLE_TTL.min(ttl)).unwrap_or_default();
+    let ids = match qr::idle_chat_runs(pool, cutoff, Some(merged_cutoff)).await {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(%err, "idle chat runs");
+            return;
+        }
+    };
+    for row in ids {
+        if let Err(err) = end_idle_chat_segment(pool, row.id, row.workspace_id).await {
+            tracing::warn!(run = %row.id, %err, "end idle chat");
+        }
+    }
+}
+
+/// Ends chat segment `id` if it is still waiting with no turn running.
+pub async fn end_idle_chat_segment(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+) -> Result<(), AppError> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    // Session lock before run lock, like every chat mutation.
+    let chat = match lock_run_chat(&mut tx, id, workspace_id).await {
+        Ok(chat) => Some(chat),
+        // No chat holds this segment any more; still end it.
+        Err(err) if is_no_rows(&err) => None,
+        Err(err) => return Err(err),
+    };
+    let run = one(qs::lock_run(&mut *tx, id).await)?;
+    // A message may have arrived since the scan.
+    if run.state != "waiting" || chat.as_ref().is_some_and(|c| c.state == "running") {
+        return Ok(());
+    }
+    if one(qc::has_running_chat_turn(&mut *tx, id).await)? {
+        return Ok(());
+    }
+    one(qs::set_run_state(&mut *tx, id, "completed", None, Some("The chat went idle.")).await)?;
+    qr::drop_pending_turns(&mut *tx, id).await.map_err(db)?;
+    qs::expire_run_approvals(&mut *tx, id).await.map_err(db)?;
+    qs::add_run_event(
+        &mut *tx,
+        id,
+        "lifecycle",
+        &serde_json::json!({"state": "chat_segment_ended", "reason": "idle"}),
+    )
+    .await
+    .map_err(db)?;
+    if let Some(chat) = &chat
+        && chat.current_run_id == Some(id)
+        && matches!(chat.state.as_str(), "idle" | "failed")
+    {
+        one(qc::set_chat_run_state(&mut *tx, chat.id, None, &chat.state).await)?;
+    }
+    runs::recompute_agent_status(&mut tx, run.agent_id)
+        .await
+        .map_err(db)?;
+    tx.commit().await.map_err(db)
+}
+
 impl Runner {
     /// Answers a turn whose segment can't continue here (its session or
     /// workspace is gone, or on the other backend) from a new segment that
@@ -215,24 +293,7 @@ impl Runner {
     /// itself stays usable: its next message starts a new segment that gets
     /// the conversation so far as a handoff.
     pub async fn expire_idle_chats(&self, _ctx: &Ctx) {
-        let ttl = if self.cfg.chat_idle_ttl.is_zero() {
-            DEFAULT_CHAT_IDLE_TTL
-        } else {
-            self.cfg.chat_idle_ttl
-        };
-        let cutoff = chrono::Utc::now() - chrono::Duration::from_std(ttl).unwrap_or_default();
-        let ids = match qr::idle_chat_runs(&self.pool, cutoff).await {
-            Ok(ids) => ids,
-            Err(err) => {
-                tracing::warn!(%err, "idle chat runs");
-                return;
-            }
-        };
-        for row in ids {
-            if let Err(err) = self.expire_idle_chat(row.id, row.workspace_id).await {
-                tracing::warn!(run = %row.id, %err, "end idle chat");
-            }
-        }
+        expire_idle_chat_segments(&self.pool, self.cfg.chat_idle_ttl).await;
     }
 
     pub(crate) async fn expire_idle_chat(
@@ -240,43 +301,7 @@ impl Runner {
         id: Uuid,
         workspace_id: Uuid,
     ) -> Result<(), AppError> {
-        let mut tx = self.pool.begin().await.map_err(db)?;
-        // Session lock before run lock, like every chat mutation.
-        let chat = match lock_run_chat(&mut tx, id, workspace_id).await {
-            Ok(chat) => Some(chat),
-            // No chat holds this segment any more; still end it.
-            Err(err) if is_no_rows(&err) => None,
-            Err(err) => return Err(err),
-        };
-        let run = one(qs::lock_run(&mut *tx, id).await)?;
-        // A message may have arrived since the scan.
-        if run.state != "waiting" || chat.as_ref().is_some_and(|c| c.state == "running") {
-            return Ok(());
-        }
-        if one(qc::has_running_chat_turn(&mut *tx, id).await)? {
-            return Ok(());
-        }
-        one(qs::set_run_state(&mut *tx, id, "completed", None, Some("The chat went idle.")).await)?;
-        qr::drop_pending_turns(&mut *tx, id).await.map_err(db)?;
-        qs::expire_run_approvals(&mut *tx, id).await.map_err(db)?;
-        qs::add_run_event(
-            &mut *tx,
-            id,
-            "lifecycle",
-            &serde_json::json!({"state": "chat_segment_ended", "reason": "idle"}),
-        )
-        .await
-        .map_err(db)?;
-        if let Some(chat) = &chat
-            && chat.current_run_id == Some(id)
-            && matches!(chat.state.as_str(), "idle" | "failed")
-        {
-            one(qc::set_chat_run_state(&mut *tx, chat.id, None, &chat.state).await)?;
-        }
-        runs::recompute_agent_status(&mut tx, run.agent_id)
-            .await
-            .map_err(db)?;
-        tx.commit().await.map_err(db)
+        end_idle_chat_segment(&self.pool, id, workspace_id).await
     }
 
     /// Stores the images an image-generating chat copied into its outbox,

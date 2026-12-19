@@ -669,6 +669,9 @@ pub enum NodeJobKind {
     CachePrune,
     StoragePrune,
     WorkspaceCleanup,
+    /// Frees an ended run's workspace once the node has checked it holds no
+    /// unsaved work; see [`WorkspaceReleaseRequest`].
+    WorkspaceRelease,
     ChatImage,
     Inference,
     ReadWorkspaceFile,
@@ -688,12 +691,76 @@ impl NodeJobKind {
             Self::CachePrune => "job:cache_prune",
             Self::StoragePrune => "job:storage_prune",
             Self::WorkspaceCleanup => "job:workspace_cleanup",
+            Self::WorkspaceRelease => "job:workspace_release",
             Self::ChatImage => "job:chat_image",
             Self::Inference => "job:inference",
             Self::ReadWorkspaceFile => "job:read_workspace_file",
         }
     }
 }
+
+/// Payload of a [`NodeJobKind::WorkspaceRelease`] job: the control plane's
+/// go-ahead to free the workspace of `run_id`, an ended run this node held.
+///
+/// The node removes the workspace only when it holds no work that exists
+/// nowhere else. Otherwise it keeps it, drops its rebuildable build output
+/// (see [`BUILD_OUTPUT_DIRS`]) and reports what it kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceReleaseRequest {
+    pub run_id: String,
+    /// Commits Vesper itself pushed for the run's chat (its pull request
+    /// heads). They count as saved even where the checkout's own
+    /// remote-tracking refs never learned about them: pushes go out from a
+    /// staging repository, not from the checkout.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_commits: Vec<String>,
+}
+
+/// Result of a [`NodeJobKind::WorkspaceRelease`] job.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceReleaseOutcome {
+    /// The workspace was removed.
+    #[serde(default)]
+    pub removed: bool,
+    /// There was no workspace for the run on this node.
+    #[serde(default)]
+    pub missing: bool,
+    /// Places in the workspace holding unsaved work, relative to it; the
+    /// workspace was kept because of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
+    /// Bytes freed by removing the workspace.
+    #[serde(default)]
+    pub freed_bytes: u64,
+    /// Bytes of build output dropped from a kept workspace.
+    #[serde(default)]
+    pub reclaimed_bytes: u64,
+}
+
+/// Build output directories a node may delete from an idle workspace, each
+/// with the manifest that must sit beside it: everything in them is rebuilt
+/// by the project's own tooling. Only ever deleted when git ignores the
+/// directory and tracks nothing in it.
+pub const BUILD_OUTPUT_DIRS: &[(&str, &str)] = &[
+    ("target", "Cargo.toml"),
+    ("node_modules", "package.json"),
+    (".build", "Package.swift"),
+];
+
+/// Top-level workspace entries Vesper itself writes (rules files, run
+/// scratch, harness config). They are never anyone's work, so they don't
+/// keep a workspace. `lost+found` is the root of a microVM's `/workspace`
+/// ext4 disk.
+pub const VESPER_WORKSPACE_ENTRIES: &[&str] = &[
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".vesper-run",
+    ".lazyagents",
+    ".claude",
+    ".codex",
+    ".agents",
+    "lost+found",
+];
 
 /// Hard upper bound (25 MiB) for [`NodeJobKind::ReadWorkspaceFile`] reads,
 /// matching the Library/Knowledge file upload cap.

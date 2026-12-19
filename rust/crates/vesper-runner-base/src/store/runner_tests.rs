@@ -489,14 +489,14 @@ async fn chats_push_requests_and_environments() {
     let waiting = e.run("waiting", "chat").await;
     let cutoff = Utc::now() + Duration::minutes(1);
     assert_eq!(
-        idle_chat_runs(db, cutoff).await.unwrap(),
+        idle_chat_runs(db, cutoff, None).await.unwrap(),
         [RunWorkspaceRow {
             id: waiting,
             workspace_id: e.ws
         }]
     );
     assert!(
-        idle_chat_runs(db, Utc::now() - Duration::hours(1))
+        idle_chat_runs(db, Utc::now() - Duration::hours(1), None)
             .await
             .unwrap()
             .is_empty()
@@ -1089,4 +1089,191 @@ async fn claim_pending_turn_enforces_sticky_node_affinity_and_failover() {
         .unwrap()
         .expect("node-b must claim Turn 5 when owning node-a is ac_only on battery");
     assert_eq!(claimed_t5.id, t5);
+}
+
+impl Env {
+    async fn push_request(&self, chat: Uuid, run: Uuid, state: &str, pr_state: Option<&str>, head: &str) {
+        sqlx::query(
+            "INSERT INTO push_requests (workspace_id, user_id, chat_id, run_id, agent_id, repo_url, branch, title, state, pr_url, pr_number, pr_state, head_sha)
+             VALUES ($1, $2, $3, $4, $5, 'https://example.com/r.git', 'feat', 'Feat', $6, 'https://example.com/pr/7', 7, $7, $8)",
+        )
+        .bind(self.ws)
+        .bind(self.me)
+        .bind(chat)
+        .bind(run)
+        .bind(self.agent)
+        .bind(state)
+        .bind(pr_state)
+        .bind(head)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn age_run(&self, run: Uuid, hours: i64) {
+        sqlx::query("UPDATE runs SET updated_at = now() - make_interval(hours => $2::int) WHERE id = $1")
+            .bind(run)
+            .bind(i32::try_from(hours).unwrap())
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn lifecycle(&self, run: Uuid, payload: serde_json::Value, hours_ago: i64) {
+        sqlx::query(
+            "INSERT INTO run_events (run_id, type, payload, at) VALUES ($1, 'lifecycle', $2, now() - make_interval(hours => $3::int))",
+        )
+        .bind(run)
+        .bind(payload)
+        .bind(i32::try_from(hours_ago).unwrap())
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+}
+
+// A chat segment ends early once every pull request it opened has merged
+// (or closed), but not while one is open or still being pushed.
+#[tokio::test]
+async fn idle_chat_runs_end_merged_segments_early() {
+    let Some(e) = env().await else { return };
+    let db = &e.pool;
+    let chat = e.chat(None).await;
+    let merged = e.run("waiting", "chat").await;
+    let open = e.run("waiting", "chat").await;
+    let no_pr = e.run("waiting", "chat").await;
+    for run in [merged, open, no_pr] {
+        e.age_run(run, 1).await;
+    }
+    e.push_request(chat, merged, "pushed", Some("merged"), "a").await;
+    e.push_request(chat, open, "pushed", Some("merged"), "b").await;
+    e.push_request(chat, open, "pushed", Some("open"), "c").await;
+
+    let idle_cutoff = Utc::now() - Duration::hours(4);
+    let merged_cutoff = Utc::now() - Duration::minutes(15);
+    let ids: Vec<Uuid> = idle_chat_runs(db, idle_cutoff, Some(merged_cutoff))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, [merged]);
+    assert!(
+        idle_chat_runs(db, idle_cutoff, None).await.unwrap().is_empty(),
+        "without a merged cutoff only the idle TTL applies"
+    );
+
+    // Still being pushed: not done yet.
+    e.push_request(chat, merged, "pending", None, "d").await;
+    assert!(
+        idle_chat_runs(db, idle_cutoff, Some(merged_cutoff))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// Ended runs on a node come back for release until the node releases or
+// keeps the workspace; a kept one comes back once its recheck is due, and
+// a new turn makes all of it apply afresh.
+#[tokio::test]
+async fn node_workspaces_to_release_follows_release_and_kept_events() {
+    let Some(e) = env().await else { return };
+    let db = &e.pool;
+    let node = "contrib-node".to_string();
+    let assign = |run: Uuid, node: &'static str| {
+        let pool = db.clone();
+        async move {
+            sqlx::query("UPDATE runs SET assigned_node_id = $2 WHERE id = $1")
+                .bind(run)
+                .bind(node)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    let done = e.run("completed", "chat").await;
+    let released = e.run("completed", "chat").await;
+    let kept_recent = e.run("completed", "chat").await;
+    let kept_old = e.run("completed", "chat").await;
+    let running = e.run("running", "chat").await;
+    let elsewhere = e.run("completed", "chat").await;
+    let never_ran = e.run("completed", "chat").await;
+    for run in [done, released, kept_recent, kept_old, running] {
+        assign(run, "contrib-node").await;
+        e.turn(run, 1, "completed").await;
+    }
+    sqlx::query("UPDATE run_turns SET started_at = now() - interval '2 days' WHERE run_id = ANY($1)")
+        .bind(vec![done, released, kept_recent, kept_old, running])
+        .execute(db)
+        .await
+        .unwrap();
+    assign(elsewhere, "other-node").await;
+    e.turn(elsewhere, 1, "completed").await;
+    assign(never_ran, "contrib-node").await;
+    e.lifecycle(released, json!({"state": "workspace_released"}), 1).await;
+    e.lifecycle(kept_recent, json!({"state": "workspace_kept", "files": ["."]}), 1).await;
+    e.lifecycle(kept_old, json!({"state": "workspace_kept", "files": ["."]}), 24).await;
+
+    let recheck = Utc::now() - Duration::hours(12);
+    let failed = Utc::now() - Duration::hours(72);
+    let mut ids: Vec<Uuid> = node_workspaces_to_release(db, std::slice::from_ref(&node), recheck, failed, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| {
+            assert_eq!(r.node_id, node);
+            assert_eq!(r.workspace_id, e.ws);
+            r.run_id
+        })
+        .collect();
+    ids.sort();
+    let mut want = vec![done, kept_old];
+    want.sort();
+    assert_eq!(ids, want);
+
+    // A turn after the release: the run has a workspace on the node again.
+    let t = e.turn(released, 2, "completed").await;
+    sqlx::query("UPDATE run_turns SET started_at = now() WHERE id = $1")
+        .bind(t)
+        .execute(db)
+        .await
+        .unwrap();
+    let ids: Vec<Uuid> = node_workspaces_to_release(db, &[node], recheck, failed, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.run_id)
+        .collect();
+    assert!(ids.contains(&released));
+    assert!(
+        node_workspaces_to_release(db, &[], recheck, failed, 50)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn chat_pushed_commits_are_the_chats_pushed_heads() {
+    let Some(e) = env().await else { return };
+    let db = &e.pool;
+    let chat = e.chat(None).await;
+    let earlier = e.run("completed", "chat").await;
+    let current = e.run("completed", "chat").await;
+    sqlx::query(
+        "INSERT INTO chat_messages (session_id, seq, role, body_md, run_id) VALUES ($1, 1, 'assistant', 'hi', $2)",
+    )
+    .bind(chat)
+    .bind(current)
+    .execute(db)
+    .await
+    .unwrap();
+    e.push_request(chat, earlier, "pushed", Some("merged"), &"a".repeat(40)).await;
+    e.push_request(chat, current, "pushed", Some("open"), &"b".repeat(40)).await;
+    e.push_request(chat, current, "failed", None, &"c".repeat(40)).await;
+
+    let mut shas = chat_pushed_commits(db, current).await.unwrap();
+    shas.sort();
+    assert_eq!(shas, vec!["a".repeat(40), "b".repeat(40)]);
 }

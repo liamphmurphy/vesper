@@ -491,6 +491,9 @@ pub struct NodeLinkConfig {
     pub ac_only: bool,
     pub tailscale_addrs: Vec<String>,
     pub disk_stats: NodeDiskStats,
+    /// Live disk figures (see [`crate::storage::run_storage_janitor`]),
+    /// reported instead of `disk_stats` when set.
+    pub disk_stats_source: Option<crate::storage::SharedDiskStats>,
     pub version: String,
     pub reconnect_delay: Duration,
     pub max_reconnect_delay: Duration,
@@ -503,6 +506,19 @@ pub struct NodeLinkConfig {
 }
 
 impl NodeLinkConfig {
+    /// The disk figures to report now.
+    #[must_use]
+    pub fn current_disk_stats(&self) -> NodeDiskStats {
+        self.disk_stats_source.as_ref().map_or_else(
+            || self.disk_stats.clone(),
+            |s| {
+                s.read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            },
+        )
+    }
+
     #[must_use]
     pub fn new(
         server_url: impl Into<String>,
@@ -526,6 +542,7 @@ impl NodeLinkConfig {
             ac_only: false,
             tailscale_addrs: Vec::new(),
             disk_stats: NodeDiskStats::default(),
+            disk_stats_source: None,
             version: env!("CARGO_PKG_VERSION").to_string(),
             reconnect_delay: Duration::from_millis(200),
             max_reconnect_delay: Duration::from_secs(5),
@@ -1277,7 +1294,7 @@ impl NodeLinkClient {
             power_state: self.effective_power_state(),
             ac_only: self.config.ac_only,
             tailscale_addrs: self.config.tailscale_addrs.clone(),
-            disk_stats: self.config.disk_stats.clone(),
+            disk_stats: self.config.current_disk_stats(),
             version: self.config.version.clone(),
             pinned_chat_id: self.config.pinned_chat_id.clone(),
             running_leases: state.running_leases(),
@@ -1495,7 +1512,7 @@ impl NodeLinkClient {
             slot_limit: self.config.slot_limit,
             power_state: self.effective_power_state(),
             ac_only: self.config.ac_only,
-            disk_stats: self.config.disk_stats.clone(),
+            disk_stats: self.config.current_disk_stats(),
             running_turn_ids,
             tailscale_addrs: self.config.tailscale_addrs.clone(),
             capabilities: self.advertised_capabilities(),
