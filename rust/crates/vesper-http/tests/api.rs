@@ -224,12 +224,27 @@ async fn sign_in_link_sets_go_cookie_and_works_once() {
         .to_str()
         .unwrap()
         .to_owned();
+    let session = set_cookie.split(';').next().unwrap().to_owned();
     assert!(set_cookie.contains("; Path=/; Expires="), "{set_cookie}");
     assert!(
         set_cookie.ends_with("; HttpOnly; SameSite=Strict"),
         "{set_cookie}"
     );
     assert_eq!(body_text(resp).await, "<a href=\"/\">See Other</a>.\n\n");
+
+    // Following the post-sign-in redirect lands on the control-plane page.
+    let root = get(&app, "/", Some(&session)).await;
+    assert_eq!(root.status(), StatusCode::OK);
+    assert_eq!(
+        root.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(root.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(root.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(
+        body_text(root).await,
+        include_str!("../../vesper-http-base/assets/control_plane.html")
+    );
 
     for path in [
         link.as_str(),
@@ -267,6 +282,37 @@ async fn sign_in_link_sets_go_cookie_and_works_once() {
     assert!(page.contains("Sign in to Vesper") && page.contains(r#"name="login""#));
     let resp = get(&app, "/sign-in?error=invalid", None).await;
     assert_eq!(resp.status(), StatusCode::OK);
+    f.db.close().await;
+}
+
+#[tokio::test]
+async fn control_plane_root_redirects_unauthenticated_and_preserves_404() {
+    let Some(f) = fixture(true).await else { return };
+    let app = f.app();
+
+    for cookie in [None, Some("vesper_session=invalid-token")] {
+        let resp = get(&app, "/", cookie).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(resp.headers()[header::LOCATION], "/sign-in");
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    let cookie = sign_in(&f).await;
+    let resp = get(&app, "/", Some(&cookie)).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        body_text(resp).await,
+        include_str!("../../vesper-http-base/assets/control_plane.html")
+    );
+
+    let nope = get(&app, "/nope", Some(&cookie)).await;
+    assert_eq!(nope.status(), StatusCode::NOT_FOUND);
+    assert_eq!(body_text(nope).await, "404 page not found\n");
     f.db.close().await;
 }
 
@@ -592,6 +638,9 @@ async fn no_user_yet_is_503() {
         StatusCode::OK
     );
     assert_eq!(get(&app, "/sign-in", None).await.status(), StatusCode::OK);
+    let root = get(&app, "/", None).await;
+    assert_eq!(root.status(), StatusCode::SEE_OTHER);
+    assert_eq!(root.headers()[header::LOCATION], "/sign-in");
     f.db.close().await;
 }
 
@@ -606,6 +655,9 @@ async fn anonymous_api_skips_the_session_check() {
         get(&app, UNROUTED, None).await.status(),
         StatusCode::NOT_FOUND
     );
+    let root = get(&app, "/", None).await;
+    assert_eq!(root.status(), StatusCode::OK);
+    assert_eq!(root.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(status(&app, None).await["signed_in"], true);
     // Cross-origin writes are refused even so.
     let resp = send(

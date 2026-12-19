@@ -8,6 +8,7 @@
 
 pub mod chat_ports;
 pub mod cli_auth;
+pub mod control_plane;
 pub mod error;
 pub mod events;
 pub mod health;
@@ -42,6 +43,7 @@ use vesper_proto::health::HEALTH_PATH;
 use vesper_realtime::hub::Hub;
 use vesper_runner::runs::Service as RunsService;
 
+pub use control_plane::CONTROL_PLANE_PAGE;
 pub use error::ApiError;
 pub use health::Pinger;
 pub use middleware::CompanionAuth;
@@ -718,6 +720,7 @@ pub fn acting_user(ext: &axum::http::Extensions) -> Result<&User, ApiError> {
 pub fn assemble(mut state: AppState, routes: Router<AppState>, extra: Vec<Router>) -> Router {
     state.api_routes = Some(routes.clone());
     let mut app = Router::new()
+        .route(CONTROL_PLANE_PAGE, get(control_plane::page))
         .route(HEALTH_PATH, get(health::health))
         .route(SIGN_IN_PATH, get(signin::sign_in))
         .route(SIGN_IN_PAGE, get(signin::sign_in_page))
