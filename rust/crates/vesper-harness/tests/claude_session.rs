@@ -20,6 +20,26 @@ use vesper_harness::session::{
 
 const TURN: &str = include_str!("../testdata/claude-turn.jsonl");
 
+#[test]
+fn tool_free_session_requests_prose_deltas_without_enabling_tools() {
+    let mut turn = Turn::default();
+    turn.spec.harness_options.insert(
+        vesper_harness::agentdef::OPTION_NO_TOOLS.into(),
+        "true".into(),
+    );
+    let inv = ClaudeCode::default()
+        .session_invocation(&Workspace::default(), &turn)
+        .unwrap();
+    assert!(inv.argv.windows(2).any(|args| args == ["--tools", ""]));
+    assert_eq!(
+        inv.argv
+            .iter()
+            .filter(|s| *s == "--include-partial-messages")
+            .count(),
+        1
+    );
+}
+
 /// The CLI's side of the pipes.
 struct FakeCli {
     stdin: Lines<BufReader<DuplexStream>>,

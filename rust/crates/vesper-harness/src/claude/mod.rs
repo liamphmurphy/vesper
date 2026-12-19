@@ -330,6 +330,11 @@ impl ClaudeCode {
         // replace this run's tools and prompt. Login isn't a setting source.
         argv.extend(args(&["--setting-sources", "project,local"]));
         append_common_flags(&mut argv, &c, t);
+        // Stdio sessions deliver text through on_text_delta even when a
+        // conversational turn deliberately exposes no tools.
+        if c.no_tools {
+            argv.push("--include-partial-messages".into());
+        }
         Ok(Invocation {
             argv,
             env: c.env,
