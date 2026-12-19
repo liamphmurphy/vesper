@@ -45,7 +45,7 @@ use vesper_runner::engine::chat_images::{IMAGE_FAIL_ERROR, image_failure_message
 use vesper_runner::engine::runner_session::session_gone;
 use vesper_runner::store::{
     chat as qchat, chat_image_jobs as qimages, code_review as qcr, node_scheduler as qsched,
-    runner as qrunner, runs as qruns, subagent_jobs as qsub,
+    repositories as qrepo, runner as qrunner, runs as qruns, subagent_jobs as qsub,
 };
 
 use crate::error::{ApiError, json_response};
@@ -668,6 +668,8 @@ async fn handle_delete_runner_node(
         .await;
     let orphaned = state.node_leases.unregister_node(node_id);
     state.node_tunnels.drop_node_tunnels(node_id);
+    state.node_jobs.on_node_disconnected(node_id);
+    state.node_workloads.on_node_disconnected(node_id);
     requeue_orphaned_turns(&state.pool, &orphaned).await;
 
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -920,6 +922,7 @@ async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppS
         state.node_jobs.on_node_disconnected(&node_id);
         state.node_workloads.on_node_disconnected(&node_id);
     }
+    let mut accepted_remaining = 0usize;
     if !orphaned.is_empty() {
         // Accepted leases stay `running` in the database: the node is likely
         // still executing them and re-adopts them when it reconnects. If it
@@ -931,20 +934,24 @@ async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppS
             orphaned_count = orphaned.len(),
             "runner node disconnected with active turn leases; awaiting reconnect"
         );
-        let unaccepted: Vec<OrphanedNodeTurn> =
-            orphaned.into_iter().filter(|o| !o.accepted).collect();
+        let (accepted, unaccepted): (Vec<OrphanedNodeTurn>, Vec<OrphanedNodeTurn>) =
+            orphaned.into_iter().partition(|o| o.accepted);
+        accepted_remaining = accepted.len();
         requeue_unaccepted_turns(&state.pool, &unaccepted).await;
     }
+    // Update `active_slots` to the remaining accepted leases without
+    // refreshing `last_heartbeat_at`: a socket close is not a heartbeat, and
+    // resetting `last_heartbeat_at = now()` here would delay stale-heartbeat
+    // detection (`waiting_for_host` and `requeue_interrupted`).
     if !replaced
-        && let Err(err) = record_node_session_heartbeat(
-            &state.pool,
-            &node_id,
-            &session.token_hash,
-            &NodeHeartbeatUpdate {
-                active_slots: 0,
-                ..NodeHeartbeatUpdate::default()
-            },
+        && let Err(err) = sqlx::query(
+            "UPDATE runner_nodes SET active_slots = $2 \
+             WHERE id = $1 AND revoked_at IS NULL AND token_hash = $3",
         )
+        .bind(&node_id)
+        .bind(i32::try_from(accepted_remaining).unwrap_or(i32::MAX))
+        .bind(&session.token_hash)
+        .execute(&state.pool)
         .await
     {
         tracing::warn!(node_id = %node_id, %err, "record runner node disconnect");
@@ -2817,16 +2824,37 @@ async fn persist_turn_completion(
                 qrunner::set_run_session(pool, rid, Some(sid)).await,
             );
         }
-        if let Some(branch) = settled
-            .checkpoint_branch
-            .as_deref()
-            .filter(|s| !s.is_empty())
+        let checkpoint_push_failed = run
+            .as_ref()
+            .and_then(|r| r.checkpoint_error.as_deref())
+            .is_some_and(|e| !e.trim().is_empty());
+        if !checkpoint_push_failed
+            && let Some(branch) = settled
+                .checkpoint_branch
+                .as_deref()
+                .filter(|s| !s.is_empty())
         {
             log_write(
                 "store run checkpoint",
                 rid,
                 qrunner::set_run_checkpoint(pool, Some(branch), rid).await,
             );
+            if let Some(chat_row) = chat.as_ref()
+                && let Ok(repos) = qrepo::chat_repositories(pool, chat_row.id).await
+                && let Some(primary) = repos.first()
+            {
+                log_write(
+                    "store chat repository checkpoint",
+                    rid,
+                    qrepo::set_repository_checkpoint(
+                        pool,
+                        chat_row.id,
+                        &primary.repo_url,
+                        Some(branch),
+                    )
+                    .await,
+                );
+            }
         }
         let error = if failed {
             Some(
@@ -5422,6 +5450,153 @@ mod tests {
         .await;
         assert!(pinned(&env));
         disconnect(&env, ws, node).await;
+
+        server_task.abort();
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn revoke_node_disconnects_in_flight_node_jobs_and_failed_checkpoint_is_not_persisted() {
+        let Some(mut env) = setup_test_app(true).await else {
+            return;
+        };
+        env.state.node_jobs = Arc::new(
+            vesper_realtime::node_jobs::NodeJobDispatcher::new(Arc::clone(&env.state.node_leases))
+                .with_reconnect_grace(Duration::from_millis(30)),
+        );
+        env.app = vesper_http_base::assemble(env.state.clone(), crate::router(), Vec::new());
+        let node = "node-revoke-jobs";
+        let token = enrolled_token(&env, node).await;
+        let (addr, server_task) = serve_app(&env).await;
+        let mut ws = connect_node(addr, &token).await.unwrap();
+        hello(&mut ws, node, &["job:*"], vec![], None).await;
+
+        // Dispatch an in-flight NodeJobRequest to `node-revoke-jobs`, then
+        // revoke the node over HTTP: `on_node_disconnected` must abort the job
+        // within the reconnect grace instead of hanging for the full timeout.
+        let jobs = Arc::clone(&env.state.node_jobs);
+        let ws_id_str = env.user.workspace_id.to_string();
+        let job_fut = tokio::spawn(async move {
+            jobs.dispatch_to_node(
+                node,
+                vesper_node_proto::NodeJobRequest {
+                    job_id: "job-revoke-1".into(),
+                    workspace_id: ws_id_str,
+                    kind: vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
+                    payload: json!({"run_id": Uuid::new_v4(), "path": "README.md"}),
+                    secrets: std::collections::BTreeMap::new(),
+                },
+                None,
+                Duration::from_secs(10),
+            )
+            .await
+        });
+        let _ = read_ws_frame(&mut ws).await;
+
+        let del = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/v1/runner-nodes/{node}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del.status(), StatusCode::NO_CONTENT);
+
+        let err = tokio::time::timeout(Duration::from_secs(3), job_fut)
+            .await
+            .expect("job aborted promptly after node revocation")
+            .expect("join job task")
+            .expect_err("revoked node job must fail");
+        assert!(
+            matches!(err, vesper_realtime::node_jobs::NodeJobError::NodeDisconnected(ref id) if id == node),
+            "expected NodeDisconnected({node}), got {err:?}"
+        );
+
+        // Also verify `persist_turn_completion` does not clobber a recorded
+        // `checkpoint_error` with an unpushed `checkpoint_branch`.
+        let chat = env
+            .state
+            .runs
+            .start_chat(
+                env.user.workspace_id,
+                env.user.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Checkpoint failure guard".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO chat_repositories (chat_id, repo_url, directory) \
+             VALUES ($1, 'https://github.com/acme/vesper.git', '.')",
+        )
+        .bind(chat.id)
+        .execute(&env.db.pool)
+        .await
+        .unwrap();
+        let mut msg = vesper_runner::runs::chat::ChatMessageInput::default();
+        msg.body = "hello".into();
+        env.state
+            .runs
+            .post_chat_message(env.user.workspace_id, env.user.id, chat.id, msg)
+            .await
+            .unwrap();
+        let run_id: Uuid =
+            sqlx::query_scalar("SELECT current_run_id FROM chat_sessions WHERE id = $1")
+                .bind(chat.id)
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        let turn_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1 AND seq = 1")
+                .bind(run_id)
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+
+        qrunner::set_run_checkpoint_error(&env.db.pool, Some("remote rejected push"), run_id)
+            .await
+            .unwrap();
+        persist_turn_completion(
+            &env.db.pool,
+            &env.state.runs,
+            &env.state.blobs,
+            &CompletedNodeTurn {
+                node_id: node.into(),
+                workspace_id: env.user.workspace_id,
+                turn_id: turn_id.to_string(),
+                run_id: run_id.to_string(),
+                chat_id: Some(chat.id.to_string()),
+                lease_id: "lease-cp-err".into(),
+                session_id: Some("sess-ok".into()),
+                exit_code: Some(0),
+                usage: RunnerTurnUsage::default(),
+                final_text: "Done.".into(),
+                checkpoint_branch: Some("refs/vesper/checkpoints/chat/unpushed".into()),
+                error: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let after = qruns::get_run(&env.db.pool, run_id, env.user.workspace_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            after.checkpoint_branch.is_none(),
+            "unpushed checkpoint ref must not be stored when checkpoint_error is present"
+        );
+        assert_eq!(
+            after.checkpoint_error.as_deref(),
+            Some("remote rejected push")
+        );
 
         server_task.abort();
         env.db.close().await;

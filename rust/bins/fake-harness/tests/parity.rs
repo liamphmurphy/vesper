@@ -545,3 +545,48 @@ fn protocol_invariants_agy_models_and_usage() {
     let usage = check(Case::new("agy", &["-p", "/usage"]).mcp(None));
     assert!(!usage.stdout.trim().is_empty());
 }
+
+#[test]
+fn protocol_invariants_session_dir_enforces_local_node_sessions() {
+    // A fresh turn records its session ID in FAKE_HARNESS_SESSION_DIR.
+    let fresh = check(
+        Case::claude("chat", "hello")
+            .env("FAKE_HARNESS_SESSION_DIR", "{ROOT}/work/sessions")
+            .mcp(None),
+    );
+    assert!(
+        fresh.files.keys().any(|p| p.starts_with("work/sessions/")),
+        "expected session file under work/sessions/, got: {:?}",
+        fresh.files.keys().collect::<Vec<_>>()
+    );
+
+    // Resuming an unknown session ID on a node without that session file fails.
+    let mut missing = Case::claude("chat", "follow up")
+        .env("FAKE_HARNESS_SESSION_DIR", "{ROOT}/work/sessions")
+        .mcp(None);
+    missing
+        .args
+        .extend(["--resume".into(), "sess-other-node".into()]);
+    let err = check_err(missing);
+    assert!(
+        err.stderr
+            .contains("No conversation found with session ID: sess-other-node"),
+        "expected missing session stderr, got: {}",
+        err.stderr
+    );
+
+    // Resuming a session ID present in FAKE_HARNESS_SESSION_DIR succeeds.
+    let mut present = Case::claude("chat", "follow up")
+        .env("FAKE_HARNESS_SESSION_DIR", "{ROOT}/work/sessions")
+        .file("sessions/sess-local-node", "")
+        .mcp(None);
+    present
+        .args
+        .extend(["--resume".into(), "sess-local-node".into()]);
+    let ok = check(present);
+    assert!(
+        ok.stdout.contains("resumed=true, session=sess-local-node"),
+        "expected warm resume output, got: {}",
+        ok.stdout
+    );
+}

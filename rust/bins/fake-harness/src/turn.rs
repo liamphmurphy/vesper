@@ -489,6 +489,32 @@ fn claude_args(args: &[String], inv: &mut Inv) {
     }
 }
 
+pub(crate) fn resume_is_gone(resume: &str) -> bool {
+    if resume.is_empty() {
+        return false;
+    }
+    if env("FAKE_HARNESS_RESUME") == "gone" {
+        return true;
+    }
+    let dir = env("FAKE_HARNESS_SESSION_DIR");
+    if !dir.is_empty() {
+        let leaf = crate::gocompat::base(resume);
+        return leaf.is_empty() || !exists(&join(&[&dir, &leaf]));
+    }
+    false
+}
+
+pub(crate) fn record_local_session(session: &str) {
+    let dir = env("FAKE_HARNESS_SESSION_DIR");
+    if !dir.is_empty() && !session.is_empty() {
+        let leaf = crate::gocompat::base(session);
+        if !leaf.is_empty() {
+            let _ = mkdir_all(&dir, 0o755);
+            let _ = write_file(&join(&[&dir, &leaf]), b"", 0o600);
+        }
+    }
+}
+
 fn gone(resume: &str) -> ! {
     write_stderr(
         crate::gojson::go_bytes(&format!(
@@ -707,7 +733,7 @@ pub fn run_turn() {
         if has("--input-format") {
             // (Without --mcp-config, or with --no-session-persistence, the
             // control-only loop above has already answered.)
-            if !inv.resume.is_empty() && env("FAKE_HARNESS_RESUME") == "gone" {
+            if !inv.resume.is_empty() && resume_is_gone(&inv.resume) {
                 gone(&inv.resume);
             }
             (inv.prompt, inv.inline) = claude_session_handshake();
@@ -744,7 +770,7 @@ fn turn(inv: Inv) {
         );
         exit(1);
     }
-    if !resume.is_empty() && env("FAKE_HARNESS_RESUME") == "gone" {
+    if !resume.is_empty() && resume_is_gone(&resume) {
         gone(&resume);
     }
     prompt = strip_first_message_note(&prompt);
@@ -759,6 +785,7 @@ fn turn(inv: Inv) {
         }
     }
     let session = session();
+    record_local_session(&session);
     let mode = env("FAKE_HARNESS_MODE");
     let log = env("FAKE_HARNESS_LOG");
     if !log.is_empty() {

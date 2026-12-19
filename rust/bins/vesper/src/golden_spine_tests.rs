@@ -63,6 +63,8 @@ use crate::runner_node_cmd::{
 use crate::workers::{AppWorkers, WorkerDeps};
 
 mod instant;
+#[path = "golden_spine_tests/multi_node_tests.rs"]
+mod multi_node_tests;
 
 /// The whole spine must stay fast; a regression to lease-expiry dispatch
 /// (90s) or a stuck turn fails here long before CI times out.
@@ -119,7 +121,9 @@ fn harness_wrapper(dir: &Path, hold: &Path, name: &str) -> PathBuf {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).expect("bin dir");
     let claude = bin.join(name);
-    std::os::unix::fs::symlink(fake_harness(), &claude).expect("symlink claude");
+    if !claude.exists() {
+        std::os::unix::fs::symlink(fake_harness(), &claude).expect("symlink claude");
+    }
     let wrapper = dir.join(format!("{name}-chat"));
     std::fs::write(
         &wrapper,
@@ -144,12 +148,15 @@ struct Spine {
     pool: PgPool,
     blobs: Arc<blob::Store>,
     runs: Arc<vesper_runner::runs::Service>,
+    node_leases: Arc<vesper_realtime::node_lease::NodeLeaseCoordinator>,
+    node_jobs: Arc<vesper_realtime::node_jobs::NodeJobDispatcher>,
     workspace_id: Uuid,
     user_id: Uuid,
     data_dir: PathBuf,
     hold: PathBuf,
     workers: AppWorkers,
-    node: LoopbackNodeLinkHandle,
+    node: Option<LoopbackNodeLinkHandle>,
+    extra_node_cancels: Mutex<Vec<CancellationToken>>,
     server: tokio::task::JoinHandle<()>,
     bg_cancel: CancellationToken,
     _dir: tempfile::TempDir,
@@ -179,6 +186,22 @@ impl Spine {
         custom_executor: Option<Arc<dyn TurnExecutor>>,
         workflow_media: Option<Arc<dyn vesper_runner::engine::chat_images::ImageMedia>>,
         instant: bool,
+    ) -> Option<Self> {
+        Self::configured_inner(custom_executor, workflow_media, instant, true, instant).await
+    }
+
+    /// Starts the control plane (router + `AppWorkers`) with no pre-enrolled
+    /// runner nodes so multi-node tests can enroll and manage their own fleet.
+    async fn start_mesh(instant: bool) -> Option<Self> {
+        Self::configured_inner(None, None, instant, false, true).await
+    }
+
+    async fn configured_inner(
+        custom_executor: Option<Arc<dyn TurnExecutor>>,
+        workflow_media: Option<Arc<dyn vesper_runner::engine::chat_images::ImageMedia>>,
+        instant: bool,
+        spawn_default_node: bool,
+        anonymous_api: bool,
     ) -> Option<Self> {
         let db = match testdb::new().await {
             Ok(db) => db,
@@ -233,8 +256,8 @@ impl Spine {
             },
         )
         .with_urls(base_url.as_str(), base_url.as_str());
-        // The disposable loopback router accepts GPUI requests for this test.
-        state.anonymous_api = instant;
+        // The disposable loopback router accepts GPUI/admin requests when asked.
+        state.anonymous_api = anonymous_api;
         let hub = state.hub.clone();
         let runs = Arc::clone(&state.runs);
         let node_leases = Arc::clone(&state.node_leases);
@@ -262,41 +285,47 @@ impl Spine {
         }
         let workers = workers
             .with_node_leases_and_instant(Arc::clone(&node_leases), base_url.clone(), instant)
-            .with_node_jobs(node_jobs, Arc::clone(&node_leases), resolver);
+            .with_node_jobs(Arc::clone(&node_jobs), Arc::clone(&node_leases), resolver);
 
         let hold = dir.path().join("release-held-turn");
         let data_dir = dir.path().join("loopback-node");
-        let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir)
-            .with_sandbox_mode(NodeSandboxMode::Process)
-            .with_binary_override("claude", harness_wrapper(dir.path(), &hold, "claude"))
-            .with_binary_override("codex", harness_wrapper(dir.path(), &hold, "codex"));
-        let token = provision_local_loopback_node(&pool, "fake", 2, "0.2.0-test")
+        let node = if spawn_default_node {
+            let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir)
+                .with_sandbox_mode(NodeSandboxMode::Process)
+                .with_binary_override("claude", harness_wrapper(dir.path(), &hold, "claude"))
+                .with_binary_override("codex", harness_wrapper(dir.path(), &hold, "codex"))
+                .with_binary_override("agy", harness_wrapper(dir.path(), &hold, "agy"));
+            let token = provision_local_loopback_node(&pool, "fake", 2, "0.2.0-test")
+                .await
+                .expect("provision loopback node");
+            let blob_client = Arc::new(
+                vesper_node::NodeCasBlobClient::new(vesper_node::NodeCasBlobConfig::new(
+                    &data_dir, &base_url, &token,
+                ))
+                .expect("blob client"),
+            );
+            let executor: Arc<dyn TurnExecutor> = custom_executor
+                .unwrap_or_else(|| Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))));
+            let handle = spawn_loopback_node_link_with_executor(
+                &base_url,
+                &token,
+                LOOPBACK_APP_NODE_ID,
+                2,
+                executor,
+            )
             .await
-            .expect("provision loopback node");
-        let blob_client = Arc::new(
-            vesper_node::NodeCasBlobClient::new(vesper_node::NodeCasBlobConfig::new(
-                &data_dir, &base_url, &token,
-            ))
-            .expect("blob client"),
-        );
-        let executor: Arc<dyn TurnExecutor> = custom_executor
-            .unwrap_or_else(|| Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))));
-        let node = spawn_loopback_node_link_with_executor(
-            &base_url,
-            &token,
-            LOOPBACK_APP_NODE_ID,
-            2,
-            executor,
-        )
-        .await
-        .expect("spawn loopback node");
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while node_leases.connected_node(LOOPBACK_APP_NODE_ID).is_none() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("loopback node connects");
+            .expect("spawn loopback node");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while node_leases.connected_node(LOOPBACK_APP_NODE_ID).is_none() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("loopback node connects");
+            Some(handle)
+        } else {
+            None
+        };
 
         Some(Self {
             base_url,
@@ -305,12 +334,15 @@ impl Spine {
             pool,
             blobs,
             runs,
+            node_leases,
+            node_jobs,
             workspace_id: me.workspace_id,
             user_id: me.id,
             data_dir,
             hold,
             workers,
             node,
+            extra_node_cancels: Mutex::new(Vec::new()),
             server,
             bg_cancel,
             _dir: dir,
@@ -318,7 +350,17 @@ impl Spine {
     }
 
     async fn stop(self) {
-        let _ = self.node.shutdown().await;
+        if let Some(node) = self.node {
+            let _ = node.shutdown().await;
+        }
+        for cancel in self
+            .extra_node_cancels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+        {
+            cancel.cancel();
+        }
         self.bg_cancel.cancel();
         self.workers.stop().await;
         self.server.abort();
@@ -481,6 +523,424 @@ impl Spine {
 
     fn workspace(&self, run_id: Uuid) -> PathBuf {
         self.data_dir.join("workspaces").join(run_id.to_string())
+    }
+
+    /// Waits until the run's turn `seq` reaches any terminal status (`done`,
+    /// `failed`, or `cancelled`) so failing-turn assertions don't wait for
+    /// `TURN_TIMEOUT`.
+    async fn terminal_turn(&self, run_id: Uuid, seq: i32) -> Turn {
+        tokio::time::timeout(TURN_TIMEOUT, async {
+            loop {
+                let turn: Option<Turn> = sqlx::query_as(
+                    "SELECT id, status, exit_code, started_at, process_started_at, ended_at \
+                     FROM run_turns WHERE run_id = $1 AND seq = $2",
+                )
+                .bind(run_id)
+                .bind(seq)
+                .fetch_optional(&self.pool)
+                .await
+                .expect("query turn");
+                if let Some(t) = turn
+                    && matches!(t.status.as_str(), "done" | "failed" | "cancelled")
+                {
+                    return t;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!("turn {seq} of run {run_id} did not terminate in {TURN_TIMEOUT:?}")
+        })
+    }
+
+    /// Enrolls (or re-connects with an existing token) and attaches an
+    /// independent in-process [`vesper_node::NodeLinkClient`] with its own
+    /// `data_dir`, per-node hold file, CAS blob cache, and local CLI session
+    /// directory.
+    async fn spawn_node(&self, spec: SpineNodeSpec) -> SpineNode {
+        let data_dir = self._dir.path().join("nodes").join(&spec.node_id);
+        std::fs::create_dir_all(&data_dir).expect("create node data_dir");
+        let hold = data_dir.join("release-held-turn");
+        let sessions_dir = data_dir.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("create node sessions_dir");
+
+        if !data_dir.join("harness-env").exists() {
+            std::fs::write(
+                data_dir.join("harness-env"),
+                format!(
+                    "export FAKE_HARNESS_SESSION_DIR='{}'\n{}",
+                    sessions_dir.display(),
+                    spec.extra_harness_env
+                ),
+            )
+            .expect("write node harness-env");
+        }
+
+        let (backends, capabilities) = spec.profile();
+        let node_token = if let Some(existing) = spec.existing_token.clone() {
+            existing
+        } else {
+            let minted = vesper_db::runner_nodes::mint_enrollment_token(
+                &self.pool,
+                &vesper_db::runner_nodes::MintEnrollmentTokenParams {
+                    workspace_id: self.workspace_id,
+                    created_by_user_id: Some(self.user_id),
+                    label: format!("spine-{}", spec.node_id),
+                    ttl: Some(Duration::from_secs(300)),
+                },
+            )
+            .await
+            .expect("mint enrollment token");
+            let redeemed = vesper_db::runner_nodes::redeem_enrollment_token(
+                &self.pool,
+                &minted.plaintext_token,
+                &vesper_db::runner_nodes::RedeemEnrollmentParams {
+                    node_id: spec.node_id.clone(),
+                    name: spec.name.clone(),
+                    hostname: format!("{}.spine.local", spec.node_id),
+                    os: spec.os.clone(),
+                    arch: spec.arch.clone(),
+                    backends: backends.clone(),
+                    capabilities: capabilities.clone(),
+                    slot_limit: i32::try_from(spec.slot_limit.max(1)).unwrap_or(4),
+                    power_state: spec.power_state.as_str().to_owned(),
+                    ac_only: spec.ac_only,
+                    tailscale_addrs: Vec::new(),
+                    disk_stats: serde_json::to_value(&spec.disk_stats).expect("disk_stats json"),
+                    version: "0.2.0-test".into(),
+                },
+            )
+            .await
+            .expect("redeem enrollment token");
+            redeemed.node_token
+        };
+
+        let blob_client = Arc::new(
+            vesper_node::NodeCasBlobClient::new(vesper_node::NodeCasBlobConfig::new(
+                &data_dir,
+                &self.base_url,
+                &node_token,
+            ))
+            .expect("node blob client"),
+        );
+
+        let mut exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir)
+            .with_sandbox_mode(NodeSandboxMode::Process);
+        exec_cfg.binary_overrides.clear();
+        let wrapper_bin = data_dir.join("wrapper-bin");
+        let node_home = data_dir.join("home");
+        std::fs::create_dir_all(&wrapper_bin).expect("create wrapper_bin");
+        std::fs::create_dir_all(&node_home).expect("create node_home");
+        for cli in &spec.harnesses {
+            let wrapper = harness_wrapper(&data_dir, &hold, cli);
+            let on_path = wrapper_bin.join(cli);
+            if !on_path.exists() {
+                std::os::unix::fs::symlink(&wrapper, &on_path).expect("symlink wrapper_bin");
+            }
+            exec_cfg = exec_cfg.with_binary_override(cli.as_str(), wrapper);
+        }
+        let inherited_path = std::env::var("PATH").unwrap_or_default();
+        exec_cfg = exec_cfg.with_extra_env(BTreeMap::from([
+            ("HOME".to_owned(), node_home.to_string_lossy().into_owned()),
+            (
+                "PATH".to_owned(),
+                format!("{}:{inherited_path}", wrapper_bin.display()),
+            ),
+        ]));
+        let git_ssh = data_dir.join("loopback-git-ssh.sh");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::write(
+                &git_ssh,
+                "#!/bin/sh\nwhile [ \"$#\" -gt 1 ]; do shift; done\nexec sh -c \"$1\"\n",
+            )
+            .expect("write loopback-git-ssh.sh");
+            std::fs::set_permissions(&git_ssh, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod loopback-git-ssh.sh");
+        }
+        let executor: Arc<dyn TurnExecutor> = spec.custom_executor.unwrap_or_else(|| {
+            Arc::new(LoopbackGitTurnExecutor {
+                inner: Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))),
+                git_ssh,
+            })
+        });
+
+        let mut job_registry = vesper_node::NodeJobRegistry::new();
+        job_registry.register(
+            vesper_node_proto::NodeJobKind::ReadWorkspaceFile,
+            Arc::new(vesper_node::ProcessReadWorkspaceFileHandler::new(
+                data_dir.join("workspaces"),
+            )),
+        );
+
+        let mut link_cfg =
+            vesper_node::NodeLinkConfig::new(&self.base_url, &node_token, &spec.node_id)
+                .with_slot_limit(spec.slot_limit.max(1))
+                .with_reconnect_delay(Duration::from_millis(40), Duration::from_millis(250));
+        link_cfg.name = spec.name;
+        link_cfg.hostname = format!("{}.spine.local", spec.node_id);
+        link_cfg.os = spec.os;
+        link_cfg.arch = spec.arch;
+        link_cfg.backends = backends;
+        link_cfg.capabilities = capabilities;
+        link_cfg.power_state = spec.power_state;
+        link_cfg.ac_only = spec.ac_only;
+        link_cfg.disk_stats = spec.disk_stats;
+        link_cfg.isolation = spec.isolation;
+
+        let client = vesper_node::NodeLinkClient::new(link_cfg, executor)
+            .expect("build NodeLinkClient")
+            .with_job_registry(job_registry);
+        let cancel = CancellationToken::new();
+        self.extra_node_cancels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(cancel.clone());
+        let task_cancel = cancel.clone();
+        let join = tokio::spawn(async move { client.run_until_shutdown(task_cancel).await });
+
+        let expected_id = spec.node_id.clone();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.node_leases.connected_node(&expected_id).is_none() {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("node {expected_id} failed to connect over Node Link"));
+
+        SpineNode {
+            node_id: spec.node_id,
+            node_token,
+            data_dir,
+            hold,
+            sessions_dir,
+            cancel,
+            join,
+        }
+    }
+}
+
+struct LoopbackGitTurnExecutor {
+    inner: Arc<dyn TurnExecutor>,
+    git_ssh: PathBuf,
+}
+
+impl TurnExecutor for LoopbackGitTurnExecutor {
+    fn clear_idle_sessions(&self) {
+        self.inner.clear_idle_sessions();
+    }
+
+    fn prepare_chat<'a>(
+        &'a self,
+        ctx: TurnExecutionContext,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<TurnSettlement, NodeError>> + Send + 'a>,
+    > {
+        self.inner.prepare_chat(ctx)
+    }
+
+    fn execute_turn<'a>(
+        &'a self,
+        mut ctx: TurnExecutionContext,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<TurnSettlement, NodeError>> + Send + 'a>,
+    > {
+        if ctx
+            .spec
+            .repo_checkouts
+            .iter()
+            .any(|r| r.clone_url.starts_with("ssh://127.0.0.1/"))
+        {
+            ctx.spec
+                .credentials
+                .env
+                .entry("GIT_SSH_COMMAND".to_owned())
+                .or_insert_with(|| self.git_ssh.to_string_lossy().into_owned());
+        }
+        self.inner.execute_turn(ctx)
+    }
+
+    fn execute_turn_job<'a>(
+        &'a self,
+        req: vesper_node_proto::TurnJobRequest,
+        cancel: CancellationToken,
+        event_tx: tokio::sync::mpsc::UnboundedSender<vesper_node_proto::RunnerTurnEvent>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = vesper_node_proto::TurnJobResult> + Send + 'a>,
+    > {
+        self.inner.execute_turn_job(req, cancel, event_tx)
+    }
+}
+
+struct SpineNodeSpec {
+    node_id: String,
+    name: String,
+    slot_limit: u32,
+    isolation: String,
+    driver: String,
+    os: String,
+    arch: String,
+    capabilities: Vec<String>,
+    harnesses: Vec<String>,
+    ac_only: bool,
+    power_state: vesper_node_proto::NodePowerState,
+    disk_stats: vesper_node_proto::NodeDiskStats,
+    extra_harness_env: String,
+    existing_token: Option<String>,
+    custom_executor: Option<Arc<dyn TurnExecutor>>,
+}
+
+impl SpineNodeSpec {
+    fn microvm(node_id: impl Into<String>, slot_limit: u32) -> Self {
+        let id = node_id.into();
+        Self {
+            name: id.clone(),
+            node_id: id,
+            slot_limit,
+            isolation: vesper_node_proto::ISOLATION_MICROVM.to_owned(),
+            driver: "fake".to_owned(),
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            capabilities: Vec::new(),
+            harnesses: vec!["claude".into(), "codex".into(), "agy".into()],
+            ac_only: false,
+            power_state: vesper_node_proto::NodePowerState::Ac,
+            disk_stats: vesper_node_proto::NodeDiskStats {
+                available_bytes: 50 << 30,
+                total_bytes: 100 << 30,
+                ..Default::default()
+            },
+            extra_harness_env: String::new(),
+            existing_token: None,
+            custom_executor: None,
+        }
+    }
+
+    fn host(node_id: impl Into<String>, slot_limit: u32) -> Self {
+        let mut spec = Self::microvm(node_id, slot_limit);
+        spec.isolation = vesper_node_proto::ISOLATION_HOST.to_owned();
+        spec.driver = "host".to_owned();
+        spec
+    }
+
+    fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    fn with_platform(mut self, os: impl Into<String>, arch: impl Into<String>) -> Self {
+        self.os = os.into();
+        self.arch = arch.into();
+        self
+    }
+
+    fn with_capabilities<I, S>(mut self, caps: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.capabilities.extend(caps.into_iter().map(Into::into));
+        self
+    }
+
+    fn with_harnesses<I, S>(mut self, clis: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.harnesses = clis.into_iter().map(Into::into).collect();
+        self
+    }
+
+    fn with_existing_token(mut self, token: impl Into<String>) -> Self {
+        self.existing_token = Some(token.into());
+        self
+    }
+
+    fn profile(&self) -> (Vec<String>, Vec<String>) {
+        let mut backends = vesper_node::default_node_backends();
+        if !backends
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(&self.driver))
+        {
+            backends.push(self.driver.clone());
+        }
+        let mut capabilities = vec![
+            self.driver.clone(),
+            format!("backend:{}", self.driver),
+            "job:read_workspace_file".to_owned(),
+        ];
+        for cli in &self.harnesses {
+            let canonical = match cli.as_str() {
+                "claude" => "claude-code",
+                "codex" => "codex",
+                "agy" => "antigravity",
+                other => other,
+            };
+            capabilities.push(format!("harness:{canonical}"));
+        }
+        for cap in &self.capabilities {
+            if !capabilities.iter().any(|c| c == cap) {
+                capabilities.push(cap.clone());
+            }
+        }
+        (backends, capabilities)
+    }
+}
+
+struct SpineNode {
+    node_id: String,
+    node_token: String,
+    data_dir: PathBuf,
+    hold: PathBuf,
+    sessions_dir: PathBuf,
+    cancel: CancellationToken,
+    join: tokio::task::JoinHandle<Result<(), NodeError>>,
+}
+
+impl SpineNode {
+    fn workspace(&self, run_id: Uuid) -> PathBuf {
+        self.data_dir.join("workspaces").join(run_id.to_string())
+    }
+
+    fn started_marker(&self) -> PathBuf {
+        PathBuf::from(format!("{}.started", self.hold.display()))
+    }
+
+    fn reset_hold(&self) {
+        let _ = std::fs::remove_file(&self.hold);
+        let _ = std::fs::remove_file(self.started_marker());
+    }
+
+    async fn wait_holding(&self) {
+        let started = self.started_marker();
+        tokio::time::timeout(TURN_TIMEOUT, async {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("node {} did not reach held state", self.node_id));
+    }
+
+    fn release_hold(&self) {
+        std::fs::write(&self.hold, b"").expect("release node hold");
+    }
+
+    async fn disconnect(self, spine: &Spine) -> String {
+        let id = self.node_id.clone();
+        let tok = self.node_token.clone();
+        self.cancel.cancel();
+        let _ = self.join.await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while spine.node_leases.connected_node(&id).is_some() {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("node {id} stayed registered after disconnect"));
+        tok
     }
 }
 

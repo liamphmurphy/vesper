@@ -1250,6 +1250,20 @@ impl TurnCompiler {
         if let Some(val) = hydrate_override {
             spec.hydrate_from_checkpoint = val && spec.checkpoint_branch.is_some();
         }
+        // When no prior checkpoint ref exists yet (`hydrate_from_checkpoint` is
+        // already `false`), mint the run's hidden checkpoint ref for writable
+        // primary checkouts so the node captures and pushes dirty + untracked
+        // work at turn end for cold failover.
+        if spec.checkpoint_branch.is_none()
+            && trigger != Some("prepare_chat")
+            && let Some(primary) = spec.repo_checkouts.first()
+            && primary.writable
+        {
+            use sha2::{Digest as _, Sha256};
+            let digest = hex::encode(Sha256::digest(primary.clone_url.as_bytes()));
+            let key = format!("chat/{}", digest.get(..16).unwrap_or(&digest));
+            spec.checkpoint_branch = Some(super::checkpoint::checkpoint_ref(&key, input.run_id));
+        }
         // Connectors, `vesper_secrets` and Custom App servers the run was
         // resolved with: the node writes them into the harness config.
         spec.mcp_servers = prepared_mcp_servers(&resolved_spec);
@@ -1297,13 +1311,16 @@ impl TurnCompiler {
         // Contained turns get bidirectional streaming, but their proxy and
         // login files are turn-scoped. Never reuse their bearer.
         let assignment = streaming.filter(|_| spec.isolation != ISOLATION_CONTAINED);
-        if instant_run.is_some()
+        let needs_cold_handoff = input.node_changed
+            || vesper_harness::registry::for_name(&spec.backend)
+                .is_ok_and(|a| !a.capabilities().restores_session);
+        if chat
             && spec.seq > 1
             && spec.resume_session_id.is_some()
-            && let (Some(chat), Some(seq)) = (&chat_session, message_seq)
-            && (input.node_changed
-                || vesper_harness::registry::for_name(&spec.backend)
-                    .is_ok_and(|a| !a.capabilities().restores_session))
+            && trigger != Some("prepare_chat")
+            && !loaded_run.as_ref().is_some_and(|r| r.rollover_requested)
+            && needs_cold_handoff
+            && let Some(chat) = &chat_session
         {
             use crate::runs::handoff::{HandoffMessage, HandoffOptions, render_handoff_with};
             let rows = qc::list_recent_chat_messages(&self.pool, 8000, chat.id, 41)
@@ -1311,7 +1328,7 @@ impl TurnCompiler {
                 .map_err(db)?;
             let history: Vec<_> = rows
                 .into_iter()
-                .filter(|m| m.seq < seq)
+                .filter(|m| message_seq.is_none_or(|seq| m.seq < seq))
                 .take(40)
                 .map(|m| HandoffMessage {
                     seq: m.seq,
@@ -1322,24 +1339,31 @@ impl TurnCompiler {
                     persona: m.persona_name,
                 })
                 .collect();
-            let cold = render_handoff_with(
-                &history,
-                history.len(),
-                0,
-                &Default::default(),
-                &HandoffOptions {
-                    lead: "This chat resumed in a new session. Prior messages are context only."
-                        .into(),
-                    ..Default::default()
-                },
-                &spec.prompt,
-            );
-            let submitted = std::mem::replace(&mut spec.prompt, cold);
-            if input.node_changed {
-                spec.resume_session_id = None;
-            } else if spec.instant_chat {
-                spec.warm_prompt = Some(submitted);
+            if !history.is_empty() {
+                let cold = render_handoff_with(
+                    &history,
+                    history.len(),
+                    0,
+                    &Default::default(),
+                    &HandoffOptions {
+                        lead:
+                            "This chat resumed in a new session. Prior messages are context only."
+                                .into(),
+                        ..Default::default()
+                    },
+                    &spec.prompt,
+                );
+                let submitted = std::mem::replace(&mut spec.prompt, cold);
+                if !input.node_changed && spec.instant_chat {
+                    spec.warm_prompt = Some(submitted);
+                }
             }
+        }
+        // A node that did not run earlier turns never has the harness CLI's
+        // local session files on disk, whether this turn is instant chat,
+        // one-shot chat, an automatic follow-up, or a non-chat run.
+        if input.node_changed {
+            spec.resume_session_id = None;
         }
         spec.mcp_token = Some(
             self.run_grant(

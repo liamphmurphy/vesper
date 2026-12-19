@@ -737,3 +737,272 @@ fn assemble_turn_spec_skips_system_append_fallback_when_harness_loads_workspace_
         );
     }
 }
+
+#[tokio::test]
+async fn node_failover_clears_session_and_renders_cold_handoff_across_all_harnesses() {
+    use crate::engine::chat_images::tests::running_chat;
+    use crate::engine::test_support::setup;
+    use crate::engine::turn_compiler::CompileTurnInput;
+    use crate::store::chat::{AppendChatMessageParams, append_chat_message};
+    use crate::store::runs as qruns;
+
+    let Some(e) = setup().await else { return };
+
+    for harness in vesper_harness::agentdef::HARNESSES {
+        let (c, turn1, chat) = running_chat(&e, harness).await;
+        let run_id = c.run.id;
+        sqlx::query(
+            "UPDATE runs SET harness_session_id = 'sess-node-a', assigned_node_id = 'node-b' WHERE id = $1",
+        )
+        .bind(run_id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+            .bind(turn1.id)
+            .execute(&e.pool)
+            .await
+            .unwrap();
+        append_chat_message(
+            &e.pool,
+            &AppendChatMessageParams {
+                session_id: chat,
+                run_id: Some(run_id),
+                run_turn_id: Some(turn1.id),
+                role: "assistant".into(),
+                body_md: format!("turn-1-marker-{harness}"),
+                harness: Some(harness.to_string()),
+                context_refs: serde_json::json!([]),
+                citations: serde_json::json!([]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let turn2 = qruns::start_turn(&e.pool, run_id, "comment", "follow up on node-b", None)
+            .await
+            .unwrap()
+            .unwrap();
+        append_chat_message(
+            &e.pool,
+            &AppendChatMessageParams {
+                session_id: chat,
+                run_id: Some(run_id),
+                run_turn_id: Some(turn2.id),
+                role: "user".into(),
+                body_md: "follow up on node-b".into(),
+                harness: Some(harness.to_string()),
+                context_refs: serde_json::json!([]),
+                citations: serde_json::json!([]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let saved_run = qruns::get_run(&e.pool, run_id, e.ws)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Both non-instant (`vesper serve`) and instant (`vesper app`) modes
+        // must drop the old node's session ID and prepend the cold handoff.
+        for instant in [false, true] {
+            let mut input = CompileTurnInput::from_run_and_turn(&saved_run, &turn2, Some(chat));
+            input.node_changed = true;
+            let spec = TurnCompiler::new(e.pool.clone(), None, "https://cp.vesper.dev")
+                .with_instant_chat(instant)
+                .compile(input)
+                .await
+                .unwrap();
+            assert!(
+                spec.resume_session_id.is_none(),
+                "{harness} (instant={instant}): leaked old node's resume_session_id"
+            );
+            assert!(
+                spec.warm_prompt.is_none(),
+                "{harness} (instant={instant}): failover turn cannot reuse warm_prompt"
+            );
+            assert!(
+                spec.prompt.contains(
+                    "This chat resumed in a new session. Prior messages are context only."
+                ) && spec.prompt.contains(&format!("turn-1-marker-{harness}")),
+                "{harness} (instant={instant}): missing cold handoff in prompt: {}",
+                spec.prompt
+            );
+        }
+
+        // For harnesses with `restores_session == false` (`local`), even a
+        // same-node non-instant turn (`node_changed = false`) must carry the
+        // cold handoff because each one-shot invocation starts stateless.
+        let restores = vesper_harness::registry::for_name(harness)
+            .unwrap()
+            .capabilities()
+            .restores_session;
+        let same_node_in = CompileTurnInput::from_run_and_turn(&saved_run, &turn2, Some(chat));
+        let same_node_spec = TurnCompiler::new(e.pool.clone(), None, "https://cp.vesper.dev")
+            .with_instant_chat(false)
+            .compile(same_node_in)
+            .await
+            .unwrap();
+        if !restores {
+            assert!(
+                same_node_spec
+                    .prompt
+                    .contains(&format!("turn-1-marker-{harness}")),
+                "{harness}: stateless one-shot turn must include prior chat history"
+            );
+            assert!(same_node_spec.warm_prompt.is_none());
+        } else {
+            assert_eq!(
+                same_node_spec.resume_session_id.as_deref(),
+                Some("sess-node-a"),
+                "{harness}: same-node turn must preserve resume_session_id"
+            );
+        }
+    }
+
+    e.finish().await;
+}
+
+#[tokio::test]
+async fn node_failover_clears_session_for_automatic_followups_and_non_chat_runs() {
+    use crate::engine::chat_images::tests::running_chat;
+    use crate::engine::test_support::setup;
+    use crate::engine::turn_compiler::CompileTurnInput;
+    use crate::runs::pr_gates::TRIGGER_PR_GATE_REMEDIATION;
+    use crate::store::chat::{AppendChatMessageParams, append_chat_message};
+    use crate::store::runs as qruns;
+
+    let Some(e) = setup().await else { return };
+
+    // 1. Automatic chat follow-up (`pr_gate_remediation`, no user chat_messages
+    //    row tied to `turn2`) failing over to another node.
+    let (c, turn1, chat) = running_chat(&e, "claude-code").await;
+    let run_id = c.run.id;
+    sqlx::query("UPDATE runs SET harness_session_id = 'sess-before-gate' WHERE id = $1")
+        .bind(run_id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+        .bind(turn1.id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    append_chat_message(
+        &e.pool,
+        &AppendChatMessageParams {
+            session_id: chat,
+            run_id: Some(run_id),
+            run_turn_id: Some(turn1.id),
+            role: "assistant".into(),
+            body_md: "opened-draft-branch-feat-x".into(),
+            harness: Some("claude-code".into()),
+            context_refs: serde_json::json!([]),
+            citations: serde_json::json!([]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let rem_turn = qruns::start_turn(
+        &e.pool,
+        run_id,
+        TRIGGER_PR_GATE_REMEDIATION,
+        "Fix the failing clippy lint gate.",
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let saved_run = qruns::get_run(&e.pool, run_id, e.ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut rem_input = CompileTurnInput::from_run_and_turn(&saved_run, &rem_turn, Some(chat));
+    rem_input.node_changed = true;
+    let (rem_spec, _) = TurnCompiler::new(e.pool.clone(), None, "https://cp.vesper.dev")
+        .with_instant_chat(true)
+        .compile_for_dispatch(rem_input, &saved_run, &rem_turn)
+        .await
+        .unwrap();
+    assert!(rem_spec.resume_session_id.is_none());
+    assert!(rem_spec.prompt.contains("opened-draft-branch-feat-x"));
+    assert!(
+        rem_spec
+            .prompt
+            .contains("Fix the failing clippy lint gate.")
+    );
+
+    // 2. Non-chat run (`purpose = 'research'`) failing over across nodes must
+    //    never leak `resume_session_id`.
+    let (nc, nt1, _) = running_chat(&e, "codex").await;
+    sqlx::query(
+        "UPDATE runs SET purpose = 'research', harness_session_id = 'sess-research-a' WHERE id = $1",
+    )
+    .bind(nc.run.id)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+        .bind(nt1.id)
+        .execute(&e.pool)
+        .await
+        .unwrap();
+    let nt2 = qruns::start_turn(&e.pool, nc.run.id, "approval", "step 2", None)
+        .await
+        .unwrap()
+        .unwrap();
+    let nc_run = qruns::get_run(&e.pool, nc.run.id, e.ws)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut nc_input = CompileTurnInput {
+        chat_id: None,
+        node_changed: true,
+        ..CompileTurnInput::from_run_and_turn(&nc_run, &nt2, None)
+    };
+    nc_input.chat_id = None;
+    let nc_spec = TurnCompiler::new(e.pool.clone(), None, "https://cp.vesper.dev")
+        .compile(nc_input)
+        .await
+        .unwrap();
+    assert!(nc_spec.resume_session_id.is_none());
+
+    // 3. Initial writable-repo chat turn mints a hidden checkpoint ref without
+    //    setting `hydrate_from_checkpoint = true`.
+    let (rc, rt1, rchat) = running_chat(&e, "claude-code").await;
+    sqlx::query(
+        "INSERT INTO chat_repositories (chat_id, repo_url, directory) \
+         VALUES ($1, 'https://github.com/acme/vesper.git', '.')",
+    )
+    .bind(rchat)
+    .execute(&e.pool)
+    .await
+    .unwrap();
+    let repo_spec = TurnCompiler::new(e.pool.clone(), None, "https://cp.vesper.dev")
+        .compile(CompileTurnInput::from_run_and_turn(
+            &rc.run,
+            &rt1,
+            Some(rchat),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        !repo_spec.hydrate_from_checkpoint,
+        "turn 1 without a prior checkpoint must not try to hydrate"
+    );
+    assert!(
+        repo_spec
+            .checkpoint_branch
+            .as_deref()
+            .is_some_and(|b| b.starts_with("refs/vesper/checkpoints/chat/")),
+        "turn 1 with a writable repo must mint a hidden checkpoint ref, got {:?}",
+        repo_spec.checkpoint_branch
+    );
+
+    e.finish().await;
+}
