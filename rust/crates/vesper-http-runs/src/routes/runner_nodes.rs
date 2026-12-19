@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
-use axum::http::{Extensions, HeaderMap, Method, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -477,7 +477,7 @@ async fn handle_mint_enrollment_token(
     .await
     .map_err(|e| map_runner_node_error("mint enrollment token", e))?;
 
-    Ok(json_response(
+    let mut resp = json_response(
         StatusCode::CREATED,
         &MintEnrollmentTokenResponse {
             id: minted.record.id.to_string(),
@@ -485,7 +485,10 @@ async fn handle_mint_enrollment_token(
             enrollment_token: minted.plaintext_token,
             expires_at: minted.record.expires_at,
         },
-    ))
+    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(resp)
 }
 
 async fn handle_patch_runner_node(
@@ -3333,6 +3336,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(mint_resp.status(), StatusCode::CREATED);
+        assert_eq!(mint_resp.headers()[header::CACHE_CONTROL], "no-store");
         let minted: MintEnrollmentTokenResponse =
             serde_json::from_slice(&to_bytes(mint_resp.into_body(), 16 * 1024).await.unwrap())
                 .unwrap();
@@ -3808,6 +3812,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(mint_resp.status(), StatusCode::CREATED);
+        assert_eq!(mint_resp.headers()[header::CACHE_CONTROL], "no-store");
         let minted: MintEnrollmentTokenResponse =
             serde_json::from_slice(&to_bytes(mint_resp.into_body(), 16 * 1024).await.unwrap())
                 .unwrap();
@@ -4794,6 +4799,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(mint_resp.status(), StatusCode::CREATED);
+        assert_eq!(mint_resp.headers()[header::CACHE_CONTROL], "no-store");
         let minted: MintEnrollmentTokenResponse =
             serde_json::from_slice(&to_bytes(mint_resp.into_body(), 16 * 1024).await.unwrap())
                 .unwrap();

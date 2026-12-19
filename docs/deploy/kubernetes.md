@@ -94,7 +94,7 @@ serviceAccount:
 
 Vesper relies on four proxy behaviors:
 1. **`X-Forwarded-Proto: https`** forwarded on TLS requests so `vesper_session` cookies carry `; Secure`.
-2. **Health checks on `GET /api/v1/health`** (returns HTTP `200`; `GET /` does **not** return `200`).
+2. **Health checks on `GET /api/v1/health`** (returns HTTP `200`; unauthenticated `GET /` redirects `303` to `/sign-in` rather than returning `200`).
 3. **Long timeouts (`>= 3600s`) and unbuffered streaming** for SSE (`/events`) and WebSockets (`/api/v1/runner-nodes/ws`, `/api/v1/desktops/*/stream`).
 4. **Unlimited / unbuffered request bodies** for blob and backup uploads (`/api/v1/runner-nodes/blobs/*`, `/api/v1/instance/import/*`).
 
@@ -163,7 +163,7 @@ Use either standard `ingress` (`networking.k8s.io/v1`) or standard `gateway` (`g
 
 ### 4.1 Minting an Enrollment Secret (`vre_…`)
 
-Once `vesper-control-plane` is healthy, mint a single-use `vre_…` enrollment code from **Settings → Compute Runners** or via the API:
+Once `vesper-control-plane` is healthy, sign in at `/` (which redirects unauthenticated browsers to `/sign-in`) and mint a single-use `vre_…` enrollment code from the control-plane UI (**Mint enrollment token**), or via the API:
 
 ```bash
 ENROLL_TOKEN="$(curl -fsS -X POST https://vesper.example.com/api/v1/runner-nodes/enrollment-tokens \

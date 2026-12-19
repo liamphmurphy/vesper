@@ -112,7 +112,7 @@ Set the same `RUNNER_BACKEND` when you run `vesper runner enroll`, so the node r
 
 ### 3.2 Enroll the Compute Node
 
-Mint a one-time `vre_…` enrollment token in **Settings → Runners → Enroll Compute Node** (or via owner API `POST /api/v1/runner-nodes/enrollment-tokens`), then redeem it into `/var/lib/vesper-runner/node.key` (`0600`):
+Mint a one-time `vre_…` enrollment token from the control-plane UI at `/` (under **Mint enrollment token** after signing in at `/sign-in`) or via owner API `POST /api/v1/runner-nodes/enrollment-tokens`, then redeem it into `/var/lib/vesper-runner/node.key` (`0600`):
 
 ```bash
 sudo useradd --system --home-dir /var/lib/vesper-runner --create-home --groups kvm --shell /usr/sbin/nologin vesper-runner

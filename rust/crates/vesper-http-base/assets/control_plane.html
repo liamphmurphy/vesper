@@ -1,0 +1,922 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Control Plane · Vesper</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #111114;
+    --surface: #19191f;
+    --surface-2: #202028;
+    --border: #2b2b34;
+    --border-strong: #3f3f4c;
+    --text: #f4f4f5;
+    --muted: #a1a1aa;
+    --accent: #6366f1;
+    --accent-hover: #7577f5;
+    --ok: #34d399;
+    --ok-bg: rgba(52, 211, 153, 0.14);
+    --warn: #fbbf24;
+    --warn-bg: rgba(251, 191, 36, 0.14);
+    --danger: #f87171;
+    --danger-bg: rgba(248, 113, 113, 0.14);
+    --neutral-bg: rgba(161, 161, 170, 0.14);
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --bg: #f5f6f8;
+      --surface: #ffffff;
+      --surface-2: #f4f4f6;
+      --border: #e4e4e7;
+      --border-strong: #c8c8d0;
+      --text: #18181b;
+      --muted: #52525b;
+      --accent: #4f46e5;
+      --accent-hover: #4338ca;
+      --ok: #047857;
+      --ok-bg: rgba(4, 120, 87, 0.10);
+      --warn: #b45309;
+      --warn-bg: rgba(180, 83, 9, 0.10);
+      --danger: #dc2626;
+      --danger-bg: rgba(220, 38, 38, 0.10);
+      --neutral-bg: rgba(82, 82, 91, 0.10);
+    }
+  }
+  @media (prefers-contrast: more) {
+    :root {
+      --border: var(--border-strong);
+      --muted: var(--text);
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  code { font-family: var(--mono); font-size: 0.8125rem; }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background: var(--bg);
+    color: var(--text);
+    font: 0.875rem/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  }
+  .shell {
+    max-width: 60rem;
+    margin: 0 auto;
+    padding: 1.5rem 1.25rem 3rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+  }
+  .brand {
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    min-width: 0;
+  }
+  h1 {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  h2 {
+    margin: 0;
+    font-size: 0.9375rem;
+    font-weight: 600;
+  }
+  p { margin: 0; color: var(--muted); }
+  .origin {
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-family: var(--mono);
+    overflow-wrap: anywhere;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+    padding: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+  .card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .banner {
+    padding: 0.625rem 0.875rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--border);
+    font-size: 0.8125rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .banner-error {
+    color: var(--danger);
+    background: var(--danger-bg);
+    border-color: var(--danger);
+  }
+  .banner-ok {
+    color: var(--ok);
+    background: var(--ok-bg);
+    border-color: var(--ok);
+  }
+  .banner a {
+    color: inherit;
+    font-weight: 600;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.125rem 0.5625rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .pill-ok { color: var(--ok); background: var(--ok-bg); }
+  .pill-warn { color: var(--warn); background: var(--warn-bg); }
+  .pill-danger { color: var(--danger); background: var(--danger-bg); }
+  .pill-neutral { color: var(--muted); background: var(--neutral-bg); }
+  .dot {
+    width: 0.4375rem;
+    height: 0.4375rem;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .health-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem 1.25rem;
+  }
+  .checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .check {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    padding: 0.375rem 0.625rem;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem;
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+  .check-name { font-weight: 600; color: var(--text); }
+  .check-meta { color: var(--muted); font-family: var(--mono); }
+  .check-err { color: var(--danger); }
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+  }
+  table {
+    width: 100%;
+    min-width: 52rem;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 0.8125rem;
+  }
+  th, td {
+    padding: 0.625rem 0.75rem;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    background: var(--surface-2);
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 0.75rem;
+    white-space: nowrap;
+  }
+  tr:last-child td { border-bottom: 0; }
+  .node-name {
+    font-weight: 600;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .sub {
+    color: var(--muted);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+  .mono { font-family: var(--mono); }
+  .nowrap { white-space: nowrap; }
+  .node-col { min-width: 10.5rem; }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    min-width: 9rem;
+  }
+  .empty {
+    padding: 1rem 0.75rem;
+    color: var(--muted);
+    text-align: center;
+    font-size: 0.8125rem;
+  }
+  form.mint-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.75rem;
+  }
+  label.field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3125rem;
+    font-size: 0.75rem;
+    color: var(--muted);
+    min-width: 0;
+  }
+  label.field-grow { flex: 1 1 14rem; }
+  label.field-ttl { flex: 0 1 11rem; }
+  input {
+    width: 100%;
+    padding: 0.5rem 0.625rem;
+    border-radius: 0.4375rem;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+  input:focus-visible, button:focus-visible, a:focus-visible, pre:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  button {
+    padding: 0.5625rem 0.9375rem;
+    border: 1px solid transparent;
+    border-radius: 0.4375rem;
+    font: 500 0.8125rem/1.2 inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  .btn-primary {
+    background: var(--accent);
+    color: #fff;
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn-secondary {
+    background: var(--surface-2);
+    border-color: var(--border);
+    color: var(--text);
+  }
+  .btn-secondary:hover:not(:disabled) { border-color: var(--border-strong); }
+  .btn-danger {
+    background: var(--danger-bg);
+    border-color: var(--danger);
+    color: var(--danger);
+  }
+  .btn-sm {
+    padding: 0.25rem 0.5625rem;
+    font-size: 0.75rem;
+  }
+  .token-box {
+    background: var(--surface-2);
+    border: 1px solid var(--warn);
+    border-radius: 0.5rem;
+    padding: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .token-warn {
+    color: var(--warn);
+    font-size: 0.8125rem;
+    font-weight: 500;
+  }
+  .token-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .token-value {
+    flex: 1 1 16rem;
+    padding: 0.5rem 0.625rem;
+    border-radius: 0.4375rem;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    font: 0.8125rem/1.4 var(--mono);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .snippet {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+  }
+  .snippet-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.75rem;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  pre {
+    margin: 0;
+    padding: 0.625rem 0.75rem;
+    border-radius: 0.4375rem;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: 0.75rem/1.5 var(--mono);
+    overflow-x: auto;
+    user-select: all;
+  }
+  .hint {
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <h1>Vesper Control Plane</h1>
+      <div class="origin" id="origin-label"></div>
+    </div>
+    <button type="button" class="btn-secondary" id="refresh-btn">Refresh</button>
+  </header>
+
+  <div class="banner banner-error" id="global-error" role="alert" hidden>
+    <span id="global-error-text"></span>
+    <a href="/sign-in" id="signin-link" hidden>Sign in</a>
+  </div>
+  <div class="banner banner-ok" id="global-status" role="status" aria-live="polite" hidden></div>
+
+  <section class="card" aria-labelledby="health-heading">
+    <div class="card-head">
+      <h2 id="health-heading">Server health</h2>
+      <span class="pill pill-neutral" id="health-pill">Loading…</span>
+    </div>
+    <div class="health-meta">
+      <span class="sub">Version: <strong class="mono" id="health-version">—</strong></span>
+      <span class="sub" id="health-updated"></span>
+    </div>
+    <div class="checks" id="health-checks"></div>
+  </section>
+
+  <section class="card" aria-labelledby="runners-heading">
+    <div class="card-head">
+      <h2 id="runners-heading">Compute runners</h2>
+      <span class="sub" id="runners-summary"></span>
+    </div>
+    <div class="table-wrap">
+      <table aria-label="Enrolled compute runners">
+        <thead>
+          <tr>
+            <th>Node</th>
+            <th>Connection</th>
+            <th>State</th>
+            <th>Slots</th>
+            <th>Platform</th>
+            <th>Backends</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="runners-body">
+          <tr><td colspan="7" class="empty">Loading runners…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="mint-heading">
+    <div class="card-head">
+      <h2 id="mint-heading">Mint enrollment token</h2>
+      <span class="sub">Single-use <code>vre_…</code> credential</span>
+    </div>
+    <p>Create a one-time enrollment token for a new <code>vesper runner</code> pod or host. The plaintext token is shown once and is never stored in your browser.</p>
+    <form class="mint-form" id="mint-form">
+      <label class="field field-grow">
+        Label
+        <input name="label" id="mint-label" placeholder="k8s-runner-0" maxlength="120" autocomplete="off">
+      </label>
+      <label class="field field-ttl">
+        TTL (seconds, optional)
+        <input name="ttl_secs" id="mint-ttl" type="number" min="1" max="604800" step="1" placeholder="900 (15m)">
+      </label>
+      <button type="submit" class="btn-primary" id="mint-btn">Mint enrollment token</button>
+    </form>
+    <div class="banner banner-error" id="mint-error" role="alert" hidden></div>
+
+    <div class="token-box" id="token-box" hidden>
+      <div class="card-head">
+        <span class="token-warn">Copy this token now — it won’t be shown again.</span>
+        <button type="button" class="btn-secondary btn-sm" id="token-dismiss">Dismiss</button>
+      </div>
+      <div class="sub" id="token-meta"></div>
+      <div class="token-line">
+        <div class="token-value" id="token-value" tabindex="0"></div>
+        <button type="button" class="btn-primary" id="token-copy">Copy token</button>
+      </div>
+      <div class="snippet">
+        <div class="snippet-head">
+          <span>Kubernetes Secret</span>
+          <button type="button" class="btn-secondary btn-sm" id="kubectl-copy">Copy</button>
+        </div>
+        <pre id="kubectl-snippet" tabindex="0"></pre>
+      </div>
+      <div class="snippet">
+        <div class="snippet-head">
+          <span>CLI enroll &amp; connect (token via env, not argv)</span>
+          <button type="button" class="btn-secondary btn-sm" id="cli-copy">Copy</button>
+        </div>
+        <pre id="cli-snippet" tabindex="0"></pre>
+      </div>
+    </div>
+
+    <p class="hint">Need to re-authenticate or check API routes? Open <a href="/sign-in" style="color:inherit;">/sign-in</a> or probe <code class="mono">/api/v1/health</code>.</p>
+  </section>
+</div>
+
+<script>
+(() => {
+  const origin = location.origin;
+  document.getElementById("origin-label").textContent = origin;
+
+  const refreshBtn = document.getElementById("refresh-btn");
+  const globalError = document.getElementById("global-error");
+  const globalErrorText = document.getElementById("global-error-text");
+  const signinLink = document.getElementById("signin-link");
+  const globalStatus = document.getElementById("global-status");
+
+  const healthPill = document.getElementById("health-pill");
+  const healthVersion = document.getElementById("health-version");
+  const healthUpdated = document.getElementById("health-updated");
+  const healthChecks = document.getElementById("health-checks");
+
+  const runnersSummary = document.getElementById("runners-summary");
+  const runnersBody = document.getElementById("runners-body");
+
+  const mintForm = document.getElementById("mint-form");
+  const mintLabel = document.getElementById("mint-label");
+  const mintTtl = document.getElementById("mint-ttl");
+  const mintBtn = document.getElementById("mint-btn");
+  const mintError = document.getElementById("mint-error");
+
+  const tokenBox = document.getElementById("token-box");
+  const tokenMeta = document.getElementById("token-meta");
+  const tokenValue = document.getElementById("token-value");
+  const tokenCopy = document.getElementById("token-copy");
+  const tokenDismiss = document.getElementById("token-dismiss");
+  const kubectlSnippet = document.getElementById("kubectl-snippet");
+  const kubectlCopy = document.getElementById("kubectl-copy");
+  const cliSnippet = document.getElementById("cli-snippet");
+  const cliCopy = document.getElementById("cli-copy");
+
+  let pendingRevokeId = null;
+  let busyNodeId = null;
+  let currentToken = "";
+  let currentKubectl = "";
+  let currentCli = "";
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function makePill(kind, label) {
+    const pill = el("span", "pill pill-" + kind);
+    pill.appendChild(el("span", "dot"));
+    pill.appendChild(document.createTextNode(label));
+    return pill;
+  }
+
+  function showError(msg, needsSignIn) {
+    globalErrorText.textContent = msg;
+    signinLink.hidden = !needsSignIn;
+    globalError.hidden = false;
+  }
+
+  function clearError() {
+    globalError.hidden = true;
+    globalErrorText.textContent = "";
+    signinLink.hidden = true;
+  }
+
+  function showStatus(msg) {
+    globalStatus.textContent = msg;
+    globalStatus.hidden = false;
+  }
+
+  function clearStatus() {
+    globalStatus.textContent = "";
+    globalStatus.hidden = true;
+  }
+
+  function showMintError(msg) {
+    mintError.textContent = msg;
+    mintError.hidden = false;
+  }
+
+  function clearMintError() {
+    mintError.textContent = "";
+    mintError.hidden = true;
+  }
+
+  function shQuote(value) {
+    return "'" + String(value).replace(/'/g, "'\\''") + "'";
+  }
+
+  function slugName(label) {
+    const cleaned = String(label || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    return cleaned || "runner-01";
+  }
+
+  function formatTimestamp(raw) {
+    if (!raw) return "never";
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return String(raw);
+    return d.toLocaleString();
+  }
+
+  async function apiJson(url, opts) {
+    const res = await fetch(url, Object.assign({ credentials: "same-origin" }, opts));
+    const text = await res.text();
+    let data = null;
+    if (text) {
+      try { data = JSON.parse(text); } catch { data = null; }
+    }
+    return { res, data };
+  }
+
+  function errorMessage(res, data, fallback) {
+    if (data && typeof data.message === "string" && data.message) return data.message;
+    return fallback + " (HTTP " + res.status + ")";
+  }
+
+  async function copyText(text, btn, idleLabel) {
+    if (!text) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "Copied";
+        setTimeout(() => { btn.textContent = idleLabel; }, 1500);
+        return;
+      }
+    } catch {}
+    showStatus("Clipboard access unavailable — select the highlighted field and copy manually.");
+  }
+
+  async function loadHealth() {
+    try {
+      const { res, data } = await apiJson("/api/v1/health");
+      if (!data || typeof data !== "object") {
+        healthPill.className = "pill pill-danger";
+        healthPill.textContent = "Unavailable";
+        healthVersion.textContent = "—";
+        healthChecks.replaceChildren();
+        return;
+      }
+      const ok = res.ok && data.status === "ok";
+      healthPill.className = "pill " + (ok ? "pill-ok" : "pill-danger");
+      healthPill.replaceChildren(el("span", "dot"), document.createTextNode(data.status || (ok ? "ok" : "degraded")));
+      healthVersion.textContent = data.version || "unknown";
+      healthUpdated.textContent = "Checked " + new Date().toLocaleTimeString();
+
+      const checks = data.checks && typeof data.checks === "object" ? Object.entries(data.checks) : [];
+      if (checks.length === 0) {
+        healthChecks.replaceChildren(el("span", "sub", "No probes reported."));
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const [name, info] of checks) {
+        const box = el("div", "check");
+        const checkOk = Boolean(info && info.ok);
+        box.appendChild(makePill(checkOk ? "ok" : "danger", checkOk ? "ok" : "fail"));
+        box.appendChild(el("span", "check-name", name));
+        if (info && typeof info.latency_ms === "number") {
+          box.appendChild(el("span", "check-meta", info.latency_ms + " ms"));
+        }
+        if (info && info.error) {
+          box.appendChild(el("span", "check-err", info.error));
+        }
+        frag.appendChild(box);
+      }
+      healthChecks.replaceChildren(frag);
+    } catch {
+      healthPill.className = "pill pill-danger";
+      healthPill.textContent = "Unreachable";
+      healthVersion.textContent = "—";
+      healthChecks.replaceChildren();
+    }
+  }
+
+  function statePill(state) {
+    if (state === "active") return makePill("ok", "active");
+    if (state === "cordoned") return makePill("warn", "cordoned");
+    if (state === "draining") return makePill("danger", "draining");
+    return makePill("neutral", state || "unknown");
+  }
+
+  function makeActionBtn(label, cls, disabled, onClick) {
+    const b = el("button", "btn-sm " + cls, label);
+    b.type = "button";
+    b.disabled = disabled;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  async function patchNode(nodeId, nextState) {
+    clearError();
+    clearStatus();
+    busyNodeId = nodeId;
+    await loadRunners();
+    try {
+      const { res, data } = await apiJson("/api/v1/runner-nodes/" + encodeURIComponent(nodeId), {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ state: nextState }),
+      });
+      if (!res.ok) {
+        showError(errorMessage(res, data, "Could not update runner"), res.status === 401);
+        return;
+      }
+      showStatus("Updated " + nodeId + " to " + nextState + ".");
+    } catch {
+      showError("Couldn’t reach Vesper while updating " + nodeId + ".", false);
+    } finally {
+      busyNodeId = null;
+      await loadRunners();
+    }
+  }
+
+  async function revokeNode(nodeId) {
+    clearError();
+    clearStatus();
+    busyNodeId = nodeId;
+    pendingRevokeId = null;
+    await loadRunners();
+    try {
+      const { res, data } = await apiJson("/api/v1/runner-nodes/" + encodeURIComponent(nodeId), {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        showError(errorMessage(res, data, "Could not revoke runner"), res.status === 401);
+        return;
+      }
+      showStatus("Revoked runner " + nodeId + ".");
+    } catch {
+      showError("Couldn’t reach Vesper while revoking " + nodeId + ".", false);
+    } finally {
+      busyNodeId = null;
+      await loadRunners();
+    }
+  }
+
+  let lastNodes = [];
+
+  function renderRunners(nodes) {
+    lastNodes = nodes;
+    const online = nodes.filter((n) => n.connected).length;
+    runnersSummary.textContent = nodes.length === 0
+      ? "None enrolled"
+      : online + " of " + nodes.length + " connected";
+
+    if (nodes.length === 0) {
+      const tr = el("tr");
+      const td = el("td", "empty", "No compute runners enrolled yet. Mint an enrollment token below to connect one.");
+      td.colSpan = 7;
+      tr.appendChild(td);
+      runnersBody.replaceChildren(tr);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const node of nodes) {
+      const id = node.id || node.node_id || "";
+      const tr = el("tr");
+
+      const nameTd = el("td", "node-col");
+      nameTd.appendChild(el("div", "node-name", node.name || id));
+      const meta = [id];
+      if (node.hostname && node.hostname !== node.name) meta.push(node.hostname);
+      nameTd.appendChild(el("div", "sub mono", meta.join(" · ")));
+      tr.appendChild(nameTd);
+
+      const connTd = el("td");
+      connTd.appendChild(makePill(node.connected ? "ok" : "neutral", node.connected ? "connected" : "offline"));
+      connTd.appendChild(el("div", "sub", "Seen " + formatTimestamp(node.last_heartbeat_at)));
+      tr.appendChild(connTd);
+
+      const stateTd = el("td");
+      stateTd.appendChild(statePill(node.state));
+      if (node.ac_only) stateTd.appendChild(el("div", "sub", "AC only"));
+      tr.appendChild(stateTd);
+
+      const liveSlots = typeof node.live_active_slots === "number" ? node.live_active_slots : node.active_slots || 0;
+      const slotsTd = el("td", "mono nowrap", liveSlots + " / " + (node.slot_limit ?? 0));
+      tr.appendChild(slotsTd);
+
+      const platTd = el("td", "nowrap");
+      const plat = [node.os, node.arch].filter(Boolean).join("/") || "—";
+      platTd.appendChild(el("div", "mono", plat));
+      if (node.version) platTd.appendChild(el("div", "sub mono", "v" + node.version.replace(/^v/, "")));
+      tr.appendChild(platTd);
+
+      const backends = Array.isArray(node.backends) && node.backends.length > 0 ? node.backends.join(", ") : "—";
+      tr.appendChild(el("td", "mono", backends));
+
+      const actTd = el("td");
+      const acts = el("div", "actions");
+      const disabled = busyNodeId !== null;
+      if (pendingRevokeId === id) {
+        acts.appendChild(makeActionBtn("Confirm revoke", "btn-danger", disabled, () => revokeNode(id)));
+        acts.appendChild(makeActionBtn("Cancel", "btn-secondary", disabled, () => {
+          pendingRevokeId = null;
+          renderRunners(lastNodes);
+        }));
+      } else {
+        if (node.state !== "active") {
+          acts.appendChild(makeActionBtn("Resume", "btn-secondary", disabled, () => patchNode(id, "active")));
+        }
+        if (node.state !== "cordoned") {
+          acts.appendChild(makeActionBtn("Cordon", "btn-secondary", disabled, () => patchNode(id, "cordoned")));
+        }
+        if (node.state !== "draining") {
+          acts.appendChild(makeActionBtn("Drain", "btn-secondary", disabled, () => patchNode(id, "draining")));
+        }
+        acts.appendChild(makeActionBtn("Revoke", "btn-danger", disabled, () => {
+          pendingRevokeId = id;
+          renderRunners(lastNodes);
+        }));
+      }
+      actTd.appendChild(acts);
+      tr.appendChild(actTd);
+
+      frag.appendChild(tr);
+    }
+    runnersBody.replaceChildren(frag);
+  }
+
+  async function loadRunners() {
+    if (busyNodeId !== null) {
+      renderRunners(lastNodes);
+      return;
+    }
+    try {
+      const { res, data } = await apiJson("/api/v1/runner-nodes");
+      if (!res.ok) {
+        showError(errorMessage(res, data, "Could not load compute runners"), res.status === 401);
+        const tr = el("tr");
+        const td = el("td", "empty", res.status === 401 ? "Sign in required to list runners." : "Failed to load runners.");
+        td.colSpan = 7;
+        tr.appendChild(td);
+        runnersBody.replaceChildren(tr);
+        runnersSummary.textContent = "";
+        return;
+      }
+      const nodes = data && Array.isArray(data.nodes) ? data.nodes : [];
+      renderRunners(nodes);
+    } catch {
+      showError("Couldn’t reach Vesper while loading compute runners.", false);
+    }
+  }
+
+  function clearMintedToken() {
+    currentToken = "";
+    currentKubectl = "";
+    currentCli = "";
+    tokenValue.textContent = "";
+    kubectlSnippet.textContent = "";
+    cliSnippet.textContent = "";
+    tokenMeta.textContent = "";
+    tokenBox.hidden = true;
+  }
+
+  mintForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearMintError();
+    clearStatus();
+    clearError();
+    const label = mintLabel.value.trim();
+    const ttlRaw = mintTtl.value.trim();
+    const payload = { label };
+    if (ttlRaw !== "") {
+      const ttl = Number(ttlRaw);
+      if (!Number.isInteger(ttl) || ttl < 1 || ttl > 604800) {
+        showMintError("TTL must be a whole number between 1 and 604800 seconds.");
+        return;
+      }
+      payload.ttl_secs = ttl;
+    }
+    mintBtn.disabled = true;
+    try {
+      const { res, data } = await apiJson("/api/v1/runner-nodes/enrollment-tokens", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok || !data || typeof data.enrollment_token !== "string") {
+        if (res.status === 401) showError(errorMessage(res, data, "Sign in required"), true);
+        showMintError(errorMessage(res, data, "Could not mint enrollment token"));
+        return;
+      }
+      currentToken = data.enrollment_token;
+      const nodeName = slugName(data.label || label);
+      currentKubectl =
+        "kubectl -n vesper create secret generic vesper-runner-enroll \\\n" +
+        "  --from-literal=enroll-token=" + shQuote(currentToken);
+      currentCli =
+        "RUNNER_ENROLL_TOKEN=" + shQuote(currentToken) + " \\\n" +
+        "RUNNER_BACKEND=bwrap \\\n" +
+        "vesper runner enroll \\\n" +
+        "  --server-url " + shQuote(origin) + " \\\n" +
+        "  --data-dir /var/lib/vesper-runner \\\n" +
+        "  --name " + shQuote(nodeName) + " \\\n" +
+        "  --slots 4\n\n" +
+        "vesper runner connect \\\n" +
+        "  --server-url " + shQuote(origin) + " \\\n" +
+        "  --data-dir /var/lib/vesper-runner";
+
+      const metaParts = [];
+      if (data.label) metaParts.push("Label: " + data.label);
+      if (data.expires_at) metaParts.push("Expires: " + formatTimestamp(data.expires_at));
+      if (data.id) metaParts.push("ID: " + data.id);
+      tokenMeta.textContent = metaParts.join(" · ");
+      tokenValue.textContent = currentToken;
+      kubectlSnippet.textContent = currentKubectl;
+      cliSnippet.textContent = currentCli;
+      tokenBox.hidden = false;
+      mintLabel.value = "";
+      mintTtl.value = "";
+    } catch {
+      showMintError("Couldn’t reach Vesper while minting token.");
+    } finally {
+      mintBtn.disabled = false;
+    }
+  });
+
+  tokenCopy.addEventListener("click", () => copyText(currentToken, tokenCopy, "Copy token"));
+  kubectlCopy.addEventListener("click", () => copyText(currentKubectl, kubectlCopy, "Copy"));
+  cliCopy.addEventListener("click", () => copyText(currentCli, cliCopy, "Copy"));
+  tokenDismiss.addEventListener("click", clearMintedToken);
+
+  async function refreshAll() {
+    clearError();
+    refreshBtn.disabled = true;
+    try {
+      await Promise.all([loadHealth(), loadRunners()]);
+    } finally {
+      refreshBtn.disabled = false;
+    }
+  }
+
+  refreshBtn.addEventListener("click", () => {
+    clearStatus();
+    refreshAll();
+  });
+
+  refreshAll();
+})();
+</script>
+</body>
+</html>
