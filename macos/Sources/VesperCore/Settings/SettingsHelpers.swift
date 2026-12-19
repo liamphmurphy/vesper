@@ -338,8 +338,8 @@ public enum WorkspaceSetupHelpers {
                 unavailableReason: $0.unavailableReason
             )
         }
-        let runnerInputs = (runner?.runners ?? []).map {
-            ShSetRunnerSlotInput(backend: $0.backend.rawValue, maxConcurrent: Int64($0.maxConcurrent))
+        let runnerInputs = (runner?.runners ?? []).filter { $0.online != false }.map {
+            ShSetRunnerSlotInput(backend: $0.backend, maxConcurrent: Int64($0.maxConcurrent))
         }
         return shSetSetupChecklist(
             reposCount: Int64(reposCount),
