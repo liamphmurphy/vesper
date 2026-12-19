@@ -16,6 +16,7 @@ pub fn router() -> Router<AppState> {
         .merge(routes::chats_runs::router())
         .merge(routes::execution::router())
         .merge(routes::goals::router())
+        .merge(routes::k8s::router())
         .merge(routes::personas_workflows::router())
         .merge(routes::sessions_research::router())
         .merge(routes::canvas_actions::router())
@@ -30,6 +31,7 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     out.extend_from_slice(routes::chats_runs::OPENAPI_ROUTES);
     out.extend_from_slice(routes::execution::OPENAPI_ROUTES);
     out.extend_from_slice(routes::goals::OPENAPI_ROUTES);
+    out.extend_from_slice(routes::k8s::OPENAPI_ROUTES);
     out.extend_from_slice(routes::personas_workflows::OPENAPI_ROUTES);
     out.extend_from_slice(routes::sessions_research::OPENAPI_ROUTES);
     out

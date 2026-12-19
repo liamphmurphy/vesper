@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vesper_node_proto::{
-    K8sClusterSnapshot, K8sSnapshotRequest, MAX_K8S_SNAPSHOT_ITEMS_PER_KIND, MAX_K8S_SNAPSHOT_PODS,
-    NodeJobKind, NodeJobRequest, validate_k8s_context_name, validate_k8s_namespace,
+    K8sClusterSnapshot, K8sSnapshotRequest, NodeJobKind, NodeJobRequest, sanitize_cluster_snapshot,
+    validate_k8s_context_name, validate_k8s_namespace, validate_k8s_node_id,
 };
 use vesper_runner::runs::workflow::PURPOSE_WORKFLOW;
 use vesper_runner::store::runs as run_store;
@@ -24,8 +24,6 @@ use crate::tools::chat_scope_for;
 use crate::{ToolContext, ToolDef, ToolRegistry};
 
 const SNAPSHOT_DISPATCH_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_WARNINGS: usize = 16;
-const MAX_WARNING_CHARS: usize = 256;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,12 +122,10 @@ async fn k8s_snapshot_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(raw) if raw.len() <= 128 && !raw.chars().any(char::is_control) => Some(raw.to_owned()),
-        Some(_) => {
-            return Err(McpError::invalid(
-                "node_id: must be 1..=128 printable characters",
-            ));
-        }
+        Some(raw) => Some(
+            validate_k8s_node_id(raw)
+                .map_err(|msg| McpError::invalid(format!("node_id: {msg}")))?,
+        ),
         None => None,
     };
 
@@ -212,63 +208,4 @@ async fn k8s_snapshot_tool(ctx: ToolContext, args: Value) -> Result<Value, McpEr
         "tainted": true,
         "snapshot": snapshot,
     }))
-}
-
-fn sanitize_cluster_snapshot(mut snap: K8sClusterSnapshot) -> K8sClusterSnapshot {
-    if snap.pods.len() > MAX_K8S_SNAPSHOT_PODS {
-        snap.total_pods = snap.total_pods.max(snap.pods.len());
-        snap.pods.truncate(MAX_K8S_SNAPSHOT_PODS);
-        snap.truncated = true;
-    } else {
-        snap.total_pods = snap.total_pods.max(snap.pods.len());
-    }
-    snap.contexts.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
-    snap.nodes.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
-    snap.deployments.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
-    snap.replica_sets.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
-    snap.services.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
-    snap.ingresses.truncate(MAX_K8S_SNAPSHOT_ITEMS_PER_KIND);
-    snap.regions.truncate(128);
-    snap.zones.truncate(256);
-    snap.warnings.truncate(MAX_WARNINGS);
-    for w in &mut snap.warnings {
-        if w.len() > MAX_WARNING_CHARS {
-            let mut end = MAX_WARNING_CHARS;
-            while !w.is_char_boundary(end) {
-                end -= 1;
-            }
-            w.truncate(end);
-            w.push('…');
-        }
-    }
-    snap
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-    use vesper_node_proto::K8sPodSummary;
-
-    #[test]
-    fn sanitize_cluster_snapshot_caps_collections_and_warning_lengths() {
-        let pods = (0..(MAX_K8S_SNAPSHOT_PODS + 5))
-            .map(|i| K8sPodSummary {
-                namespace: "default".into(),
-                name: format!("p-{i}"),
-                phase: "Running".into(),
-                ..Default::default()
-            })
-            .collect();
-        let snap = sanitize_cluster_snapshot(K8sClusterSnapshot {
-            provider: "gcp".into(),
-            pods,
-            warnings: vec!["é".repeat(MAX_WARNING_CHARS + 40)],
-            ..Default::default()
-        });
-        assert_eq!(snap.pods.len(), MAX_K8S_SNAPSHOT_PODS);
-        assert_eq!(snap.total_pods, MAX_K8S_SNAPSHOT_PODS + 5);
-        assert!(snap.truncated);
-        assert!(snap.warnings[0].len() <= MAX_WARNING_CHARS + 4);
-    }
 }

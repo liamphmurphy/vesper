@@ -6489,6 +6489,32 @@ paths:
                   nodes: { type: array, items: { $ref: "#/components/schemas/HostNode" } }
         default: { $ref: "#/components/responses/Error" }
 
+  /k8s/snapshot:
+    get:
+      operationId: getK8sSnapshot
+      summary: Zero-secret read-only Kubernetes cluster snapshot from an enrolled runner node
+      tags: [chats]
+      parameters:
+        - name: context
+          in: query
+          required: false
+          schema: { type: string }
+        - name: namespace
+          in: query
+          required: false
+          schema: { type: string }
+        - name: node_id
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Snapshot result (or available=false when no connected runner node advertises job:k8s_snapshot)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K8sSnapshotResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
   /chats/{id}/goal:
     parameters:
       - { $ref: "#/components/parameters/ChatId" }
@@ -13012,3 +13038,152 @@ components:
       type: object
       properties:
         suppress_future: { type: boolean }
+    K8sCapableRunnerNode:
+      type: object
+      required: [node_id, name, hostname, os, arch]
+      properties:
+        node_id: { type: string }
+        name: { type: string }
+        hostname: { type: string }
+        os: { type: string }
+        arch: { type: string }
+    K8sContextSummary:
+      type: object
+      required: [name, auth_kind, provider_hint, is_current]
+      properties:
+        name: { type: string }
+        cluster: { type: string, nullable: true }
+        default_namespace: { type: string, nullable: true }
+        server_url: { type: string, nullable: true }
+        auth_kind: { type: string }
+        provider_hint: { type: string }
+        is_current: { type: boolean }
+    K8sNodeSummary:
+      type: object
+      required: [name, provider, ready]
+      properties:
+        name: { type: string }
+        provider: { type: string }
+        provider_id: { type: string, nullable: true }
+        region: { type: string, nullable: true }
+        zone: { type: string, nullable: true }
+        instance_type: { type: string, nullable: true }
+        arch: { type: string, nullable: true }
+        os_image: { type: string, nullable: true }
+        kubelet_version: { type: string, nullable: true }
+        ready: { type: boolean }
+        roles: { type: array, items: { type: string } }
+        allocatable_cpu: { type: string, nullable: true }
+        allocatable_memory: { type: string, nullable: true }
+        allocatable_pods: { type: string, nullable: true }
+    K8sDeploymentSummary:
+      type: object
+      required: [namespace, name, desired_replicas, ready_replicas, updated_replicas, available_replicas]
+      properties:
+        namespace: { type: string }
+        name: { type: string }
+        desired_replicas: { type: integer }
+        ready_replicas: { type: integer }
+        updated_replicas: { type: integer }
+        available_replicas: { type: integer }
+        strategy: { type: string, nullable: true }
+        images: { type: array, items: { type: string } }
+        created_at: { type: string, nullable: true }
+    K8sReplicaSetSummary:
+      type: object
+      required: [namespace, name, desired_replicas, ready_replicas]
+      properties:
+        namespace: { type: string }
+        name: { type: string }
+        owner_kind: { type: string, nullable: true }
+        owner_name: { type: string, nullable: true }
+        revision: { type: string, nullable: true }
+        desired_replicas: { type: integer }
+        ready_replicas: { type: integer }
+    K8sPodSummary:
+      type: object
+      required: [namespace, name, phase, ready_containers, total_containers, restarts]
+      properties:
+        namespace: { type: string }
+        name: { type: string }
+        node_name: { type: string, nullable: true }
+        owner_kind: { type: string, nullable: true }
+        owner_name: { type: string, nullable: true }
+        deployment_name: { type: string, nullable: true }
+        phase: { type: string }
+        ready_containers: { type: integer }
+        total_containers: { type: integer }
+        restarts: { type: integer }
+        reason: { type: string, nullable: true }
+        images: { type: array, items: { type: string } }
+        created_at: { type: string, nullable: true }
+    K8sServicePortSummary:
+      type: object
+      required: [protocol, port]
+      properties:
+        name: { type: string, nullable: true }
+        protocol: { type: string }
+        port: { type: integer }
+        target_port: { type: string, nullable: true }
+    K8sServiceSummary:
+      type: object
+      required: [namespace, name, service_type, matching_pods]
+      properties:
+        namespace: { type: string }
+        name: { type: string }
+        service_type: { type: string }
+        cluster_ip: { type: string, nullable: true }
+        external_endpoints: { type: array, items: { type: string } }
+        ports: { type: array, items: { $ref: "#/components/schemas/K8sServicePortSummary" } }
+        target_deployments: { type: array, items: { type: string } }
+        matching_pods: { type: integer }
+    K8sIngressRouteSummary:
+      type: object
+      required: [service_name]
+      properties:
+        host: { type: string, nullable: true }
+        path: { type: string, nullable: true }
+        service_name: { type: string }
+        service_port: { type: string, nullable: true }
+    K8sIngressSummary:
+      type: object
+      required: [namespace, name]
+      properties:
+        namespace: { type: string }
+        name: { type: string }
+        ingress_class: { type: string, nullable: true }
+        endpoints: { type: array, items: { type: string } }
+        routes: { type: array, items: { $ref: "#/components/schemas/K8sIngressRouteSummary" } }
+    K8sClusterSnapshot:
+      type: object
+      required: [provider, collected_at, elapsed_ms, total_pods, truncated]
+      properties:
+        contexts: { type: array, items: { $ref: "#/components/schemas/K8sContextSummary" } }
+        active_context: { type: string, nullable: true }
+        server_url: { type: string, nullable: true }
+        provider: { type: string }
+        regions: { type: array, items: { type: string } }
+        zones: { type: array, items: { type: string } }
+        namespace_scope: { type: string, nullable: true }
+        collected_at: { type: string }
+        elapsed_ms: { type: integer, format: int64 }
+        nodes: { type: array, items: { $ref: "#/components/schemas/K8sNodeSummary" } }
+        deployments: { type: array, items: { $ref: "#/components/schemas/K8sDeploymentSummary" } }
+        replica_sets: { type: array, items: { $ref: "#/components/schemas/K8sReplicaSetSummary" } }
+        pods: { type: array, items: { $ref: "#/components/schemas/K8sPodSummary" } }
+        services: { type: array, items: { $ref: "#/components/schemas/K8sServiceSummary" } }
+        ingresses: { type: array, items: { $ref: "#/components/schemas/K8sIngressSummary" } }
+        total_pods: { type: integer }
+        truncated: { type: boolean }
+        warnings: { type: array, items: { type: string } }
+    K8sSnapshotResponse:
+      type: object
+      required: [available, capable_runner_nodes, tainted]
+      properties:
+        available: { type: boolean }
+        reason: { type: string, nullable: true }
+        runner_node_id: { type: string, nullable: true }
+        runner_node_name: { type: string, nullable: true }
+        capable_runner_nodes: { type: array, items: { $ref: "#/components/schemas/K8sCapableRunnerNode" } }
+        tainted: { type: boolean }
+        snapshot: { $ref: "#/components/schemas/K8sClusterSnapshot", nullable: true }

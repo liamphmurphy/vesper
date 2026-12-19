@@ -13,7 +13,7 @@ pub use vesper_http_platform::routes::{
     auth_profiles, companion_auth, instance_migrate, mux_extras, secrets_backup,
 };
 pub use vesper_http_runs::routes::{
-    canvas_actions, chats_runs, execution, personas_workflows, runner_blobs, runner_nodes,
+    canvas_actions, chats_runs, execution, k8s, personas_workflows, runner_blobs, runner_nodes,
     sessions_research,
 };
 
