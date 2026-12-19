@@ -10,6 +10,7 @@ pub mod git;
 pub mod images;
 pub mod instant;
 pub mod jobs;
+pub mod k8s_snapshot;
 pub mod link;
 mod redact;
 mod safe_fs;
@@ -42,6 +43,10 @@ pub use git::{
 pub use jobs::{
     BoxNodeFuture, NodeConfigHandler, NodeJobContext, NodeJobHandler, NodeJobRegistry,
     ProcessReadWorkspaceFileHandler, WorkloadHandler, WorkloadStatusOutcome,
+};
+pub use k8s_snapshot::{
+    KubectlSnapshotConfig, KubectlSnapshotHandler, RUNNER_KUBECTL_BIN_ENV,
+    discover_kubeconfig_contexts, reduce_kubectl_list,
 };
 pub use link::{
     BoxTurnFuture, NodeLinkClient, NodeLinkConfig, ProcessTurnExecutor, ProcessTurnExecutorConfig,

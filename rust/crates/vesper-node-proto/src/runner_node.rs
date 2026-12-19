@@ -672,6 +672,7 @@ pub enum NodeJobKind {
     ChatImage,
     Inference,
     ReadWorkspaceFile,
+    K8sSnapshot,
 }
 
 impl NodeJobKind {
@@ -691,6 +692,7 @@ impl NodeJobKind {
             Self::ChatImage => "job:chat_image",
             Self::Inference => "job:inference",
             Self::ReadWorkspaceFile => "job:read_workspace_file",
+            Self::K8sSnapshot => "job:k8s_snapshot",
         }
     }
 }
@@ -1786,5 +1788,6 @@ mod lease_protocol_tests {
             NodeJobKind::ReadWorkspaceFile.capability(),
             "job:read_workspace_file"
         );
+        assert_eq!(NodeJobKind::K8sSnapshot.capability(), "job:k8s_snapshot");
     }
 }

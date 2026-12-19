@@ -192,6 +192,30 @@ impl NodeJobDispatcher {
         nodes
     }
 
+    /// Connected, non-draining, non-chat-pinned nodes in `workspace_id` that
+    /// explicitly advertise `kind.capability()` (ignoring legacy `"job:*"`
+    /// wildcards so host-tool jobs like `K8sSnapshot` only target nodes where
+    /// the binary was verified).
+    #[must_use]
+    pub fn explicit_capable_nodes(
+        &self,
+        workspace_id: Uuid,
+        kind: NodeJobKind,
+    ) -> Vec<crate::node_lease::ConnectedNodeSnapshot> {
+        let cap = kind.capability();
+        let mut nodes = self.leases.connected_nodes(workspace_id);
+        nodes.retain(|n| {
+            n.pinned_chat_id.is_none()
+                && n.admin_state != NodeAdminState::Draining
+                && n.capabilities.iter().any(|c| c == cap)
+        });
+        nodes.sort_by_key(|n| {
+            let active_bonus = usize::from(n.admin_state != NodeAdminState::Active);
+            (active_bonus, n.effective_active_slots(), n.node_id.clone())
+        });
+        nodes
+    }
+
     /// Picks a capable node in `workspace_id` and executes `req`, awaiting its
     /// terminal [`NodeJobResult`] up to `timeout`.
     pub async fn dispatch(
@@ -958,5 +982,30 @@ mod tests {
         for t in tasks {
             t.abort();
         }
+    }
+
+    #[test]
+    fn explicit_capable_nodes_ignores_wildcard_draining_and_foreign_workspaces() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws_id = Uuid::now_v7();
+        let other_ws = Uuid::now_v7();
+
+        let _wild = leases
+            .register_node(reg("node-wildcard", ws_id, vec!["job:*"]))
+            .expect("register wildcard");
+        let mut draining = reg("node-draining", ws_id, vec!["job:k8s_snapshot"]);
+        draining.admin_state = NodeAdminState::Draining;
+        let _drain = leases.register_node(draining).expect("register draining");
+        let _foreign = leases
+            .register_node(reg("node-foreign", other_ws, vec!["job:k8s_snapshot"]))
+            .expect("register foreign");
+        let _host = leases
+            .register_node(reg("node-host", ws_id, vec!["job:k8s_snapshot"]))
+            .expect("register host");
+
+        let dispatcher = NodeJobDispatcher::new(leases);
+        let found = dispatcher.explicit_capable_nodes(ws_id, NodeJobKind::K8sSnapshot);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].node_id, "node-host");
     }
 }
