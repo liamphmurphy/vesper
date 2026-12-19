@@ -31,7 +31,7 @@ impl Workspace {
                 None,
                 w,
                 cx,
-                move |this, result, _, _| {
+                move |this, result, w, cx| {
                     let d = &mut this.pages[i];
                     if d.generation != generation || d.deleted {
                         return;
@@ -41,6 +41,7 @@ impl Workspace {
                             "" => {
                                 d.archived = v["archived"] == true;
                                 d.extra = v;
+                                this.sync_characters(i, w, cx);
                             }
                             "/execution" => d.execution = v,
                             "/canvases" => d.canvases = array(&v, "canvases"),
@@ -101,6 +102,7 @@ impl Workspace {
                         doc.items = page.items;
                         doc.meta = page.meta;
                         doc.rebuild();
+                        this.sync_characters(i, w, cx);
                         this.reveal_match(i, w, cx);
                     }
                     Err(error) => doc.notice = Some(error.into()),

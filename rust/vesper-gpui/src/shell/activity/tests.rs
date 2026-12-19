@@ -252,3 +252,63 @@ fn activity_strip_hides_slot_wait_detail_during_dispatch_grace_window(cx: &mut T
     ui.run_until_parked();
     assert!(ui.debug_bounds("activity-strip-detail").is_some());
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn mid_turn_refresh_keeps_persona_character_portraits(cx: &mut TestAppContext) {
+    const SVG: &str = "<svg viewBox='0 0 64 64'><circle cx='32' cy='32' r='20'/></svg>";
+    // Chat and message payloads only flag has_character; the SVG comes from /personas.
+    let summary = json!({"id": "p1", "name": "Judy", "color": "#8888ff", "has_character": true});
+    cx.update(gpui_component::init);
+    let mut workspace = None;
+    let handle = cx.open_window(size(px(900.), px(720.)), |w, cx| {
+        let server = summary.clone();
+        let (client, _) = crate::live::review_fixture_with(cx, move |path| match path {
+            "/api/v1/personas" => json!({"personas": [{"id": "p1", "character_svg": SVG}]}),
+            "/api/v1/chats/chat" => json!({"id": "chat", "persona": server.clone()}),
+            _ => json!({}),
+        });
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(true, w, cx);
+            ws.client = Some(client);
+            let d = &mut ws.pages[0];
+            d.existing = Some("chat".into());
+            let mut session = session::Session::fixture();
+            session.busy = true;
+            d.session = Some(session);
+            // The turn is already running, so sync_activity takes its busy early return.
+            d.activity.busy = true;
+            ws
+        });
+        workspace = Some(view.clone());
+        gpui_component::Root::new(view, w, cx)
+    });
+    let view = workspace.unwrap();
+    let mut ui = VisualTestContext::from_window(handle.into(), cx);
+    ui.run_until_parked();
+    // What a mid-turn Settled (permission allowed, interruption queued) does:
+    // replace message rows and the chat object with fresh server copies.
+    ui.update(|w, cx| {
+        view.update(cx, |ws, cx| {
+            let d = &mut ws.pages[0];
+            assert!(
+                d.meta.iter().any(|m| m["role"] == "assistant"),
+                "fixture needs assistant rows"
+            );
+            for m in d.meta.iter_mut().filter(|m| m["role"] == "assistant") {
+                m["persona"] = summary.clone();
+            }
+            ws.sync_activity(0, w, cx);
+            ws.refresh_context(0, w, cx);
+        });
+    });
+    ui.run_until_parked();
+    ui.update(|_, cx| {
+        let d = &view.read(cx).pages[0];
+        assert_eq!(d.extra["persona"]["character_svg"], SVG);
+        for m in d.meta.iter().filter(|m| m["role"] == "assistant") {
+            assert_eq!(m["persona"]["character_svg"], SVG);
+        }
+    });
+}
