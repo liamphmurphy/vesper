@@ -180,7 +180,7 @@ fn json_rows(tree: &RbJsonTree, default_open: bool, state: &Entity<State>, s: &S
             );
         }
     }
-    code_panel().child(rows)
+    code_panel().child(style::contain_scroll("scroll-json-rows", rows))
 }
 
 fn toggle_branch(s: &mut State, i: usize) {
@@ -307,14 +307,15 @@ pub(in crate::shell::rich) fn http(
         } else if let Some(tree) = &v.json_body {
             filtered_json(tree, true, state, s, &query)
         } else if let Some(body) = &v.text_body {
-            code_panel().child(
+            code_panel().child(style::contain_scroll(
+                "scroll-http-text",
                 div()
                     .id("http-text")
                     .px(px(10.))
                     .max_h(px(390.))
                     .overflow_scroll()
                     .child(filter_body(body, &query)),
-            )
+            ))
         } else {
             muted("No response body".into())
         })
@@ -369,18 +370,21 @@ fn pair_table(
                     .child(text)
             }))
     };
-    div()
-        .id("key-value-table")
-        .max_h(px(390.))
-        .overflow_y_scroll()
-        .text_size(px(13.))
-        .child(
-            row(left.into(), right.into())
-                .text_color(rgb(MUTED))
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM),
-        )
-        .children(pairs.into_iter().map(|(a, b)| row(a, b)))
+    style::contain_scroll(
+        "scroll-key-value-table",
+        div()
+            .id("key-value-table")
+            .max_h(px(390.))
+            .overflow_y_scroll()
+            .text_size(px(13.))
+            .child(
+                row(left.into(), right.into())
+                    .text_color(rgb(MUTED))
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM),
+            )
+            .children(pairs.into_iter().map(|(a, b)| row(a, b))),
+    )
 }
 
 pub(in crate::shell::rich) fn file_tree(
@@ -529,7 +533,7 @@ pub(in crate::shell::rich) fn file_tree(
             ))
         }),
     )
-    .child(rows)
+    .child(style::contain_scroll("scroll-file-tree-rows", rows))
 }
 
 fn file_branch_open(s: &State, i: usize, root: bool) -> bool {

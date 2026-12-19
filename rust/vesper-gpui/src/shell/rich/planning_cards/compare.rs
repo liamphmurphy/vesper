@@ -227,14 +227,15 @@ pub(in crate::shell::rich) fn compare(
                 })),
         );
     }
-    base.child(
+    base.child(style::contain_scroll(
+        "scroll-compare-matrix",
         div()
             .id("compare-matrix")
             .w_full()
             .min_w_0()
             .overflow_x_scroll()
             .child(table),
-    )
+    ))
 }
 
 #[cfg(test)]

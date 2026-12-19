@@ -297,13 +297,76 @@ fn page_details(link: &Value, page: &Value) -> (String, String) {
     )
 }
 
+fn escaped_wiki_label(label: &str) -> String {
+    let mut escaped = String::with_capacity(label.len());
+    for c in label.chars() {
+        if c.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// Rewrites `[[target]]` / `[[target|label]]` outside code spans and fences
+/// into `[label](wikilink:...)` links so brackets disappear and links open the
+/// target Knowledge page, matching Knowledge preview rendering.
+pub(super) fn linkify_wiki_links(md: &str) -> String {
+    use vesper_client_knowledge::editor::{
+        markdown_source::encode_uri_component,
+        syntax::{self, SyntaxKind},
+        utf16,
+    };
+    if !md.contains("[[") {
+        return md.to_owned();
+    }
+    let mut rendered = String::with_capacity(md.len());
+    let (mut start, mut unit) = (0usize, 0usize);
+    for token in syntax::scan(md) {
+        let SyntaxKind::WikiLink { target } = token.kind else {
+            continue;
+        };
+        if token.range.location < unit {
+            continue;
+        }
+        let offset = start + utf16::utf16_to_byte(&md[start..], token.range.location - unit);
+        let end = offset + target.raw.len();
+        if md.get(offset..end) != Some(target.raw.as_str()) {
+            continue;
+        }
+        rendered.push_str(&md[start..offset]);
+        let label = escaped_wiki_label(&target.display_label(None));
+        rendered.push_str(&format!(
+            "[{label}](wikilink:{})",
+            encode_uri_component(&target.ref_str)
+                .replace('(', "%28")
+                .replace(')', "%29")
+        ));
+        start = end;
+        unit = token.range.end();
+    }
+    if start == 0 {
+        return md.to_owned();
+    }
+    rendered.push_str(&md[start..]);
+    rendered
+}
+
+pub(super) fn decode_wiki_link(
+    url: &str,
+) -> Option<vesper_client_knowledge::editor::syntax::WikiTarget> {
+    use vesper_client_knowledge::editor::{markdown_source::percent_decode, syntax};
+    let raw = url.strip_prefix("wikilink:")?;
+    syntax::parse_wiki_target(&format!("[[{}]]", percent_decode(raw)?))
+}
+
 pub(super) fn strip(
     text: &mut String,
     id: usize,
     streaming: bool,
     w: &mut Window,
     cx: &mut App,
-) -> Option<(Div, Entity<Option<i64>>)> {
+) -> Option<(Option<Div>, Entity<Option<i64>>)> {
     if streaming {
         return None;
     }
@@ -311,12 +374,17 @@ pub(super) fn strip(
     let owner = reply.owner.upgrade()?;
     let ws = owner.read(cx);
     let d = reply.current(ws)?;
-    let meta = d.meta.get(id)?;
+    let meta = d.meta.get(id).unwrap_or(&Value::Null);
     let refs = collect(
         text,
         meta["citations"].as_array().map_or(&[], Vec::as_slice),
     );
-    if refs.is_empty() {
+    let linked_wiki = linkify_wiki_links(text);
+    let has_wiki = linked_wiki != *text;
+    if has_wiki {
+        *text = linked_wiki;
+    }
+    if refs.is_empty() && !has_wiki {
         return None;
     }
     let still = ws.hub.appearance.still;
@@ -329,16 +397,18 @@ pub(super) fn strip(
         |_, _| None::<i64>,
     );
     let selected = *preview.read(cx);
-    *text = vesper_client_store::chat_stream::transcript::cs_link_citations(
-        std::mem::take(text),
-        refs.iter().filter_map(|r| r.number).collect(),
-    );
-    let badges = refs
-        .iter()
-        .take(3)
-        .map(|r| bubble::identity(r.to.kind()).0)
-        .collect();
-    Some((
+    if !refs.is_empty() {
+        *text = vesper_client_store::chat_stream::transcript::cs_link_citations(
+            std::mem::take(text),
+            refs.iter().filter_map(|r| r.number).collect(),
+        );
+    }
+    let card = (!refs.is_empty()).then(|| {
+        let badges = refs
+            .iter()
+            .take(3)
+            .map(|r| bubble::identity(r.to.kind()).0)
+            .collect();
         div().my_1().flex().items_start().child(bubble::Sources {
             citation: Some(preview.clone()),
             id: format!(
@@ -353,9 +423,9 @@ pub(super) fn strip(
             still,
             badges,
             rows: move |state, w, cx| source_rows(id, refs, reply, state, selected, w, cx),
-        }),
-        preview,
-    ))
+        })
+    });
+    Some((card, preview))
 }
 
 fn source_rows(
@@ -758,6 +828,32 @@ fn page_metadata_only_overrides_the_matching_reference() {
     let (title, detail) = page_details(&target, &page);
     assert_eq!(title, "Plans");
     assert!(detail.starts_with("New · edited "));
+}
+
+#[cfg(test)]
+#[test]
+fn wiki_links_render_without_brackets_and_stay_inert_in_code() {
+    let md = "Saved:\n\n- [[Patterns/Testing/Verification map for Vesper: formal proofs, PBT, and fuzzing]]\n- [[Architecture/ADR - Push run branches|Push ADR]]\n- [[Guide#Setup]]\n- `[[Code/Literal]]`\n- ![[attachment:a1/Spec.pdf]]\n\n```\n[[Fenced/Literal]]\n```";
+    let linked = linkify_wiki_links(md);
+    assert!(!linked.contains("[[Patterns/Testing/"));
+    assert!(linked.contains("](wikilink:Patterns%2FTesting%2FVerification%20map%20for%20Vesper%3A%20formal%20proofs%2C%20PBT%2C%20and%20fuzzing)"));
+    assert!(linked.contains(
+        "[Push ADR](wikilink:Architecture%2FADR%20-%20Push%20run%20branches%7CPush%20ADR)"
+    ));
+    assert!(linked.contains("](wikilink:Guide%23Setup)"));
+    assert!(linked.contains("`[[Code/Literal]]`"));
+    assert!(linked.contains("![[attachment:a1/Spec.pdf]]"));
+    assert!(linked.contains("[[Fenced/Literal]]"));
+    let decoded = decode_wiki_link(
+        "wikilink:Patterns%2FTesting%2FVerification%20map%20for%20Vesper%3A%20formal%20proofs%2C%20PBT%2C%20and%20fuzzing",
+    )
+    .expect("decode wikilink");
+    assert_eq!(
+        decoded.target,
+        "Patterns/Testing/Verification map for Vesper: formal proofs, PBT, and fuzzing"
+    );
+    assert_eq!(decoded.anchor, None);
+    assert!(decode_wiki_link("https://example.com").is_none());
 }
 
 #[cfg(test)]

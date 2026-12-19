@@ -466,3 +466,31 @@ fn plot_header_wraps_and_modes_retain_the_adjusted_plot(cx: &mut TestAppContext)
     assert_eq!(ui.debug_bounds("inspect-mark").unwrap().size.height, height);
     assert!(ui.debug_bounds("plot-parameter-0-3").is_some());
 }
+
+#[test]
+fn split_sync_markdown_chunks_keeps_fences_footnotes_and_offsets_intact() {
+    let para = "A detailed paragraph about the release plan and verification checks.\n\n";
+    let large = (0..120).map(|i| format!("{i}: {para}")).collect::<String>();
+    let chunks = split_sync_markdown_chunks(&large, MAX_SYNC_MARKDOWN_BYTES);
+    assert!(chunks.len() > 1);
+    for (base, chunk) in &chunks {
+        assert!(chunk.len() <= MAX_SYNC_MARKDOWN_BYTES);
+        assert_eq!(&large[*base..*base + chunk.len()], chunk.as_str());
+    }
+    let fenced = format!("{large}\n```rust\n{}\n```", "let x = 1;\n".repeat(450));
+    let fchunks = split_sync_markdown_chunks(&fenced, MAX_SYNC_MARKDOWN_BYTES);
+    assert!(fchunks.iter().any(|(_, c)| c.starts_with("```rust")));
+    for (base, chunk) in &fchunks {
+        assert_eq!(&fenced[*base..*base + chunk.len()], chunk.as_str());
+    }
+    let with_footnote = format!("{large}\n[^1]: note");
+    assert_eq!(
+        split_sync_markdown_chunks(&with_footnote, MAX_SYNC_MARKDOWN_BYTES).len(),
+        1
+    );
+    let with_ref = format!("{large}\n[docs]: https://example.org");
+    assert_eq!(
+        split_sync_markdown_chunks(&with_ref, MAX_SYNC_MARKDOWN_BYTES).len(),
+        1
+    );
+}

@@ -305,6 +305,48 @@ pub(super) fn preview(source: impl Into<gpui::ImageSource>, height: f32) -> Div 
         )
 }
 
+/// Keep wheel/trackpad scrolling inside a scrollable child when it overflows on
+/// the gesture axis, while letting short non-overflowing panes bubble scroll
+/// events to the enclosing chat list.
+pub(in crate::shell) fn stop_scroll_bleed(
+    view: Stateful<Div>,
+    scroll: &ScrollHandle,
+) -> Stateful<Div> {
+    let listener = scroll.clone();
+    view.on_scroll(move |event, window, cx| {
+        let max = listener.max_offset();
+        let delta = event.delta.pixel_delta(window.line_height());
+        let vertical = delta.y.abs() >= delta.x.abs();
+        if (vertical && max.y > px(0.)) || (!vertical && max.x > px(0.)) {
+            cx.stop_propagation();
+        }
+    })
+}
+
+#[derive(IntoElement)]
+pub(in crate::shell) struct ScrollContained {
+    key: ElementId,
+    view: Stateful<Div>,
+}
+
+impl RenderOnce for ScrollContained {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.key, cx, |_, _| ScrollHandle::new());
+        let scroll = state.read(cx).clone();
+        stop_scroll_bleed(self.view.track_scroll(&scroll), &scroll)
+    }
+}
+
+pub(in crate::shell) fn contain_scroll(
+    key: impl Into<ElementId>,
+    view: Stateful<Div>,
+) -> ScrollContained {
+    ScrollContained {
+        key: key.into(),
+        view,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

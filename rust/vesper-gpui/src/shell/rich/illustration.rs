@@ -110,29 +110,34 @@ impl Drawing {
                 } else {
                     fit
                 };
-                let picture = div()
-                    .id("figure")
-                    .w_full()
-                    .max_h(px(if s.large {
-                        (s.fullscreen_height - 160.).max(140.)
-                    } else {
-                        370.
-                    }))
-                    .overflow_scroll()
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .justify_center()
-                            .when(s.large, |d| d.min_w(px(width_px)))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .max_w(px(width_px))
-                                    .aspect_ratio(width as f32 / height as f32)
-                                    .child(img(image).size_full().object_fit(ObjectFit::Contain)),
-                            ),
-                    );
+                let picture = style::contain_scroll(
+                    "scroll-figure",
+                    div()
+                        .id("figure")
+                        .w_full()
+                        .max_h(px(if s.large {
+                            (s.fullscreen_height - 160.).max(140.)
+                        } else {
+                            370.
+                        }))
+                        .overflow_scroll()
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .when(s.large, |d| d.min_w(px(width_px)))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .max_w(px(width_px))
+                                        .aspect_ratio(width as f32 / height as f32)
+                                        .child(
+                                            img(image).size_full().object_fit(ObjectFit::Contain),
+                                        ),
+                                ),
+                        ),
+                );
                 base = base.child(picture);
                 controls = controls.child(
                     Button::new("copy-figure")

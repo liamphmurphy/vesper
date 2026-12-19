@@ -95,8 +95,9 @@ impl Workspace {
                             doc.jump = None;
                             return;
                         }
+                        let old_more = doc.more;
                         doc.more = page.more && count > 0;
-                        doc.scroll.prepend(count, doc.more);
+                        doc.scroll.prepend_with_more(count, old_more, doc.more);
                         page.items.append(&mut doc.items);
                         page.meta.append(&mut doc.meta);
                         doc.items = page.items;

@@ -312,6 +312,151 @@ fn markdown_view(
 ) -> TextView {
     linked_view(TextView::markdown(id, text), extensions, None)
 }
+
+// `gpui-base`'s `TextViewState` parses full replacements above 4 KiB on a
+// background thread, returning empty blocks on the first layout pass. When a
+// settled chat message sits just above the viewport in `List`'s leading
+// overdraw, `List` caches that stub height and later jumps to the top of the
+// message once the real height lands. Split safe top-level blocks into <= 4 KiB
+// chunks so every chunk parses synchronously on frame 1.
+const MAX_SYNC_MARKDOWN_BYTES: usize = 4 * 1024;
+
+fn has_reference_link_def(markdown: &str) -> bool {
+    let mut open_fence: Option<(u8, usize)> = None;
+    for line in markdown.lines() {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        let leading = line.len() - trimmed.len();
+        if let Some((fc, flen)) = open_fence {
+            if leading <= 3 && trimmed.as_bytes().first() == Some(&fc) {
+                let run = trimmed.bytes().take_while(|&b| b == fc).count();
+                if run >= flen && trimmed[run..].trim().is_empty() {
+                    open_fence = None;
+                }
+            }
+            continue;
+        }
+        if leading <= 3
+            && let Some(&fc) = trimmed.as_bytes().first()
+            && matches!(fc, b'`' | b'~')
+        {
+            let run = trimmed.bytes().take_while(|&b| b == fc).count();
+            if run >= 3 {
+                open_fence = Some((fc, run));
+                continue;
+            }
+        }
+        if leading <= 3 && trimmed.starts_with('[') && trimmed.contains("]:") {
+            return true;
+        }
+    }
+    false
+}
+
+fn split_sync_markdown_chunks(markdown: &str, max_bytes: usize) -> Vec<(usize, String)> {
+    if markdown.len() <= max_bytes || markdown.contains("[^") || has_reference_link_def(markdown) {
+        return vec![(0, markdown.to_owned())];
+    }
+    let mut boundaries = Vec::new();
+    let mut open_fence: Option<(u8, usize)> = None;
+    let mut prev_blank = false;
+    let mut pos = 0usize;
+    while pos < markdown.len() {
+        let line_start = pos;
+        let line_end = markdown[pos..]
+            .find('\n')
+            .map_or(markdown.len(), |rel| pos + rel);
+        let line = markdown[line_start..line_end].trim_end_matches('\r');
+        pos = (line_end + 1).min(markdown.len());
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        let leading = line.len() - trimmed.len();
+        if let Some((fc, flen)) = open_fence {
+            if leading <= 3 && trimmed.as_bytes().first() == Some(&fc) {
+                let run = trimmed.bytes().take_while(|&b| b == fc).count();
+                if run >= flen && trimmed[run..].trim().is_empty() {
+                    open_fence = None;
+                }
+            }
+            prev_blank = false;
+            continue;
+        }
+        if leading <= 3
+            && let Some(&fc) = trimmed.as_bytes().first()
+            && matches!(fc, b'`' | b'~')
+        {
+            let run = trimmed.bytes().take_while(|&b| b == fc).count();
+            if run >= 3 {
+                if prev_blank && line_start > 0 {
+                    boundaries.push(line_start);
+                }
+                open_fence = Some((fc, run));
+                prev_blank = false;
+                continue;
+            }
+        }
+        if trimmed.is_empty() {
+            prev_blank = true;
+            continue;
+        }
+        if prev_blank && line_start > 0 && leading == 0 {
+            boundaries.push(line_start);
+        }
+        prev_blank = false;
+    }
+    if boundaries.is_empty() {
+        return vec![(0, markdown.to_owned())];
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    let mut last_fit = None;
+    for b in boundaries {
+        if b - start <= max_bytes {
+            last_fit = Some(b);
+            continue;
+        }
+        if let Some(split) = last_fit.take() {
+            let chunk = markdown[start..split].trim_end();
+            if !chunk.is_empty() {
+                chunks.push((start, chunk.to_owned()));
+            }
+            start = split;
+            if b - start <= max_bytes {
+                last_fit = Some(b);
+            } else {
+                // Single oversized block (e.g. long code fence): keep intact.
+                let chunk = markdown[start..b].trim_end();
+                if !chunk.is_empty() {
+                    chunks.push((start, chunk.to_owned()));
+                }
+                start = b;
+            }
+        } else {
+            let chunk = markdown[start..b].trim_end();
+            if !chunk.is_empty() {
+                chunks.push((start, chunk.to_owned()));
+            }
+            start = b;
+        }
+    }
+    if markdown.len() - start > max_bytes
+        && let Some(split) = last_fit
+    {
+        let chunk = markdown[start..split].trim_end();
+        if !chunk.is_empty() {
+            chunks.push((start, chunk.to_owned()));
+        }
+        start = split;
+    }
+    let tail = markdown[start..].trim_end();
+    if !tail.is_empty() {
+        chunks.push((start, tail.to_owned()));
+    }
+    if chunks.is_empty() {
+        vec![(0, markdown.to_owned())]
+    } else {
+        chunks
+    }
+}
+
 fn linked_view(
     view: TextView,
     extensions: MarkdownExtensions,
@@ -325,14 +470,34 @@ fn linked_view(
         .selectable(true)
         .markdown_extensions(extensions)
         .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-        .link(move |link, _| (safe_link(&link.url)|| (cites && link.url.starts_with("cite:"))).then(|| link.clone()))
+        .link(move |link, _| {
+            (safe_link(&link.url)
+                || (cites
+                    && (link.url.starts_with("cite:")
+                        || references::decode_wiki_link(&link.url).is_some())))
+            .then(|| link.clone())
+        })
         .link_tooltip(|url, window, cx| {
-            gpui_component::tooltip::Tooltip::new(url.clone()).build(window, cx)
+            let label = references::decode_wiki_link(url)
+                .map(|target| target.ref_str.into())
+                .unwrap_or_else(|| url.clone());
+            gpui_component::tooltip::Tooltip::new(label).build(window, cx)
         })
         .on_link_click(move |url, _, w, cx| {
             if let Some(state)=&preview && let Some(number)=url.strip_prefix("cite:").and_then(|v|v.parse().ok()) {
                 state.update(cx,|v,_| *v=if *v==Some(number){None}else{Some(number)});
                 w.refresh();return;
+            }
+            if cites
+                && let Some(target) = references::decode_wiki_link(url)
+                && let Some(root) = w.root::<gpui_component::Root>().flatten()
+                && let Ok(workspace) = root.read(cx).view().clone().downcast::<Workspace>()
+            {
+                let new_tab = workspace.read(cx).wants_tab(w, cx);
+                workspace.update(cx, |ws, cx| {
+                    ws.open_chat_wiki_link(target.ref_str, new_tab, w, cx);
+                });
+                return;
             }
             if safe_link(url) {
                 if !w.modifiers().alt && let Some(path)=vesper_client_workbenches::engineering::pr::workbench::en_pr_wb_path_from_github_url(url.to_string())
@@ -493,8 +658,7 @@ impl RenderOnce for Body {
         }
         let task_target = reply.clone();
         let tasks = checklist.clone();
-        let target = reply.clone();
-        let extensions = CHAT
+        let base_chat = CHAT
             .clone()
             .block_renderer("chat-tasks", move |node, window, cx| {
                 let offset = node.source_range().map_or(0, |r| r.start);
@@ -511,54 +675,88 @@ impl RenderOnce for Body {
                             cx,
                         )
                     }))
-            })
-            .block_renderer("checks", |node, _, _| {
-                div()
-                    .id(("checklist", node.source_range().map_or(0, |r| r.start)))
-                    .children(
+            });
+        let make_extensions = |base_offset: usize| {
+            let target = reply.clone();
+            let card_reply = reply.clone();
+            let card_states = cards.clone();
+            base_chat
+                .clone()
+                .block_renderer("checks", move |node, _, _| {
+                    let offset = base_offset + node.source_range().map_or(0, |r| r.start);
+                    div().id(("checklist", offset)).children(
                         node.data::<Arc<checks::Checks>>()
                             .map(|v| checks::render(v, node.as_markdown().to_string())),
                     )
-            })
-            .block_renderer("embed", move |node, _, _| {
-                let mut hash = DefaultHasher::new();
-                (&target, node.source_range(), node.as_markdown()).hash(&mut hash);
-                let block = div().id(("chat-embed", hash.finish() as usize)).min_w_0();
-                match (&target, node.data::<Arc<embeds::Content>>()) {
-                    (Some(reply), Some(content)) => {
-                        block.child(embeds::View(content.clone(), reply.clone()))
+                })
+                .block_renderer("embed", move |node, _, _| {
+                    let mut hash = DefaultHasher::new();
+                    (
+                        &target,
+                        base_offset,
+                        node.source_range(),
+                        node.as_markdown(),
+                    )
+                        .hash(&mut hash);
+                    let block = div().id(("chat-embed", hash.finish() as usize)).min_w_0();
+                    match (&target, node.data::<Arc<embeds::Content>>()) {
+                        (Some(reply), Some(content)) => {
+                            block.child(embeds::View(content.clone(), reply.clone()))
+                        }
+                        _ => block.child(source_code("source", node.as_text(), "text")),
                     }
-                    _ => block.child(source_code("source", node.as_text(), "text")),
-                }
-            })
-            .block_renderer("vesper", move |node, _, _| {
-                let offset = node.source_range().map_or(0, |r| r.start);
-                let mut hash = DefaultHasher::new();
-                (&reply, offset, node.as_markdown()).hash(&mut hash);
-                div()
-                    .id(("fence", hash.finish() as usize))
-                    .min_w_0()
-                    .children(node.data::<Arc<card::Card>>().cloned().map(|card| {
-                        card::View(
-                            card,
-                            reply
-                                .clone()
-                                .map(|mut r| {
-                                    r.offset = offset;
-                                    card::Target::Stored(r)
-                                })
-                                .or_else(|| {
-                                    cards.clone().map(|c| card::Target::Streaming(c, offset))
-                                }),
-                        )
-                    }))
-            });
+                })
+                .block_renderer("vesper", move |node, _, _| {
+                    let offset = base_offset + node.source_range().map_or(0, |r| r.start);
+                    let mut hash = DefaultHasher::new();
+                    (&card_reply, offset, node.as_markdown()).hash(&mut hash);
+                    div()
+                        .id(("fence", hash.finish() as usize))
+                        .min_w_0()
+                        .children(node.data::<Arc<card::Card>>().cloned().map(|card| {
+                            card::View(
+                                card,
+                                card_reply
+                                    .clone()
+                                    .map(|mut r| {
+                                        r.offset = offset;
+                                        card::Target::Stored(r)
+                                    })
+                                    .or_else(|| {
+                                        card_states
+                                            .clone()
+                                            .map(|c| card::Target::Streaming(c, offset))
+                                    }),
+                            )
+                        }))
+                })
+        };
+        let preview = references.as_ref().map(|(_, v)| v.clone());
+        let split_chunks = (!streaming && checklist.is_none())
+            .then(|| split_sync_markdown_chunks(&text, MAX_SYNC_MARKDOWN_BYTES))
+            .filter(|chunks| chunks.len() > 1);
+        let toggle_tasks = checklist.clone();
         div()
             .flex()
             .flex_col()
             .min_w_0()
             .gap_2()
             .when(!text.is_empty(), |v| {
+                if let Some(chunks) = split_chunks {
+                    let mut group = div().flex().flex_col().min_w_0().gap_2();
+                    for (chunk_ix, (base_offset, chunk)) in chunks.into_iter().enumerate() {
+                        let view = linked_view(
+                            TextView::markdown(
+                                SharedString::from(format!("message-{id}-{chunk_ix}")),
+                                chunk,
+                            ),
+                            make_extensions(base_offset),
+                            preview.clone(),
+                        );
+                        group = group.child(view);
+                    }
+                    return v.relative().child(group);
+                }
                 let mut cursor = None;
                 let view = if streaming {
                     use gpui_base::text::{TextViewMotion, TextViewState};
@@ -599,12 +797,8 @@ impl RenderOnce for Body {
                 } else {
                     TextView::markdown(("message", id), text)
                 };
-                let view = linked_view(
-                    view,
-                    extensions,
-                    references.as_ref().map(|(_, v)| v.clone()),
-                );
-                let view = if let Some(tasks) = checklist {
+                let view = linked_view(view, make_extensions(0), preview);
+                let view = if let Some(tasks) = toggle_tasks {
                     view.on_task_toggle(move |event, w, cx| {
                         cx.stop_propagation();
                         tasks.toggle(event.marker_range().start, event.checked(), w, cx);
@@ -616,7 +810,7 @@ impl RenderOnce for Body {
                     .child(view)
                     .children(cursor.map(|state| stream_cursor(state, timing)))
             })
-            .children(references.map(|(card, _)| card))
+            .children(references.and_then(|(card, _)| card))
             .children(pending.map(|p| {
                 let chart = streaming::rb_streaming_visual_category(p.kind.clone())
                     == streaming::RbStreamingVisualCategory::Chart;

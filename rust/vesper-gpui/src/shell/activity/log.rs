@@ -843,10 +843,13 @@ impl Workspace {
             div()
                 .id(("log", log.row))
                 .when(live && !panel, |d| {
-                    d.track_scroll(&a.log.scroll)
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
+                    style::stop_scroll_bleed(
+                        d.track_scroll(&a.log.scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll(),
+                        &a.log.scroll,
+                    )
                 })
                 .child(content),
         );

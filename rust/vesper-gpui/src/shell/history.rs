@@ -7,6 +7,7 @@ use std::{cell::Cell, rc::Rc};
 pub(super) struct History {
     pub(super) state: ListState,
     jump: Rc<Cell<Option<ListOffset>>>,
+    prepended: Rc<Cell<Option<(usize, bool, bool)>>>,
 }
 
 impl History {
@@ -14,6 +15,7 @@ impl History {
         Self {
             state: ListState::new(0, ListAlignment::Top, px(420.)),
             jump: Rc::default(),
+            prepended: Rc::default(),
         }
     }
     pub(super) fn at_end(&self) -> bool {
@@ -41,15 +43,16 @@ impl History {
 
     // Capture the actual reading position when the request completes. A reader
     // may have scrolled away from the load button while the page was in flight.
-    pub(super) fn prepend(&self, inserted: usize, more: bool) {
+    pub(super) fn prepend_with_more(&self, inserted: usize, old_more: bool, more: bool) {
         let mut top = self.state.logical_scroll_top();
+        self.prepended.set(Some((inserted, old_more, more)));
         let first = inserted + usize::from(more);
         if top.item_ix > 0 && self.state.is_following_tail() {
             return;
         }
         if first == 0 && top.item_ix == 0 {
             top.offset_in_item = px(0.);
-        } else if top.item_ix == 0 {
+        } else if old_more && top.item_ix == 0 {
             // The old load button was visible. Keep the first message at its
             // previous screen y, leaving the new history just above it.
             top.item_ix = first;
@@ -59,7 +62,7 @@ impl History {
                 .map_or(px(0.), |b| b.size.height);
         } else {
             top.item_ix += first;
-            top.item_ix -= 1; // old load button
+            top.item_ix -= usize::from(old_more); // old load button
         }
         self.jump.set(Some(top));
     }
@@ -68,7 +71,13 @@ impl History {
     }
     fn sync(&self, count: usize) {
         let old = self.state.item_count();
-        if old == 0 && count > 0 {
+        if let Some((inserted, old_more, new_more)) = self.prepended.take()
+            && old > 0
+            && count == old + inserted + usize::from(new_more) - usize::from(old_more)
+        {
+            self.state
+                .splice(0..usize::from(old_more), inserted + usize::from(new_more));
+        } else if old == 0 && count > 0 {
             self.state.reset(count);
         } else if old != count {
             let keep = old.min(count);
@@ -429,7 +438,8 @@ mod tests {
                     for _ in 0..10 {
                         older.post("Earlier message");
                     }
-                    d.scroll.prepend(older.messages.len(), more);
+                    d.scroll
+                        .prepend_with_more(older.messages.len(), d.more, more);
                     d.more = more;
                     older.messages.append(&mut d.page.messages);
                     d.page.messages = older.messages;
@@ -441,5 +451,172 @@ mod tests {
             let after = ui.debug_bounds(new).unwrap();
             assert_eq!(before.top(), after.top());
         }
+    }
+
+    #[gpui::test]
+    fn scrolling_up_into_large_markdown_message_does_not_jump(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let large = (0..180)
+            .map(|i| {
+                format!("Paragraph {i}: some detailed explanation about the release plan.\n\n")
+            })
+            .collect::<String>();
+        assert!(large.len() > 4096);
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(960.), px(700.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                let d = &mut ws.pages[0];
+                d.existing = Some("chat".into());
+                d.page.messages.clear();
+                for i in 0..30 {
+                    if i == 10 {
+                        d.page.post(&large);
+                    } else {
+                        d.page
+                            .post(&format!("Short message {i}\n\nLine two of {i}."));
+                    }
+                }
+                d.scroll.scroll_to_bottom();
+                ws
+            });
+            workspace = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let view = workspace.unwrap();
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let scroll = ui.read(|cx| view.read(cx).pages[0].scroll.clone());
+        let wheel = |dy: f32| ScrollEvent {
+            position: point(px(520.), px(315.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        };
+        let mut prev_b11 = scroll.state.bounds_for_item(11).map(|b| b.top());
+        let mut jumped = false;
+        for step in 0..35 {
+            ui.simulate_event(wheel(45.));
+            ui.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            });
+            let b10 = scroll.state.bounds_for_item(10);
+            let b11 = scroll.state.bounds_for_item(11).map(|b| b.top());
+            if let (Some(p), Some(n)) = (prev_b11, b11)
+                && (n - p - px(45.)).abs() > px(1.)
+            {
+                jumped = true;
+            }
+            assert!(
+                b10.is_none_or(|b| b.size.height > px(500.)),
+                "step {step}: large msg measured as stub height: {b10:?}"
+            );
+            prev_b11 = b11;
+        }
+        let b10_after = scroll.state.bounds_for_item(10);
+        assert!(!jumped, "unexpected jump while scrolling up");
+        assert!(
+            b10_after.is_some_and(|b| b.size.height > px(500.)),
+            "large msg height after scroll: {b10_after:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn nested_scroll_contains_overflowing_subview_and_bubbles_short_subview(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        struct Harness {
+            list: ListState,
+            overflow_scroll: ScrollHandle,
+            short_scroll: ScrollHandle,
+        }
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let list_state = self.list.clone();
+                let overflow_scroll = self.overflow_scroll.clone();
+                let short_scroll = self.short_scroll.clone();
+                div().size_full().child(
+                    list(list_state, move |ix, _, _| {
+                        if ix == 0 {
+                            return div()
+                                .w_full()
+                                .p_2()
+                                .child(style::stop_scroll_bleed(
+                                    div()
+                                        .id("overflow-child")
+                                        .debug_selector(|| "overflow-child".into())
+                                        .track_scroll(&overflow_scroll)
+                                        .h(px(120.))
+                                        .overflow_y_scroll()
+                                        .child(div().h(px(600.)).w_full()),
+                                    &overflow_scroll,
+                                ))
+                                .into_any_element();
+                        }
+                        if ix == 1 {
+                            return div()
+                                .w_full()
+                                .p_2()
+                                .child(style::stop_scroll_bleed(
+                                    div()
+                                        .id("short-child")
+                                        .debug_selector(|| "short-child".into())
+                                        .track_scroll(&short_scroll)
+                                        .max_h(px(120.))
+                                        .overflow_y_scroll()
+                                        .child(div().h(px(40.)).w_full()),
+                                    &short_scroll,
+                                ))
+                                .into_any_element();
+                        }
+                        div().w_full().h(px(100.)).into_any_element()
+                    })
+                    .size_full(),
+                )
+            }
+        }
+        let state = ListState::new(20, ListAlignment::Top, px(200.));
+        let overflow_scroll = ScrollHandle::new();
+        let short_scroll = ScrollHandle::new();
+        let handle = cx.open_window(size(px(400.), px(400.)), |w, cx| {
+            let view = cx.new(|_| Harness {
+                list: state.clone(),
+                overflow_scroll: overflow_scroll.clone(),
+                short_scroll: short_scroll.clone(),
+            });
+            Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        ui.run_until_parked();
+        let overflow_box = ui.debug_bounds("overflow-child").unwrap();
+        let short_box = ui.debug_bounds("short-child").unwrap();
+        let before_list = state.logical_scroll_top();
+        ui.simulate_event(ScrollEvent {
+            position: overflow_box.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+            ..Default::default()
+        });
+        ui.run_until_parked();
+        assert_eq!(
+            state.logical_scroll_top(),
+            before_list,
+            "outer chat list must not scroll when scrolling an overflowing subview"
+        );
+        assert!(
+            overflow_scroll.offset().y < px(0.),
+            "overflowing subview should scroll itself"
+        );
+        ui.simulate_event(ScrollEvent {
+            position: short_box.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+            ..Default::default()
+        });
+        ui.run_until_parked();
+        assert_ne!(
+            state.logical_scroll_top(),
+            before_list,
+            "non-overflowing subview should let scroll bubble to the chat list"
+        );
     }
 }

@@ -237,12 +237,13 @@ where
                         .child(div().text_color(rgb(MUTED)).child(self.count.to_string())),
                     state,
                 ))
-                .child(
+                .child(style::stop_scroll_bleed(
                     rows.id("source-list")
                         .track_scroll(&handle)
                         .max_h((viewport.height * 0.5 - px(85.)).clamp(px(80.), px(400.)))
                         .overflow_y_scroll(),
-                )
+                    &handle,
+                ))
         });
         if let Some(selection) = self.citation
             && selection.read(cx).is_some()

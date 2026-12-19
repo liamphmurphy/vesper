@@ -115,7 +115,8 @@ impl RenderOnce for CodeLines {
         });
         let styled = styled.read(cx).as_deref().unwrap_or_default();
         let digits = self.code.split('\n').count().to_string().len();
-        code_panel().child(
+        code_panel().child(style::contain_scroll(
+            ("scroll-code-lines", key),
             div()
                 .id(("code-lines", key))
                 .max_h(px(410.))
@@ -153,7 +154,7 @@ impl RenderOnce for CodeLines {
                                 .child(StyledText::new(line.to_owned()).with_highlights(styles)),
                         )
                 })),
-        )
+        ))
     }
 }
 

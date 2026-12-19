@@ -348,7 +348,8 @@ pub(super) fn table(base: Div, t: &Table, state: &Entity<State>, s: &State) -> D
         }));
     base.children(t.title.clone())
         .children(t.subtitle.clone().map(muted))
-        .child(
+        .child(style::contain_scroll(
+            "scroll-table-rows",
             div()
                 .id("rows")
                 .overflow_x_scroll()
@@ -369,7 +370,7 @@ pub(super) fn table(base: Div, t: &Table, state: &Entity<State>, s: &State) -> D
                                 .child(display_cell(v, numeric))
                         }))
                 })),
-        )
+        ))
         .child(
             div()
                 .flex()

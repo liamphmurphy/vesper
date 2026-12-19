@@ -512,13 +512,14 @@ pub(in crate::shell::rich) fn week(
                     }))
             })),
     );
-    base = base.child(
+    base = base.child(style::contain_scroll(
+        "scroll-week-grid",
         div()
             .id("week-grid")
             .min_w_0()
             .overflow_x_scroll()
             .child(grid),
-    );
+    ));
 
     if let Some(i) = selected {
         let slot = &slots[i];
