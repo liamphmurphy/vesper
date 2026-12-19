@@ -3395,7 +3395,8 @@ fn app_reference(filename: &str, size: i64, id: Uuid) -> Option<String> {
 mod tests {
     use super::*;
     use crate::tools::{
-        ASIDE_TOOLS, chat, codemode, comms, customapps, dev_tools, knowledge, parity, runs_coord,
+        ASIDE_TOOLS, chat, codemode, comms, customapps, dev_tools, k8s, knowledge, parity,
+        runs_coord,
     };
 
     #[test]
@@ -3497,6 +3498,7 @@ mod tests {
         knowledge::register(&mut base);
         comms::register(&mut base);
         customapps::register(&mut base);
+        k8s::register(&mut base);
         parity::register(&mut base);
         let base_names: HashSet<String> = base.all().iter().map(|t| t.name.clone()).collect();
 
