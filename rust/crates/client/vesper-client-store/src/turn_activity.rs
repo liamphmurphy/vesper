@@ -17,7 +17,7 @@ mod tests;
 
 use serde_json::{Map, Value};
 
-pub use events::{TaParsedNarration, TaRunEvent, TaStatusInfo, TaToolCall};
+pub use events::{TaParsedNarration, TaRunEvent, TaStatusInfo, TaToolCall, TaTurnTier};
 pub use fold::{
     TaActivePhase, TaChatMessageInput, TaDecisionNarration, TaEndedTurn, TaEndedTurnEntry,
     TaFinishedTurn, TaFoldedFailureSteps, TaFoldedSteps, TaIntentTag, TaMemoryDiff,

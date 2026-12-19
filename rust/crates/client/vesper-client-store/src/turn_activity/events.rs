@@ -69,6 +69,98 @@ const BOOKKEEPING: &[&str] = &[
     "whoami",
 ];
 
+/// Quiet metadata/memory calls that do not elevate a casual conversation out of `PureChat`.
+const QUIET_TIER_HOUSEKEEPING: &[&str] = &[
+    "read_memory",
+    "save_memory",
+    "update_memory",
+    "forget_memory",
+    "search_memory",
+    "recall_context",
+    "list_spaces",
+];
+
+/// Fast read-only lookups attributed by the `Sources` pill in `GroundedChat` without opening
+/// the full Work Log Inspector.
+const GROUNDED_LOOKUP_TOOLS: &[&str] = &[
+    "search_knowledge",
+    "read_page",
+    "page_outline",
+    "get_backlinks",
+    "read_artifact",
+    "list_pages",
+    "search_library",
+    "read_library_item",
+    "web_search",
+    "fetch_url",
+    "list_saved_links",
+    "search_chats",
+    "read_chat",
+    "list_calendar_events",
+    "mail_search",
+    "mail_list_messages",
+    "mail_read_thread",
+    "list_reminders",
+    "list_bases",
+    "query_base",
+    "search_workspace",
+];
+
+/// Dynamic progressive-escalation tier for a single turn across all harnesses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum TaTurnTier {
+    /// Zero tools or invisible housekeeping only (no Work Log button, no right pane).
+    PureChat,
+    /// 1–2 quick read-only lookups attributed by the `Sources` pill (still single-pane).
+    GroundedChat,
+    /// Execution, mutations, subagents, failures, pivots, or 3+ non-housekeeping steps.
+    RealWork,
+}
+
+pub fn is_quiet_tier_housekeeping(tool: &str) -> bool {
+    let bare = bare_tool(tool);
+    is_bookkeeping(&bare) || QUIET_TIER_HOUSEKEEPING.contains(&bare.as_str())
+}
+
+pub fn is_grounded_lookup_tool(tool: &str) -> bool {
+    let bare = bare_tool(tool);
+    GROUNDED_LOOKUP_TOOLS.contains(&bare.as_str())
+}
+
+/// Classifies a turn from canonical bare tool names and structural execution signals.
+/// Vendor-agnostic: never inspects harness provider IDs.
+#[uniffi::export]
+pub fn ta_classify_turn_tier(
+    tool_names: Vec<String>,
+    has_subagents: bool,
+    has_failed_tool: bool,
+    has_mid_turn_pivot: bool,
+) -> TaTurnTier {
+    if has_subagents || has_failed_tool || has_mid_turn_pivot {
+        return TaTurnTier::RealWork;
+    }
+    let mut lookup_count = 0usize;
+    for tool in &tool_names {
+        let bare = bare_tool(tool);
+        if is_bookkeeping(&bare) || QUIET_TIER_HOUSEKEEPING.contains(&bare.as_str()) {
+            continue;
+        }
+        if GROUNDED_LOOKUP_TOOLS.contains(&bare.as_str()) {
+            lookup_count += 1;
+            if lookup_count > 2 {
+                return TaTurnTier::RealWork;
+            }
+            continue;
+        }
+        return TaTurnTier::RealWork;
+    }
+    if lookup_count == 0 {
+        TaTurnTier::PureChat
+    } else {
+        TaTurnTier::GroundedChat
+    }
+}
+
 const FAILABLE_KINDS: &[&str] = &[
     "tests",
     "build",
