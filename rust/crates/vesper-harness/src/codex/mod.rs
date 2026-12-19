@@ -305,6 +305,7 @@ impl Harness for Codex {
         HarnessCapabilities {
             sessions: true,
             persistent_sessions: true,
+            restores_session: true,
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::FilePath,
             reports_context_tokens: true,

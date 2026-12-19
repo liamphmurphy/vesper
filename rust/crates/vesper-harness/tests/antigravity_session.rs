@@ -458,3 +458,62 @@ async fn warm_session_runs_consecutive_turns() {
         Err(HarnessError::ClosedPipe)
     ));
 }
+
+/// Explicit prewarming must fail on an unsupported option. Retrying a
+/// rejected choice must send it again, without sending a synthetic turn.
+#[tokio::test]
+async fn preconfigure_before_send_and_recover_from_rejected_effort() {
+    let mut rejected = false;
+    let (fake, io) = fake_agy(Box::new(move |m, out| {
+        let id = &m["id"];
+        match m["method"].as_str().unwrap_or("") {
+            "session/new" => out.push(ok(id, json!({"sessionId": "test"}))),
+            "session/set_config_option"
+                if m["params"]["configId"] == "thought_level" && !rejected =>
+            {
+                rejected = true;
+                out.push(json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32602, "message":"unsupported"}}));
+            }
+            "session/prompt" => out.push(ok(id, json!({"stopReason":"end_turn"}))),
+            _ => out.push(ok(id, json!({}))),
+        }
+    }));
+    let cancel = CancellationToken::new();
+    let mut t = Turn {
+        spec: spec(&[("effort", "low")]),
+        ..Default::default()
+    };
+    let mut session = Antigravity::default()
+        .open_session(cancel.clone(), io, &ws(), &t, SessionCallbacks::default())
+        .await
+        .unwrap();
+    let err = session
+        .prepare_model(cancel.clone(), &t.spec)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("unsupported"));
+    session
+        .prepare_model(cancel.clone(), &t.spec)
+        .await
+        .unwrap();
+    {
+        let sent = fake.sent.lock().unwrap();
+        assert_eq!(sent.len(), 5);
+        assert_eq!(sent[2]["params"]["configId"], "model");
+        assert_eq!(sent[3]["params"]["configId"], "thought_level");
+        assert_eq!(sent[3]["params"], sent[4]["params"]);
+        assert!(sent.iter().all(|m| m["method"] != "session/prompt"));
+    }
+    t.prompt = "a new question".into();
+    session
+        .run_turn(cancel.clone(), &t, SessionCallbacks::default())
+        .await
+        .unwrap();
+    assert_eq!(fake.sent.lock().unwrap().len(), 6);
+    assert_eq!(fake.sent.lock().unwrap()[5]["method"], "session/prompt");
+    session.close().await.unwrap();
+    assert!(matches!(
+        session.prepare_model(cancel, &t.spec).await,
+        Err(HarnessError::ClosedPipe)
+    ));
+}

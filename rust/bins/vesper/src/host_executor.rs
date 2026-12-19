@@ -43,6 +43,10 @@ impl<C: ControlJobs> HostControlExecutor<C> {
 }
 
 impl<C: ControlJobs> TurnExecutor for HostControlExecutor<C> {
+    fn clear_idle_sessions(&self) {
+        self.inner.clear_idle_sessions();
+    }
+
     fn execute_turn<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
         self.inner.execute_turn(ctx)
     }

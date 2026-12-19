@@ -1,0 +1,17 @@
+harness,model,effort,mode,scenario,lead_ms,turn,status,open_ms,config_ms,prime_ms,ready_ms,prime_input,prime_output,prime_cached,prime_usd,prime_source,call_ms,acp_thought_ms,acp_text_ms,acp_word_ms,acp_last_ms,acp_chunks,delta_ms,word_ms,saved_ms,chunks,input,output,cached,usd,source
+claude-code,haiku,low,plus,cafe,3000,1,ok,132,0,662,795,2499,4,2135,9.595e-05,harness,78,,,,,0,561,646,1242,30,2562,79,2496,7.746000000000001e-05,harness
+codex,gpt-6-luna,low,plus,cafe,3000,1,ok,82,0,2338,2420,9869,5,7680,,,54,,,,,0,731,848,1328,30,10918,34,9866,,
+antigravity,gemini-4-hydrogen,low,plus,cafe,3000,1,ok,1372,11,1135,2518,17613,13,0,,,56,,1648,1648,1730,2,1648,1648,1843,2,17718,189,15417,,
+local,apple-foundation-default,,plus,cafe,3000,1,ok,17,0,548,566,,,,0.0,computed,55,,,,,0,904,904,945,1,,,,0.0,computed
+codex,gpt-6-luna,low,ready,cafe,3000,1,ok,80,0,,80,,,,,,55,,,,,0,990,1087,1816,30,10415,34,7680,,
+antigravity,gemini-4-hydrogen,low,ready,cafe,3000,1,ok,735,11,,746,,,,,,58,,2158,2158,2260,3,2158,2158,2362,3,17627,191,0,,
+local,apple-foundation-default,,ready,cafe,3000,1,ok,17,0,,17,,,,,,55,,,,,0,1591,1591,1624,1,,,,0.0,computed
+claude-code,haiku,low,ready,cafe,3000,1,ok,124,0,,124,,,,,,63,,,,,0,916,954,1551,27,2522,85,2158,0.00013668000000000005,harness
+claude-code,haiku,low,ready,books,3000,1,ok,128,0,,128,,,,,,65,,,,,0,598,613,1295,32,2525,120,2161,0.00015421,harness
+codex,gpt-6-luna,low,ready,books,3000,1,ok,77,0,,77,,,,,,61,,,,,0,1077,1199,2056,51,10417,55,7680,,
+antigravity,gemini-4-hydrogen,low,ready,books,3000,1,ok,730,12,,743,,,,,,65,,1912,1912,2083,3,1912,1912,2174,3,17632,218,0,,
+local,apple-foundation-default,,ready,books,3000,1,ok,17,0,,17,,,,,,61,,,,,0,1394,1395,1422,1,,,,0.0,computed
+codex,gpt-6-luna,low,plus,books,3000,1,ok,624,0,1782,2406,9869,5,0,,,61,,,,,0,795,958,1657,43,10920,47,9866,,
+antigravity,gemini-4-hydrogen,low,plus,books,3000,1,ok,766,6,1328,2101,17619,24,0,,,59,,2425,2425,2765,3,2426,2426,2831,3,17737,95,15423,,
+local,apple-foundation-default,,plus,books,3000,1,ok,16,0,541,558,,,,0.0,computed,58,,,,,0,1004,1005,1032,1,,,,0.0,computed
+claude-code,haiku,low,plus,books,3000,1,ok,128,0,849,978,2498,4,2135,9.575e-05,harness,66,,,,,0,584,615,1064,21,2564,63,2495,7.005000000000002e-05,harness

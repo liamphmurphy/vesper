@@ -1144,6 +1144,7 @@ impl NodeLinkClient {
                 .run_single_connection(&mut state, &internal_tx, &mut internal_rx, &shutdown)
                 .await;
 
+            self.executor.clear_idle_sessions();
             if let Some(handler) = &self.workload_handler {
                 handler.disconnected().await;
             }

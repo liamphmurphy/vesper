@@ -232,6 +232,8 @@ pub struct CompileTurnInput {
     pub resume_session_id: Option<String>,
     pub checkpoint_branch: Option<String>,
     pub hydrate_from_checkpoint_override: Option<bool>,
+    /// A native CLI session ID belongs to the previous node.
+    pub node_changed: bool,
     pub scopes: Vec<String>,
     pub policy_mode: RunnerPolicyMode,
     pub timeout_secs: Option<u64>,
@@ -255,6 +257,7 @@ impl Default for CompileTurnInput {
             resume_session_id: None,
             checkpoint_branch: None,
             hydrate_from_checkpoint_override: None,
+            node_changed: false,
             scopes: Vec::new(),
             policy_mode: RunnerPolicyMode::VmAuto,
             timeout_secs: None,
@@ -288,6 +291,7 @@ impl CompileTurnInput {
             resume_session_id: run.harness_session_id.clone(),
             checkpoint_branch: run.checkpoint_branch.clone(),
             hydrate_from_checkpoint_override: None,
+            node_changed: false,
             scopes: Vec::new(),
             policy_mode: RunnerPolicyMode::VmAuto,
             timeout_secs: None,
@@ -483,6 +487,8 @@ pub fn assemble_turn_spec(mut params: AssembleTurnParams) -> PreparedTurnSpec {
     scrub_forbidden_keys(&mut params.credentials);
 
     PreparedTurnSpec {
+        instant_chat: false,
+        warm_prompt: None,
         turn_id: params.turn_id.to_string(),
         run_id: params.run_id.to_string(),
         workspace_id: params.workspace_id.to_string(),
@@ -623,6 +629,7 @@ fn repo_stable_id(clone_url: &str) -> String {
 /// self-contained [`PreparedTurnSpec`] for zero-DB Plane 2 runner nodes.
 #[derive(Clone)]
 pub struct TurnCompiler {
+    instant: Option<Arc<SessionTokens>>,
     pool: PgPool,
     broker: JitSecretBroker,
     public_url: String,
@@ -684,7 +691,23 @@ fn match_local_provider_for_model<'a>(
     found_enabled.or_else(|| providers.iter().find(matches_exact))
 }
 
+// The CLI reads its MCP bearer at startup. Only reuse an existing run
+// grant on the same assignment, after checking it is still valid. Never
+// extend its expiry, persist plaintext or transfer a grant between nodes.
+type SessionTokens = std::sync::Mutex<HashMap<Uuid, SessionToken>>;
+struct SessionToken {
+    scope: [u8; 32],
+    token: zeroize::Zeroizing<String>,
+    expires: tokio::time::Instant,
+}
+
 impl TurnCompiler {
+    #[must_use]
+    pub fn with_instant_chat(mut self, enabled: bool) -> Self {
+        self.instant = enabled.then(Arc::default);
+        self
+    }
+
     #[must_use]
     pub fn new(
         pool: PgPool,
@@ -693,6 +716,7 @@ impl TurnCompiler {
     ) -> Self {
         Self {
             pool,
+            instant: None,
             broker: JitSecretBroker::new(secrets),
             public_url: public_url.into(),
             blobs: None,
@@ -773,7 +797,7 @@ impl TurnCompiler {
 
     /// Compiles a claimed turn into a self-contained [`PreparedTurnSpec`]:
     /// - Enforces fail-closed `local_only` locality locks before minting tokens or revealing secrets
-    /// - Mints a scoped per-turn `vsp_…` run token (`TOKEN_KIND_RUN`)
+    /// - Mints or revalidates a scoped `vsp_…` run token (`TOKEN_KIND_RUN`)
     /// - Resolves attached repositories into `Vec<RepoCheckoutSpec>`
     /// - Resolves turn attachments into `Vec<AttachmentDigest>` (with SHA-256 CAS digests)
     /// - Generates `.agents/rules/vesper-01.md` rules and checkpoint hydration flags
@@ -1023,24 +1047,9 @@ impl TurnCompiler {
             || resolved_spec.scopes.is_empty()
             || is_chat_purpose(&run_purpose);
 
-        // 1. Mint scoped per-turn `vsp_…` run token.
-        let expires = Utc::now() + chrono::Duration::hours(24);
-        let label = format!("run {} turn {}", short_id(input.run_id), input.seq.max(1));
-        let mcp_token = {
-            let mut conn = self.pool.acquire().await.map_err(db)?;
-            let (token, _) = issue_token(
-                &mut conn,
-                agent_id,
-                TOKEN_KIND_RUN,
-                &label,
-                Some(input.run_id),
-                input.dispatched_by_user_id,
-                Some(expires),
-            )
-            .await?;
-            token
-        };
-
+        // Scope the MCP grant to the final assignment (after resolving
+        // identity, policy, workspace instructions and credentials).
+        let user = input.dispatched_by_user_id;
         // 2. Resolve attached repositories.
         let repo_checkouts = self
             .resolve_repositories(
@@ -1053,12 +1062,14 @@ impl TurnCompiler {
         // 3. Explicit references and uploads share the same user message.
         let mut context_files = Vec::new();
         let mut context_versions = Vec::new();
+        let mut message_seq = None;
         let mut paths = Vec::new();
         let mut attachment_digests = Vec::new();
         if let Some(msg) = qc::chat_message_for_turn(&self.pool, Some(input.turn_id))
             .await
             .map_err(db)?
         {
+            message_seq = Some(msg.seq);
             let seq = input.seq.max(1);
             if is_chat_purpose(&run_purpose) {
                 let mut conn = self.pool.acquire().await.map_err(db)?;
@@ -1182,7 +1193,7 @@ impl TurnCompiler {
             resume_session_id: input.resume_session_id,
             checkpoint_branch: input.checkpoint_branch,
             public_url: self.public_url.clone(),
-            mcp_token,
+            mcp_token: String::new(),
             scopes,
             repo_checkouts,
             attachment_digests,
@@ -1243,7 +1254,174 @@ impl TurnCompiler {
         {
             self.add_space_sources(&mut spec, chat).await?;
         }
+        let instant_run = loaded_run.as_ref().filter(|run| {
+            self.instant.is_some()
+                && chat
+                && run.purpose == PURPOSE_CHAT
+                && trigger == Some("comment")
+                && !run.rollover_requested
+                && run.assigned_node_id.is_some()
+                && spec.isolation != ISOLATION_CONTAINED
+                && vesper_harness::registry::for_name(&spec.backend)
+                    .is_ok_and(|a| a.capabilities().persistent_sessions)
+        });
+        let assignment = instant_run
+            .filter(|_| !spec.hydrate_from_checkpoint && spec.attachment_digests.is_empty());
+        spec.instant_chat = assignment.is_some();
+        if instant_run.is_some()
+            && spec.seq > 1
+            && spec.resume_session_id.is_some()
+            && let (Some(chat), Some(seq)) = (&chat_session, message_seq)
+            && (input.node_changed
+                || vesper_harness::registry::for_name(&spec.backend)
+                    .is_ok_and(|a| !a.capabilities().restores_session))
+        {
+            use crate::runs::handoff::{HandoffMessage, HandoffOptions, render_handoff_with};
+            let rows = qc::list_recent_chat_messages(&self.pool, 8000, chat.id, 41)
+                .await
+                .map_err(db)?;
+            let history: Vec<_> = rows
+                .into_iter()
+                .filter(|m| m.seq < seq)
+                .take(40)
+                .map(|m| HandoffMessage {
+                    seq: m.seq,
+                    role: m.role,
+                    body: m.body_md,
+                    harness: m.harness.unwrap_or_default(),
+                    model: m.model.unwrap_or_default(),
+                    persona: m.persona_name,
+                })
+                .collect();
+            let cold = render_handoff_with(
+                &history,
+                history.len(),
+                0,
+                &Default::default(),
+                &HandoffOptions {
+                    lead: "This chat resumed in a new session. Prior messages are context only."
+                        .into(),
+                    ..Default::default()
+                },
+                &spec.prompt,
+            );
+            let submitted = std::mem::replace(&mut spec.prompt, cold);
+            if input.node_changed {
+                spec.resume_session_id = None;
+            } else if spec.instant_chat {
+                spec.warm_prompt = Some(submitted);
+            }
+        }
+        spec.mcp_token = Some(
+            self.run_grant(&spec, assignment, input.run_id, agent_id, user)
+                .await?,
+        );
         Ok((spec, context_versions))
+    }
+
+    async fn run_grant(
+        &self,
+        spec: &PreparedTurnSpec,
+        assignment: Option<&Run>,
+        run_id: Uuid,
+        agent: Uuid,
+        user: Option<Uuid>,
+    ) -> Result<String, TurnCompileError> {
+        use sha2::{Digest as _, Sha256};
+        use tokio::time::{Duration, Instant};
+        let mut conn = self.pool.acquire().await.map_err(db)?;
+        let scope = if let Some(run) = assignment {
+            let bytes = zeroize::Zeroizing::new(
+                serde_json::to_vec(&(
+                    agent,
+                    user,
+                    &run.assigned_node_id,
+                    &run.resolved_spec,
+                    &run.chat_tool_names,
+                    &spec.workspace_id,
+                    &spec.chat_id,
+                    &spec.backend,
+                    &spec.model,
+                    &spec.effort,
+                    &spec.scopes,
+                    &spec.isolation,
+                    &spec.policy_mode,
+                    &spec.credentials,
+                    &spec.mcp_servers,
+                    &spec.mcp_url,
+                ))
+                .map_err(AppError::internal)?,
+            );
+            Some(<[u8; 32]>::from(Sha256::digest(&*bytes)))
+        } else {
+            None
+        };
+        let previous = self.instant.as_ref().and_then(|cache| {
+            cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&run_id)
+        });
+        if let (Some(cache), Some(scope), Some(entry)) = (&self.instant, scope, previous)
+            && entry.scope == scope
+            && entry.expires > Instant::now()
+            && spec.resume_session_id.is_some()
+            && crate::agents::tokens::resolve_token(&mut conn, &entry.token)
+                .await
+                .is_ok_and(|c| {
+                    c.agent.id == agent && c.kind == TOKEN_KIND_RUN && c.run_id == Some(run_id)
+                })
+        {
+            let token = entry.token.to_string();
+            cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(run_id, entry);
+            return Ok(token);
+        }
+        let label = format!("run {} turn {}", short_id(run_id), spec.seq);
+        let (token, _) = issue_token(
+            &mut conn,
+            agent,
+            TOKEN_KIND_RUN,
+            &label,
+            Some(run_id),
+            user,
+            Some(Utc::now() + chrono::Duration::hours(24)),
+        )
+        .await?;
+        if let (Some(cache), Some(scope)) = (&self.instant, scope) {
+            let expires = Instant::now() + Duration::from_secs(900);
+            let mut entries = cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if entries.len() < 512 {
+                entries.insert(
+                    run_id,
+                    SessionToken {
+                        scope,
+                        token: zeroize::Zeroizing::new(token.clone()),
+                        expires,
+                    },
+                );
+                let weak = Arc::downgrade(cache);
+                tokio::spawn(async move {
+                    tokio::time::sleep_until(expires).await;
+                    if let Some(cache) = weak.upgrade() {
+                        let mut entries = cache
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if entries
+                            .get(&run_id)
+                            .is_some_and(|v| v.expires <= Instant::now())
+                        {
+                            entries.remove(&run_id);
+                        }
+                    }
+                });
+            }
+        }
+        Ok(token)
     }
 
     /// Appends Auto-RAG's `<relevant_context>` to a chat turn's prompt and
@@ -1595,7 +1773,11 @@ impl TurnCompiler {
                 }
             }
         }
-        for path in std::mem::take(&mut refs.files).into_keys() {
+        // The session key covers every rule file. Iteration order of the
+        // reference map must not make identical assignments look different.
+        let mut paths: Vec<_> = std::mem::take(&mut refs.files).into_keys().collect();
+        paths.sort_unstable();
+        for path in paths {
             spec.rules_files.push(RulesFileSpec {
                 path,
                 content: String::new(),
@@ -1900,6 +2082,7 @@ mod legacy_tests_shim {
                 resume_session_id: v.resume_session_id,
                 checkpoint_branch: v.checkpoint_branch,
                 hydrate_from_checkpoint_override: None,
+                node_changed: false,
                 scopes: v.scopes,
                 policy_mode: v.policy_mode,
                 timeout_secs: v.timeout_secs,

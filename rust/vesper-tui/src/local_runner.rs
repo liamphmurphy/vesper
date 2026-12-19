@@ -289,6 +289,10 @@ impl LocalTuiTurnExecutor {
 }
 
 impl TurnExecutor for LocalTuiTurnExecutor {
+    fn clear_idle_sessions(&self) {
+        self.inner.clear_idle_sessions();
+    }
+
     fn execute_turn<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
         Box::pin(async move {
             if let Err(reason) = self.authorize_turn(&ctx).await {

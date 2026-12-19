@@ -83,7 +83,7 @@ impl EnvMap for std::collections::HashMap<String, String> {
 
 /// Builds the [`Redactor`] for a turn: every value the agent could echo.
 #[must_use]
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct TurnRedactorBuilder {
     inner: Redactor,
 }
@@ -161,6 +161,10 @@ pub struct HarnessOutputPump {
     transcript: TranscriptBuffer,
     context: ContextTracker,
     record_context: bool,
+    /// Redacted text already delivered for this assistant message.
+    streamed: String,
+    pending: String,
+    message_delivered: bool,
 }
 
 impl HarnessOutputPump {
@@ -172,6 +176,9 @@ impl HarnessOutputPump {
             transcript: TranscriptBuffer::new(MAX_TRANSCRIPT_BYTES),
             context: ContextTracker::default(),
             record_context,
+            streamed: String::new(),
+            pending: String::new(),
+            message_delivered: false,
         }
     }
 
@@ -201,14 +208,7 @@ impl HarnessOutputPump {
     ) -> bool {
         let mut sent_text = false;
         for ev in parser.line(line.as_bytes()) {
-            // The line is already redacted, so there is nothing left to scrub.
-            if let Some(stored) = stored_run_event(&ev, &[]) {
-                let _ = event_tx.send(stored);
-            }
-            if let Some(mapped) = map_harness_event(&ev) {
-                sent_text |= matches!(mapped, RunnerTurnEvent::TextDelta { .. });
-                let _ = event_tx.send(mapped);
-            }
+            sent_text |= self.deliver(&ev, event_tx);
         }
         if self.record_context
             && let Some(ev) = self.context.observe(parser.context_tokens())
@@ -216,6 +216,95 @@ impl HarnessOutputPump {
             let _ = event_tx.send(ev);
         }
         sent_text
+    }
+
+    fn deliver(&mut self, ev: &Event, tx: &mpsc::UnboundedSender<RunnerTurnEvent>) -> bool {
+        if let Some(stored) = stored_run_event(ev, &[]) {
+            let _ = tx.send(stored);
+        }
+        if let Some(mapped) = map_with_stream(ev, &mut self.streamed) {
+            let text = matches!(mapped, RunnerTurnEvent::TextDelta { .. });
+            let _ = tx.send(mapped);
+            return text;
+        }
+        false
+    }
+
+    pub(crate) fn session_context(&mut self, n: i64, tx: &mpsc::UnboundedSender<RunnerTurnEvent>) {
+        if let Some(ev) = self.context.observe(n) {
+            let _ = tx.send(ev);
+        }
+    }
+
+    pub(crate) fn session_delta(
+        &mut self,
+        delta: &str,
+        tx: &mpsc::UnboundedSender<RunnerTurnEvent>,
+    ) -> bool {
+        let delta = self.redactor.0.stream(&mut self.pending, delta);
+        if delta.is_empty() {
+            return false;
+        }
+        self.streamed.push_str(&delta);
+        let _ = tx.send(RunnerTurnEvent::TextDelta { delta });
+        true
+    }
+
+    /// Session callbacks already decoded the wire format. Record complete,
+    /// normalized JSONL events only. Raw frames can split secrets across
+    /// lines, and some adapters report each delta through both callbacks.
+    pub(crate) fn session_event(
+        &mut self,
+        mut ev: Event,
+        tx: &mpsc::UnboundedSender<RunnerTurnEvent>,
+    ) -> bool {
+        match ev.as_body() {
+            Some(EventBody::AssistantMessage {
+                streaming: true, ..
+            }) => return false,
+            Some(EventBody::AssistantMessage { .. }) => self.pending.clear(),
+            Some(EventBody::ToolCall(_)) => {
+                if !self.pending.is_empty() {
+                    let delta = self.redact(&self.pending);
+                    self.pending.clear();
+                    let _ = tx.send(RunnerTurnEvent::TextDelta { delta });
+                }
+                self.message_delivered = false;
+            }
+            _ => {}
+        }
+        let payload = self.redact(&serde_json::Value::Object(ev.payload).to_string());
+        ev.payload = serde_json::from_str(&payload).unwrap_or_default();
+        if let Some(EventBody::AssistantMessage { .. }) = ev.as_body() {
+            self.message_delivered = true;
+        }
+        self.transcript
+            .push_line(&serde_json::json!({"type": ev.kind, "payload": ev.payload}).to_string());
+        self.deliver(&ev, tx)
+    }
+
+    pub(crate) fn session_result(
+        &mut self,
+        res: &mut TurnResult,
+        tx: &mpsc::UnboundedSender<RunnerTurnEvent>,
+    ) -> bool {
+        res.error = self.redact(&res.error);
+        res.opening = self.redact(&res.opening);
+        res.session_id = self.redact(&res.session_id);
+        let raw = std::mem::take(&mut res.final_text);
+        res.final_text = self.redact(&raw);
+        if !raw.is_empty() && !self.message_delivered {
+            return self.session_event(
+                EventBody::AssistantMessage {
+                    text: raw,
+                    delta: None,
+                    streaming: false,
+                }
+                .into_event(),
+                tx,
+            );
+        }
+        false
     }
 
     /// `ingest` then `parse`.
@@ -328,23 +417,46 @@ pub async fn upload_transcript(
 
 /// The control-plane event for a parsed harness event, when it has one.
 pub fn map_harness_event(ev: &Event) -> Option<RunnerTurnEvent> {
+    map_with_stream(ev, &mut String::new())
+}
+
+fn map_with_stream(ev: &Event, streamed: &mut String) -> Option<RunnerTurnEvent> {
     match ev.as_body()? {
         EventBody::AssistantMessage {
             text,
             delta,
-            streaming: _,
+            streaming,
         } => {
-            let chunk = delta.unwrap_or(text);
+            let chunk = if streaming {
+                let chunk = delta.unwrap_or(text);
+                streamed.push_str(&chunk);
+                chunk
+            } else if streamed.is_empty() {
+                delta.unwrap_or(text)
+            } else {
+                // The stored event still carries the full message. Append only
+                // a missing suffix live. A revised answer replaces the preview
+                // when the client reconciles the settled message.
+                let suffix = text
+                    .strip_prefix(streamed.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                streamed.clear();
+                suffix
+            };
             (!chunk.is_empty()).then_some(RunnerTurnEvent::TextDelta { delta: chunk })
         }
         EventBody::Thinking { text } => {
             (!text.is_empty()).then_some(RunnerTurnEvent::ThinkingDelta { delta: text })
         }
-        EventBody::ToolCall(tc) => Some(RunnerTurnEvent::ToolCall {
-            call_id: tc.id,
-            tool: tc.tool,
-            input: tc.input,
-        }),
+        EventBody::ToolCall(tc) => {
+            streamed.clear();
+            Some(RunnerTurnEvent::ToolCall {
+                call_id: tc.id,
+                tool: tc.tool,
+                input: tc.input,
+            })
+        }
         EventBody::ToolResult(tr) => Some(RunnerTurnEvent::ToolResult {
             call_id: tr.id,
             tool: tr.tool,
@@ -436,6 +548,86 @@ mod tests {
         assert!(!out.contains("filesecret"), "{out}");
         assert!(!out.contains("mcp-token"), "{out}");
         assert!(!out.contains("sshsecret"), "{out}");
+    }
+
+    #[test]
+    fn live_prefix_ends_at_a_correction_or_tool_call() {
+        use vesper_harness::core::ToolCallEvent;
+        let mut prefix = String::new();
+        let message = |body: &str, streaming| {
+            EventBody::AssistantMessage {
+                text: body.into(),
+                delta: None,
+                streaming,
+            }
+            .into_event()
+        };
+        assert!(map_with_stream(&message("draft", true), &mut prefix).is_some());
+        assert!(map_with_stream(&message("revised", false), &mut prefix).is_none());
+        assert!(prefix.is_empty());
+        let _ = map_with_stream(&message("checking", true), &mut prefix);
+        let tool = EventBody::ToolCall(ToolCallEvent::default()).into_event();
+        let _ = map_with_stream(&tool, &mut prefix);
+        assert!(matches!(
+            map_with_stream(&message("answer", false), &mut prefix),
+            Some(RunnerTurnEvent::TextDelta { delta }) if delta == "answer"
+        ));
+    }
+
+    #[test]
+    fn session_redacts_every_split_before_delivery_and_keeps_one_completion() {
+        use vesper_harness::core::ToolCallEvent;
+        let secret = "sk-secret-777";
+        for split in 1..secret.len() {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let mut pump = HarnessOutputPump::new(
+                TurnRedactor::builder()
+                    .token(Some(secret))
+                    .token(Some("sk-secret"))
+                    .build(),
+                true,
+            );
+            let preview = format!("🌍 {}", &secret[..split]);
+            pump.session_delta(&preview, &tx);
+            assert!(
+                matches!(rx.try_recv(), Ok(RunnerTurnEvent::TextDelta{delta}) if delta == "🌍 ")
+            );
+            pump.session_delta(&secret[split..], &tx);
+            pump.session_event(
+                EventBody::AssistantMessage {
+                    text: format!("🌍 {secret}!"),
+                    delta: None,
+                    streaming: false,
+                }
+                .into_event(),
+                &tx,
+            );
+            pump.session_event(
+                EventBody::ToolCall(ToolCallEvent {
+                    input: serde_json::json!({"value":secret}),
+                    ..Default::default()
+                })
+                .into_event(),
+                &tx,
+            );
+            let mut result = TurnResult {
+                final_text: format!("answer {secret}"),
+                ..Default::default()
+            };
+            pump.session_result(&mut result, &tx);
+            assert_eq!(result.final_text, "answer [redacted]");
+            let mut text = String::new();
+            while let Ok(event) = rx.try_recv() {
+                assert!(!format!("{event:?}").contains("sk-secret"));
+                if let RunnerTurnEvent::TextDelta { delta } = event {
+                    text.push_str(&delta);
+                }
+            }
+            assert_eq!(text, "[redacted]!answer [redacted]");
+            let log = String::from_utf8(pump.into_transcript()).unwrap();
+            assert!(!log.contains("sk-secret"));
+            assert_eq!(log.lines().count(), 3);
+        }
     }
 
     #[test]

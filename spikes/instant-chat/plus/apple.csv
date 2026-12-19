@@ -1,0 +1,9 @@
+round,scenario,prewarm,lead_ms,word_ms,complete_ms,snapshots,characters,status
+1,cafe,false,500,1173,1178,4,156,ok
+1,cafe,true,500,928,1036,6,180,ok
+1,books,true,500,829,1040,7,210,ok
+1,books,false,500,861,1303,8,254,ok
+2,cafe,true,500,908,1042,6,195,ok
+2,cafe,false,500,859,897,6,171,ok
+2,books,false,500,805,1181,8,250,ok
+2,books,true,500,828,1053,7,188,ok

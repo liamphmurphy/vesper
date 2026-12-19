@@ -158,6 +158,7 @@ impl Harness for LocalHarness {
         HarnessCapabilities {
             sessions: true,
             persistent_sessions: true,
+            restores_session: false,
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::None,
             reports_context_tokens: true,

@@ -1,0 +1,354 @@
+//! Exercise the real registry adapters over simulated stdio.
+use super::*;
+use crate::TurnRedactor;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use vesper_harness::agentdef::{
+    HARNESS_ANTIGRAVITY, HARNESS_CLAUDE_CODE, HARNESS_CODEX, HARNESS_LOCAL, HARNESSES,
+};
+use vesper_harness::registry;
+
+struct Guard(tokio::task::JoinHandle<()>);
+impl SessionGuard for Guard {
+    fn alive(&mut self) -> bool {
+        !self.0.is_finished()
+    }
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn simulator(
+    backend: &str,
+    env: BTreeMap<String, String>,
+    cancel: CancellationToken,
+) -> (SessionIo, Box<dyn SessionGuard>) {
+    assert!(!env.contains_key("VESPER_TURN_PROMPT"));
+    assert!(!env.contains_key("VESPER_TURN_ID"));
+    let (read, mut output) = tokio::io::duplex(8192);
+    let (write, input) = tokio::io::duplex(8192);
+    let backend = backend.to_owned();
+    let task = tokio::spawn(async move {
+        let mut requests = BufReader::new(input).lines();
+        let mut count = 0;
+        if backend == HARNESS_LOCAL {
+            output
+                .write_all(b"{\"type\":\"init\",\"session_id\":\"sid\"}\n")
+                .await
+                .unwrap();
+        }
+        while let Ok(Some(line)) = requests.next_line().await {
+            let req: Value = serde_json::from_str(&line).unwrap();
+            let id = &req["id"];
+            let method = req["method"].as_str().unwrap_or_default();
+            let handshake = match method {
+                "initialize" | "session/set_config_option" => Some(json!({"id":id,"result":{}})),
+                "initialized" => continue,
+                "hooks/list" => Some(json!({"id":id,"result":{"data":[{"hooks":[{
+                    "enabled":true, "source":"sessionFlags","handlerType":"command",
+                    "command":env["VESPER_POLICY_HOOK_COMMAND"], "eventName":"preToolUse","matcher":"*"
+                }]}]}})),
+                "thread/start" | "thread/resume" => {
+                    Some(json!({"id":id,"result":{"thread":{"id":"sid"}}}))
+                }
+                "session/new" | "session/load" => {
+                    Some(json!({"id":id,"result":{"sessionId":"sid"}}))
+                }
+                _ if req["type"] == "control_request" => Some(
+                    json!({"type":"control_response","response":{"request_id":"init-1","subtype":"success"}}),
+                ),
+                _ => None,
+            };
+            if let Some(reply) = handshake {
+                assert!(!line.contains("question"));
+                output
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+                continue;
+            }
+            assert!(line.contains("question"), "unexpected prompt: {line}");
+            if line.contains("disconnect") {
+                break;
+            }
+            if line.contains("cancel-me") {
+                cancel.cancel();
+                break;
+            }
+            if line.contains("stall") {
+                std::future::pending::<()>().await;
+            }
+            count += 1;
+            let text = format!("reply {count}");
+            let frames = match backend.as_str() {
+                HARNESS_CLAUDE_CODE => vec![
+                    json!({"type":"assistant","session_id":"sid","message":{"content":[{"type":"text","text":text}]}}),
+                    json!({"type":"result","session_id":"sid","result":text}),
+                ],
+                HARNESS_CODEX => vec![
+                    json!({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":text}}),
+                    json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"a","text":text}}}),
+                    json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}}),
+                ],
+                HARNESS_ANTIGRAVITY => vec![
+                    json!({"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}}),
+                    json!({"id":id,"result":{"stopReason":"end_turn"}}),
+                ],
+                HARNESS_LOCAL => vec![
+                    json!({"type":"text_delta","text":text}),
+                    json!({"type":"done","text":text}),
+                ],
+                _ => panic!("missing session simulator for {backend}"),
+            };
+            for frame in frames {
+                output
+                    .write_all(format!("{frame}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    (
+        SessionIo {
+            stdin: Box::new(write),
+            stdout: Box::new(read),
+        },
+        Box::new(Guard(task)),
+    )
+}
+
+fn spec(name: &str) -> PreparedTurnSpec {
+    PreparedTurnSpec {
+        instant_chat: true,
+        seq: 1,
+        run_id: "run".into(),
+        workspace_id: "workspace".into(),
+        chat_id: Some("chat".into()),
+        backend: name.into(),
+        model: Some("test".into()),
+        mcp_url: Some("http://localhost:8000/mcp".into()),
+        mcp_token: Some("test-bearer".into()),
+        prompt: "question".into(),
+        timeout_secs: Some(3),
+        ..Default::default()
+    }
+}
+
+async fn exercise(pool: &SessionPool, s: &PreparedTurnSpec) -> Result<Option<String>, NodeError> {
+    let adapter = registry::for_name(&s.backend).unwrap();
+    let ws = Workspace {
+        dir: "/workspace".into(),
+        mcp_url: s.mcp_url.clone().unwrap(),
+        token: s.mcp_token.clone().unwrap(),
+        token_env: "VESPER_TOKEN".into(),
+        container_sandbox: true,
+        ..Default::default()
+    };
+    let mut turn = Turn {
+        prompt: s.prompt.clone(),
+        session_id: s.resume_session_id.clone().unwrap_or_default(),
+        ..Default::default()
+    };
+    turn.spec.harness = s.backend.clone();
+    turn.spec.model = s.model.clone().unwrap();
+    let cancel = CancellationToken::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (_sender, mut steer) = mpsc::unbounded_channel();
+    let child_cancel = cancel.clone();
+    let result = pool
+        .run(
+            SessionTurn {
+                spec: s,
+                ws: &ws,
+                turn: &turn,
+                adapter: adapter.as_ref(),
+                cancel: &cancel,
+                redactor: TurnRedactor::builder().token(Some(&ws.token)),
+                env: BTreeMap::from([
+                    ("VESPER_TURN_PROMPT".into(), s.prompt.clone()),
+                    ("VESPER_TURN_ID".into(), "id".into()),
+                ]),
+                timer: &mut TurnTimer::start(),
+                tx: &tx,
+                steer: &mut steer,
+            },
+            |inv, env| async move {
+                assert!(!inv.argv.join(" ").contains("question"));
+                if s.turn_id == "slow-start" {
+                    std::future::pending::<()>().await;
+                }
+                if s.turn_id == "spawn-failure" {
+                    return Err(NodeError::Protocol("launch refused".into()));
+                }
+                Ok(simulator(&s.backend, env, child_cancel))
+            },
+        )
+        .await?;
+    let Some(out) = result else { return Ok(None) };
+    if out.result.is_error {
+        return Err(NodeError::Protocol(out.result.error));
+    }
+    let mut streamed = String::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let RunnerTurnEvent::TextDelta { delta } = ev {
+            streamed.push_str(&delta);
+        }
+    }
+    assert_eq!(streamed, out.result.final_text, "{}", s.backend);
+    assert_eq!(out.result.session_id, "sid");
+    assert!(!out.pump.into_transcript().is_empty());
+    Ok(Some(streamed))
+}
+
+#[tokio::test(start_paused = true)]
+async fn registry_reuse_expiry_mismatch_and_recovery() {
+    for name in HARNESSES {
+        let pool = SessionPool::default();
+        let mut s = spec(name);
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1"),
+            "{name}"
+        );
+        s.seq += 1;
+        s.resume_session_id = Some("sid".into());
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 2"),
+            "{name}"
+        );
+        s.seq += 1;
+        s.model = Some("new-model".into());
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1"),
+            "{name}"
+        );
+        tokio::time::advance(IDLE + Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert!(pool.0.lock().unwrap().is_empty());
+        s.seq += 1;
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1"),
+            "{name}"
+        );
+        s.seq += 1;
+        s.prompt = "question disconnect".into();
+        assert!(
+            matches!(exercise(&pool, &s).await, Err(NodeError::Protocol(_))),
+            "{name}: no fallback after send"
+        );
+        assert!(pool.0.lock().unwrap().is_empty());
+        s.seq += 1;
+        s.prompt = "question cancel-me".into();
+        assert!(matches!(
+            exercise(&pool, &s).await,
+            Err(NodeError::Cancelled)
+        ));
+        assert!(pool.0.lock().unwrap().is_empty());
+        s.seq += 1;
+        s.prompt = "question".into();
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1"),
+            "{name}"
+        );
+        s.instant_chat = false;
+        assert!(exercise(&pool, &s).await.unwrap().is_none());
+        assert!(pool.0.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn fallback_is_only_allowed_before_prompt_delivery() {
+    for name in HARNESSES {
+        let pool = SessionPool::default();
+        let mut s = spec(name);
+        s.turn_id = "spawn-failure".into();
+        assert!(exercise(&pool, &s).await.unwrap().is_none());
+        s.turn_id = "slow-start".into();
+        assert!(
+            matches!(exercise(&pool, &s).await, Err(NodeError::Protocol(e)) if e.contains("timed out during session setup"))
+        );
+        s.turn_id = "retry".into();
+        s.prompt = "question stall".into();
+        assert!(
+            matches!(exercise(&pool, &s).await, Err(NodeError::Protocol(e)) if e.contains("timed out"))
+        );
+        assert!(pool.0.lock().unwrap().is_empty());
+        s.prompt = "question".into();
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1")
+        );
+        pool.clear();
+        s.seq += 1;
+        s.resume_session_id = Some("sid".into());
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1")
+        );
+    }
+}
+
+#[test]
+fn fingerprint_includes_authority_and_workspace_but_excludes_the_message() {
+    let mut s = spec(HARNESS_LOCAL);
+    let mut env = BTreeMap::new();
+    let ws = Workspace::default();
+    let key = fingerprint(&s, &ws, &env).unwrap();
+    s.turn_id = "another-turn".into();
+    s.seq += 1;
+    s.prompt = "another question".into();
+    s.resume_session_id = Some("session".into());
+    assert_eq!(key, fingerprint(&s, &ws, &env).unwrap());
+    for changed in [
+        PreparedTurnSpec {
+            chat_id: Some("other".into()),
+            ..s.clone()
+        },
+        PreparedTurnSpec {
+            workspace_id: "other".into(),
+            ..s.clone()
+        },
+        PreparedTurnSpec {
+            run_id: "other".into(),
+            ..s.clone()
+        },
+        PreparedTurnSpec {
+            isolation: "host".into(),
+            ..s.clone()
+        },
+        PreparedTurnSpec {
+            effort: Some("medium".into()),
+            ..s.clone()
+        },
+        PreparedTurnSpec {
+            scopes: vec!["repo:write".into()],
+            ..s.clone()
+        },
+        PreparedTurnSpec {
+            mcp_token: Some("changed".into()),
+            ..s.clone()
+        },
+        PreparedTurnSpec {
+            mcp_servers: vec![Default::default()],
+            ..s.clone()
+        },
+        PreparedTurnSpec {
+            policy_mode: vesper_node_proto::RunnerPolicyMode::VmAuto,
+            ..s.clone()
+        },
+        PreparedTurnSpec {
+            rules_files: vec![Default::default()],
+            ..s.clone()
+        },
+    ] {
+        assert_ne!(key, fingerprint(&changed, &ws, &env).unwrap());
+    }
+    env.insert("AUTH".into(), "changed".into());
+    assert_ne!(key, fingerprint(&s, &ws, &env).unwrap());
+}

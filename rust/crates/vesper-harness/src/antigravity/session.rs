@@ -29,7 +29,7 @@ use super::{
     AgyParser, Antigravity, antigravity_tool, model_and_effort, note_images, option_on,
     prompt_text, raw_text, uses_stream_json,
 };
-use crate::agentdef::{HARNESS_ANTIGRAVITY, OPTION_NO_TOOLS};
+use crate::agentdef::{HARNESS_ANTIGRAVITY, OPTION_NO_TOOLS, Resolved};
 use crate::core::{
     ActivityPhase, ActivityTracker, Event, EventBody, HarnessError, Invocation, Parser, PriceTable,
     ReplyScanner, ToolCallEvent, ToolResultEvent, Turn, TurnResult, Workspace,
@@ -329,8 +329,8 @@ async fn open_once(
     }
 }
 
-/// Sets one session config option. `Some(message)` when agy refused it for
-/// a reason other than not knowing the option.
+/// Older CLIs may not know an option. Ordinary turns tolerate that, while
+/// an explicit preconfiguration must not claim a rejected option was set.
 async fn set_option(
     conn: &mut Conn,
     cancel: &CancellationToken,
@@ -338,6 +338,7 @@ async fn set_option(
     sid: &str,
     config_id: &str,
     value: &str,
+    strict: bool,
 ) -> Result<Option<String>, HarnessError> {
     let resp = conn
         .call(
@@ -349,7 +350,7 @@ async fn set_option(
         .await?;
     Ok(resp
         .error
-        .filter(|e| e.code != INVALID_PARAMS)
+        .filter(|e| strict || e.code != INVALID_PARAMS)
         .map(|e| e.message))
 }
 
@@ -989,7 +990,7 @@ impl Antigravity {
             if value.is_empty() {
                 continue;
             }
-            if let Some(msg) = set_option(conn, cancel, cb, &sid, config_id, value).await? {
+            if let Some(msg) = set_option(conn, cancel, cb, &sid, config_id, value, false).await? {
                 st.fail(&msg);
                 return Ok(st.res);
             }
@@ -1079,6 +1080,31 @@ impl AgyPersistent {
         self.alive.store(false, Ordering::SeqCst);
     }
 
+    async fn configure(
+        &mut self,
+        cancel: &CancellationToken,
+        spec: &Resolved,
+        cb: &SessionCallbacks,
+        strict: bool,
+    ) -> Result<Option<String>, HarnessError> {
+        let (model, effort) = model_and_effort(spec);
+        for (id, value, previous) in [
+            ("model", model, &mut self.last_model),
+            ("thought_level", effort, &mut self.last_effort),
+        ] {
+            if value.is_empty() || value == *previous {
+                continue;
+            }
+            if let Some(msg) =
+                set_option(&mut self.conn, cancel, cb, &self.sid, id, &value, strict).await?
+            {
+                return Ok(Some(msg));
+            }
+            *previous = value;
+        }
+        Ok(None)
+    }
+
     async fn turn(
         &mut self,
         cancel: &CancellationToken,
@@ -1088,31 +1114,9 @@ impl AgyPersistent {
     ) -> Result<TurnResult, HarnessError> {
         let mut st = SessionState::new(&t.spec.model, self.prices.clone(), &self.sid, cb.clone());
         cb.event(started_event(&t.spec.model, &self.sid));
-        let (model, effort) = model_and_effort(&t.spec);
-        if !model.is_empty() && model != self.last_model {
-            if let Some(msg) =
-                set_option(&mut self.conn, cancel, cb, &self.sid, "model", &model).await?
-            {
-                st.fail(&msg);
-                return Ok(st.res);
-            }
-            self.last_model = model;
-        }
-        if !effort.is_empty() && effort != self.last_effort {
-            if let Some(msg) = set_option(
-                &mut self.conn,
-                cancel,
-                cb,
-                &self.sid,
-                "thought_level",
-                &effort,
-            )
-            .await?
-            {
-                st.fail(&msg);
-                return Ok(st.res);
-            }
-            self.last_effort = effort;
+        if let Some(msg) = self.configure(cancel, &t.spec, cb, false).await? {
+            st.fail(&msg);
+            return Ok(st.res);
         }
         let prompt_id = match send_prompt(&mut self.conn, self.no_tools, &self.sid, t).await {
             Ok(id) => id,
@@ -1148,6 +1152,29 @@ impl AgyPersistent {
 }
 
 impl PersistentSession for AgyPersistent {
+    fn prepare_model<'a>(
+        &'a mut self,
+        cancel: CancellationToken,
+        spec: &'a Resolved,
+    ) -> BoxFuture<'a, Result<(), HarnessError>> {
+        Box::pin(async move {
+            if !self.alive() {
+                return Err(HarnessError::ClosedPipe);
+            }
+            let out = self
+                .configure(&cancel, spec, &SessionCallbacks::default(), true)
+                .await;
+            match out {
+                Ok(None) => Ok(()),
+                Ok(Some(msg)) => Err(HarnessError::Protocol(format!("agy configuration: {msg}"))),
+                Err(e) => {
+                    self.mark_dead();
+                    Err(e)
+                }
+            }
+        })
+    }
+
     fn run_turn<'a>(
         &'a mut self,
         cancel: CancellationToken,

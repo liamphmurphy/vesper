@@ -352,6 +352,14 @@ pub struct PreparedCredentialBundle {
 /// so compute nodes execute turns without direct Postgres access.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedTurnSpec {
+    /// Only ordinary chat messages opted in by the control plane. Older
+    /// nodes ignore this hint and continue with a one-shot invocation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instant_chat: bool,
+    /// When a cold launch needs a history handoff, only a confirmed
+    /// session hit may omit it. Old nodes use the full prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_prompt: Option<String>,
     pub turn_id: String,
     pub run_id: String,
     #[serde(default)]
@@ -1402,6 +1410,8 @@ mod tests {
         cred_files.insert(".vesper-run/auth/profile.json".into(), "{}".into());
 
         let spec = PreparedTurnSpec {
+            instant_chat: true,
+            warm_prompt: Some("private submitted message".into()),
             turn_id: "turn-9".into(),
             run_id: "run-9".into(),
             workspace_id: "ws-1".into(),
@@ -1464,6 +1474,15 @@ mod tests {
             nix_flake_ref: Some("github:NixOS/nixpkgs/nixos-unstable".into()),
             allow_unfree: true,
         };
+
+        assert!(!format!("{spec:?}").contains("private submitted message"));
+        let mut legacy = serde_json::to_value(&spec).unwrap();
+        let fields = legacy.as_object_mut().unwrap();
+        fields.remove("instant_chat");
+        fields.remove("warm_prompt");
+        let old: PreparedTurnSpec = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!old.instant_chat && old.warm_prompt.is_none());
+        assert_eq!(serde_json::to_value(old).unwrap(), legacy);
 
         let mut wl_env = BTreeMap::new();
         wl_env.insert("PORT".into(), "8000".into());
