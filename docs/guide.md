@@ -442,10 +442,11 @@ harnesses (see the playground config in `AGENTS.md`). Its turns reach the API at
 `RUNNER_DATA_DIR/loopback-node`. With `RUNNER_BACKEND`
 unset, serve is a pure control plane and turns go to enrolled `vesper runner`
 nodes, which never hold `DATABASE_URL` or `SECRETS_KEY`. `microvm` is refused in
-serve: use `vesper app` for microVMs. A standalone `vesper runner` cannot run
-microVMs yet and refuses to start with `RUNNER_BACKEND` unset or `microvm`; set
-`RUNNER_BACKEND=bwrap` (Linux sandbox; `auto` picks it when `bwrap` is on `PATH`)
-or `host` (unsandboxed, see below). `fake` is for tests and needs
+serve: use `vesper app` on one Mac, or enroll a Mac runner node. A standalone
+`vesper runner` refuses to start with `RUNNER_BACKEND` unset: set
+`RUNNER_BACKEND=microvm` on macOS (a Virtualization.framework microVM per run),
+`RUNNER_BACKEND=bwrap` on Linux (`auto` picks it when `bwrap` is on `PATH`),
+or `RUNNER_BACKEND=host` (unsandboxed, see below). `fake` is for tests and needs
 `RUNNER_CLAUDE_BIN` and `RUNNER_CODEX_BIN`.
 
 ### Running chats on your own machine (host)
