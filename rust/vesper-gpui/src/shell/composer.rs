@@ -603,7 +603,8 @@ impl Workspace {
                                 .aria_label(format!("Message {}", doc.speaker(self.account.demo)))
                                 .appearance(false)
                                 .min_h(px(38.))
-                                .max_h(px(if small { 140. } else { 180. })),
+                                .max_h(px((self.pane_height * 0.17)
+                                    .clamp(38., if small { 140. } else { 180. }))),
                         ),
                 )
                 .child(self.composer_bar(i, small, cx));

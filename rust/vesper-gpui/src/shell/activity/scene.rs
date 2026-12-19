@@ -44,6 +44,25 @@ fn hex(c: ShNavRgba) -> String {
 pub(super) struct Stage(RefCell<Option<(Instant, ScTransitionerState)>>);
 impl Stage {
     pub(super) fn view(&self, i: usize, kind: &str, reduce: bool) -> impl IntoElement + use<> {
+        let stage = div()
+            .w(px(236.))
+            .max_w_full()
+            .h(px(100.))
+            .flex_shrink_0()
+            .rounded_md()
+            .overflow_hidden()
+            .bg(crate::shell::rgb(hig::SUNKEN));
+        if reduce {
+            let kind = kind.to_owned();
+            return stage
+                .child(frame(move |_| {
+                    let mut out = STAGE.replace("#9b8cff", &hex(scene_palette().accent));
+                    paint(&mut out, &kind, None, 1., 1.);
+                    out.push_str("</svg>");
+                    out
+                }))
+                .into_any_element();
+        }
         let mut clock = self.0.borrow_mut();
         let (start, state) =
             clock.get_or_insert_with(|| (Instant::now(), sc_transitioner_init(kind.into(), 0.)));
@@ -51,13 +70,7 @@ impl Stage {
         let start = *start;
         let state = state.clone();
         let kind = kind.to_owned();
-        div()
-            .w(px(132.))
-            .h(px(56.))
-            .flex_shrink_0()
-            .rounded_md()
-            .overflow_hidden()
-            .bg(crate::shell::rgb(hig::SUNKEN))
+        stage
             .with_animation(
                 ("tool-scene", i),
                 Animation::new(Duration::from_secs(60))
@@ -68,7 +81,7 @@ impl Stage {
                     let kind = kind.clone();
                     v.child(frame(move |paused| {
                         let mut out = STAGE.replace("#9b8cff", &hex(scene_palette().accent));
-                        if paused || reduce {
+                        if paused {
                             paint(&mut out, &kind, None, 1., 1.);
                         } else {
                             let f =
@@ -95,6 +108,7 @@ impl Stage {
                     }))
                 },
             )
+            .into_any_element()
     }
 }
 

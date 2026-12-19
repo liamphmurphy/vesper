@@ -539,6 +539,7 @@ impl Workspace {
                 {
                     timing.first_delta.set(Some(timing.sent.elapsed()));
                 }
+                tab.activity.streaming = session.partial.is_some();
                 session.partial_run = Some(turn.run_id);
                 // GPUI coalesces notifications into the next display frame. A
                 // detached reader never needs to lay out the offscreen tail.
@@ -590,6 +591,9 @@ impl Workspace {
                 {
                     // Another client or a queued follow-up started a new turn.
                     tab.interruptions = Default::default();
+                }
+                if session.busy && settled && session.error.is_none() {
+                    tab.activity.settled = Some(std::time::Instant::now());
                 }
                 session.busy = messages.active_run.is_some();
                 tab.running = session.busy;

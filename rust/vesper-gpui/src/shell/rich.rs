@@ -418,6 +418,7 @@ pub(super) struct Live {
     pub cards: Option<Entity<CardStates>>,
     pub display: Option<streaming::RbStreamingMarkdownDisplay>,
     pub writing: bool,
+    pub has_header: bool,
     pub still: bool,
 }
 
