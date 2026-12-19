@@ -148,7 +148,8 @@ async fn incoming_text_is_delivered_while_status_request_is_stalled() {
     let (tx, rx) = tokio::sync::broadcast::channel(8);
     let (events, received) = async_channel::unbounded();
     let (commands, pending) = async_channel::bounded(1);
-    let observer = observe_until_command(&app, "chat", rx, &events, &pending);
+    let mut online = true;
+    let observer = observe_until_command(&app, "chat", rx, &events, &pending, &mut online);
     tokio::pin!(observer);
     let (_slow_request, _) = tokio::select! {
         _ = &mut observer => panic!("observer stopped before the request"),
@@ -179,4 +180,162 @@ async fn incoming_text_is_delivered_while_status_request_is_stalled() {
         timeout(Duration::from_millis(100), observer).await,
         Ok(Ok(Some(Intent::Send { .. })))
     ));
+}
+
+#[tokio::test]
+async fn watch_stream_debounces_transient_sse_disconnects() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http =
+        VesperHttpClient::new(format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+    let (sse_tx, sse_rx) = tokio::sync::broadcast::channel(16);
+    let (changes_tx, changes_rx) = async_channel::unbounded();
+    let grace = Duration::from_millis(60);
+    let task = tokio::spawn(async move {
+        network::watch_stream(&app, sse_rx, changes_tx, grace).await;
+    });
+
+    // Brief disconnect followed by reconnect within grace never reports offline.
+    sse_tx
+        .send(SseEvent::Disconnected {
+            reason: "proxy reset".into(),
+            retry_in_ms: 500,
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    sse_tx
+        .send(SseEvent::Connected { reconnected: true })
+        .unwrap();
+    let next = loop {
+        let change = timeout(Duration::from_millis(200), changes_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Change::Online(flag) = change {
+            break flag;
+        }
+    };
+    assert!(
+        next,
+        "transient reconnect must not flash Change::Online(false)"
+    );
+
+    // Sustained disconnect past grace reports offline once, then recovers on reconnect.
+    sse_tx
+        .send(SseEvent::Disconnected {
+            reason: "network down".into(),
+            retry_in_ms: 500,
+        })
+        .unwrap();
+    let offline = loop {
+        let change = timeout(Duration::from_millis(300), changes_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Change::Online(flag) = change {
+            break flag;
+        }
+    };
+    assert!(!offline);
+
+    // Subsequent disconnect retries while already offline do not emit duplicates.
+    sse_tx
+        .send(SseEvent::Disconnected {
+            reason: "still down".into(),
+            retry_in_ms: 1_000,
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    sse_tx
+        .send(SseEvent::Connected { reconnected: true })
+        .unwrap();
+    let recovered = loop {
+        let change = timeout(Duration::from_millis(200), changes_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let Change::Online(flag) = change {
+            break flag;
+        }
+    };
+    assert!(recovered);
+
+    drop(sse_tx);
+    let _ = timeout(Duration::from_millis(200), task).await;
+}
+
+#[tokio::test]
+async fn observe_debounces_transient_sse_disconnect_during_streaming() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http =
+        VesperHttpClient::new(format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+    let (sse_tx, sse_rx) = tokio::sync::broadcast::channel(16);
+    let (events_tx, events_rx) = async_channel::unbounded();
+    let grace = Duration::from_millis(60);
+    // Start online=false, establish connection via Connected so we don't trip
+    // the pre-existing Disconnected check on the unstarted test runtime.
+    let mut online = false;
+    {
+        let observer = observe_with_grace(&app, "chat", sse_rx, &events_tx, &mut online, grace);
+        tokio::pin!(observer);
+
+        sse_tx
+            .send(SseEvent::Connected { reconnected: false })
+            .unwrap();
+        let first = tokio::select! {
+            _ = &mut observer => panic!("observer exited early"),
+            u = timeout(Duration::from_millis(200), events_rx.recv()) => u.unwrap().unwrap(),
+        };
+        assert!(matches!(first, Update::Connection(true)));
+
+        // Brief blip within grace window emits neither false nor redundant true.
+        sse_tx
+            .send(SseEvent::Disconnected {
+                reason: "tailscale blip".into(),
+                retry_in_ms: 500,
+            })
+            .unwrap();
+        tokio::select! {
+            _ = &mut observer => panic!("observer exited early"),
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
+        sse_tx
+            .send(SseEvent::Connected { reconnected: true })
+            .unwrap();
+        tokio::select! {
+            _ = &mut observer => panic!("observer exited early"),
+            _ = tokio::time::sleep(Duration::from_millis(90)) => {}
+        }
+        assert!(
+            events_rx.try_recv().is_err(),
+            "transient blip must not emit Connection updates"
+        );
+
+        // Sustained disconnect past grace emits Connection(false), then Connected emits Connection(true).
+        sse_tx
+            .send(SseEvent::Disconnected {
+                reason: "outage".into(),
+                retry_in_ms: 500,
+            })
+            .unwrap();
+        let down = tokio::select! {
+            _ = &mut observer => panic!("observer exited early"),
+            u = timeout(Duration::from_millis(300), events_rx.recv()) => u.unwrap().unwrap(),
+        };
+        assert!(matches!(down, Update::Connection(false)));
+
+        sse_tx
+            .send(SseEvent::Connected { reconnected: true })
+            .unwrap();
+        let up = tokio::select! {
+            _ = &mut observer => panic!("observer exited early"),
+            u = timeout(Duration::from_millis(200), events_rx.recv()) => u.unwrap().unwrap(),
+        };
+        assert!(matches!(up, Update::Connection(true)));
+
+        drop(events_rx);
+        let _ = timeout(Duration::from_millis(200), observer).await;
+    }
+    assert!(online);
 }

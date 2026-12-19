@@ -482,6 +482,12 @@ impl Client {
     }
 }
 
+/// Grace window before surfacing a transient SSE disconnect as offline.
+/// Covers the transport's 500 ms initial reconnect backoff plus remote RTT so
+/// brief Tailscale/proxy drops do not flash "Connecting…" or partial-reply
+/// recovery chrome.
+pub(super) const DISCONNECT_GRACE: Duration = Duration::from_millis(2_000);
+
 async fn conversation(
     app: &VesperAppRuntime,
     mut id: Option<String>,
@@ -504,24 +510,31 @@ async fn conversation(
     // Coalesce hints, but don't let a stream of events from unrelated chats
     // restart the timer indefinitely.
     let mut refresh_at = None;
+    let mut offline_at: Option<tokio::time::Instant> = None;
     loop {
         status.borrow_and_update();
         let connected = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
-        if online != connected {
-            if connected && connected_once && id.is_some() {
-                refresh_at = Some(tokio::time::Instant::now() + Duration::from_millis(250));
+        if connected {
+            offline_at = None;
+            if !online {
+                if connected_once && id.is_some() {
+                    refresh_at = Some(tokio::time::Instant::now() + Duration::from_millis(250));
+                }
+                connected_once = true;
+                online = true;
+                if events.send(Update::Connection(true)).await.is_err() {
+                    break;
+                }
             }
-            connected_once |= connected;
-            online = connected;
-            if events.send(Update::Connection(online)).await.is_err() {
-                break;
-            }
+        } else if online {
+            offline_at.get_or_insert_with(|| tokio::time::Instant::now() + DISCONNECT_GRACE);
         }
         // Only observation can be preempted. Never drop an in-flight upload,
         // message POST or receipt check when another intent arrives.
         let observing = active.is_some();
         let command = if let (Some(chat), Some(stream)) = (id.as_deref(), active.take()) {
-            match observe_until_command(app, chat, stream, events, &commands).await {
+            offline_at = None;
+            match observe_until_command(app, chat, stream, events, &commands, &mut online).await {
                 Ok(Some(next)) => next,
                 Ok(None) => {
                     hints = app.subscribe_sse();
@@ -537,6 +550,16 @@ async fn conversation(
         } else {
             tokio::select! {
                 _ = events.closed() => break,
+                _ = tokio::time::sleep_until(offline_at.unwrap_or_else(tokio::time::Instant::now)), if offline_at.is_some() => {
+                    offline_at = None;
+                    if online && app.chat().snapshot().connection != RuntimeConnectionState::Connected {
+                        online = false;
+                        if events.send(Update::Connection(false)).await.is_err() {
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 change = hints.recv(), if id.is_some() => {
                     let stale=match change {
                         Ok(SseEvent::Server(e)) => e.event_type=="reset" || (
@@ -575,9 +598,18 @@ async fn conversation(
         let result = run(app, &mut id, command, events).await;
         // A settled turn already includes the changes that arrived during execution.
         hints = app.subscribe_sse();
-        online = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
-        if events.send(Update::Connection(online)).await.is_err() {
-            break;
+        let connected = app.chat().snapshot().connection == RuntimeConnectionState::Connected;
+        if connected {
+            offline_at = None;
+            if !online {
+                connected_once = true;
+                online = true;
+                if events.send(Update::Connection(true)).await.is_err() {
+                    break;
+                }
+            }
+        } else if online {
+            offline_at.get_or_insert_with(|| tokio::time::Instant::now() + DISCONNECT_GRACE);
         }
         match result {
             Ok(stream) => active = stream,
@@ -774,25 +806,31 @@ async fn observe_until_command(
     stream: tokio::sync::broadcast::Receiver<SseEvent>,
     events: &Sender<Update>,
     commands: &Receiver<Intent>,
+    online: &mut bool,
 ) -> Result<Option<Intent>> {
     tokio::select! {
         biased;
         _ = events.closed()=>Err("Session closed"),
         next=commands.recv()=>next.map(Some).map_err(|_|"Session closed"),
-        result=observe(app,chat,stream,events)=>result.map(|_|None),
+        result=observe_with_grace(app,chat,stream,events,online,DISCONNECT_GRACE)=>result.map(|_|None),
     }
 }
 
-async fn observe(
+async fn observe_with_grace(
     app: &VesperAppRuntime,
     chat: &str,
     mut stream: tokio::sync::broadcast::Receiver<SseEvent>,
     events: &Sender<Update>,
+    online: &mut bool,
+    disconnect_grace: Duration,
 ) -> Result<()> {
     // Poll independently. A slow GET (including the final transcript fetch)
     // must never hold up the first word or prevent the SSE queue draining.
     let settlement = wait_for_reply(app, chat);
     tokio::pin!(settlement);
+    let mut offline_at: Option<tokio::time::Instant> = (*online
+        && app.chat().snapshot().connection != RuntimeConnectionState::Connected)
+        .then(|| tokio::time::Instant::now() + disconnect_grace);
     loop {
         let update = tokio::select! {
             _ = events.closed() => return Ok(()),
@@ -801,8 +839,18 @@ async fn observe(
                 events.send(Update::Settled(messages, proposal)).await.ok();
                 return Ok(());
             }
+            _ = tokio::time::sleep_until(offline_at.unwrap_or_else(tokio::time::Instant::now)), if offline_at.is_some() => {
+                offline_at = None;
+                if *online {
+                    *online = false;
+                    Update::Connection(false)
+                } else {
+                    continue;
+                }
+            }
             result = stream.recv() => match result {
                 Ok(SseEvent::Server(event)) => {
+                    offline_at = None;
                     if let Some(delta) = event.chat_delta.filter(|d| d.chat_id == chat) {
                         use vesper_client_store::chat_stream::stream_store::CsDeltaInput;
                         Update::Text(CsDeltaInput {
@@ -816,8 +864,21 @@ async fn observe(
                         Update::GateProgress(push.run_id, Box::new(gate))
                     } else { continue; }
                 }
-                Ok(SseEvent::Disconnected { .. }) => Update::Connection(false),
-                Ok(SseEvent::Connected { .. }) => Update::Connection(true),
+                Ok(SseEvent::Disconnected { .. }) => {
+                    if *online && offline_at.is_none() {
+                        offline_at = Some(tokio::time::Instant::now() + disconnect_grace);
+                    }
+                    continue;
+                }
+                Ok(SseEvent::Connected { .. }) => {
+                    offline_at = None;
+                    if !*online {
+                        *online = true;
+                        Update::Connection(true)
+                    } else {
+                        continue;
+                    }
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return Err("Session closed"),
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
             },
