@@ -55,7 +55,8 @@ use vesper_runner::store::code_review::get_repository_push_policy;
 use vesper_runner::store::models::RunTurn;
 use vesper_runner::store::node_scheduler::{
     NodeScheduleRequirements, claim_next_pinned_turn, claim_turn_for_eligible_node,
-    promote_queued_run_to_node, release_node_turn_slot, select_runner_node_for_turn,
+    peek_runner_node_for_turn, promote_queued_run_for_dispatch, promote_queued_run_to_node,
+    release_node_turn_slot, select_runner_node_for_turn,
 };
 use vesper_runner::store::pr_gates::claim_next_pr_gate_job;
 use vesper_runner::store::skill_mining::{
@@ -1605,7 +1606,9 @@ async fn dispatch_node_work_with_backoff(
     }
 
     for snap in &connected {
-        sync_connected_node_to_db(pool, snap).await;
+        if leases.is_node_connected(&snap.node_id) {
+            sync_connected_node_to_db(pool, snap).await;
+        }
     }
 
     // Claims are otherwise renewed only by node heartbeats, which stop while the
@@ -3737,11 +3740,11 @@ async fn promote_queued_runs_via_scheduler(
             reqs.required_capabilities.push(cap.to_owned());
         }
 
-        let Ok(Some(decision)) = select_runner_node_for_turn(pool, run_id, &reqs).await else {
+        let Ok(Some(decision)) = peek_runner_node_for_turn(pool, run_id, &reqs).await else {
             continue;
         };
 
-        let promoted = promote_queued_run_to_node(pool, run_id, &decision.node.id)
+        let promoted = promote_queued_run_for_dispatch(pool, run_id)
             .await
             .unwrap_or(false);
         if !promoted {
@@ -3997,11 +4000,7 @@ async fn dispatch_turns_via_scheduler(
 
         let node_id = claimed.decision.node.id.clone();
         let Some(live) = leases.connected_node(&node_id) else {
-            requeue_claimed_turn(pool, claimed.turn.id).await;
-            log_db_err(
-                "release node turn slot",
-                release_node_turn_slot(pool, &node_id).await,
-            );
+            rollback_unassigned_claim(pool, &claimed, &node_id).await;
             skipped_nodes.insert(node_id);
             continue;
         };
@@ -4012,11 +4011,7 @@ async fn dispatch_turns_via_scheduler(
                 if let Err(err) = other {
                     tracing::warn!(%err, run_id = %claimed.turn.run_id, "node dispatch: loading run failed");
                 }
-                requeue_claimed_turn(pool, claimed.turn.id).await;
-                log_db_err(
-                    "release node turn slot",
-                    release_node_turn_slot(pool, &node_id).await,
-                );
+                rollback_unassigned_claim(pool, &claimed, &node_id).await;
                 local_exclusions.push(claimed.turn.run_id);
                 continue;
             }
@@ -4105,11 +4100,7 @@ async fn dispatch_turns_via_scheduler(
                     retry_in_secs = retry_in.as_secs(),
                     "failed to compile turn for runner node; requeuing"
                 );
-                requeue_claimed_turn(pool, claimed.turn.id).await;
-                log_db_err(
-                    "release node turn slot",
-                    release_node_turn_slot(pool, &node_id).await,
-                );
+                rollback_unassigned_claim(pool, &claimed, &node_id).await;
                 local_exclusions.push(run.id);
                 continue;
             }
@@ -4148,11 +4139,7 @@ async fn dispatch_turns_via_scheduler(
                         %err,
                         "failed to assign compiled turn to runner node; requeuing"
                     );
-                    requeue_claimed_turn(pool, claimed.turn.id).await;
-                    log_db_err(
-                        "release node turn slot",
-                        release_node_turn_slot(pool, &node_id).await,
-                    );
+                    rollback_unassigned_claim(pool, &claimed, &node_id).await;
                     skipped_nodes.insert(node_id.clone());
                     continue;
                 }
@@ -4164,11 +4151,7 @@ async fn dispatch_turns_via_scheduler(
                         %err,
                         "failed to assign compiled turn to runner node; requeuing"
                     );
-                    requeue_claimed_turn(pool, claimed.turn.id).await;
-                    log_db_err(
-                        "release node turn slot",
-                        release_node_turn_slot(pool, &node_id).await,
-                    );
+                    rollback_unassigned_claim(pool, &claimed, &node_id).await;
                     local_exclusions.push(run.id);
                     continue;
                 }
@@ -4176,6 +4159,32 @@ async fn dispatch_turns_via_scheduler(
         }
         record_context_reads(pool, &claimed.turn, run.agent_id, versions).await;
     }
+}
+
+/// Requeues a claimed turn that never reached `leases.assign_turn`, releasing
+/// its reserved node slot and restoring `runs.assigned_node_id` when the claim
+/// had tentatively placed or failed the run over to a new node.
+async fn rollback_unassigned_claim(
+    pool: &PgPool,
+    claimed: &vesper_runner::store::node_scheduler::ClaimedNodeTurn,
+    node_id: &str,
+) {
+    requeue_claimed_turn(pool, claimed.turn.id).await;
+    if !claimed.decision.warm_affinity {
+        log_db_err(
+            "restore run assigned node after unaccepted claim",
+            qr::set_run_assigned_node(
+                pool,
+                claimed.turn.run_id,
+                claimed.decision.failover_from_node_id.as_deref(),
+            )
+            .await,
+        );
+    }
+    log_db_err(
+        "release node turn slot",
+        release_node_turn_slot(pool, node_id).await,
+    );
 }
 
 /// Draws a Gemini workflow image step in the background and settles its turn.

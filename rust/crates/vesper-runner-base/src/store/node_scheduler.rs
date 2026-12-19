@@ -683,6 +683,46 @@ pub fn evaluate_schedule_decision(
 /// A run's workspace, assigned node, spec, harness and the database's clock.
 type RunPlacementRow = (Uuid, Option<String>, Value, String, DateTime<Utc>);
 
+/// Evaluates whether an eligible [`RunnerNode`] currently exists for `run_id`
+/// without mutating `runs.assigned_node_id`, so pre-dispatch run promotion does
+/// not erase sticky affinity or cold-failover detection before
+/// [`claim_turn_for_eligible_node`] claims a turn and slot.
+pub async fn peek_runner_node_for_turn(
+    pool: &PgPool,
+    run_id: Uuid,
+    reqs: &NodeScheduleRequirements,
+) -> sqlx::Result<Option<ScheduleDecision>> {
+    let run_row: Option<RunPlacementRow> = sqlx::query_as(
+        "SELECT workspace_id, assigned_node_id, resolved_spec, COALESCE(harness, ''), now() \
+         FROM runs WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((workspace_id, assigned_node_id, resolved_spec, harness, db_now)) = run_row else {
+        return Ok(None);
+    };
+
+    let effective_reqs = reqs
+        .merged_with_resolved_spec(&resolved_spec)
+        .with_harness(harness);
+    let nodes: Vec<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {RUNNER_NODE_COLUMNS} FROM runner_nodes \
+         WHERE workspace_id = $1 ORDER BY id"
+    )))
+    .bind(workspace_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(evaluate_schedule_decision(
+        &nodes,
+        assigned_node_id.as_deref(),
+        &effective_reqs,
+        db_now,
+    ))
+}
+
 /// Selects an eligible [`RunnerNode`] for `run_id` and atomically updates
 /// `runs.assigned_node_id` on initial placement or cold checkpoint failover.
 pub async fn select_runner_node_for_turn(
@@ -915,6 +955,25 @@ pub async fn release_node_turn_slot(pool: &PgPool, node_id: &str) -> sqlx::Resul
 
 /// Marks a queued run running on `node_id`. Returns false when the run was
 /// not queued anymore (another dispatcher promoted it).
+/// Transitions a queued managed run to `'running'` without pre-binding
+/// `assigned_node_id`, leaving node placement, slot reservation, and cold
+/// failover detection to [`claim_turn_for_eligible_node`].
+pub async fn promote_queued_run_for_dispatch<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    run_id: Uuid,
+) -> sqlx::Result<bool> {
+    let promoted: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE runs \
+         SET state = 'running', updated_at = now() \
+         WHERE id = $1 AND state = 'queued' \
+         RETURNING id",
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(promoted.is_some())
+}
+
 pub async fn promote_queued_run_to_node<'e>(
     db: impl sqlx::PgExecutor<'e>,
     run_id: Uuid,
@@ -2141,6 +2200,165 @@ mod tests {
             .unwrap();
         assert_eq!(claimed.turn.id, host_turn);
         assert_eq!(claimed.decision.node.id, "mini");
+
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn pre_dispatch_promotion_preserves_assigned_node_for_cold_failover_and_peer_spillover() {
+        let Some(db) = testdb::new().await.ok() else {
+            return;
+        };
+        let pool = &db.pool;
+        vesper_db::seed::run(pool, &vesper_db::seed::Options::default(), |p| {
+            Ok::<_, std::convert::Infallible>(p.to_string())
+        })
+        .await
+        .unwrap();
+        let ws = vesper_db::identity::get_local_user(pool)
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_id;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) \
+             VALUES ($1, 'Promo Agent', 'promo-agent') RETURNING id",
+        )
+        .bind(ws)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+
+        let enroll_1slot = |id: &'static str| RedeemEnrollmentParams {
+            node_id: id.into(),
+            name: id.into(),
+            hostname: format!("{id}.local"),
+            os: "linux".into(),
+            arch: "aarch64".into(),
+            backends: vec!["microvm".into()],
+            capabilities: vec![],
+            slot_limit: 1,
+            power_state: "ac".into(),
+            ac_only: false,
+            tailscale_addrs: vec![],
+            disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+            version: "0.1.0".into(),
+        };
+        enroll_test_node(pool, ws, enroll_1slot("node-a")).await;
+        enroll_test_node(pool, ws, enroll_1slot("node-b")).await;
+
+        // 1. Two concurrent brand-new queued runs promoted before claiming must
+        //    not both pre-bind to `node-a`; `node-b` must immediately claim the
+        //    second run once `node-a`'s single slot is taken.
+        let new_queued_run = |assigned: Option<&'static str>| {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, assigned_node_id) \
+                 VALUES ($1, $2, 'managed', 'queued', '{}'::jsonb, 'claude-code', 'test', 'chat', $3) RETURNING id",
+            )
+            .bind(ws)
+            .bind(agent)
+            .bind(assigned)
+            .fetch_one(pool)
+        };
+        let r1 = new_queued_run(None).await.unwrap();
+        let r2 = new_queued_run(None).await.unwrap();
+        for (rid, seq) in [(r1, 1_i32), (r2, 1_i32)] {
+            sqlx::query(
+                "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+                 VALUES ($1, $2, 'comment', 'hello', 'pending')",
+            )
+            .bind(rid)
+            .bind(seq)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+
+        let both_live = NodeScheduleRequirements::new().with_allowed_node_ids(["node-a", "node-b"]);
+        assert!(
+            peek_runner_node_for_turn(pool, r1, &both_live)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            peek_runner_node_for_turn(pool, r2, &both_live)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(promote_queued_run_for_dispatch(pool, r1).await.unwrap());
+        assert!(promote_queued_run_for_dispatch(pool, r2).await.unwrap());
+
+        let c1 = claim_turn_for_eligible_node(pool, &both_live, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let c2 = claim_turn_for_eligible_node(pool, &both_live, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            c1.decision.node.id, c2.decision.node.id,
+            "second concurrent new run must spill to idle peer instead of blocking on node-a"
+        );
+
+        for c in [&c1, &c2] {
+            sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
+                .bind(c.turn.id)
+                .execute(pool)
+                .await
+                .unwrap();
+            release_node_turn_slot(pool, &c.decision.node.id)
+                .await
+                .unwrap();
+        }
+
+        // 2. Follow-up turn on `r1` (bound to `c1.decision.node.id`) returns
+        //    `runs.state` to `'queued'` while its owner disconnects. Pre-dispatch
+        //    promotion must keep `assigned_node_id` intact so
+        //    `claim_turn_for_eligible_node` reports `failover_from_node_id` and
+        //    `hydrate_from_checkpoint = true`.
+        let prev_owner = c1.decision.node.id.clone();
+        let surviving_peer = c2.decision.node.id.clone();
+        sqlx::query("UPDATE runs SET state = 'queued' WHERE id = $1")
+            .bind(r1)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+             VALUES ($1, 2, 'comment', 'after disconnect', 'pending')",
+        )
+        .bind(r1)
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let only_peer =
+            NodeScheduleRequirements::new().with_allowed_node_ids([surviving_peer.as_str()]);
+        let peeked = peek_runner_node_for_turn(pool, r1, &only_peer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(peeked.node.id, surviving_peer);
+        assert_eq!(
+            peeked.failover_from_node_id.as_deref(),
+            Some(prev_owner.as_str())
+        );
+        assert!(promote_queued_run_for_dispatch(pool, r1).await.unwrap());
+
+        let failover_claim = claim_turn_for_eligible_node(pool, &only_peer, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(failover_claim.decision.node.id, surviving_peer);
+        assert!(!failover_claim.decision.warm_affinity);
+        assert!(failover_claim.decision.hydrate_from_checkpoint);
+        assert_eq!(
+            failover_claim.decision.failover_from_node_id.as_deref(),
+            Some(prev_owner.as_str())
+        );
 
         db.close().await;
     }
