@@ -340,18 +340,7 @@ pub fn resolve_runner_connect_mode(
     }
 }
 
-/// Finds `name` in the `:`-separated `path` (first executable regular file wins).
-#[must_use]
-pub fn find_executable_on_path(name: &str, path: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
-    path.split(':')
-        .filter(|d| !d.is_empty())
-        .map(|d| Path::new(d).join(name))
-        .find(|candidate| {
-            std::fs::metadata(candidate)
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-}
+pub use vesper_node::executor::find_executable_on_path;
 
 fn resolve_runner_connect_mode_from_env() -> anyhow::Result<RunnerConnectMode> {
     let path = std::env::var("PATH").unwrap_or_default();
@@ -525,6 +514,9 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     let mut workload_handler = None;
     let mut config_handler = None;
     let mut microvm = None;
+    // A process node lists the harnesses it can run; a microVM node's image
+    // carries them all, so it lists none (any harness).
+    let mut harness_caps = Vec::new();
     let executor: Arc<dyn TurnExecutor> = match mode.executor {
         RunnerExecutorKind::MicroVm => {
             let node = crate::subcommands::build_remote_microvm_node(
@@ -562,6 +554,17 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
                     args.data_dir.join("workspaces"),
                 )),
             );
+            harness_caps = exec_cfg.harness_capabilities();
+            if cfg!(target_os = "linux") {
+                // Plan-login model listings and usage checks, which otherwise
+                // only a microVM node answers. Not on a Mac host node: there
+                // Claude Code reads its login from the person's Keychain.
+                Arc::new(crate::node_jobs::process_utility::ProcessUtilityCli::new(
+                    &args.data_dir,
+                    &exec_cfg,
+                ))
+                .register(&mut registry);
+            }
             Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)))
         }
     };
@@ -582,6 +585,7 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     let (backends, capabilities) = mode.profile();
     link_cfg.backends = backends;
     link_cfg.capabilities.extend(capabilities);
+    link_cfg.capabilities.extend(harness_caps);
     link_cfg.isolation = mode.isolation.to_string();
 
     mesh::configure(&mut link_cfg, &mut registry)?;
@@ -758,6 +762,7 @@ pub async fn spawn_loopback_node_link_with_executor(
         vesper_node::NodeJobRegistry::new(),
         None,
         None,
+        Vec::new(),
     )
     .await
 }
@@ -775,6 +780,7 @@ pub async fn spawn_loopback_node_link_full(
     job_registry: vesper_node::NodeJobRegistry,
     workload_handler: Option<Arc<dyn vesper_node::WorkloadHandler>>,
     config_handler: Option<vesper_node::NodeConfigHandler>,
+    extra_capabilities: Vec<String>,
 ) -> anyhow::Result<LoopbackNodeLinkHandle> {
     let base_url = validate_loopback_server_url(server_url)?;
     let mut cfg = NodeLinkConfig::new(&base_url, node_token, node_id)
@@ -794,6 +800,7 @@ pub async fn spawn_loopback_node_link_full(
         cfg.capabilities = capabilities;
         cfg.isolation = ISOLATION_HOST.to_string();
     }
+    cfg.capabilities.extend(extra_capabilities);
     let mut job_registry = job_registry;
     mesh::configure(&mut cfg, &mut job_registry)?;
     let mut client = NodeLinkClient::new(cfg, executor)
@@ -930,6 +937,7 @@ pub async fn spawn_local_loopback_node(
             .context("create loopback NodeCasBlobClient")?,
     );
     let exec_cfg = ProcessTurnExecutorConfig::from_env(&data_dir).with_sandbox_mode(sandbox_mode);
+    let harness_caps = exec_cfg.harness_capabilities();
     let executor: Arc<dyn TurnExecutor> =
         Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client)));
     let mut job_registry = vesper_node::NodeJobRegistry::new();
@@ -948,6 +956,7 @@ pub async fn spawn_local_loopback_node(
         job_registry,
         None,
         None,
+        harness_caps,
     )
     .await
 }
@@ -1066,6 +1075,7 @@ pub async fn spawn_local_host_node(
     let (extra_env, overrides) = host_node_exec_settings(&path, &base.binary_overrides);
     let mut exec_cfg = base.with_extra_env(extra_env.clone());
     exec_cfg.binary_overrides = overrides;
+    let harness_caps = exec_cfg.harness_capabilities();
     let executor = wrap(
         Arc::new(ProcessTurnExecutor::new(exec_cfg, Some(blob_client))),
         extra_env,
@@ -1086,6 +1096,7 @@ pub async fn spawn_local_host_node(
         job_registry,
         None,
         None,
+        harness_caps,
     )
     .await
 }

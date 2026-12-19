@@ -368,6 +368,7 @@ async fn tick_model_listings_via_node(
             .claim_id
             .map(|c| c.to_string())
             .unwrap_or_else(|| Uuid::now_v7().to_string());
+        let harness = listing.harness.clone();
         let req = NodeJobRequest {
             job_id: format!("models-{claim_str}"),
             workspace_id: ws_id.to_string(),
@@ -380,7 +381,7 @@ async fn tick_model_listings_via_node(
             secrets,
         };
         match node_jobs
-            .dispatch(ws_id, req, None, Duration::from_secs(90))
+            .dispatch_for_harness(ws_id, &harness, req, None, Duration::from_secs(90))
             .await
         {
             Ok(res) if res.ok => {
@@ -453,7 +454,7 @@ async fn tick_usage_checks_via_node(
                     secrets,
                 };
                 match node_jobs
-                    .dispatch(ws_id, req, None, Duration::from_secs(90))
+                    .dispatch_for_harness(ws_id, &check.harness, req, None, Duration::from_secs(90))
                     .await
                 {
                     Ok(res) => node_usage_result(

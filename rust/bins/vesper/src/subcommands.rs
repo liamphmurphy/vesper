@@ -2454,6 +2454,7 @@ async fn run_app_with_db(
                                 job_registry,
                                 Some(workload_handler),
                                 Some(config_handler),
+                                Vec::new(),
                             )
                             .await
                             {

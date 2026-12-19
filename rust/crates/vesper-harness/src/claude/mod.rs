@@ -351,6 +351,7 @@ impl Harness for ClaudeCode {
             images: ImageInputSupport::InlineBytes,
             reports_context_tokens: true,
             loads_workspace_rules: false,
+            cli: Some("claude"),
         }
     }
 

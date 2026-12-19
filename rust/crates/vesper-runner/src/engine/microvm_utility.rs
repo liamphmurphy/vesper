@@ -555,7 +555,7 @@ impl MicroVm {
 
         let stderr_task = limit_str(rp.take_stderr(), STDERR_LIMIT);
         let mut stdin = rp.stdin();
-        let input: ProcessWriter = if harness == HARNESS_ANTIGRAVITY {
+        let input: ProcessWriter = if utility_prints_only(harness) {
             let _ = stdin.close().await;
             Box::new(tokio::io::sink())
         } else {
@@ -608,7 +608,45 @@ impl MicroVm {
     }
 }
 
-fn utility_auth_harness(harness: &str, login: &str) -> Option<AuthHarness> {
+/// Whether `harness`'s utility CLIs (model listing, usage check) only print:
+/// their stdin is closed as they start.
+#[must_use]
+pub fn utility_prints_only(harness: &str) -> bool {
+    harness == HARNESS_ANTIGRAVITY
+}
+
+/// How a utility CLI run outside a VM receives a plan login: environment
+/// variables, and files at paths relative to its `$HOME`.
+#[derive(Debug, Default)]
+pub struct UtilityLogin {
+    pub env: Vec<(String, String)>,
+    pub home_files: Vec<(String, Vec<u8>)>,
+}
+
+/// [`UtilityLogin`] for `login`: a Claude OAuth token as its variable, a
+/// login file bundle as the files the VM path writes under its home, and
+/// anything else (an empty login) as nothing.
+pub fn utility_login(harness: &str, login: &str) -> io::Result<UtilityLogin> {
+    let mut out = UtilityLogin::default();
+    if harness == HARNESS_CLAUDE_CODE && claude_oauth_token(login) {
+        out.env
+            .push((CLAUDE_OAUTH_ENV.to_string(), login.to_string()));
+    } else if let Some(ah) = utility_auth_harness(harness, login) {
+        for w in ah.file_writes(login)? {
+            let rel = w
+                .path
+                .strip_prefix(HOME_PATH)
+                .map(|r| r.trim_start_matches('/'))
+                .ok_or_else(|| io::Error::other(format!("unexpected login path {}", w.path)))?;
+            out.home_files.push((rel.to_string(), w.data));
+        }
+    }
+    Ok(out)
+}
+
+/// The harness whose login files `login` is, if it is one (not a Claude
+/// OAuth token, which goes in an environment variable instead).
+pub fn utility_auth_harness(harness: &str, login: &str) -> Option<AuthHarness> {
     match harness {
         HARNESS_CLAUDE_CODE if !claude_oauth_token(login) && parse_claude_auth(login).is_some() => {
             Some(AuthHarness::Claude)
