@@ -26,10 +26,11 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use vesper_node_proto::{
-    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, ISOLATION_MICROVM,
+    ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, ISOLATION_MICROVM, NODE_CLOSE_SUPERSEDED,
     NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats, NodeJobEvent, NodeJobRequest,
     NodeJobResult, NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION,
     RUNNER_NODE_WS_PATH, RunningLease, ServerFrame, TunnelClose, TunnelDataHeader, TunnelOpen,
@@ -45,6 +46,29 @@ pub use crate::executor::{
     TurnExecutionContext, TurnExecutor, TurnSettlement,
 };
 use crate::jobs::{NodeConfigHandler, NodeJobContext, NodeJobRegistry, WorkloadHandler};
+
+/// The error a server `Close` frame ends the session with: fatal
+/// [`NodeError::Superseded`] for [`NODE_CLOSE_SUPERSEDED`], otherwise a
+/// reconnectable [`NodeError::WebSocket`] naming the code and reason.
+fn close_frame_error(frame: Option<&CloseFrame>) -> NodeError {
+    let Some(frame) = frame else {
+        return NodeError::WebSocket("server closed WebSocket".into());
+    };
+    let code = u16::from(frame.code);
+    let reason = frame.reason.as_str();
+    if code == NODE_CLOSE_SUPERSEDED {
+        return NodeError::Superseded(if reason.is_empty() {
+            "another session of this node connected".to_owned()
+        } else {
+            reason.to_owned()
+        });
+    }
+    if reason.is_empty() {
+        NodeError::WebSocket(format!("server closed WebSocket ({code})"))
+    } else {
+        NodeError::WebSocket(format!("server closed WebSocket ({code}: {reason})"))
+    }
+}
 
 /// Parses Linux `/sys/class/power_supply` directory entries into [`NodePowerState`].
 #[cfg(any(target_os = "linux", test))]
@@ -1170,6 +1194,19 @@ impl NodeLinkClient {
                     cancel_all_turns(&mut state);
                     return Err(NodeError::Auth(msg));
                 }
+                Err(NodeError::Superseded(msg)) => {
+                    // Reconnecting would take the session back from the other
+                    // runner, which then does the same a few seconds later:
+                    // every turn and gate on either would keep being cut.
+                    tracing::error!(
+                        node_id = %self.config.node_id,
+                        reason = %msg,
+                        "another runner took over this node's session; stopping. \
+                         Is a second runner using this node's data dir or node.key?"
+                    );
+                    cancel_all_turns(&mut state);
+                    return Err(NodeError::Superseded(msg));
+                }
                 Err(err) => {
                     if shutdown.is_cancelled() {
                         cancel_all_turns(&mut state);
@@ -1425,7 +1462,10 @@ impl NodeLinkClient {
                                 ws_write.send(Message::Pong(payload)).await?;
                             }
                             Some(Ok(Message::Pong(_))) => {}
-                            Some(Ok(Message::Close(_))) | None => {
+                            Some(Ok(Message::Close(frame))) => {
+                                return Err(close_frame_error(frame.as_ref()));
+                            }
+                            None => {
                                 return Err(NodeError::WebSocket("server closed WebSocket".into()));
                             }
                             Some(Ok(Message::Frame(_))) => {}
@@ -2629,6 +2669,46 @@ mod lease_state_tests {
         assert!(matches!(
             parse_server_frame(r#"{"type":"turn_complete_ack","turn_id":"t","lease_id":"l"}"#),
             Some(ServerFrame::TurnCompleteAck { .. })
+        ));
+    }
+}
+
+#[cfg(test)]
+mod close_frame_tests {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    use super::*;
+
+    fn frame(code: u16, reason: &str) -> CloseFrame {
+        CloseFrame {
+            code: CloseCode::from(code),
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn superseded_close_is_fatal_and_others_reconnect_with_their_code() {
+        let superseded = close_frame_error(Some(&frame(
+            NODE_CLOSE_SUPERSEDED,
+            vesper_node_proto::NODE_CLOSE_SUPERSEDED_REASON,
+        )));
+        assert!(
+            matches!(&superseded, NodeError::Superseded(r) if r.contains("another runner")),
+            "{superseded:?}"
+        );
+        assert!(matches!(
+            close_frame_error(Some(&frame(NODE_CLOSE_SUPERSEDED, ""))),
+            NodeError::Superseded(_)
+        ));
+
+        let idle = close_frame_error(Some(&frame(1001, "idle timeout")));
+        assert!(
+            matches!(&idle, NodeError::WebSocket(m) if m == "server closed WebSocket (1001: idle timeout)"),
+            "{idle:?}"
+        );
+        assert!(matches!(
+            close_frame_error(None),
+            NodeError::WebSocket(m) if m == "server closed WebSocket"
         ));
     }
 }

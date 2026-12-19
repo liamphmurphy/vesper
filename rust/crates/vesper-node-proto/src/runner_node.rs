@@ -142,6 +142,18 @@ pub const RUNNER_NODE_ENROLL_PATH: &str = "/api/v1/runner-nodes/enroll";
 /// Outbound WebSocket route path connected by enrolled compute nodes.
 pub const RUNNER_NODE_WS_PATH: &str = "/api/v1/runner-nodes/ws";
 
+/// WebSocket close code the control plane ends a node's session with when a
+/// newer session of the same node id took it over. A live node only receives
+/// it while another process connects with its credential (a second runner on
+/// the same data dir or a copied `node.key`), so it stops rather than
+/// reconnecting and taking the session back (`vesper_node`'s
+/// `NodeError::Superseded`).
+pub const NODE_CLOSE_SUPERSEDED: u16 = 4009;
+
+/// Close reason sent with [`NODE_CLOSE_SUPERSEDED`].
+pub const NODE_CLOSE_SUPERSEDED_REASON: &str =
+    "superseded: another runner connected with this node's id and credential";
+
 /// Default node lease / liveness TTL in seconds.
 pub const DEFAULT_NODE_LEASE_TTL_SECS: u64 = 45;
 

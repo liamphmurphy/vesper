@@ -23,6 +23,10 @@ use crate::commands::Shutdown;
 
 const DEFAULT_RUNNER_DATA_DIR: &str = "/var/lib/vesper-runner";
 
+/// The file in a runner's data dir that `vesper runner connect` holds an
+/// exclusive lock on while it runs, with its pid inside.
+const RUNNER_LOCK_FILENAME: &str = "runner.lock";
+
 #[derive(Args, Debug, Default, Clone, PartialEq, Eq)]
 pub struct RunnerCliArgs {
     #[command(subcommand)]
@@ -457,7 +461,77 @@ async fn run_drain(args: RunnerDrainArgs, shutdown: Shutdown) -> anyhow::Result<
     Ok(())
 }
 
+/// Takes the exclusive lock on `data_dir` that `vesper runner connect` holds
+/// for its whole life, or fails naming the process that holds it.
+///
+/// Two runners on one data dir share its VM disks (the second can't attach a
+/// disk the first one's VM holds, so its turns fail), its `vesper-vz` socket
+/// and its node credential (the server hands the node's session to whichever
+/// connected last, cutting the other's turns every few seconds). The lock is
+/// released when the returned file closes, so a killed runner leaves none.
+fn lock_runner_data_dir(data_dir: &Path) -> anyhow::Result<std::fs::File> {
+    use std::io::Write as _;
+
+    std::fs::create_dir_all(data_dir)
+        .with_context(|| format!("create runner data dir {}", data_dir.display()))?;
+    let path = data_dir.join(RUNNER_LOCK_FILENAME);
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let holder = std::fs::read_to_string(&path)
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| "another process".to_owned(), |pid| format!("pid {pid}"));
+            bail!(
+                "another `vesper runner` ({holder}) is already running on data dir {}; \
+                 stop it first (two runners on one data dir fight over its VM disks and \
+                 its node's session)",
+                data_dir.display()
+            );
+        }
+        Err(std::fs::TryLockError::Error(err)) if lock_unsupported(&err) => {
+            // Some network and FUSE filesystems have no `flock`: run as before
+            // rather than refuse to start.
+            tracing::warn!(
+                path = %path.display(),
+                %err,
+                "can't lock the runner data dir on this filesystem; not guarding against a second runner"
+            );
+            return Ok(file);
+        }
+        Err(std::fs::TryLockError::Error(err)) => {
+            return Err(err).with_context(|| format!("lock {}", path.display()));
+        }
+    }
+    // Only for the message above: the lock, not this pid, is what counts.
+    file.set_len(0)
+        .and_then(|()| writeln!(file, "{}", std::process::id()))
+        .with_context(|| format!("write {}", path.display()))?;
+    Ok(file)
+}
+
+/// Whether a lock error means the filesystem can't lock at all
+/// (`ENOTSUP`/`EOPNOTSUPP`, or `ENOLCK` from NFS without a lock manager).
+fn lock_unsupported(err: &std::io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    const ENOLCK: i32 = 37;
+    #[cfg(target_os = "macos")]
+    const ENOLCK: i32 = 77;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    const ENOLCK: i32 = i32::MIN;
+    err.kind() == std::io::ErrorKind::Unsupported || err.raw_os_error() == Some(ENOLCK)
+}
+
 async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Result<()> {
+    let _data_dir_lock = lock_runner_data_dir(&args.data_dir)?;
     let slot_limit = args
         .slots
         .or_else(|| non_empty_env("RUNNER_MAX_CONCURRENT").and_then(|v| v.parse::<u32>().ok()))
@@ -1113,6 +1187,38 @@ mod tests {
     struct TestRunnerCli {
         #[command(flatten)]
         runner: RunnerCliArgs,
+    }
+
+    #[test]
+    fn data_dir_lock_refuses_a_second_runner_until_the_first_exits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("microvm");
+
+        let first = lock_runner_data_dir(&data_dir).expect("first runner takes the lock");
+        let pid = std::fs::read_to_string(data_dir.join(RUNNER_LOCK_FILENAME)).unwrap();
+        assert_eq!(pid.trim(), std::process::id().to_string());
+
+        let err = lock_runner_data_dir(&data_dir).expect_err("second runner is refused");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("already running on data dir"), "{msg}");
+        assert!(
+            msg.contains(&format!("pid {}", std::process::id())),
+            "{msg}"
+        );
+
+        drop(first);
+        lock_runner_data_dir(&data_dir).expect("lock is free once the first runner exits");
+    }
+
+    #[test]
+    fn only_filesystems_without_locks_skip_the_data_dir_lock() {
+        use std::io::{Error, ErrorKind};
+        assert!(lock_unsupported(&Error::from(ErrorKind::Unsupported)));
+        #[cfg(target_os = "linux")]
+        assert!(lock_unsupported(&Error::from_raw_os_error(37)));
+        #[cfg(target_os = "macos")]
+        assert!(lock_unsupported(&Error::from_raw_os_error(77)));
+        assert!(!lock_unsupported(&Error::from(ErrorKind::PermissionDenied)));
     }
 
     #[test]

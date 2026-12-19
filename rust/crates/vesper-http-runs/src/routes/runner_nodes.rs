@@ -72,6 +72,10 @@ const CHAT_ATTACHMENT_BUCKET: &str = "artifacts";
 
 /// How often a session expires its node's unaccepted leases.
 const LEASE_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
+/// Takeovers of a node's live session within `NODE_TAKEOVER_WINDOW` that mean
+/// two runners share its credential, not a reconnect after a dropped link:
+/// from then on a superseded session is closed with `NODE_CLOSE_SUPERSEDED`.
+const DUPLICATE_NODE_TAKEOVERS: usize = 3;
 /// Capability a terminal (TUI) node advertises to pin a chat to itself.
 const LOCAL_TUI_CAPABILITY: &str = "local_tui";
 
@@ -824,7 +828,29 @@ async fn run_node_ws_session(socket: WebSocket, db_node: RunnerNode, state: AppS
         tokio::select! {
             maybe_out = outbound_rx.recv() => {
                 let Some(frame) = maybe_out else {
-                    let _ = close_ws(&mut ws_tx, 1000, "session closed").await;
+                    // A newer session of this node took over (see
+                    // `register_node_with_leases`) again and again: two
+                    // runners share its credential. Tell this one, so it stops
+                    // instead of taking the session back a few seconds later.
+                    // One takeover can be a single runner's own reconnect
+                    // registering before a stalled earlier attempt: that one
+                    // gets the normal close and reconnects.
+                    let superseded = state
+                        .node_leases
+                        .connection_id(&node_id)
+                        .is_some_and(|holder| holder != connection_id)
+                        && state.node_leases.recent_takeovers(&node_id)
+                            >= DUPLICATE_NODE_TAKEOVERS;
+                    let _ = if superseded {
+                        close_ws(
+                            &mut ws_tx,
+                            vesper_node_proto::NODE_CLOSE_SUPERSEDED,
+                            vesper_node_proto::NODE_CLOSE_SUPERSEDED_REASON,
+                        )
+                        .await
+                    } else {
+                        close_ws(&mut ws_tx, 1000, "session closed").await
+                    };
                     break;
                 };
                 if send_server_frame(&mut ws_tx, &frame).await.is_err() {
@@ -1086,6 +1112,18 @@ async fn await_node_hello(
             return None;
         }
     };
+    if handle.recent_takeovers >= DUPLICATE_NODE_TAKEOVERS {
+        tracing::warn!(
+            node_id = %db_node.id,
+            takeovers = handle.recent_takeovers,
+            window_secs = vesper_realtime::node_lease::NODE_TAKEOVER_WINDOW.as_secs(),
+            "runner node keeps taking over its own session: two runners may be \
+             connected with this node's credential (a second copy on the same data \
+             dir, or a copied node.key); superseded sessions are told to stop"
+        );
+    } else if handle.recent_takeovers > 0 {
+        tracing::info!(node_id = %db_node.id, "runner node session replaced a live one");
+    }
 
     if send_server_frame(ws_tx, &handle.welcome).await.is_err() {
         state
@@ -5204,6 +5242,69 @@ mod tests {
                 .node_leases
                 .node_holds_run(node, &run_id.to_string())
         );
+
+        server_task.abort();
+        env.db.close().await;
+    }
+
+    /// The `Close` frame `ws` receives next (`None` for one without a code).
+    async fn next_close_code(ws: &mut NodeWs) -> Option<u16> {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(Ok(msg)) = ws.next().await {
+                if let WsMsg::Close(frame) = msg {
+                    return frame.map(|f| u16::from(f.code));
+                }
+            }
+            panic!("session ended without a Close frame");
+        })
+        .await
+        .expect("session closed")
+    }
+
+    #[tokio::test]
+    async fn sessions_that_keep_taking_over_a_node_are_told_they_were_superseded() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let node = "node-dup-1";
+        let token = enrolled_token(&env, node).await;
+        let (addr, server_task) = serve_app(&env).await;
+        let mut current = connect_node(addr, &token).await.unwrap();
+        hello(&mut current, node, &[], vec![], None).await;
+
+        // A takeover or two can be one runner's own reconnect registering
+        // before a stalled earlier attempt: the replaced session gets the
+        // normal close, and its runner reconnects.
+        for _ in 0..DUPLICATE_NODE_TAKEOVERS - 1 {
+            let mut next = connect_node(addr, &token).await.unwrap();
+            hello(&mut next, node, &[], vec![], None).await;
+            assert_eq!(next_close_code(&mut current).await, Some(1000));
+            current = next;
+        }
+
+        // More within the window mean two runners share the credential: the
+        // replaced one is told why, so it stops instead of taking it back.
+        let replaced_conn = env.state.node_leases.connection_id(node).unwrap();
+        let mut newest = connect_node(addr, &token).await.unwrap();
+        hello(&mut newest, node, &[], vec![], None).await;
+        assert_eq!(
+            next_close_code(&mut current).await,
+            Some(vesper_node_proto::NODE_CLOSE_SUPERSEDED)
+        );
+        let newest_conn = env.state.node_leases.connection_id(node).unwrap();
+        assert_ne!(newest_conn, replaced_conn);
+
+        // The superseded session ending leaves the new one connected.
+        send_frame(&mut newest, &heartbeat(node, vec![])).await;
+        assert!(matches!(
+            read_ws_frame(&mut newest).await,
+            ServerFrame::HeartbeatAck { .. }
+        ));
+        assert_eq!(env.state.node_leases.connection_id(node), Some(newest_conn));
+
+        // A session the server ends for another reason keeps the normal code.
+        let _ = enrolled_token(&env, node).await;
+        assert_eq!(next_close_code(&mut newest).await, Some(1000));
 
         server_task.abort();
         env.db.close().await;

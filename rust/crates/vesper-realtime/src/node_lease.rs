@@ -6,7 +6,7 @@
 //! for fast synchronous state transitions and **never** holds a `MutexGuard`
 //! across an `.await` point.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -279,7 +279,15 @@ pub struct NodeConnectionHandle {
     /// Verified leases that could not be adopted (the turn is leased
     /// elsewhere meanwhile): the node must cancel them.
     pub rejected_leases: Vec<RunningLease>,
+    /// Times in the last [`NODE_TAKEOVER_WINDOW`] that a session of this node
+    /// took over from a live one, this one included (0 when it replaced
+    /// none). A reconnect after a dropped link replaces a dead session now and
+    /// then; several in a row mean two runners share the node's credential.
+    pub recent_takeovers: usize,
 }
+
+/// How far back [`NodeConnectionHandle::recent_takeovers`] counts.
+pub const NODE_TAKEOVER_WINDOW: Duration = Duration::from_secs(120);
 
 /// Read-only snapshot of a connected compute node's live telemetry and lease state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -525,6 +533,34 @@ struct ActiveTurnLease {
     text_open: bool,
 }
 
+/// Records a session of `node_id` registering (`replaced_live`: over a live
+/// one) and returns its takeovers within [`NODE_TAKEOVER_WINDOW`]: 0 when it
+/// replaced none. Drops the expired ones, and the node's history once empty.
+fn record_takeover(
+    takeovers: &mut HashMap<String, VecDeque<Instant>>,
+    node_id: &str,
+    replaced_live: bool,
+) -> usize {
+    let now = Instant::now();
+    let history = takeovers.entry(node_id.to_owned()).or_default();
+    while history
+        .front()
+        .is_some_and(|t| now.duration_since(*t) > NODE_TAKEOVER_WINDOW)
+    {
+        history.pop_front();
+    }
+    let count = if replaced_live {
+        history.push_back(now);
+        history.len()
+    } else {
+        0
+    };
+    if history.is_empty() {
+        takeovers.remove(node_id);
+    }
+    count
+}
+
 /// Lower-cases and trims a hex digest; `None` unless it is 64 hex characters.
 fn normalize_blob_sha(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -536,6 +572,9 @@ fn normalize_blob_sha(raw: &str) -> Option<String> {
 struct State {
     preparations: Option<mpsc::Sender<(Uuid, Uuid)>>,
     nodes: HashMap<String, ConnectedNodeEntry>,
+    /// When each node's sessions took over from a live one, within
+    /// [`NODE_TAKEOVER_WINDOW`] (see [`NodeConnectionHandle::recent_takeovers`]).
+    takeovers: HashMap<String, VecDeque<Instant>>,
     /// Active turn leases keyed by `turn_id`.
     leases: HashMap<String, ActiveTurnLease>,
 }
@@ -660,9 +699,12 @@ impl NodeLeaseCoordinator {
         let mut orphaned_turns = Vec::new();
         let mut kept_turns = HashSet::new();
         let mut rejected_leases = Vec::new();
+        let recent_takeovers;
 
         {
             let mut guard = self.lock();
+            let replaced_live = guard.nodes.contains_key(&node_id);
+            recent_takeovers = record_takeover(&mut guard.takeovers, &node_id, replaced_live);
             if let Some(old_entry) = guard.nodes.remove(&node_id) {
                 for old_turn_id in old_entry.leased_turns {
                     let still_held = guard.leases.get(&old_turn_id).is_some_and(|l| {
@@ -738,6 +780,7 @@ impl NodeLeaseCoordinator {
             rx,
             orphaned_turns,
             rejected_leases,
+            recent_takeovers,
         })
     }
 
@@ -976,6 +1019,26 @@ impl NodeLeaseCoordinator {
     pub fn connected_node(&self, node_id: &str) -> Option<ConnectedNodeSnapshot> {
         let guard = self.lock();
         guard.nodes.get(node_id).map(ConnectedNodeEntry::snapshot)
+    }
+
+    /// Takeovers of `node_id`'s live session within [`NODE_TAKEOVER_WINDOW`].
+    #[must_use]
+    pub fn recent_takeovers(&self, node_id: &str) -> usize {
+        let guard = self.lock();
+        let now = Instant::now();
+        guard.takeovers.get(node_id).map_or(0, |history| {
+            history
+                .iter()
+                .filter(|t| now.duration_since(**t) <= NODE_TAKEOVER_WINDOW)
+                .count()
+        })
+    }
+
+    /// The connection generation holding `node_id`'s session, if any.
+    #[must_use]
+    pub fn connection_id(&self, node_id: &str) -> Option<u64> {
+        let guard = self.lock();
+        guard.nodes.get(node_id).map(|e| e.connection_id)
     }
 
     /// Reports whether `node_id` currently has an active WebSocket session.
@@ -2005,6 +2068,54 @@ mod tests {
         assert!(mixed.supports_backend("claude-code"));
         assert!(!mixed.supports_backend("codex"));
         assert!(!mixed.supports_backend("host"));
+    }
+
+    #[test]
+    fn takeovers_of_a_live_session_are_counted_and_expire() {
+        let coord = NodeLeaseCoordinator::new();
+        let ws_id = Uuid::now_v7();
+
+        // The first session, and one after the previous ended, replace none.
+        let first = coord.register_node(sample_reg("node-t", ws_id)).unwrap();
+        assert_eq!(first.recent_takeovers, 0);
+        assert_eq!(coord.connection_id("node-t"), Some(first.connection_id));
+
+        // Each session that registers over a live one counts.
+        let second = coord.register_node(sample_reg("node-t", ws_id)).unwrap();
+        assert_eq!(second.recent_takeovers, 1);
+        let third = coord.register_node(sample_reg("node-t", ws_id)).unwrap();
+        assert_eq!(third.recent_takeovers, 2);
+        assert_eq!(coord.recent_takeovers("node-t"), 2);
+        assert_eq!(coord.recent_takeovers("node-u"), 0);
+        assert_eq!(coord.connection_id("node-t"), Some(third.connection_id));
+        // The superseded sessions ending leave the newest one in place.
+        assert!(
+            coord
+                .unregister_connection("node-t", first.connection_id)
+                .is_empty()
+        );
+        assert_eq!(coord.connection_id("node-t"), Some(third.connection_id));
+
+        coord.unregister_connection("node-t", third.connection_id);
+        assert_eq!(coord.connection_id("node-t"), None);
+        let fresh = coord.register_node(sample_reg("node-t", ws_id)).unwrap();
+        assert_eq!(fresh.recent_takeovers, 0);
+        // Other nodes have their own history.
+        assert_eq!(
+            coord
+                .register_node(sample_reg("node-u", ws_id))
+                .unwrap()
+                .recent_takeovers,
+            0
+        );
+
+        // Takeovers older than the window no longer count, and are dropped.
+        let mut history = HashMap::new();
+        let old = Instant::now() - NODE_TAKEOVER_WINDOW - Duration::from_secs(1);
+        history.insert("node-v".to_owned(), VecDeque::from([old, old]));
+        assert_eq!(record_takeover(&mut history, "node-v", true), 1);
+        assert_eq!(record_takeover(&mut history, "node-w", false), 0);
+        assert!(!history.contains_key("node-w"));
     }
 
     #[tokio::test]
