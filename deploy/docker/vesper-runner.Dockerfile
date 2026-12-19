@@ -133,12 +133,23 @@ RUN --mount=type=cache,id=vesper-cargo-registry,target=/usr/local/cargo/registry
     cargo build --manifest-path rust/Cargo.toml --release -p vesper --bin vesper --locked \
  && install -Dm0755 rust/target/release/vesper /out/vesper
 
-FROM debian:bookworm-slim AS runtime
+FROM agent-base AS runtime
+
+# Turns run on this image's own filesystem (bwrap binds `/` read-only, `host`
+# runs in the pod), so it is built on agent-base: the toolchain microVM turns
+# boot (`deploy/agent-base/Dockerfile`, Debian Bookworm), with the same pinned
+# claude, codex and agy, git, gh, Nix and Playwright's browser. Bump them
+# there only. `agent-base` is a named build context; build with
+# `docker buildx bake -f deploy/docker/docker-bake.hcl vesper-runner`, which
+# builds it from deploy/agent-base, or pass
+# `--build-context agent-base=docker-image://vesper/agent-base:latest`.
 
 LABEL org.opencontainers.image.title="vesper-runner" \
       org.opencontainers.image.description="Vesper Execution Plane (KVM microVM & rootless bubblewrap runner)" \
       org.opencontainers.image.source="https://github.com/liamphmurphy/vesper"
 
+# agent-base ends as its `node` user.
+USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
       bubblewrap \
       ca-certificates \
@@ -181,5 +192,16 @@ ENV RUNNER_BACKEND=auto \
 
 WORKDIR /var/lib/vesper-runner
 USER 65532:65532
+
+# Every harness CLI must start for the runner's user: an image without one
+# fails every turn of that harness, so it fails the build instead. Their
+# first run writes state under $HOME, kept out of the image.
+RUN set -eu; \
+    check_home="$(mktemp -d)"; \
+    HOME="${check_home}" claude --version; \
+    HOME="${check_home}" codex --version; \
+    HOME="${check_home}" agy --version; \
+    rm -rf "${check_home}"
+
 ENTRYPOINT ["/usr/local/bin/vesper-runner-entrypoint.sh"]
 CMD []

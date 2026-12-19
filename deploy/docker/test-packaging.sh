@@ -10,6 +10,8 @@ VESPER_DOCKERFILE="${SCRIPT_DIR}/vesper.Dockerfile"
 RUNNER_DOCKERFILE="${SCRIPT_DIR}/vesper-runner.Dockerfile"
 ENTRYPOINT_SH="${SCRIPT_DIR}/vesper-runner-entrypoint.sh"
 WORKFLOW_YML="${REPO_ROOT}/.github/workflows/release-containers.yml"
+AGENT_BASE_DOCKERFILE="${REPO_ROOT}/deploy/agent-base/Dockerfile"
+BAKE_HCL="${SCRIPT_DIR}/docker-bake.hcl"
 
 # Ensure ambient shell variables from developer environments never pollute tests.
 unset SECRETS_KEY DATABASE_URL VESPER_ALLOW_LEGACY_DB_RUNNER
@@ -101,7 +103,12 @@ assert_grep '^CMD \["serve"\]$' "${VESPER_DOCKERFILE}" "vesper.Dockerfile defaul
 pass "vesper.Dockerfile security and runtime invariants verified"
 
 # Execution-plane Dockerfile invariants (Zero-DB, Zero-Secret, Zero-Blob, Bookworm glibc parity)
-assert_grep '^FROM debian:bookworm-slim' "${RUNNER_DOCKERFILE}" "vesper-runner.Dockerfile uses debian:bookworm-slim"
+assert_grep '^FROM agent-base AS runtime$' "${RUNNER_DOCKERFILE}" "vesper-runner.Dockerfile runtime is built on agent-base (the microVM toolchain)"
+assert_grep '^FROM node:[0-9]+-bookworm-slim$' "${AGENT_BASE_DOCKERFILE}" "agent-base stays on Debian Bookworm (virtiofsd links against its glibc)"
+for cli in claude codex agy; do
+  assert_grep "HOME=\"\\\$\{check_home\}\" ${cli} --version" "${RUNNER_DOCKERFILE}" "vesper-runner.Dockerfile fails the build when ${cli} does not start"
+done
+assert_grep 'agent-base = "target:agent-base"' "${BAKE_HCL}" "docker-bake.hcl builds vesper-runner on the agent-base target"
 assert_grep '^USER 65532:65532$' "${RUNNER_DOCKERFILE}" "vesper-runner.Dockerfile runs as non-root 65532:65532"
 assert_no_grep 'SECRETS_KEY' "${RUNNER_DOCKERFILE}" "vesper-runner.Dockerfile must not reference SECRETS_KEY"
 assert_no_grep 'DATABASE_URL' "${RUNNER_DOCKERFILE}" "vesper-runner.Dockerfile must not reference DATABASE_URL"
@@ -122,8 +129,8 @@ assert_no_grep '--token([[:space:]]|=)' "${ENTRYPOINT_SH}" "vesper-runner-entryp
 pass "vesper-runner-entrypoint.sh avoids CLI argv secret exposure"
 
 # Shared builder stage parity & BuildKit Cargo cache mounts across both Dockerfiles
-vesper_builder="$(awk '/^FROM \$\{RUST_IMAGE\} AS builder$/ { p=1 } p { print } /^FROM debian:bookworm-slim AS runtime$/ { exit }' "${VESPER_DOCKERFILE}")"
-runner_builder="$(awk '/^FROM \$\{RUST_IMAGE\} AS builder$/ { p=1 } p { print } /^FROM debian:bookworm-slim AS runtime$/ { exit }' "${RUNNER_DOCKERFILE}")"
+vesper_builder="$(awk '/^FROM .* AS runtime$/ { exit } /^FROM \$\{RUST_IMAGE\} AS builder$/ { p=1 } p { print }' "${VESPER_DOCKERFILE}")"
+runner_builder="$(awk '/^FROM .* AS runtime$/ { exit } /^FROM \$\{RUST_IMAGE\} AS builder$/ { p=1 } p { print }' "${RUNNER_DOCKERFILE}")"
 [[ -n "${vesper_builder}" && "${vesper_builder}" == "${runner_builder}" ]] \
   || fail "vesper.Dockerfile and vesper-runner.Dockerfile builder stages must match byte-for-byte for BuildKit layer/cache reuse"
 for df in "${VESPER_DOCKERFILE}" "${RUNNER_DOCKERFILE}"; do
