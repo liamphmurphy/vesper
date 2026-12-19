@@ -152,6 +152,13 @@ impl Workspace {
                         d.extra = v;
                         d.prompt = None;
                         d.notice = None;
+                        if this.nav.current() == i && !this.account.demo {
+                            if this.pages[i].space_id.is_some() {
+                                this.area = sidebar::Area::Spaces;
+                            } else if this.area == sidebar::Area::Spaces {
+                                this.area = sidebar::Area::Chats;
+                            }
+                        }
                         this.refresh_context(i, w, cx);
                     }
                     Err(e) => {

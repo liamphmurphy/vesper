@@ -147,6 +147,12 @@ impl Spaces {
     pub(super) fn get(&self, key: &str) -> &Value {
         self.data.get(key).unwrap_or(&Value::Null)
     }
+    pub(super) fn has_more(&self, key: &str) -> bool {
+        self.get(key)["has_more"] == true && !self.failures.contains_key(key)
+    }
+    pub(super) fn is_loading(&self, key: &str) -> bool {
+        self.loading.contains(key)
+    }
     fn rows(&self, key: &str) -> &[Value] {
         list(self.get(key), key)
     }
@@ -354,7 +360,13 @@ impl Workspace {
         cx.notify()
     }
 
-    fn read_spaces(&mut self, key: &'static str, more: bool, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn read_spaces(
+        &mut self,
+        key: &'static str,
+        more: bool,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         let v = &mut self.space_view;
         if self.client.is_none() || !v.loading.insert(key) {
             return;
@@ -380,6 +392,8 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
+                let expected = v.id.clone();
+                let mut fresh = Vec::new();
                 match result {
                     Ok(mut data)
                         if (key == "space"
@@ -387,6 +401,9 @@ impl Workspace {
                             && data["id"].as_str() == v.id.as_deref())
                             || (key != "space" && data[key].is_array()) =>
                     {
+                        if key == "chats" {
+                            fresh = list(&data, key).to_vec();
+                        }
                         if more {
                             let mut combined = v.rows(key).to_vec();
                             combined.extend_from_slice(list(&data, key));
@@ -420,6 +437,15 @@ impl Workspace {
                         this.edit_space(w, cx);
                     }
                     this.ensure_space_draft(w, cx);
+                }
+                for mut row in fresh.into_iter().rev() {
+                    if let Some(id) = &expected
+                        && row["space_id"].is_null()
+                        && row["space"]["id"].is_null()
+                    {
+                        row["space_id"] = json!(id);
+                    }
+                    this.register_row(row, false, w, cx);
                 }
                 cx.notify()
             },
