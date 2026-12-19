@@ -101,4 +101,37 @@ final class SettingsHelpersTests: XCTestCase {
         let loginRes = await OwnerAuthAPI.login(login: "liam", password: "wrong", using: client)
         XCTAssertEqual(loginRes, .failure(message: "That username and password don't match.", field: nil))
     }
+
+    func testSetupChecklistAcceptsStringBackendsAndExcludesOfflineRunners() throws {
+        let payload = Data("""
+        {
+          "online": true,
+          "runners": [
+            {"id": "mac-vm", "backend": "microvm", "max_concurrent": 4, "running": 1, "online": true},
+            {"id": "node-0", "backend": "host", "max_concurrent": 2, "running": 0, "online": true},
+            {"id": "offline-node", "backend": "bwrap", "max_concurrent": 8, "running": 0, "online": false}
+          ],
+          "slots": 6,
+          "busy": 1,
+          "live": 0,
+          "queued": 0,
+          "host_folder_workspaces": false,
+          "max_concurrent_subagents": 4
+        }
+        """.utf8)
+        let status = try JSONDecoder().decode(API.RunnerStatus.self, from: payload)
+        let items = WorkspaceSetupHelpers.checklist(
+            reposCount: 1,
+            firstWorkSpaceId: "ws-1",
+            harnessSecretSet: true,
+            harnessModels: [],
+            runner: status
+        )
+        let runnerItem = try XCTUnwrap(items.first { $0.id == "runner" })
+        XCTAssertTrue(runnerItem.done)
+        XCTAssertTrue(runnerItem.detail.contains("2 runners online"), runnerItem.detail)
+        XCTAssertTrue(runnerItem.detail.contains("microvm, host"), runnerItem.detail)
+        XCTAssertTrue(runnerItem.detail.contains("6 slots"), runnerItem.detail)
+        XCTAssertFalse(runnerItem.detail.contains("bwrap"), runnerItem.detail)
+    }
 }

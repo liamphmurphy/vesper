@@ -948,7 +948,9 @@ paths:
         reads it on its next heartbeat (within about 10 seconds). Runs already
         going finish; the runner only claims less. The cap is kept on the
         runners' registrations, so a runner that restarts or registers later
-        starts uncapped. null lifts it.
+        starts uncapped. null lifts it. Only applies to legacy database-backed
+        runners; returns 409 Conflict for a non-null limit when a workspace only
+        has Node Link runners (configure slot_limit on each runner process).
       tags: [runs]
       requestBody:
         required: true
@@ -965,6 +967,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/RunnerStatus" }
+        "409": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
   /image-engine:
@@ -9392,14 +9395,15 @@ components:
         skipped: { type: array, items: { type: string } }
     RunnerInfo:
       type: object
-      required: [id, backend, max_concurrent, running, heartbeat_at]
+      required: [id, backend, max_concurrent, running]
       properties:
         id: { type: string }
-        backend: { type: string, enum: [microvm, fake] }
+        backend: { type: string, description: "Primary isolation backend (for example microvm, host, bwrap, fake)" }
         max_concurrent: { type: integer }
         running: { type: integer }
+        online: { type: boolean, description: "Whether this runner currently holds a live connection (absent means true for legacy rows)" }
         version: { type: string }
-        heartbeat_at: { type: string, format: date-time }
+        heartbeat_at: { type: string, format: date-time, description: "Last heartbeat timestamp; absent for enrolled Node Link runners that have not heartbeated yet" }
         host_workspaces_dir: { type: string, description: "Where this runner keeps host-folder workspaces (RUNNER_HOST_WORKSPACES_DIR); absent when it has none" }
         slot_limit: { type: integer, description: "A temporary cap below max_concurrent (PUT /runner/slot-limit); absent when none" }
     ImageEngineSettings:
