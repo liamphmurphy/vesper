@@ -582,7 +582,17 @@ impl Render for Workspace {
         self.interface_scale = scale;
         let side_width = side_width + (scale - 1.).max(0.) * 80.;
         let chat = route.is_none() && !matches!(index, NOTE | SPACES);
-        let rail_width = if chat { inspector::RAIL_WIDTH } else { 0. };
+        // Sticky Quiet post-work: keep the engineering rail hidden on pure/grounded
+        // chats, then reveal and park it once a thread escalates to Real Work (or
+        // has a pending push / open inspector panel).
+        let show_rail = chat
+            && (self.inspector
+                || self.pages[index].activity.thread_has_real_work()
+                || self.pages[index]
+                    .pushes
+                    .iter()
+                    .any(|q| q["state"] == "pending"));
+        let rail_width = if show_rail { inspector::RAIL_WIDTH } else { 0. };
         let enlarged = chat && self.inspector && self.pages[index].review.enlarged_capture();
         let base = if width <= 1250. { 386. } else { 431. };
         let right_width = (if enlarged {
@@ -696,6 +706,15 @@ impl Render for Workspace {
                         v.children(self.permission_warning(index, cx))
                             .child(self.chat_info(index, narrow, cx))
                             .child(self.action_menu(index, cx))
+                    })
+                    .when(chat && !show_rail, |v| {
+                        v.child(
+                            tool("Open inspector", gpui_kit_assets::IconName::PanelRight)
+                                .debug_selector(|| "topbar-inspector-toggle".into())
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.show_activity(index, w, cx);
+                                })),
+                        )
                     })
                     .child(
                         tool(
@@ -902,7 +921,7 @@ impl Render for Workspace {
                                 .child(self.inspector_pane(right_width, cx)),
                         )
                     })
-                    .when(chat, |v| v.child(self.inspector_rail(cx)))
+                    .when(show_rail, |v| v.child(self.inspector_rail(cx)))
                     .when(overlay && side > 0., |v| {
                         v.child(
                             style::sliding_pane(side_width, side)

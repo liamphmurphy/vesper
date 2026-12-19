@@ -32,7 +32,30 @@ impl Activity {
                 }))
     }
 
-    fn disclosure(&self) -> Option<String> {
+    pub(in crate::shell) fn turn_tier(&self) -> vesper_client_store::turn_activity::TaTurnTier {
+        use vesper_client_store::turn_activity::TaTurnTier;
+        let Some((_, seq, run)) = self.active() else {
+            return TaTurnTier::PureChat;
+        };
+        classify_run_turn_tier(run, seq)
+    }
+
+    /// Sticky Quiet post-work: returns true once any turn in the thread has escalated to Real Work.
+    pub(in crate::shell) fn thread_has_real_work(&self) -> bool {
+        use vesper_client_store::turn_activity::TaTurnTier;
+        self.runs.values().any(|run| {
+            run.turns
+                .keys()
+                .chain(run.lanes.keys())
+                .any(|&seq| classify_run_turn_tier(run, seq) == TaTurnTier::RealWork)
+        })
+    }
+
+    pub(super) fn disclosure(&self) -> Option<String> {
+        use vesper_client_store::turn_activity::TaTurnTier;
+        if self.turn_tier() != TaTurnTier::RealWork {
+            return None;
+        }
         let (_, seq, r) = self.active()?;
         let count = r.turns.get(&seq).map_or(0, Vec::len);
         if count > 0 {
@@ -41,6 +64,26 @@ impl Activity {
         let agents = r.lanes.get(&seq)?.len();
         (agents > 0).then(|| log::quantity(agents, "subagent"))
     }
+}
+
+fn classify_run_turn_tier(run: &Run, seq: u64) -> vesper_client_store::turn_activity::TaTurnTier {
+    use vesper_client_store::turn_activity::ta_classify_turn_tier;
+    let steps = run.turns.get(&seq).map_or(&[][..], Vec::as_slice);
+    let tool_names = steps.iter().map(|s| s.tool.clone()).collect();
+    let has_subagents = run.lanes.get(&seq).is_some_and(|v| !v.is_empty());
+    let has_failed_tool = steps.iter().any(|s| s.done == Some(false));
+    let has_mid_turn_pivot = run.notes.get(&seq).is_some_and(|notes| {
+        notes.iter().any(|n| {
+            let trimmed = n.text.trim_start();
+            trimmed.starts_with("New approach:") || trimmed.starts_with("Surprise:")
+        })
+    });
+    ta_classify_turn_tier(
+        tool_names,
+        has_subagents,
+        has_failed_tool,
+        has_mid_turn_pivot,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
