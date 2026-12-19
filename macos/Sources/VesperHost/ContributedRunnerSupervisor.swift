@@ -78,6 +78,17 @@ private struct PatchRunnerNodeAcOnlyRequest: Sendable, Encodable {
     let ac_only: Bool
 }
 
+/// `GET /api/v1/runner-nodes`: whether the server holds each node's Node Link session.
+private struct RemoteRunnerNodesResponse: Sendable, Decodable {
+    struct Node: Sendable, Decodable {
+        let id: String
+        let node_id: String?
+        let connected: Bool
+    }
+
+    let nodes: [Node]
+}
+
 private struct PersistedRunnerNodeMetadata: Sendable, Decodable {
     let node_id: String?
 }
@@ -92,6 +103,9 @@ final class ContributedRunnerSupervisor {
     enum Status: Equatable, Sendable {
         case stopped
         case enrolling
+        /// Launched; the server hasn't confirmed its connection yet.
+        case starting(pid: Int32)
+        /// Launched, and the server reports it connected.
         case running(pid: Int32)
         case pausedOnBattery
         case error(String)
@@ -145,6 +159,7 @@ final class ContributedRunnerSupervisor {
     @ObservationIgnored private let maxRestartDelay: Duration
     @ObservationIgnored private let healthyRunDuration: Duration
     @ObservationIgnored private let enabledRoles: [ContributedRunnerRole]
+    @ObservationIgnored private let connectionPollInterval: Duration?
 
     @ObservationIgnored private var desiredProfile: ServerProfile?
     @ObservationIgnored private var desiredClient: APIClient?
@@ -152,6 +167,8 @@ final class ContributedRunnerSupervisor {
     @ObservationIgnored private var roles: [ContributedRunnerRole: RoleState] = [:]
     @ObservationIgnored private var pendingReconcileTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var connectionTask: Task<Void, Never>?
+    @ObservationIgnored private var connectionPollGeneration = 0
 
     init(
         initialOnBattery: Bool? = nil,
@@ -165,7 +182,8 @@ final class ContributedRunnerSupervisor {
         autoRestartDelay: Duration? = .seconds(5),
         maxRestartDelay: Duration = .seconds(300),
         healthyRunDuration: Duration = .seconds(60),
-        roles: [ContributedRunnerRole] = ContributedRunnerRole.allCases
+        roles: [ContributedRunnerRole] = ContributedRunnerRole.allCases,
+        connectionPollInterval: Duration? = .seconds(5)
     ) {
         self.onBattery = initialOnBattery ?? PowerController.isOnBattery()
         self.baseEnvironmentProvider = baseEnvironmentProvider
@@ -175,6 +193,7 @@ final class ContributedRunnerSupervisor {
         self.maxRestartDelay = maxRestartDelay
         self.healthyRunDuration = healthyRunDuration
         self.enabledRoles = roles
+        self.connectionPollInterval = connectionPollInterval
         if let binaryLocator {
             self.binaryLocator = binaryLocator
         } else {
@@ -379,6 +398,11 @@ final class ContributedRunnerSupervisor {
         } else if states.contains(where: { $0.1 == .enrolling }) {
             status = .enrolling
         } else if let pid = states.lazy.compactMap({ _, state -> Int32? in
+            if case .starting(let pid) = state { return pid }
+            return nil
+        }).first {
+            status = .starting(pid: pid)
+        } else if let pid = states.lazy.compactMap({ _, state -> Int32? in
             if case .running(let pid) = state { return pid }
             return nil
         }).first {
@@ -458,6 +482,63 @@ final class ContributedRunnerSupervisor {
             refreshStatus()
         }
         refreshStatus()
+        startConnectionPolling()
+    }
+
+    /// Asks the server which of this Mac's runners hold a Node Link session,
+    /// and shows a launched runner as connected only once it does (and as
+    /// starting again if it loses it). Runners in any other state are left
+    /// alone, as is everything when the server can't be asked.
+    func refreshConnections() async {
+        guard let client = desiredClient,
+              let dataDirectory = desiredDataDirectory,
+              let profileId = activeProfileId
+        else { return }
+        let launched = enabledRoles.compactMap { role -> (ContributedRunnerRole, Int32)? in
+            guard let process = roles[role]?.process, process.isRunning else { return nil }
+            return (role, process.processIdentifier)
+        }
+        guard !launched.isEmpty,
+              let data = try? await client.request("GET", "/api/v1/runner-nodes", timeout: 10),
+              let list = try? JSONDecoder().decode(RemoteRunnerNodesResponse.self, from: data)
+        else { return }
+        let connected = Set(list.nodes.filter(\.connected).flatMap { [$0.id, $0.node_id ?? $0.id] })
+        for (role, pid) in launched {
+            // Still the same process, and not paused or failed in the meantime.
+            guard roles[role]?.process?.processIdentifier == pid,
+                  roleStatuses[role] == .starting(pid: pid) || roleStatuses[role] == .running(pid: pid)
+            else { continue }
+            loadPersistedNodeIdIfAvailable(
+                role,
+                in: Self.stateDirectory(dataDirectory: dataDirectory, profileId: profileId, role: role)
+            )
+            guard let nodeId = enrolledNodeIds[role] else { continue }
+            roleStatuses[role] = connected.contains(nodeId) ? .running(pid: pid) : .starting(pid: pid)
+        }
+        refreshStatus()
+    }
+
+    /// Polls `refreshConnections()` while a runner is launched: every
+    /// `connectionPollInterval` while one is still starting, less often once
+    /// all are connected.
+    private func startConnectionPolling() {
+        guard let interval = connectionPollInterval, connectionTask == nil, isProcessRunning else { return }
+        connectionPollGeneration += 1
+        let generation = connectionPollGeneration
+        connectionTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isProcessRunning, self.desiredClient != nil else { break }
+                await self.refreshConnections()
+                let starting = self.roleStatuses.values.contains {
+                    if case .starting = $0 { return true }
+                    return false
+                }
+                try? await Task.sleep(for: starting ? interval : interval * 6)
+            }
+            if self?.connectionPollGeneration == generation {
+                self?.connectionTask = nil
+            }
+        }
     }
 
     private func reconcileRole(
@@ -473,7 +554,10 @@ final class ContributedRunnerSupervisor {
         var state = roles[role, default: RoleState()]
         if let existing = state.process, existing.isRunning {
             if state.config == targetConfig {
-                roleStatuses[role] = .running(pid: existing.processIdentifier)
+                let pid = existing.processIdentifier
+                if roleStatuses[role] != .running(pid: pid) {
+                    roleStatuses[role] = .starting(pid: pid)
+                }
                 return
             }
             // Configuration or power state changed while running; restart with updated flags/env.
@@ -548,7 +632,7 @@ final class ContributedRunnerSupervisor {
             state.config = targetConfig
             state.launchedAt = ContinuousClock.now
             roles[role] = state
-            roleStatuses[role] = .running(pid: handle.processIdentifier)
+            roleStatuses[role] = .starting(pid: handle.processIdentifier)
             loadPersistedNodeIdIfAvailable(role, in: stateDir)
         } catch {
             state.process = nil
@@ -656,6 +740,8 @@ final class ContributedRunnerSupervisor {
     }
 
     private func stopAllProcesses() async {
+        connectionTask?.cancel()
+        connectionTask = nil
         for role in enabledRoles {
             await stopProcess(role)
         }
