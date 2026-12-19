@@ -368,7 +368,71 @@ pub(super) fn strip(
     cx: &mut App,
 ) -> Option<(Option<Div>, Entity<Option<i64>>)> {
     if streaming {
-        return None;
+        let horizon = vesper_client_store::chat_stream::transcript::cs_split_streaming_source_list(
+            text.clone(),
+        );
+        if !horizon.in_sources_horizon {
+            return None;
+        }
+        *text = horizon.body;
+        let refs: Vec<Reference> = horizon
+            .sources
+            .into_iter()
+            .filter_map(|s| {
+                let to = if safe_link(&s.url) {
+                    Destination::Web(s.url)
+                } else if let Some(name) = s.ref_name {
+                    Destination::Page(name)
+                } else {
+                    return None;
+                };
+                Some(Reference {
+                    number: s.number,
+                    title: s.title,
+                    to,
+                })
+            })
+            .collect();
+        let count = refs.len();
+        let label = if count == 0 {
+            "Linking sources…".to_owned()
+        } else {
+            format!("Linking sources · {count}")
+        };
+        let badges: Vec<Glyph> = if refs.is_empty() {
+            vec![bubble::identity("web").0]
+        } else {
+            refs.iter()
+                .take(3)
+                .map(|r| bubble::identity(r.to.kind()).0)
+                .collect()
+        };
+        let numbers = refs.iter().map(|r| r.number).collect();
+        let preview = w.use_keyed_state(format!("citation-stream-{id}"), cx, |_, _| None::<i64>);
+        let titles: Vec<(Option<i64>, String)> =
+            refs.into_iter().map(|r| (r.number, r.title)).collect();
+        return Some((
+            Some(div().my_1().flex().items_start().child(bubble::Sources {
+                citation: Some(preview.clone()),
+                id: format!("sources-stream-{id}"),
+                count,
+                numbers,
+                title: "Sources",
+                label: Some(label),
+                inline: false,
+                still: cx.reduce_motion(),
+                badges,
+                rows: move |_, _, _| {
+                    let mut list = div();
+                    for (num, title) in titles {
+                        let prefix = num.map(|n| format!("[{n}] ")).unwrap_or_default();
+                        list = list.child(muted(format!("{prefix}{title}")));
+                    }
+                    list
+                },
+            })),
+            preview,
+        ));
     }
     let reply = Reply::for_body(id, text, w, cx)?;
     let owner = reply.owner.upgrade()?;

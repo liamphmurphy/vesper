@@ -312,3 +312,74 @@ fn mid_turn_refresh_keeps_persona_character_portraits(cx: &mut TestAppContext) {
         }
     });
 }
+
+#[test]
+fn orbit_disclosure_and_sticky_quiet_follow_three_turn_tiers() {
+    use vesper_client_store::turn_activity::TaTurnTier;
+
+    let run_with_tools = |tools: &[&str]| {
+        let mut run = Run::default();
+        let mut events = Vec::new();
+        for (idx, tool) in tools.iter().enumerate() {
+            let seq = (idx + 1) as u64;
+            events.push(json!({
+                "seq": seq,
+                "turn_seq": 1,
+                "type": "tool_call",
+                "at": "2026-12-19T08:00:00Z",
+                "payload": {
+                    "id": format!("call-{seq}"),
+                    "tool": tool,
+                    "input": {}
+                }
+            }));
+        }
+        run.ingest(&json!({
+            "run": {"state": "running"},
+            "turns": [{
+                "seq": 1,
+                "started_at": "2026-12-19T08:00:00Z",
+                "status": "running",
+                "process_started_at": "2026-12-19T08:00:01Z"
+            }],
+            "events": events
+        }));
+        run
+    };
+
+    // Tier 0: Pure Chat with housekeeping only (set_chat_title + read_memory).
+    let mut act = Activity::default();
+    act.live = Some("run-t0".into());
+    act.runs.insert(
+        "run-t0".into(),
+        run_with_tools(&["set_chat_title", "read_memory"]),
+    );
+    assert_eq!(act.turn_tier(), TaTurnTier::PureChat);
+    assert_eq!(act.disclosure(), None);
+    assert!(!act.thread_has_real_work());
+
+    // Tier 1: Grounded Chat with 2 quick read-only Knowledge lookups.
+    act.live = Some("run-t1".into());
+    act.runs.insert(
+        "run-t1".into(),
+        run_with_tools(&["set_chat_title", "search_knowledge", "read_page"]),
+    );
+    assert_eq!(act.turn_tier(), TaTurnTier::GroundedChat);
+    assert_eq!(act.disclosure(), None);
+    assert!(!act.thread_has_real_work());
+
+    // Tier 2: Real Work escalates disclosure AND Sticky Quiet latches for the thread.
+    act.live = Some("run-t2".into());
+    act.runs
+        .insert("run-t2".into(), run_with_tools(&["read_file", "Bash"]));
+    assert_eq!(act.turn_tier(), TaTurnTier::RealWork);
+    assert_eq!(act.disclosure().as_deref(), Some("2 steps"));
+    assert!(act.thread_has_real_work());
+
+    // Post-work Tier 0 follow-up hides its own step pill while Sticky Quiet stays latched.
+    act.live = Some("run-t3".into());
+    act.runs.insert("run-t3".into(), run_with_tools(&[]));
+    assert_eq!(act.turn_tier(), TaTurnTier::PureChat);
+    assert_eq!(act.disclosure(), None);
+    assert!(act.thread_has_real_work());
+}

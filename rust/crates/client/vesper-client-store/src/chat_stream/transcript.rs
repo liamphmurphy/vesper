@@ -49,6 +49,15 @@ pub struct CsSplitSourceListResult {
     pub sources: Vec<CsListedSource>,
 }
 
+/// Result of stripping a trailing `Sources:` section while assistant text is still streaming.
+/// Prevents raw Markdown links and partial URLs from flashing before settlement.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CsStreamingSourcesResult {
+    pub body: String,
+    pub sources: Vec<CsListedSource>,
+    pub in_sources_horizon: bool,
+}
+
 /// One interactive checklist item parsed from a GFM task list.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CsChecklistItem {
@@ -257,6 +266,91 @@ pub fn cs_split_source_list(markdown: String) -> CsSplitSourceListResult {
     CsSplitSourceListResult {
         body: markdown,
         sources: Vec::new(),
+    }
+}
+
+/// Splits a trailing `Sources:` section while streaming, hiding incomplete source headings and
+/// partial Markdown links/URLs outside code fences until settlement completes.
+#[uniffi::export]
+pub fn cs_split_streaming_source_list(markdown: String) -> CsStreamingSourcesResult {
+    let lines: Vec<&str> = markdown.split('\n').collect();
+    let mut fence_char: Option<char> = None;
+    let mut fence_len = 0usize;
+    let mut heading_idx: Option<(usize, String)> = None;
+
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(ch) = fence_char {
+            if is_fence_closer(line, ch, fence_len) {
+                fence_char = None;
+                fence_len = 0;
+            }
+            continue;
+        }
+        if let Some(opener) = parse_fence_opener(line) {
+            fence_char = Some(opener.ch);
+            fence_len = opener.length;
+            continue;
+        }
+        // Scan forward for a trailing Sources heading; once seen, only accept blank lines,
+        // thematic rules, complete/partial list entries, or inline URLs after it.
+        if let Some((has_colon, remainder)) = match_sources_heading(line)
+            && (has_colon || i + 1 < lines.len())
+            && lines[i + 1..].iter().all(|tail| {
+                let t = trim_whitespaces(tail);
+                t.is_empty()
+                    || is_thematic_rule(t)
+                    || leading_list_number(t).is_some()
+                    || t.starts_with("- ")
+                    || t.starts_with("* ")
+                    || t.starts_with('[')
+                    || t.starts_with("http://")
+                    || t.starts_with("https://")
+                    || !line_sources(t).is_empty()
+            })
+        {
+            heading_idx = Some((i, remainder));
+            break;
+        }
+    }
+
+    let Some((idx, remainder)) = heading_idx else {
+        return CsStreamingSourcesResult {
+            body: markdown,
+            sources: Vec::new(),
+            in_sources_horizon: false,
+        };
+    };
+
+    let mut listed = if is_incomplete_streaming_source_line(&remainder) {
+        Vec::new()
+    } else {
+        line_sources(&remainder)
+    };
+    for tail in &lines[idx + 1..] {
+        if !is_incomplete_streaming_source_line(tail) {
+            listed.extend(line_sources(tail));
+        }
+    }
+
+    let mut end = idx;
+    while end > 0
+        && (trim_whitespaces(lines[end - 1]).is_empty() || is_thematic_rule(lines[end - 1]))
+    {
+        end -= 1;
+    }
+    let body = lines[..end].join("\n");
+    if trim_ws_nl(&body).is_empty() {
+        return CsStreamingSourcesResult {
+            body: markdown,
+            sources: Vec::new(),
+            in_sources_horizon: false,
+        };
+    }
+
+    CsStreamingSourcesResult {
+        body,
+        sources: listed,
+        in_sources_horizon: true,
     }
 }
 
@@ -1180,6 +1274,26 @@ fn match_sources_heading(line: &str) -> Option<(bool, String)> {
     Some((has_colon, rest.to_string()))
 }
 
+fn is_incomplete_streaming_source_line(line: &str) -> bool {
+    let mut rest = line;
+    while let Some(pos) = rest.find("](") {
+        let after = &rest[pos + 2..];
+        let Some(close) = after.find(')') else {
+            return true;
+        };
+        rest = &after[close + 1..];
+    }
+    let mut rest = line;
+    while let Some(pos) = rest.find("[[") {
+        let after = &rest[pos + 2..];
+        let Some(close) = after.find("]]") else {
+            return true;
+        };
+        rest = &after[close + 2..];
+    }
+    false
+}
+
 fn line_sources(line: &str) -> Vec<CsListedSource> {
     let mut out: Vec<CsListedSource> = Vec::new();
     let trimmed = trim_whitespaces(line);
@@ -1551,5 +1665,36 @@ Sources:
             &parsed.segments[2],
             CsSegment::RichBlockFence { kind, .. } if kind == "briefing"
         ));
+    }
+
+    #[test]
+    fn streaming_source_horizon_hides_partial_links_and_respects_code_fences() {
+        // Heading just arrived: hide heading immediately and enter horizon mode.
+        let r1 = cs_split_streaming_source_list("Ready with one caveat.\n\nSources:".into());
+        assert!(r1.in_sources_horizon);
+        assert_eq!(r1.body, "Ready with one caveat.");
+        assert!(r1.sources.is_empty());
+
+        // Partial second link mid-token: keep complete source #1, hide incomplete source #2.
+        let r2 = cs_split_streaming_source_list(
+            "Ready with one caveat.\n\nSources:\n1. [Checklist](https://example.com/a)\n2. [PR #1155](https://github.com/liam".into(),
+        );
+        assert!(r2.in_sources_horizon);
+        assert_eq!(r2.body, "Ready with one caveat.");
+        assert_eq!(r2.sources.len(), 1);
+        assert_eq!(r2.sources[0].title, "Checklist");
+        assert_eq!(r2.sources[0].number, Some(1));
+
+        // Mention inside an open code fence must never trigger the Sources horizon.
+        let fenced = "Example:\n```md\nSources:\n1. [Fake](https://example.com)\n".into();
+        let r3 = cs_split_streaming_source_list(fenced);
+        assert!(!r3.in_sources_horizon);
+        assert!(r3.sources.is_empty());
+
+        // Heading followed by regular prose must stay literal.
+        let prose = "Intro\n\nSources:\nWe should double-check the timestamp guard next.".into();
+        let r4 = cs_split_streaming_source_list(prose);
+        assert!(!r4.in_sources_horizon);
+        assert!(r4.sources.is_empty());
     }
 }

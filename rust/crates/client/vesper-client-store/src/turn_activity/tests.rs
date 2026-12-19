@@ -883,3 +883,84 @@ fn every_streaming_fence_has_an_activity() {
         assert_ne!(status.kind, "thinking", "missing activity for {kind}");
     }
 }
+
+#[test]
+fn turn_tier_classifier_separates_pure_chat_grounded_and_real_work() {
+    use super::events::{TaTurnTier, ta_classify_turn_tier};
+    let classify = |tools: &[&str], subagents, failed, pivot| {
+        ta_classify_turn_tier(
+            tools.iter().map(|s| (*s).to_string()).collect(),
+            subagents,
+            failed,
+            pivot,
+        )
+    };
+
+    // Tier 0: zero tools or invisible housekeeping (including MCP-prefixed forms across harnesses).
+    assert_eq!(classify(&[], false, false, false), TaTurnTier::PureChat);
+    assert_eq!(
+        classify(
+            &[
+                "mcp__vesper__set_chat_title",
+                "read_memory",
+                "save_memory",
+                "recall_context",
+                "search_tools",
+            ],
+            false,
+            false,
+            false,
+        ),
+        TaTurnTier::PureChat
+    );
+
+    // Tier 1: 1–2 quick read-only lookups attributed by the Sources pill.
+    assert_eq!(
+        classify(
+            &["set_chat_title", "mcp__vesper__search_knowledge"],
+            false,
+            false,
+            false,
+        ),
+        TaTurnTier::GroundedChat
+    );
+    assert_eq!(
+        classify(&["search_knowledge", "read_page"], false, false, false),
+        TaTurnTier::GroundedChat
+    );
+
+    // Tier 2: 3+ lookups, execution/repo tools, subagents, failures, or mid-turn pivots.
+    assert_eq!(
+        classify(
+            &["search_knowledge", "read_page", "web_search"],
+            false,
+            false,
+            false,
+        ),
+        TaTurnTier::RealWork
+    );
+    assert_eq!(
+        classify(&["Bash"], false, false, false),
+        TaTurnTier::RealWork
+    );
+    assert_eq!(
+        classify(&["read_file"], false, false, false),
+        TaTurnTier::RealWork
+    );
+    assert_eq!(
+        classify(&["edit_file"], false, false, false),
+        TaTurnTier::RealWork
+    );
+    assert_eq!(
+        classify(&["read_page"], true, false, false),
+        TaTurnTier::RealWork
+    );
+    assert_eq!(
+        classify(&["read_page"], false, true, false),
+        TaTurnTier::RealWork
+    );
+    assert_eq!(
+        classify(&["read_page"], false, false, true),
+        TaTurnTier::RealWork
+    );
+}
