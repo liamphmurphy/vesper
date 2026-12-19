@@ -816,6 +816,31 @@ async fn observe_until_command(
     }
 }
 
+fn server_event_update(
+    chat: &str,
+    event: vesper_client_store::sse_monitors::sse::SeServerEvent,
+) -> Option<Update> {
+    if let Some(delta) = event.chat_delta.filter(|d| d.chat_id == chat) {
+        use vesper_client_store::chat_stream::stream_store::CsDeltaInput;
+        Some(Update::Text(CsDeltaInput {
+            chat_id: delta.chat_id,
+            run_id: delta.run_id,
+            turn_id: delta.turn_id,
+            seq: delta.seq,
+            reset: delta.reset,
+            done: delta.done,
+            delta: delta.delta,
+        }))
+    } else if let Some(push) = event.run_event
+        && push.chat_id.as_deref() == Some(chat)
+        && let Some(gate) = vesper_client_store::turn_activity::fold::pr_gate_progress(&push)
+    {
+        Some(Update::GateProgress(push.run_id, Box::new(gate)))
+    } else {
+        None
+    }
+}
+
 async fn observe_with_grace(
     app: &VesperAppRuntime,
     chat: &str,
@@ -836,6 +861,25 @@ async fn observe_with_grace(
             _ = events.closed() => return Ok(()),
             result = &mut settlement => {
                 let (messages, proposal) = result?;
+                // Drain any already-buffered SSE frames for this chat before settling so
+                // trailing deltas and final gate progress reach the UI in order.
+                loop {
+                    match stream.try_recv() {
+                        Ok(SseEvent::Server(event)) => {
+                            if let Some(update) = server_event_update(chat, *event)
+                                && events.send(update).await.is_err()
+                            {
+                                return Ok(());
+                            }
+                        }
+                        Ok(SseEvent::Connected { .. } | SseEvent::Disconnected { .. })
+                        | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                        Err(
+                            tokio::sync::broadcast::error::TryRecvError::Empty
+                            | tokio::sync::broadcast::error::TryRecvError::Closed,
+                        ) => break,
+                    }
+                }
                 events.send(Update::Settled(messages, proposal)).await.ok();
                 return Ok(());
             }
@@ -851,18 +895,10 @@ async fn observe_with_grace(
             result = stream.recv() => match result {
                 Ok(SseEvent::Server(event)) => {
                     offline_at = None;
-                    if let Some(delta) = event.chat_delta.filter(|d| d.chat_id == chat) {
-                        use vesper_client_store::chat_stream::stream_store::CsDeltaInput;
-                        Update::Text(CsDeltaInput {
-                            chat_id: delta.chat_id, run_id: delta.run_id, turn_id: delta.turn_id,
-                            seq: delta.seq, reset: delta.reset, done: delta.done, delta: delta.delta,
-                        })
-                    } else if let Some(push) = event.run_event
-                        && push.chat_id.as_deref() == Some(chat)
-                        && let Some(gate) = vesper_client_store::turn_activity::fold::pr_gate_progress(&push)
-                    {
-                        Update::GateProgress(push.run_id, Box::new(gate))
-                    } else { continue; }
+                    let Some(update) = server_event_update(chat, *event) else {
+                        continue;
+                    };
+                    update
                 }
                 Ok(SseEvent::Disconnected { .. }) => {
                     if *online && offline_at.is_none() {

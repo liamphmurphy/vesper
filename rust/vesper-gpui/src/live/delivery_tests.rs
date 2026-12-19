@@ -339,3 +339,96 @@ async fn observe_debounces_transient_sse_disconnect_during_streaming() {
     }
     assert!(online);
 }
+
+#[tokio::test]
+async fn observe_drains_buffered_sse_deltas_before_emitting_settled() {
+    use vesper_client_store::sse_monitors::sse::se_parse_sse_line;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (sse_tx, sse_rx) = tokio::sync::broadcast::channel(16);
+    let sse_tx_server = sse_tx.clone();
+    let server = std::thread::spawn(move || {
+        let respond = |expected_prefix: &str, body: &str| {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut input = BufReader::new(&socket);
+            let mut line = String::new();
+            input.read_line(&mut line).unwrap();
+            assert!(
+                line.starts_with(expected_prefix),
+                "unexpected request: {line}"
+            );
+            loop {
+                line.clear();
+                input.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        };
+        // 1. get_chat returns settled (active_run_id: null).
+        respond("GET /api/v1/chats/chat ", r#"{"id":"chat","title":"Demo"}"#);
+        // 2. load_messages returns the final persisted message.
+        respond(
+            "GET /api/v1/chats/chat/messages",
+            r#"{"messages":[{"id":"m1","seq":1,"role":"assistant","body_md":"Done!"}]}"#,
+        );
+        // Push the trailing delta right as the final settlement request finishes,
+        // so it sits buffered in the broadcast channel when settlement wins select!.
+        let frame = json!({"type":"chat.delta","chat_id":"chat","run_id":"run","turn_id":"turn","seq":2,"delta":"!"});
+        let event = se_parse_sse_line(format!("data: {frame}")).unwrap();
+        let _ = sse_tx_server.send(SseEvent::Server(Box::new(event)));
+        // 3. pending proposals check.
+        respond(
+            "GET /api/v1/chats/chat/persona-proposals",
+            r#"{"proposals":[]}"#,
+        );
+    });
+
+    let http = VesperHttpClient::new(format!("http://{addr}"), None).unwrap();
+    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+    let (events_tx, events_rx) = async_channel::unbounded();
+    let mut online = true;
+    timeout(
+        Duration::from_secs(3),
+        observe_with_grace(
+            &app,
+            "chat",
+            sse_rx,
+            &events_tx,
+            &mut online,
+            Duration::from_secs(2),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.join().unwrap();
+
+    let mut received = Vec::new();
+    while let Ok(u) = events_rx.try_recv() {
+        received.push(u);
+    }
+    let text_idx = received
+        .iter()
+        .position(|u| matches!(u, Update::Text(d) if d.delta == "!"))
+        .expect("trailing SSE delta must be drained before Settled");
+    let settled_idx = received
+        .iter()
+        .position(|u| matches!(u, Update::Settled(..)))
+        .expect("Settled update must be emitted");
+    assert!(
+        text_idx < settled_idx,
+        "trailing delta must arrive before Settled"
+    );
+}
