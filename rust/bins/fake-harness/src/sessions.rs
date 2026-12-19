@@ -465,6 +465,7 @@ pub fn run_codex_app_server(args: &[String]) -> Turn {
                     t.model = model;
                 }
                 let session = uuid::Uuid::new_v4().to_string();
+                crate::turn::record_local_session(&session);
                 state().session = session.clone();
                 t.resume = String::new();
                 reply(
@@ -478,7 +479,7 @@ pub fn run_codex_app_server(args: &[String]) -> Turn {
                 if !model.is_empty() {
                     t.model = model;
                 }
-                if env("FAKE_HARNESS_RESUME") == "gone" {
+                if crate::turn::resume_is_gone(&thread) {
                     reply_error(
                         id,
                         -32600,
@@ -564,13 +565,14 @@ pub fn run_agy_acp_session() -> Turn {
             "authenticate" => reply(rid, J::Obj(Vec::new())),
             "session/new" => {
                 let session = uuid::Uuid::new_v4().to_string();
+                crate::turn::record_local_session(&session);
                 state().session = session.clone();
                 t.resume = String::new();
                 reply(rid, obj([("sessionId", session.into())]));
             }
             "session/load" => {
                 let sid = lenient_str(&msg.params, "sessionId");
-                if env("FAKE_HARNESS_RESUME") == "gone" {
+                if crate::turn::resume_is_gone(&sid) {
                     reply_error(
                         id,
                         -32000,
