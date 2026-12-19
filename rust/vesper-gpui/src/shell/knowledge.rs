@@ -891,6 +891,63 @@ impl Workspace {
             },
         )
     }
+    /// Resolve a `[[wikilink]]` clicked inside a chat reply without assuming
+    /// the active tab is already a Knowledge note.
+    pub(in crate::shell) fn open_chat_wiki_link(
+        &mut self,
+        target: String,
+        new_tab: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.client.is_none() {
+            return;
+        }
+        let epoch = self.account.epoch;
+        let chat_page = self.visible_chat();
+        let parsed =
+            vesper_client_knowledge::editor::syntax::parse_wiki_target(&format!("[[{target}]]"));
+        let anchor = parsed.as_ref().and_then(|p| p.anchor.clone());
+        let path = parsed
+            .as_ref()
+            .map_or(target.as_str(), |p| p.target.as_str());
+        if path.is_empty() {
+            return;
+        }
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("ref", path)
+            .finish();
+        self.request(
+            Method::GET,
+            format!("/api/v1/knowledge/resolve?{query}"),
+            None,
+            w,
+            cx,
+            move |ws, res, w, cx| {
+                if ws.account.epoch != epoch {
+                    return;
+                }
+                match res {
+                    Ok(v) => {
+                        let link = &v["links"][0]["target"];
+                        if matches!(link["kind"].as_str(), Some("artifact" | "section"))
+                            && let Some(id) = link["id"].as_str()
+                            && valid(id)
+                        {
+                            ws.open_linked_note(id.to_string(), anchor, new_tab, w, cx);
+                        } else if let Some(d) = ws.pages.get_mut(chat_page) {
+                            d.notice = Some(format!("No Knowledge page found for {target}"));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(d) = ws.pages.get_mut(chat_page) {
+                            d.notice = Some(e.into());
+                        }
+                    }
+                }
+            },
+        );
+    }
     pub(super) fn knowledge_link(
         &mut self,
         area: &str,
