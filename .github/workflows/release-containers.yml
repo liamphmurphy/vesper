@@ -4,6 +4,8 @@ name: Release OCI Containers
 # OCI container images for the separated Two-Plane Vesper deployment:
 #   - ghcr.io/<owner>/vesper         (Plane 1: Control Plane)
 #   - ghcr.io/<owner>/vesper-runner  (Plane 2: Zero-DB Execution Plane)
+# vesper-runner is built on agent-base (deploy/agent-base), the toolchain microVM
+# turns boot, through deploy/docker/docker-bake.hcl.
 # Published multi-arch manifests are signed keyless via Sigstore Cosign OIDC.
 
 on:
@@ -14,6 +16,7 @@ on:
     paths:
       - ".dockerignore"
       - "deploy/docker/**"
+      - "deploy/agent-base/**"
       - "deploy/charts/**"
       - ".github/workflows/release-containers.yml"
   workflow_dispatch:
@@ -43,7 +46,8 @@ jobs:
     name: Buildx & live read-only smoke test
     needs: packaging-checks
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    # A cold agent-base build (CLIs, Nix, Playwright) adds to the Rust build.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
@@ -59,18 +63,21 @@ jobs:
           cache-from: type=gha,scope=oci-vesper-linux-arm64
           cache-to: type=gha,mode=max,scope=oci-vesper-linux-arm64
 
-      - name: Build vesper-runner execution-plane image
-        uses: docker/build-push-action@v7
+      - name: Build vesper-runner execution-plane image (on agent-base)
+        uses: docker/bake-action@v7
         with:
-          context: .
-          file: deploy/docker/vesper-runner.Dockerfile
-          platforms: linux/arm64
+          source: .
+          files: deploy/docker/docker-bake.hcl
+          targets: vesper-runner
           load: true
-          tags: vesper-runner:smoke
-          cache-from: |
-            type=gha,scope=oci-vesper-runner-linux-arm64
-            type=gha,scope=oci-vesper-linux-arm64
-          cache-to: type=gha,mode=max,scope=oci-vesper-runner-linux-arm64
+          set: |
+            *.platform=linux/arm64
+            agent-base.cache-from=type=gha,scope=oci-agent-base-linux-arm64
+            agent-base.cache-to=type=gha,mode=max,scope=oci-agent-base-linux-arm64
+            vesper-runner.tags=vesper-runner:smoke
+            vesper-runner.cache-from=type=gha,scope=oci-vesper-runner-linux-arm64
+            vesper-runner.cache-from+=type=gha,scope=oci-vesper-linux-arm64
+            vesper-runner.cache-to=type=gha,mode=max,scope=oci-vesper-runner-linux-arm64
 
       - name: Verify non-root UID, Zero-DB runner isolation, migrate, and /api/v1/health
         shell: bash
@@ -100,6 +107,10 @@ jobs:
           docker run --rm --entrypoint /usr/local/bin/cloud-hypervisor vesper-runner:smoke --version
           docker run --rm --entrypoint /usr/local/bin/firecracker vesper-runner:smoke --version
           docker run --rm --entrypoint bwrap vesper-runner:smoke --version
+          # The harness CLIs come from agent-base and start for the runner's user.
+          for cli in claude codex agy; do
+            docker run --rm --entrypoint sh -e HOME=/tmp vesper-runner:smoke -c "${cli} --version"
+          done
 
           # 2. Verify Zero-DB / Zero-Secret enforcement inside vesper-runner image
           if docker run --rm --read-only --tmpfs /tmp -e SECRETS_KEY=leaked vesper-runner:smoke >/dev/null 2>&1; then
@@ -175,7 +186,8 @@ jobs:
     needs: [packaging-checks]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Includes a cold agent-base build when its cache is missing (amd64 has no smoke run).
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write
@@ -230,25 +242,28 @@ jobs:
       # `builder` stage and BuildKit Cargo cache mounts are already warm.
       - name: Build and push vesper-runner by digest (${{ matrix.platform }})
         id: build-vesper-runner
-        uses: docker/build-push-action@v7
+        uses: docker/bake-action@v7
         with:
-          context: .
-          file: deploy/docker/vesper-runner.Dockerfile
-          platforms: ${{ matrix.platform }}
-          labels: |
-            org.opencontainers.image.version=${{ github.ref_name }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          outputs: type=image,name=${{ steps.repo.outputs.vesper_runner }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: |
-            type=gha,scope=oci-vesper-runner-linux-${{ matrix.arch_slug }}
-            type=gha,scope=oci-vesper-linux-${{ matrix.arch_slug }}
-          cache-to: ${{ matrix.write_cache && format('type=gha,mode=max,scope=oci-vesper-runner-linux-{0}', matrix.arch_slug) || '' }}
+          source: .
+          files: deploy/docker/docker-bake.hcl
+          targets: vesper-runner
+          set: |
+            *.platform=${{ matrix.platform }}
+            agent-base.cache-from=type=gha,scope=oci-agent-base-linux-${{ matrix.arch_slug }}
+            ${{ matrix.write_cache && format('agent-base.cache-to=type=gha,mode=max,scope=oci-agent-base-linux-{0}', matrix.arch_slug) || '' }}
+            vesper-runner.tags=
+            vesper-runner.labels.org.opencontainers.image.version=${{ github.ref_name }}
+            vesper-runner.labels.org.opencontainers.image.revision=${{ github.sha }}
+            vesper-runner.output=type=image,name=${{ steps.repo.outputs.vesper_runner }},push-by-digest=true,name-canonical=true,push=true
+            vesper-runner.cache-from=type=gha,scope=oci-vesper-runner-linux-${{ matrix.arch_slug }}
+            vesper-runner.cache-from+=type=gha,scope=oci-vesper-linux-${{ matrix.arch_slug }}
+            ${{ matrix.write_cache && format('vesper-runner.cache-to=type=gha,mode=max,scope=oci-vesper-runner-linux-{0}', matrix.arch_slug) || '' }}
 
       - name: Export image digest artifacts
         run: |
           mkdir -p /tmp/digests/vesper /tmp/digests/vesper-runner
           vesper_digest="${{ steps.build-vesper.outputs.digest }}"
-          runner_digest="${{ steps.build-vesper-runner.outputs.digest }}"
+          runner_digest="${{ fromJSON(steps.build-vesper-runner.outputs.metadata)['vesper-runner']['containerimage.digest'] }}"
           touch "/tmp/digests/vesper/${vesper_digest#sha256:}"
           touch "/tmp/digests/vesper-runner/${runner_digest#sha256:}"
 
@@ -426,16 +441,18 @@ jobs:
           cache-from: type=gha,scope=oci-vesper-linux-arm64
 
       - name: Load vesper-runner execution-plane image for kind E2E
-        uses: docker/build-push-action@v7
+        uses: docker/bake-action@v7
         with:
-          context: .
-          file: deploy/docker/vesper-runner.Dockerfile
-          platforms: linux/arm64
+          source: .
+          files: deploy/docker/docker-bake.hcl
+          targets: vesper-runner
           load: true
-          tags: vesper-runner:kind
-          cache-from: |
-            type=gha,scope=oci-vesper-runner-linux-arm64
-            type=gha,scope=oci-vesper-linux-arm64
+          set: |
+            *.platform=linux/arm64
+            agent-base.cache-from=type=gha,scope=oci-agent-base-linux-arm64
+            vesper-runner.tags=vesper-runner:kind
+            vesper-runner.cache-from=type=gha,scope=oci-vesper-runner-linux-arm64
+            vesper-runner.cache-from+=type=gha,scope=oci-vesper-linux-arm64
 
       - name: Create kind Kubernetes cluster
         uses: helm/kind-action@v1
