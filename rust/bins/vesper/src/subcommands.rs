@@ -1969,9 +1969,13 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             }
 
             match req.kind {
-                TurnJobKind::PrGate | TurnJobKind::PushStage => match &self.control {
+                TurnJobKind::PrGate => match &self.control {
                     Some(control) => control.job(req, cancel).await,
-                    None => microvm_remote::unsupported_job(req),
+                    None => self.execute_pr_gate_job(req, cancel).await,
+                },
+                TurnJobKind::PushStage => match &self.control {
+                    Some(control) => control.job(req, cancel).await,
+                    None => self.execute_push_stage_job(req, cancel).await,
                 },
                 TurnJobKind::Subagent => self.execute_subagent_job(req, cancel, event_tx).await,
             }

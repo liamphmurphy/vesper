@@ -52,7 +52,7 @@ use crate::turn_common::{
 };
 
 /// Maximum combined stdout/stderr bytes retained per PR gate check receipt.
-const MAX_GATE_CHECK_OUTPUT_BYTES: usize = 64 * 1024;
+pub const MAX_GATE_CHECK_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// Longest single harness stdout line parsed; longer ones are dropped.
 const MAX_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
@@ -2113,45 +2113,45 @@ impl SubagentJobPayload {
 }
 
 #[derive(Debug, Default, Deserialize)]
-pub(crate) struct PrGateCheckSpec {
-    pub(crate) name: String,
-    pub(crate) command: String,
+pub struct PrGateCheckSpec {
+    pub name: String,
+    pub command: String,
     #[serde(default)]
-    pub(crate) timeout_secs: Option<u64>,
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct PrGateJobPayload {
+pub struct PrGateJobPayload {
     #[serde(default)]
-    op: Option<String>,
+    pub op: Option<String>,
     #[serde(default)]
-    directory: Option<String>,
+    pub directory: Option<String>,
     #[serde(default)]
-    clean_worktree: bool,
+    pub clean_worktree: bool,
     #[serde(default)]
-    checks: Vec<PrGateCheckSpec>,
+    pub checks: Vec<PrGateCheckSpec>,
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
-    timeout_secs: Option<u64>,
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct PushStageJobPayload {
+pub struct PushStageJobPayload {
     #[serde(default)]
-    branch: String,
+    pub branch: String,
     #[serde(default)]
-    remote: Option<String>,
+    pub remote: Option<String>,
     #[serde(default)]
-    staging_ref: Option<String>,
+    pub staging_ref: Option<String>,
     #[serde(default)]
-    force: bool,
+    pub force: bool,
     #[serde(default)]
-    target_dir: Option<String>,
+    pub target_dir: Option<String>,
     #[serde(default)]
-    env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
-    credentials: PreparedCredentialBundle,
+    pub credentials: PreparedCredentialBundle,
 }
 
 fn parse_simple_timeout_secs(raw: &str) -> Option<u64> {
@@ -2186,7 +2186,7 @@ async fn load_checks_from_gates_yaml(repo_dir: &Path) -> Vec<PrGateCheckSpec> {
     parse_checks_from_gates_yaml(&raw)
 }
 
-pub(crate) fn parse_checks_from_gates_yaml(raw: &str) -> Vec<PrGateCheckSpec> {
+pub fn parse_checks_from_gates_yaml(raw: &str) -> Vec<PrGateCheckSpec> {
     let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(raw) else {
         return Vec::new();
     };
