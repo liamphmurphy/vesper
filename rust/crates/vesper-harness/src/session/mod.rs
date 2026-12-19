@@ -183,6 +183,17 @@ pub trait SessionHarness: Harness {
 /// consecutive chat turns to skip CLI boot, MCP connection, and session
 /// resume on follow-up messages.
 pub trait PersistentSession: Send {
+    /// Optionally move deferred model selection ahead of the first turn.
+    /// No prompt or inference. Other adapters already select at launch or
+    /// thread open, or only accept certain options with the turn itself.
+    fn prepare_model<'a>(
+        &'a mut self,
+        _cancel: CancellationToken,
+        _spec: &'a crate::agentdef::Resolved,
+    ) -> BoxFuture<'a, Result<(), HarnessError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Sends one turn over the open session and returns once it finishes.
     /// `&mut self` rules out concurrent turns on one session.
     fn run_turn<'a>(

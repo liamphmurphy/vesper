@@ -18,6 +18,10 @@ use vesper_harness::session::{
 use vesper_node::{HarnessOutputPump, TurnRedactor, harness_usage};
 use vesper_node_proto::RunnerTurnEvent;
 
+mod probe;
+use probe::{Probe, counters};
+
+const PRIME: &str = "Reply with only the word OK.";
 type Cases = [(&'static str, &'static str); 4];
 const CAFE: Cases = [
     (
@@ -62,6 +66,9 @@ enum Mode {
     OneShot,
     Stream,
     Instant,
+    Ready,
+    Plus,
+    Abandon,
 }
 
 struct Trial {
@@ -74,6 +81,9 @@ struct Trial {
     workspace: Workspace,
     chat: OnceLock<String>,
     session: AsyncMutex<Option<Open>>,
+    probe: Arc<Mutex<Probe>>,
+    lead: Duration,
+    turns: usize,
 }
 
 struct Open {
@@ -202,24 +212,31 @@ impl Trial {
             let mut slot = self.session.lock().await;
             let mut open = match slot.take() {
                 Some(session) => session,
-                None if index == 0 => self.open(ctx.cancel.clone()).await?,
+                None if index == 0 && self.mode == Mode::Stream => {
+                    self.open(ctx.cancel.clone()).await?
+                }
                 None => anyhow::bail!("lost session, refusing to discard context"),
             };
             ensure!(open.session.alive(), "session exited");
             let tx = ctx.event_tx.clone();
             let streamed = Arc::new(AtomicBool::new(false));
             let seen = Arc::clone(&streamed);
-            let callbacks = SessionCallbacks {
-                on_text_delta: Some(Arc::new(move |delta| {
-                    if !delta.is_empty() {
-                        seen.store(true, Ordering::Relaxed);
-                        let _ = tx.send(RunnerTurnEvent::TextDelta {
-                            delta: delta.into(),
-                        });
-                    }
-                })),
-                ..Default::default()
-            };
+            let callbacks = Probe::callbacks(&self.probe, move |delta| {
+                seen.store(true, Ordering::Relaxed);
+                let _ = tx.send(RunnerTurnEvent::TextDelta {
+                    delta: delta.into(),
+                });
+            });
+            {
+                let mut probe = self.probe.lock().unwrap();
+                probe.call_ms = Some(
+                    probe
+                        .start
+                        .context("missing Send time")?
+                        .elapsed()
+                        .as_millis(),
+                );
+            }
             let res = open
                 .session
                 .run_turn(ctx.cancel.clone(), &turn, callbacks)
@@ -242,6 +259,7 @@ impl Trial {
             result.usage.tool_calls == 0,
             "tool-free trial called a tool"
         );
+        self.probe.lock().unwrap().usage = counters(&result.usage);
         Ok(TurnSettlement {
             usage: harness_usage(&result, true),
             session_id: (!result.session_id.is_empty()).then_some(result.session_id),
@@ -344,6 +362,66 @@ async fn measure(spine: &Spine, trial: &Trial) -> Result<()> {
     let chat_id = id.to_string();
     trial.chat.set(chat_id.clone()).expect("one chat per trial");
 
+    // The simulated person presses Send on a timer even if the warmup is
+    // unfinished. The executor waits on the same session slot in that case.
+    if matches!(trial.mode, Mode::Ready | Mode::Plus | Mode::Abandon) {
+        let started = Instant::now();
+        let deadline = tokio::time::Instant::from_std(started + trial.lead);
+        let mut slot = trial.session.lock().await;
+        let prepare = async {
+            let cancel = CancellationToken::new();
+            let mut open = trial.open(cancel.clone()).await?;
+            let opened = started.elapsed();
+            open.session
+                .prepare_model(cancel.clone(), &trial.prompt("").spec)
+                .await?;
+            let configured = started.elapsed();
+            let mut usage = Value::Null;
+            let mut prime_ms = None;
+            if matches!(trial.mode, Mode::Plus | Mode::Abandon) {
+                // This is a disposable session. The inference lives in CLI
+                // history, but never posts a message or delta to the chat.
+                let result = open
+                    .session
+                    .run_turn(cancel, &trial.prompt(PRIME), SessionCallbacks::default())
+                    .await?;
+                prime_ms = Some((started.elapsed() - configured).as_millis());
+                usage = counters(&result.usage);
+                ensure!(
+                    !result.is_error
+                        && result.usage.tool_calls == 0
+                        && result
+                            .final_text
+                            .trim()
+                            .trim_end_matches('.')
+                            .eq_ignore_ascii_case("OK"),
+                    "invalid preparatory response"
+                );
+            }
+            let ready = started.elapsed();
+            *slot = Some(open);
+            drop(slot);
+            println!(
+                "PREP {}",
+                json!({
+                    "lead_ms":trial.lead.as_millis(), "open_ms":opened.as_millis(),
+                    "config_ms":(configured-opened).as_millis(), "prime_ms":prime_ms,
+                    "ready_ms":ready.as_millis(), "usage":usage,
+                })
+            );
+            Ok::<_, anyhow::Error>(())
+        };
+        let prepare = async { timeout(Duration::from_secs(18), prepare).await? };
+        if trial.mode == Mode::Abandon {
+            return prepare.await;
+        }
+        let send = async {
+            tokio::time::sleep_until(deadline).await;
+            messages(spine, trial, id, 0).await
+        };
+        tokio::try_join!(prepare, send)?;
+        return Ok(());
+    }
     let mut preopen_ms = 0;
     if trial.mode == Mode::Instant {
         let before = Instant::now();
@@ -355,13 +433,19 @@ async fn measure(spine: &Spine, trial: &Trial) -> Result<()> {
         preopen_ms = before.elapsed().as_millis();
         *trial.session.lock().await = Some(open);
     }
-    for (index, &(body, expected)) in trial.cases.iter().enumerate() {
+    messages(spine, trial, id, preopen_ms).await
+}
+
+async fn messages(spine: &Spine, trial: &Trial, id: Uuid, mut preopen_ms: u128) -> Result<()> {
+    let chat_id = id.to_string();
+    for (index, &(body, expected)) in trial.cases.iter().take(trial.turns).enumerate() {
         let seq = i32::try_from(index + 1)?;
         let mut stream = spine.hub.subscribe().expect("subscribe");
         let mut msg = ChatMessageInput::default();
         msg.body = body.into();
         msg.delivery_id = Some(Uuid::new_v4());
         let start = Instant::now();
+        *trial.probe.lock().unwrap() = Probe::new(start);
         let mut seen = Observation::default();
         let send = async {
             spine
@@ -404,6 +488,7 @@ async fn measure(spine: &Spine, trial: &Trial) -> Result<()> {
                 "harness":trial.harness, "model":trial.model, "effort":trial.effort,
                 "mode":format!("{:?}", trial.mode), "seq":seq, "preopen_ms":preopen_ms,
                 "word_ms":first, "saved_ms":saved_ms, "chunks":seen.chunks,
+                "probe":trial.probe.lock().unwrap().sample(),
             })
         );
         preopen_ms = 0;
@@ -421,7 +506,10 @@ async fn instant_live() -> Result<()> {
         "one-shot" => Mode::OneShot,
         "stream" => Mode::Stream,
         "instant" => Mode::Instant,
-        _ => anyhow::bail!("set SPIKE_MODE to one-shot, stream or instant"),
+        "ready" => Mode::Ready,
+        "plus" => Mode::Plus,
+        "abandon" => Mode::Abandon,
+        _ => anyhow::bail!("invalid SPIKE_MODE"),
     };
     let dir = tempfile::tempdir()?;
     let local_url = std::env::var("SPIKE_LOCAL_PORT")
@@ -429,7 +517,17 @@ async fn instant_live() -> Result<()> {
         .map(|port| port.parse::<u16>())
         .transpose()?
         .map(|port| format!("http://127.0.0.1:{port}/v1"));
+    let turns = std::env::var("SPIKE_TURNS")
+        .unwrap_or_else(|_| "4".into())
+        .parse()?;
+    ensure!((1..=4).contains(&turns), "expected 1 to 4 turns");
+    let lead = std::env::var("SPIKE_LEAD_MS")
+        .unwrap_or_else(|_| "3000".into())
+        .parse()?;
     let trial = Arc::new(Trial {
+        turns,
+        lead: Duration::from_millis(lead),
+        probe: Arc::new(Mutex::new(Probe::default())),
         local_url,
         cases: if std::env::var("SPIKE_CASES").as_deref() == Ok("books") {
             &BOOKS
