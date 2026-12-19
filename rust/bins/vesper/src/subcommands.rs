@@ -436,7 +436,7 @@ async fn build_microvm_backend_with_rootfs(
     mcp_url: String,
     api_handler: Option<axum::Router>,
     api_upstream: String,
-    secrets: &Arc<WorkspaceSecrets>,
+    secrets: Option<&Arc<WorkspaceSecrets>>,
     ignore_extra_ca_errors: bool,
 ) -> anyhow::Result<(Arc<MicroVm>, Option<VzProcess>, PathBuf)> {
     let kernel_path = vz::resolve_kernel_path(&cfg.runner.kernel_path, data_dir, exe_dir)
@@ -503,9 +503,108 @@ async fn build_microvm_backend_with_rootfs(
         nixpkgs_rev: DEFAULT_NIXPKGS_REV.to_string(),
         ..MicroVmConfig::default()
     };
-    configure_auth_savers(&mut mv_cfg, secrets);
+    // A zero-DB node has no workspace secrets: a login the VM refreshed
+    // stays in the VM and the control plane keeps the one it sent.
+    if let Some(secrets) = secrets {
+        configure_auth_savers(&mut mv_cfg, secrets);
+    }
     let mv = Arc::new(MicroVm::new(mv_cfg));
     Ok((mv, vz_proc, rootfs_path))
+}
+
+/// What a zero-DB microVM runner node (`vesper runner connect` with
+/// `RUNNER_BACKEND=microvm`) runs turns and host jobs with.
+pub(crate) struct RemoteMicroVmNode {
+    pub executor: Arc<dyn vesper_node::TurnExecutor>,
+    pub job_registry: vesper_node::NodeJobRegistry,
+    pub workload_handler: Arc<dyn vesper_node::WorkloadHandler>,
+    pub config_handler: vesper_node::NodeConfigHandler,
+    mv: Arc<MicroVm>,
+    vz_proc: Option<VzProcess>,
+}
+
+impl RemoteMicroVmNode {
+    /// Stops the node's VMs and its `vesper-vz` helper, after its link stopped.
+    pub async fn close(self) {
+        let _ = self.mv.close().await;
+        if let Some(proc) = self.vz_proc {
+            proc.stop().await;
+        }
+    }
+}
+
+/// Boots the microVM backend for a zero-DB runner node enrolled with the
+/// remote control plane at `server_url`, as `vesper app` does for its loopback
+/// node, minus everything that needs the app's database: VM state lives in
+/// `data_dir/vm`, the root filesystem image is shared with the Mac app's
+/// (`<app data>/images`, downloaded there when missing), and the guest reaches
+/// the server's MCP and API through `api.vesper.internal`, proxied to
+/// `server_url` by the host.
+pub(crate) async fn build_remote_microvm_node(
+    data_dir: &Path,
+    server_url: &str,
+    blobs: Arc<vesper_node::NodeCasBlobClient>,
+    cancel: CancellationToken,
+) -> anyhow::Result<RemoteMicroVmNode> {
+    let cfg = Config::from_env().context("load runner configuration")?;
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let image_dir = default_app_data_dir();
+    let rootfs_path = vz::ensure_rootfs(
+        &cfg.runner.rootfs_path,
+        &image_dir,
+        exe_dir.as_deref(),
+        Arc::new(RwLock::new(RootfsStatus::checking())),
+    )
+    .await
+    .context("microVM root filesystem image")?;
+    let vm_dir = data_dir.join("vm");
+    fs::create_dir_all(&vm_dir).with_context(|| format!("create {}", vm_dir.display()))?;
+    let guest_mcp_url = format!("http://{INTERNAL_API_HOST}/mcp");
+    let (mv, vz_proc, _) = build_microvm_backend_with_rootfs(
+        &cfg,
+        &vm_dir,
+        Some(&image_dir),
+        exe_dir.as_deref(),
+        rootfs_path,
+        guest_mcp_url.clone(),
+        None,
+        server_url.trim_end_matches('/').to_string(),
+        None,
+        true,
+    )
+    .await?;
+    let workload_handler = Arc::new(crate::node_workloads::MicroVmWorkloadHandler::new(
+        Arc::clone(&mv),
+        cancel,
+    ));
+    let executor: Arc<dyn vesper_node::TurnExecutor> = Arc::new(MicroVmNodeTurnExecutor {
+        workloads: Arc::clone(&workload_handler),
+        mv: Arc::clone(&mv),
+        blobs,
+        guest_mcp_url,
+        runner: Some(
+            vesper_runner::engine::runner_lifecycle::WorktreeRunner::new(
+                Arc::clone(&mv) as Arc<dyn Backend>
+            ),
+        ),
+        control: None,
+    });
+    let mv_for_cfg = Arc::clone(&mv);
+    let config_handler: vesper_node::NodeConfigHandler = Arc::new(move |rev: Option<String>| {
+        if let Some(r) = rev {
+            mv_for_cfg.set_nixpkgs_rev(&r);
+        }
+    });
+    Ok(RemoteMicroVmNode {
+        executor,
+        job_registry: crate::node_jobs::build_microvm_job_registry(Arc::clone(&mv)),
+        workload_handler,
+        config_handler,
+        mv,
+        vz_proc,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -908,6 +1007,7 @@ pub async fn run_app(args: AppArgs, shutdown: Shutdown) -> anyhow::Result<()> {
     run_result
 }
 
+mod microvm_remote;
 mod microvm_subagent;
 
 /// Plane 2 [`vesper_node::TurnExecutor`] driving turns and mid-turn jobs inside
@@ -919,7 +1019,10 @@ struct MicroVmNodeTurnExecutor {
     guest_mcp_url: String,
     // The helper module only needs backend operations and workspace locks.
     runner: Option<vesper_runner::engine::runner_lifecycle::WorktreeRunner>,
-    control: vesper_runner::engine::node_control::ControlClient,
+    /// The embedded control service over `vesper app`'s own `Runner`. `None`
+    /// on a zero-DB node enrolled with a remote server (`vesper runner
+    /// connect`), which does the turn's git work itself (see `microvm_remote`).
+    control: Option<vesper_runner::engine::node_control::ControlClient>,
 }
 
 impl MicroVmNodeTurnExecutor {
@@ -1220,6 +1323,15 @@ impl MicroVmNodeTurnExecutor {
                 }
             }
 
+            // A zero-DB main turn reads its changes and pushes its checkpoint
+            // itself, with the turn's git credentials.
+            let zero_db_git_env = if self.zero_db() && !is_subagent {
+                self.record_checkout_bases(&ctx.cancel, &ctx.spec).await;
+                Some(launch_env.clone())
+            } else {
+                None
+            };
+
             // `files` lands in the checkout. The bundle's login files are
             // home-relative: the backend writes them under the guest's `$HOME`
             // from the matching auth env vars, so they never go here.
@@ -1372,9 +1484,8 @@ impl MicroVmNodeTurnExecutor {
                     vesper_node::NodeError::InvalidInput(err)
                 }
             };
-            if !is_subagent {
-                let launch = self
-                    .control
+            if !is_subagent && let Some(control) = &self.control {
+                let launch = control
                     .start(&ctx.spec, &ctx.cancel, launch_env, sensitive.clone())
                     .await
                     .map_err(service_error)?;
@@ -1390,9 +1501,10 @@ impl MicroVmNodeTurnExecutor {
             // A subagent joins its parent turn's test services, as the
             // legacy runner's jobs shared their parent's env and networks.
             let parent_env_lease = if sub.is_some()
+                && let Some(control) = &self.control
                 && let Ok(run_uuid) = Uuid::parse_str(&ctx.spec.run_id)
             {
-                self.control.parent_environment(run_uuid)
+                control.parent_environment(run_uuid)
             } else {
                 None
             };
@@ -1603,12 +1715,13 @@ impl MicroVmNodeTurnExecutor {
             )
             .await;
 
-            let mut checkpoint_branch = ctx.spec.checkpoint_branch;
+            let mut checkpoint_branch = ctx.spec.checkpoint_branch.clone();
             let mut commit_sha = None;
             let mut checkpoint_error = None;
-            if let Some(session) = session {
-                let (changes, cp) = self
-                    .control
+            if let Some(session) = session
+                && let Some(control) = &self.control
+            {
+                let (changes, cp) = control
                     .finish(
                         session,
                         &ctx.cancel,
@@ -1637,6 +1750,25 @@ impl MicroVmNodeTurnExecutor {
                 }
                 commit_sha = cp.commit_sha;
                 checkpoint_error = cp.checkpoint_error;
+            } else if let Some(mut git_env) = zero_db_git_env {
+                let turn_ok = error.is_none() && exit_code == 0;
+                let code = self
+                    .collect_turn_code(&ctx.cancel, &ctx.spec, turn_ok, &sensitive)
+                    .await;
+                for event in code.events() {
+                    let _ = ctx.event_tx.send(event);
+                }
+                let cp = self
+                    .push_zero_db_checkpoint(&ctx.cancel, &ctx.spec, git_env.clone(), &sensitive)
+                    .await;
+                for value in git_env.values_mut() {
+                    vesper_node::zeroize_string(value);
+                }
+                if cp.branch.is_some() {
+                    checkpoint_branch = cp.branch;
+                }
+                commit_sha = cp.commit_sha;
+                checkpoint_error = cp.error;
             }
 
             Ok(vesper_node::TurnSettlement {
@@ -1681,7 +1813,10 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
             }
 
             match req.kind {
-                TurnJobKind::PrGate | TurnJobKind::PushStage => self.control.job(req, cancel).await,
+                TurnJobKind::PrGate | TurnJobKind::PushStage => match &self.control {
+                    Some(control) => control.job(req, cancel).await,
+                    None => microvm_remote::unsupported_job(req),
+                },
                 TurnJobKind::Subagent => self.execute_subagent_job(req, cancel, event_tx).await,
             }
         })
@@ -2200,7 +2335,7 @@ async fn run_app_with_db(
                     mcp_url,
                     Some(api_router_clone),
                     base_url_clone,
-                    &harness_secrets,
+                    Some(&harness_secrets),
                     true,
                 )
                 .await
@@ -2293,12 +2428,13 @@ async fn run_app_with_db(
                                     blobs: Arc::new(blob_client),
                                     guest_mcp_url,
                                     runner: Some(runner.worktrees()),
-                                    control:
+                                    control: Some(
                                         vesper_runner::engine::node_control::ControlClient::connect(
                                             runner.clone(),
                                             LOOPBACK_APP_NODE_ID,
                                             vesper_node::link::request_embedded_service,
                                         ),
+                                    ),
                                 });
                             let job_registry =
                                 crate::node_jobs::build_microvm_job_registry(Arc::clone(&mv));

@@ -99,7 +99,7 @@ Compute nodes connect **outbound** over HTTPS/WSS to Plane 1. They never require
 
 ### 3.1 Choose Sandbox Isolation Backend (Linux)
 
-`RUNNER_BACKEND` must be set: a standalone `vesper runner` refuses to start when it is unset or `microvm`, because it cannot run microVMs yet (microVM turns run through `vesper app`).
+`RUNNER_BACKEND` must be set: a standalone `vesper runner` refuses to start when it is unset. On Linux it also refuses `microvm`: a standalone runner runs microVMs only on macOS (see section 5).
 
 - **Rootless Bubblewrap (`RUNNER_BACKEND=bwrap`, or `auto` when `bwrap` is on `PATH`; recommended):**
   - Works on VPSes or hosts without `/dev/kvm` as long as `bwrap` (`bubblewrap`) and unprivileged user namespaces are available. The node advertises `bwrap` and serves sandboxed (microVM-class) turns.
@@ -295,10 +295,11 @@ in
 
 Linux nodes handle standard Linux runs (`bwrap`), while Xcode, SwiftUI, and macOS UI verification runs (`vm:mac`) dispatch automatically to any enrolled Apple Silicon Mac node advertising `vm:mac` capabilities:
 
-1. **From `Vesper.app` (easiest):** connect `Vesper.app` to your remote server profile and enable **Contribute this Mac as a compute runner** (with **AC power only** enabled for laptops) in **Settings → Runners**.
-2. **Headless Mac mini / Mac Studio build node via CLI:**
+1. **From `Vesper.app` (easiest):** connect `Vesper.app` to your remote server profile and turn on **Contribute this Mac’s local runner** (with **Pause contributed local runner on battery** for laptops) under **Settings → General → Server profiles**. The app enrolls two nodes, as `vesper app` runs two locally: a microVM node (`mac-<name>-microvm`, each run in its own microVM) and a host node (`mac-<name>-host`, named after the Mac). Each chat's execution menu (microVM, Contained, Host) then picks between them. Their state and any error appear under the toggle; each node's log is `contributed-runners/<profile>/<microvm|host>/runner.log` in the app's data folder.
+2. **Headless Mac mini / Mac Studio build node via CLI** (one node per `RUNNER_BACKEND`, each with its own `--data-dir` and `--node-id`):
 
 ```bash
+export RUNNER_BACKEND=microvm   # or host
 RUNNER_ENROLL_TOKEN="vre_one_time_token_here" \
   /Applications/Vesper.app/Contents/Resources/bin/vesper runner enroll \
     --server-url https://vesper.tailnet-name.ts.net \
@@ -311,6 +312,8 @@ RUNNER_ENROLL_TOKEN="vre_one_time_token_here" \
   --server-url https://vesper.tailnet-name.ts.net \
   --data-dir "$HOME/Library/Application Support/vesper-runner"
 ```
+
+A microVM node with no database of its own runs each turn in the run's VM, records the turn's code changes and pushes its checkpoint to `refs/vesper/checkpoints/…` on `origin`, like other remote nodes. The recipe's test services and playground join that `vesper app` starts beside a turn need the server's database, so they don't run there. PR gates and push staging don't run on it yet: switch the chat to Host to run them on the Mac.
 
 Because the Mac connects outbound over WebSocket Node Link, playgrounds and preview ports started inside a run tunnel back through Plane 1 automatically without inbound port forwarding on your Mac.
 

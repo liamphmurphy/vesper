@@ -1127,6 +1127,16 @@ pub struct WorktreeRunner {
 }
 
 impl WorktreeRunner {
+    /// Worktree operations over `backend` alone, for an executor with no
+    /// [`Runner`] (a zero-DB microVM runner node's subagent helpers).
+    #[must_use]
+    pub fn new(backend: Arc<dyn Backend>) -> Self {
+        Self {
+            backend,
+            wt_locks: WorktreeLocks::default(),
+        }
+    }
+
     pub(super) async fn exec_in(
         &self,
         ctx: &Ctx,

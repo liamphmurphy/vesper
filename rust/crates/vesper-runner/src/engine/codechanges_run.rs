@@ -85,6 +85,98 @@ async fn with_timeout<T>(ctx: &Ctx, body: impl AsyncFnOnce(&Ctx) -> Option<T>) -
     r
 }
 
+/// Lists what changed in `run_id`'s workspace (in `git_dir`) since `base` on
+/// `backend`, with no run context: [`Runner::code_changes`] for executors that
+/// have the backend but no database (a zero-DB microVM runner node).
+pub async fn workspace_code_changes(
+    cancel: &tokio_util::sync::CancellationToken,
+    backend: &dyn super::backend::Backend,
+    run_id: &str,
+    git_dir: &str,
+    base: &str,
+    env: &HashMap<String, String>,
+) -> Result<Vec<CodeChange>, String> {
+    let req = GitBatchRequest {
+        mode: "code_changes".into(),
+        base: base.into(),
+        pathspec: CODE_CHANGE_PATHSPEC.iter().map(|s| s.to_string()).collect(),
+        diff_limit: CODE_DIFF_READ_LIMIT,
+        untracked_limit: CODE_UNTRACKED_READ_LIMIT,
+        max_files: CODE_CHANGE_MAX_FILES,
+        ..Default::default()
+    };
+    let res = run_git_batch(cancel, backend, run_id, git_dir, &req)
+        .await
+        .map_err(|e| e.to_string())?;
+    build_code_changes(&res, run_id, env)
+}
+
+/// The changes a git batch read, budgeted and redacted.
+pub fn build_code_changes(
+    res: &GitBatchResult,
+    run_id: &str,
+    env: &HashMap<String, String>,
+) -> Result<Vec<CodeChange>, String> {
+    if let Some(fe) = res.get("filter_err") {
+        return Err(format!("git config --list: exit {}", fe.code));
+    }
+    let ns = res.get("numstat");
+    let Some(ns) = ns.filter(|r| r.code == 0 && !r.cut) else {
+        let (code, cut) = ns.map_or((0, false), |r| (r.code, r.cut));
+        return Err(format!("git diff --numstat: exit {code} (cut {cut})"));
+    };
+    let patch = res.get("patch");
+    let Some(patch) = patch.filter(|r| r.code == 0) else {
+        let code = patch.map_or(0, |r| r.code);
+        return Err(format!("git diff [-p --unified=3]: exit {code}"));
+    };
+    let mut changes =
+        parse_code_changes(&ns.data, &String::from_utf8_lossy(&patch.data), patch.cut)?;
+    // Credential files never reach a review, even if the workspace-side
+    // script (agent-reachable) let one through.
+    changes
+        .retain(|c| !is_login_file(&c.path) && !c.old_path.as_deref().is_some_and(is_login_file));
+    let ls = res.get("ls_others");
+    if ls.is_none_or(|r| r.code != 0) {
+        let code = ls.map_or(0, |r| r.code);
+        return Err(format!("git ls-files: exit {code}"));
+    }
+    let mut seen = 0;
+    for rec in &res.records {
+        let Some(name) = rec.key.strip_prefix("untracked\x00") else {
+            continue;
+        };
+        if is_login_file(name) {
+            continue;
+        }
+        if changes.len() >= CODE_CHANGE_MAX_FILES || seen >= CODE_CHANGE_MAX_FILES {
+            break;
+        }
+        seen += 1;
+        if rec.code > 1 {
+            // exit 1 only says the files differ
+            tracing::warn!(run = run_id, exit = rec.code, "diff untracked file");
+            continue;
+        }
+        changes.push(untracked_change(
+            name,
+            &String::from_utf8_lossy(&rec.data),
+            rec.cut,
+        ));
+    }
+    let mut changes = apply_code_change_budget(changes);
+    for c in &mut changes {
+        c.path = redact(&c.path, env);
+        if let Some(old) = &c.old_path {
+            c.old_path = Some(redact(old, env));
+        }
+        if let Some(p) = &c.patch {
+            c.patch = Some(redact(p, env));
+        }
+    }
+    Ok(changes)
+}
+
 impl Runner {
     /// Runs git in the run's workspace (in `git_dir`) on any backend and returns stdout (read up to
     /// `limit`; the rest is drained), whether it was cut, and the exit code.
@@ -236,19 +328,15 @@ impl Runner {
         base: &str,
         env: &HashMap<String, String>,
     ) -> Result<Vec<CodeChange>, String> {
-        let req = GitBatchRequest {
-            mode: "code_changes".into(),
-            base: base.into(),
-            pathspec: CODE_CHANGE_PATHSPEC.iter().map(|s| s.to_string()).collect(),
-            diff_limit: CODE_DIFF_READ_LIMIT,
-            untracked_limit: CODE_UNTRACKED_READ_LIMIT,
-            max_files: CODE_CHANGE_MAX_FILES,
-            ..Default::default()
-        };
-        let res = run_git_batch(&ctx.cancel, self.backend.as_ref(), run_id, git_dir, &req)
-            .await
-            .map_err(|e| e.to_string())?;
-        self.build_code_changes(&res, run_id, env)
+        workspace_code_changes(
+            &ctx.cancel,
+            self.backend.as_ref(),
+            run_id,
+            git_dir,
+            base,
+            env,
+        )
+        .await
     }
 
     /// The changes a git batch read, budgeted and redacted.
@@ -258,65 +346,7 @@ impl Runner {
         run_id: &str,
         env: &HashMap<String, String>,
     ) -> Result<Vec<CodeChange>, String> {
-        if let Some(fe) = res.get("filter_err") {
-            return Err(format!("git config --list: exit {}", fe.code));
-        }
-        let ns = res.get("numstat");
-        let Some(ns) = ns.filter(|r| r.code == 0 && !r.cut) else {
-            let (code, cut) = ns.map_or((0, false), |r| (r.code, r.cut));
-            return Err(format!("git diff --numstat: exit {code} (cut {cut})"));
-        };
-        let patch = res.get("patch");
-        let Some(patch) = patch.filter(|r| r.code == 0) else {
-            let code = patch.map_or(0, |r| r.code);
-            return Err(format!("git diff [-p --unified=3]: exit {code}"));
-        };
-        let mut changes =
-            parse_code_changes(&ns.data, &String::from_utf8_lossy(&patch.data), patch.cut)?;
-        // Credential files never reach a review, even if the workspace-side
-        // script (agent-reachable) let one through.
-        changes.retain(|c| {
-            !is_login_file(&c.path) && !c.old_path.as_deref().is_some_and(is_login_file)
-        });
-        let ls = res.get("ls_others");
-        if ls.is_none_or(|r| r.code != 0) {
-            let code = ls.map_or(0, |r| r.code);
-            return Err(format!("git ls-files: exit {code}"));
-        }
-        let mut seen = 0;
-        for rec in &res.records {
-            let Some(name) = rec.key.strip_prefix("untracked\x00") else {
-                continue;
-            };
-            if is_login_file(name) {
-                continue;
-            }
-            if changes.len() >= CODE_CHANGE_MAX_FILES || seen >= CODE_CHANGE_MAX_FILES {
-                break;
-            }
-            seen += 1;
-            if rec.code > 1 {
-                // exit 1 only says the files differ
-                tracing::warn!(run = run_id, exit = rec.code, "diff untracked file");
-                continue;
-            }
-            changes.push(untracked_change(
-                name,
-                &String::from_utf8_lossy(&rec.data),
-                rec.cut,
-            ));
-        }
-        let mut changes = apply_code_change_budget(changes);
-        for c in &mut changes {
-            c.path = redact(&c.path, env);
-            if let Some(old) = &c.old_path {
-                c.old_path = Some(redact(old, env));
-            }
-            if let Some(p) = &c.patch {
-                c.patch = Some(redact(p, env));
-            }
-        }
-        Ok(changes)
+        build_code_changes(res, run_id, env)
     }
 
     /// What a finished coding chat turn changed in `git_dir`, as the JSON

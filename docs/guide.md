@@ -417,7 +417,7 @@ needs nix), with data in `.dev/pgdata`.
 
 ```sh
 make dev               # local Postgres + Rust API on :8000 on the host
-make runner            # optional: an enrolled zero-DB runner node on the host (RUNNER_BACKEND=auto|bwrap|host; vesper runner connect)
+make runner            # optional: an enrolled zero-DB runner node on the host (RUNNER_BACKEND=auto|bwrap|host, or microvm on macOS; vesper runner connect)
 make build-rust-server # build release Rust server binaries (vesper, fake-harness)
 make test-rust         # run Rust workspace tests
 make mac-app           # auto-rebuild stale VM images, build Vesper.app, install to /Applications
