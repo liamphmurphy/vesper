@@ -91,6 +91,24 @@ private final class ConnectedRunnerNodes: @unchecked Sendable {
     func all() -> [String] { lock.withLock { ids } }
 }
 
+/// The order of a supervisor's leftover-runner sweeps and launches.
+private final class LockedCalls: @unchecked Sendable {
+    enum Event: Equatable {
+        case stopped(String, Set<Int32>)
+        case launched(String)
+    }
+
+    private let lock = NSLock()
+    private var recorded: [Event] = []
+
+    func stopped(_ dir: URL, _ excluding: Set<Int32>) {
+        lock.withLock { recorded.append(.stopped(dir.path, excluding)) }
+    }
+
+    func launched(_ dir: URL) { lock.withLock { recorded.append(.launched(dir.path)) } }
+    func events() -> [Event] { lock.withLock { recorded } }
+}
+
 private final class RecordedHTTPRequests: @unchecked Sendable {
     struct Entry: Sendable {
         let method: String
@@ -456,6 +474,67 @@ struct ServerProfileConnectionTests {
         let logSize = UInt64(try Data(contentsOf: logURL).count)
         #expect(ContributedRunnerSupervisor.lastRunnerError(logURL: logURL, offset: logSize) == nil)
         #expect(ContributedRunnerSupervisor.lastRunnerError(logURL: logURL)?.contains("vmlinux") == true)
+
+        await supervisor.stop()
+    }
+
+    @Test("Each contributed runner launch first stops leftover runners on its state directory, sparing this supervisor's own")
+    func contributedRunnerLaunchStopsLeftoverRunnersFirst() async throws {
+        let dataDir = try makeTempDataDirectory()
+        defer { try? FileManager.default.removeItem(at: dataDir) }
+
+        let requests = RecordedHTTPRequests()
+        let remoteClient = try contributedRunnerClient(requests)
+        var spawned: [ContributedRunnerRole: [FakeContributedRunnerProcess]] = [:]
+        var nextPid: Int32 = 5200
+        // (state directory, pids spared, runners launched before the call)
+        let calls = LockedCalls()
+
+        let supervisor = ContributedRunnerSupervisor(
+            initialOnBattery: false,
+            baseEnvironmentProvider: { [:] },
+            hostNameProvider: { "Studio-Mac" },
+            binaryLocator: { (URL(fileURLWithPath: "/tmp/fixture/vesper"), nil) },
+            launcher: { spec, onExit in
+                nextPid += 1
+                let handle = FakeContributedRunnerProcess(pid: nextPid, onExit: onExit)
+                spawned[spec.role, default: []].append(handle)
+                calls.launched(spec.stateDirectoryURL)
+                return handle
+            },
+            autoRestartDelay: .seconds(60),
+            connectionPollInterval: nil,
+            leftoverRunnerStopper: { stateDirectory, excluding in
+                calls.stopped(stateDirectory, excluding)
+            }
+        )
+        let profile = crProfileRemoteAuthenticated(
+            id: "remote-studio",
+            name: "Studio Server",
+            url: "https://vesper.tailnet.ts.net",
+            deviceId: "dev-studio",
+            deviceName: "Studio-Mac",
+            tailscaleHosts: [],
+            contributeLocalRunner: true,
+            runnerAcOnly: false
+        )
+        await supervisor.reconcile(profile: profile, client: remoteClient, dataDirectory: dataDir, onBattery: false)
+        let microvmDir = ContributedRunnerSupervisor.stateDirectory(dataDirectory: dataDir, profileId: profile.id, role: .microvm)
+        let hostDir = ContributedRunnerSupervisor.stateDirectory(dataDirectory: dataDir, profileId: profile.id, role: .host)
+
+        // Each role's directory is cleared right before its runner launches,
+        // and the runner already launched for the other role is spared.
+        let microvmPid = try #require(spawned[.microvm]?.first?.processIdentifier)
+        #expect(calls.events() == [
+            .stopped(microvmDir.path, []),
+            .launched(microvmDir.path),
+            .stopped(hostDir.path, [microvmPid]),
+            .launched(hostDir.path),
+        ])
+
+        // A running runner is left alone: nothing is cleared without a launch.
+        await supervisor.handleBatteryStateChanged(onBattery: false)
+        #expect(calls.events().count == 4)
 
         await supervisor.stop()
     }

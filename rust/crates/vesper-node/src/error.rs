@@ -27,6 +27,13 @@ pub enum NodeError {
     #[error("authentication error: {0}")]
     Auth(String),
 
+    /// The control plane handed this node's session to a newer connection of
+    /// the same node id ([`vesper_node_proto::NODE_CLOSE_SUPERSEDED`]): another
+    /// runner is live with this node's credential. Fatal, like [`Self::Auth`],
+    /// so the two don't take the session from each other every few seconds.
+    #[error("superseded: {0}")]
+    Superseded(String),
+
     #[error("http status {status}: {body}")]
     HttpStatus { status: u16, body: String },
 

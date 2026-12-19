@@ -116,6 +116,13 @@ final class ContributedRunnerSupervisor {
         _ onExit: @escaping @Sendable (Int32) -> Void
     ) throws -> any ContributedRunnerProcessHandle
 
+    /// Stops `vesper runner connect` processes on a role's state directory
+    /// other than the given pids (this supervisor's own runners).
+    typealias LeftoverRunnerStopper = @Sendable (
+        _ stateDirectory: URL,
+        _ excluding: Set<Int32>
+    ) async -> Void
+
     private struct RunningConfiguration: Equatable {
         let profileId: String
         let serverURL: String
@@ -155,6 +162,7 @@ final class ContributedRunnerSupervisor {
     @ObservationIgnored private let hostNameProvider: () -> String
     @ObservationIgnored private let binaryLocator: () -> (vesperBin: URL, resources: BundledResources?)?
     @ObservationIgnored private let customLauncher: ProcessLauncher?
+    @ObservationIgnored private let stopLeftoverRunners: LeftoverRunnerStopper
     @ObservationIgnored private let autoRestartDelay: Duration?
     @ObservationIgnored private let maxRestartDelay: Duration
     @ObservationIgnored private let healthyRunDuration: Duration
@@ -183,12 +191,29 @@ final class ContributedRunnerSupervisor {
         maxRestartDelay: Duration = .seconds(300),
         healthyRunDuration: Duration = .seconds(60),
         roles: [ContributedRunnerRole] = ContributedRunnerRole.allCases,
-        connectionPollInterval: Duration? = .seconds(5)
+        connectionPollInterval: Duration? = .seconds(5),
+        leftoverRunnerStopper: LeftoverRunnerStopper? = nil
     ) {
         self.onBattery = initialOnBattery ?? PowerController.isOnBattery()
         self.baseEnvironmentProvider = baseEnvironmentProvider
         self.hostNameProvider = hostNameProvider
         self.customLauncher = launcher
+        // Real processes only when launching real ones: a test's fake runners
+        // have no processes to find.
+        if let leftoverRunnerStopper {
+            self.stopLeftoverRunners = leftoverRunnerStopper
+        } else if launcher != nil {
+            self.stopLeftoverRunners = { @Sendable _, _ in }
+        } else {
+            self.stopLeftoverRunners = { @Sendable stateDirectory, excluding in
+                await Task.detached {
+                    await LeftoverRunnerReaper.stopLeftoverRunners(
+                        stateDirectory: stateDirectory,
+                        excluding: excluding
+                    )
+                }.value
+            }
+        }
         self.autoRestartDelay = autoRestartDelay
         self.maxRestartDelay = maxRestartDelay
         self.healthyRunDuration = healthyRunDuration
@@ -584,6 +609,12 @@ final class ContributedRunnerSupervisor {
             roleStatuses[role] = .error("Couldn't create runner state directory: \(error.localizedDescription)")
             return
         }
+
+        // A runner an earlier VesperHost left on this directory (killed, or
+        // the app replaced without quitting) would fight the new one for its
+        // VM disks and node session; the new one refuses to start beside it.
+        let ownPids = Set(roles.values.compactMap { $0.process?.processIdentifier })
+        await stopLeftoverRunners(stateDir, ownPids)
 
         loadPersistedNodeIdIfAvailable(role, in: stateDir)
 
