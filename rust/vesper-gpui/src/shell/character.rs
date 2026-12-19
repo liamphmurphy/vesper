@@ -145,13 +145,7 @@ pub(super) fn badge(author: &str, persona: &Value) -> AnyElement {
 }
 
 /// Historical avatars are still. Only the active turn runs a frame clock.
-pub(super) fn avatar(
-    id: usize,
-    author: &str,
-    meta: &Value,
-    streaming: bool,
-    diameter: f32,
-) -> AnyElement {
+pub(super) fn avatar(id: usize, author: &str, meta: &Value, diameter: f32) -> AnyElement {
     let persona = &meta["persona"];
     if author == "Vesper" && persona.is_null() {
         return div()
@@ -165,17 +159,19 @@ pub(super) fn avatar(
             .child(gpui_component::IconName::Info)
             .into_any_element();
     }
-    sized_portrait(
-        id,
-        author,
-        persona,
-        if streaming {
-            State::Creating
-        } else {
-            State::Idle
-        },
-        diameter,
-    )
+    sized_portrait(id, author, persona, State::Idle, diameter)
+}
+
+pub(super) fn orbit_color(persona: &Value, contrast: bool) -> u32 {
+    if contrast {
+        return hig::BLUE;
+    }
+    persona["color"]
+        .as_str()
+        .and_then(|s| s.strip_prefix('#'))
+        .filter(|s| s.len() == 6)
+        .and_then(|s| u32::from_str_radix(s, 16).ok())
+        .unwrap_or(hig::BLUE)
 }
 
 pub(super) fn portrait(id: usize, author: &str, persona: &Value, state: State) -> AnyElement {

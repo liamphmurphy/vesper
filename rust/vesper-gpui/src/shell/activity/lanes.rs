@@ -122,28 +122,6 @@ fn tally(lanes: &[&Lane], live: bool, order: &[Phase]) -> Vec<(Phase, String)> {
         .collect()
 }
 
-/// The one line left when a live log is folded away.
-pub(super) fn folded(lanes: &[Lane]) -> Div {
-    let lanes = lanes.iter().collect::<Vec<_>>();
-    let counts = tally(
-        &lanes,
-        true,
-        &[
-            Phase::Done,
-            Phase::Running,
-            Phase::Queued,
-            Phase::Conflict,
-            Phase::Failed,
-            Phase::Stopped,
-        ],
-    );
-    counted(
-        div().px_4().py(px(8.)).border_t_1().border_color(rgb(LINE)),
-        counts,
-        GREEN,
-    )
-}
-
 fn counted(mut line: Div, counts: Vec<(Phase, String)>, done: u32) -> Div {
     line = line.flex().flex_wrap().gap(px(5.));
     for (ix, (phase, text)) in counts.into_iter().enumerate() {

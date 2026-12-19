@@ -1578,7 +1578,6 @@ impl Workspace {
         }
         if let Some(i) = page {
             body = body
-                .child(self.activity_strip(i, cx))
                 .child(self.permission_cards(i, cx))
                 .child(self.rail(i, cx));
             if let Some(s) = session

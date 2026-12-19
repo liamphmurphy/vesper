@@ -316,7 +316,17 @@ impl Workspace {
                 None,
                 meta,
                 self.hub.appearance,
-                (log, details),
+                (
+                    log,
+                    details,
+                    is_assistant
+                        && n + 1 == d.page.messages.len()
+                        && !self.hub.appearance.still
+                        && !cx.reduce_motion()
+                        && d.activity
+                            .settled
+                            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(380)),
+                ),
             ));
         if self.nav.current() != i {
             return row.children(cards).child(self.reply_controls(i, n, cx));

@@ -1,7 +1,7 @@
 use super::*;
 use crate::shell::style as hig;
 
-fn compact_tokens(n: u64) -> String {
+pub(super) fn compact_tokens(n: u64) -> String {
     if n < 1_000 {
         return n.to_string();
     }
@@ -13,7 +13,7 @@ fn compact_tokens(n: u64) -> String {
     format!("{}k", (n + 500) / 1_000)
 }
 
-fn environment_of(meta: &Value) -> &str {
+pub(super) fn environment_of(meta: &Value) -> &str {
     [
         &meta["execution_backend"],
         &meta["execution"]["backend"],
@@ -194,16 +194,35 @@ pub(super) fn message(
     live: Option<rich::Live>,
     meta: &Value,
     appearance: hub::Appearance,
-    (log, details): (Div, Option<Button>),
+    (log, details, fade): (Div, Option<Button>, bool),
 ) -> impl IntoElement + use<> {
     let streaming = live.is_some();
-    let avatar = character::avatar(
-        id,
-        author,
-        meta,
-        live.as_ref().is_some_and(|v| v.writing && !v.still),
-        appearance.diameter(),
-    );
+    let has_header = live.as_ref().is_some_and(|v| v.has_header);
+    let avatar = character::avatar(id, author, meta, appearance.diameter());
+    let avatar = if fade {
+        let color = character::orbit_color(&meta["persona"], appearance.contrast);
+        div()
+            .relative()
+            .flex_none()
+            .size(px(appearance.diameter()))
+            .child(avatar)
+            .child(
+                div()
+                    .absolute()
+                    .inset(px(-4.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(color))
+                    .with_animation(
+                        ("orbit-complete", id),
+                        Animation::new(std::time::Duration::from_millis(380)),
+                        |v, t| v.opacity(0.38 * (1. - t)),
+                    ),
+            )
+            .into_any_element()
+    } else {
+        avatar
+    };
     let name = div()
         .font_weight(FontWeight::SEMIBOLD)
         .mb(px(7.))
@@ -291,14 +310,16 @@ pub(super) fn message(
                 .child(text),
         )
     } else {
-        row.child(avatar).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(name.text_size(px(14.)))
-                .child(text)
-                .child(log),
-        )
+        row.when(!has_header, |v| v.child(avatar))
+            .when(has_header, |v| v.pt_3().pl_4())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(!has_header, |v| v.child(name.text_size(px(14.))))
+                    .child(text)
+                    .child(log),
+            )
     };
     div().w_full().mb_1().flex().justify_center().child(row)
 }

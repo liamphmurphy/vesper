@@ -499,14 +499,22 @@ impl Workspace {
         {
             return self.chat_start(index, small, cx);
         }
-        let transcript = self.history(index, cx);
-        div()
+        let side_log = self.log_open(index)
+            && self.pane_width >= 740.
+            && self.interface_scale < 1.35
+            && self.hub.appearance.content_scale() < 1.35;
+        let transcript = if side_log {
+            self.transcript_list(index, cx).into_any_element()
+        } else {
+            self.history(index, cx).into_any_element()
+        };
+        let chat = div()
+            .min_w_0()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(transcript)
-            .child(self.activity_strip(index, cx))
             .when_some(session, |v, s| {
                 v.when_some(s.proposal.as_ref(), |v, p| v.child(self.approval(s, p, cx)))
             })
@@ -514,7 +522,20 @@ impl Workspace {
             .child(self.permission_cards(index, cx))
             .child(self.live_voice_bar(index, cx))
             .child(self.rail(index, cx))
-            .when(!tab.deleted, |v| v.child(self.composer(index, small, cx)))
+            .when(!tab.deleted, |v| {
+                v.child(self.composer(index, small || (side_log && self.pane_width < 980.), cx))
+            });
+        if side_log {
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(chat)
+                .child(self.orbit_panel(index, cx).w(px(308.)).flex_none())
+        } else {
+            chat
+        }
     }
 }
 

@@ -86,6 +86,13 @@ impl History {
 
 impl Workspace {
     pub(super) fn history(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        if self.log_open(index) {
+            return self.orbit_panel(index, cx).flex_1().into_any_element();
+        }
+        self.transcript_list(index, cx).into_any_element()
+    }
+
+    pub(super) fn transcript_list(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let d = &self.pages[index];
         let messages = d.page.messages.len();
         let first = usize::from(d.more);
@@ -101,6 +108,7 @@ impl Workspace {
                 d.stopped()
                     || session.partial.is_some()
                     || d.interruptions.steer.is_some()
+                    || d.orbit_visible()
                     || (session.busy && !d.pending_send() && d.activity.has_steps()),
             );
         }
@@ -207,6 +215,7 @@ impl Workspace {
             && (tab.stopped()
                 || live.partial.is_some()
                 || tab.interruptions.steer.is_some()
+                || tab.orbit_visible()
                 || (live.busy && !tab.pending_send() && tab.activity.has_steps()))
         {
             if ix == 0 {
@@ -218,9 +227,13 @@ impl Workspace {
                 let (log, text) = if tab.stopped() {
                     (div(), tab.stopped_text().unwrap_or_default())
                 } else {
-                    self.live_log(index, live.partial.as_deref().unwrap_or_default(), cx)
+                    (
+                        self.live_cards(index, cx),
+                        live.partial.as_deref().unwrap_or_default(),
+                    )
                 };
-                return row::message(
+                let active = tab.orbit_visible();
+                let body = row::message(
                     tab.page.messages.len(),
                     author,
                     text,
@@ -228,8 +241,9 @@ impl Workspace {
                         timing: live.timing.clone(),
                         cards: live.live_cards.clone(),
                         display: live.display(tab.existing.as_deref(), text),
-                        writing: !live.interrupted() && !tab.interruptions.stopping(),
+                        writing: active && !tab.activity.tool_running(),
                         still: self.hub.appearance.still || cx.reduce_motion(),
+                        has_header: active,
                     }),
                     &tab.extra,
                     self.hub.appearance,
@@ -237,9 +251,17 @@ impl Workspace {
                         log.child(self.reply_status(index, cx))
                             .child(self.recovery(index, cx)),
                         None,
+                        false,
                     ),
-                )
-                .into_any_element();
+                );
+                // Paint the sticky header after the body so it also owns hit testing.
+                return div()
+                    .w_full()
+                    .flex()
+                    .flex_col_reverse()
+                    .child(body)
+                    .when(active, |v| v.child(self.orbit_header(index, cx)))
+                    .into_any_element();
             }
             ix -= 1;
         }

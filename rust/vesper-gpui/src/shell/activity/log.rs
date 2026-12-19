@@ -1,10 +1,8 @@
 //! One disclosure per turn, with the same chapter boundaries live and after reload.
-use super::rows::{Row, Unit, is_folded_bookkeeping, live_dot, status_pill, units};
+use super::rows::{Row, Unit, is_folded_bookkeeping, status_pill, units};
 use super::*;
 use gpui_kit_assets::IconName as Glyph;
-use style::{
-    BLUE, GREEN, HOVER, LINE, NEGATIVE, RAISED, RED, SELECTED, SOFT, SUNKEN, VIOLET, icon,
-};
+use style::{BLUE, GREEN, HOVER, LINE, NEGATIVE, RAISED, RED, SOFT, VIOLET, icon};
 use vesper_client_chat::chat::work_note::{
     CcChatWorkNoteMessageInput, cc_chat_work_note_group_by_reply,
 };
@@ -15,7 +13,7 @@ const SHOWN: usize = 40;
 pub(super) type Key = (String, u64);
 #[derive(Default)]
 pub(super) struct State {
-    pub live_collapsed: bool,
+    pub live_open: bool,
     pub scroll: ScrollHandle,
     folded: HashSet<usize>,
     notes: HashMap<usize, Vec<usize>>,
@@ -84,7 +82,7 @@ impl Activity {
     pub(in crate::shell) fn is_note(&self, index: usize) -> bool {
         self.log.folded.contains(&index)
     }
-    fn active(&self) -> Option<(&str, u64, &Run)> {
+    pub(super) fn active(&self) -> Option<(&str, u64, &Run)> {
         let id = self.live.as_deref()?;
         let run = self.runs.get(id)?;
         Some((id, run.active?, run))
@@ -196,19 +194,19 @@ impl<'a> Log<'a> {
             folded
         }
     }
-    fn active_scene(&self) -> (&str, Option<String>) {
+    fn active_scene(&self) -> &str {
         if let Some(call) = self
             .calls
             .iter()
             .rev()
             .find(|s| s.done.is_none() && !is_folded_bookkeeping(s))
         {
-            return (call.scene.kind.as_str(), Some(call.live_detail()));
+            return call.scene.kind.as_str();
         }
         if let Some(call) = self.calls.iter().rev().find(|s| !is_folded_bookkeeping(s)) {
-            return (call.scene.kind.as_str(), Some(call.subject.clone()));
+            return call.scene.kind.as_str();
         }
-        ("thinking", None)
+        "thinking"
     }
     fn info(&self, show_housekeeping: bool) -> Vec<String> {
         let mut info = Vec::new();
@@ -244,46 +242,28 @@ impl<'a> Log<'a> {
 }
 
 impl Workspace {
-    pub(in crate::shell) fn live_log<'a>(
-        &self,
-        i: usize,
-        text: &'a str,
-        cx: &mut Context<Self>,
-    ) -> (Div, &'a str) {
+    // Keep approvals and recall in the conversation, even when the log is closed.
+    pub(in crate::shell) fn live_cards(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let Some((id, seq, run)) = self.pages[i].activity.active() else {
+            return div();
+        };
+        div()
+            .children(self.gate_views(i, id, seq, None, cx))
+            .children(
+                run.cards
+                    .get(&seq)
+                    .map(|c| c.view(i, id, seq, self.hub.appearance.still, true, cx)),
+            )
+    }
+
+    pub(super) fn log_panel(&self, i: usize, cx: &mut Context<Self>) -> Div {
         let d = &self.pages[i];
         let Some((id, seq, run)) = d.activity.active() else {
-            return (div(), text);
+            return div();
         };
         let mut log = Log::from_run(id, seq, Some(run), true, d.page.messages.len());
         log.include_opening();
-        let text = if log.chapters.last().is_some_and(|c| c.note == text.trim()) {
-            ""
-        } else {
-            text
-        };
-        let waiting_reply = text.trim().is_empty();
-        let cards = run.cards.get(&seq);
-        let inline_recall = (!log.chapters.is_empty())
-            .then(|| {
-                cards.and_then(|c| c.recall_view(i, id, seq, self.hub.appearance.still, true, cx))
-            })
-            .flatten();
-        let has_inline_recall = inline_recall.is_some();
-        (
-            self.work_log(i, log, inline_recall, waiting_reply, cx)
-                .children(self.gate_views(i, id, seq, None, cx))
-                .children(cards.map(|c| {
-                    c.view(
-                        i,
-                        id,
-                        seq,
-                        self.hub.appearance.still,
-                        !has_inline_recall,
-                        cx,
-                    )
-                })),
-            text,
-        )
+        self.work_log(i, log, None, cx)
     }
 
     pub(in crate::shell) fn turn_steps(&self, i: usize, n: usize, cx: &mut Context<Self>) -> Div {
@@ -351,7 +331,7 @@ impl Workspace {
                             this.read_activity(i, key.0.clone(), w, cx);
                         })),
                 )
-                .child(self.work_log(i, log, None, false, cx))
+                .child(self.work_log(i, log, None, cx))
                 .children(gates);
         }
         let cards = history.and_then(|r| r.cards.get(&seq));
@@ -361,7 +341,7 @@ impl Workspace {
             })
             .flatten();
         let has_inline_recall = inline_recall.is_some();
-        self.work_log(i, log, inline_recall, false, cx)
+        self.work_log(i, log, inline_recall, cx)
             .children(gates)
             .children(cards.map(|c| {
                 c.view(
@@ -380,7 +360,6 @@ impl Workspace {
         i: usize,
         log: Log<'_>,
         inline_recall: Option<Div>,
-        waiting_reply: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         if log.chapters.is_empty() {
@@ -389,14 +368,11 @@ impl Workspace {
         let doc = &self.pages[i];
         let a = &doc.activity;
         let live = log.live;
-        let open = if live {
-            !a.log.live_collapsed
-        } else {
-            a.expanded.contains(&log.key)
-        };
+        let open = live || a.expanded.contains(&log.key);
         let show_housekeeping = a.log.housekeeping.contains(&log.key);
         let housekeeping = log.housekeeping();
-        let narrow = (self.pane_width > 0. && self.pane_width < 580.)
+        let narrow = live
+            || (self.pane_width > 0. && self.pane_width < 580.)
             || self.split.is_some_and(|v| !v.vertical && !v.zoom)
             || self.interface_scale >= 1.35
             || self.hub.appearance.content_scale() >= 1.35;
@@ -408,7 +384,11 @@ impl Workspace {
         let mut head = div()
             .id(("work-header", log.row))
             .role(Role::Button)
-            .aria_label(log.header())
+            .aria_label(if live {
+                format!("Close work log, {}", log.header())
+            } else {
+                log.header()
+            })
             .aria_expanded(open)
             .tab_index(0)
             .focus(|v| v.border_2().border_color(rgb(BLUE)))
@@ -430,7 +410,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, w, cx| {
                 let doc = &mut this.pages[i];
                 if live {
-                    doc.activity.log.live_collapsed = !doc.activity.log.live_collapsed
+                    doc.activity.log.live_open = false
                 } else if !doc.activity.expanded.remove(&key) {
                     doc.activity.expanded.insert(key.clone());
                     if !doc.activity.runs.contains_key(&key.0) {
@@ -443,68 +423,16 @@ impl Workspace {
 
         let has_recall = inline_recall.is_some();
         if live {
-            let (scene_kind, scene_detail) = log.active_scene();
-            let author = doc.speaker(self.account.demo);
-            let running_label = log.seconds.map_or_else(
-                || "Running".into(),
-                |s| format!("Running · {}", duration(s)),
-            );
             head = head
                 .flex_1()
-                .min_w_0()
-                .when(narrow, |d| d.flex_wrap())
-                .when(open, |d| d.child(a.stage.view(i, scene_kind, still)))
+                .justify_between()
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(140.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(TEXT))
-                                .child(format!("{author} · {}", log.title())),
-                        )
-                        .when_some(scene_detail, |d, detail| {
-                            d.child(
-                                div()
-                                    .truncate()
-                                    .font_family("Menlo")
-                                    .text_size(px(12.))
-                                    .text_color(rgb(SOFT))
-                                    .child(detail),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(6.))
-                        .bg(rgb(SELECTED))
-                        .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(BLUE))
-                        .child(live_dot("pulse", still))
-                        .child(running_label),
+                        .text_color(rgb(TEXT))
+                        .child("Work log"),
                 )
-                .child(icon(
-                    if open {
-                        Glyph::ChevronDown
-                    } else {
-                        Glyph::ChevronRight
-                    },
-                    SOFT,
-                    13.,
-                ));
+                .child(div().text_color(rgb(BLUE)).child("Close log"));
         } else {
             let expand_header = open || !has_recall;
             head = head
@@ -578,10 +506,19 @@ impl Workspace {
             row
         };
         base = base.child(header_row);
+        if live {
+            let kind = log.active_scene();
+            base = base.flex().flex_col().min_h_0().flex_1().child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .py_1()
+                    .child(a.stage.view(i, kind, still || !a.tool_running())),
+            );
+        }
         if !open {
-            return base.when(live && !log.lanes.is_empty(), |d| {
-                d.child(lanes::folded(log.lanes))
-            });
+            return base;
         }
 
         let row = Row {
@@ -597,7 +534,7 @@ impl Workspace {
                 &log.key,
                 log.lanes,
                 steps,
-                (live, still),
+                (live, still || live),
                 &a.log.lanes,
                 cx,
             )
@@ -741,63 +678,23 @@ impl Workspace {
                     };
                 }
                 body = body.children(strays);
-                chapter =
-                    chapter.child(style::enter(("chapter-body", index), body, 150, -3., still));
+                chapter = chapter.child(style::enter(
+                    ("chapter-body", index),
+                    body,
+                    150,
+                    -3.,
+                    still || live,
+                ));
             }
             content = content.child(chapter);
-        }
-        if live && waiting_reply {
-            content = content.child(
-                div()
-                    .debug_selector(|| format!("streaming-reserve-{}", log.row))
-                    .mx(px(8.))
-                    .mt(px(8.))
-                    .mb(px(4.))
-                    .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(8.))
-                    .bg(rgb(SUNKEN))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .h(px(8.))
-                            .w(relative(0.45))
-                            .rounded_full()
-                            .bg(rgb(RAISED)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .h(px(8.))
-                                    .w(relative(0.62))
-                                    .rounded_full()
-                                    .bg(rgb(RAISED)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(SOFT))
-                                    .child("Waiting for reply…"),
-                            ),
-                    ),
-            );
         }
         let mut card = base.child(
             div()
                 .id(("log", log.row))
                 .when(live, |d| {
                     d.track_scroll(&a.log.scroll)
-                        .max_h(px(440.))
+                        .flex_1()
+                        .min_h_0()
                         .overflow_y_scroll()
                 })
                 .child(content),
@@ -1181,7 +1078,7 @@ mod tests {
 
     #[cfg(feature = "snapshots")]
     #[gpui::test]
-    fn narrow_175_scale_and_live_card_reserve_space_and_stay_interactive(cx: &mut TestAppContext) {
+    fn narrow_175_scale_opens_the_log_separately_and_returns_to_chat(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
         let handle = cx.open_window(size(px(760.), px(960.)), |w, cx| {
             let view = cx.new(|cx| {
@@ -1202,17 +1099,16 @@ mod tests {
         });
         let mut visual = VisualTestContext::from_window(handle.into(), cx);
         visual.run_until_parked();
-        // Live turn opens with reserved streaming space and clickable stacked rows.
-        assert!(visual.debug_bounds("streaming-reserve-1").is_some());
-        let step = visual.debug_bounds("step-0").expect("missing live step-0");
-        visual.simulate_click(step.center(), Default::default());
+        assert!(visual.debug_bounds("step-0").is_none());
+        let steps = visual.debug_bounds("orbit-steps").expect("open log");
+        visual.simulate_click(steps.center(), Default::default());
         visual.run_until_parked();
-        // Collapsing live log folds away the reserved slot without crashing.
-        let header = visual
-            .debug_bounds("work-header-1")
-            .expect("missing live work-header-1");
+        assert!(visual.debug_bounds("orbit-header").is_none());
+        assert!(visual.debug_bounds("orbit-log").is_some());
+        let header = visual.debug_bounds("work-header-1").expect("close log");
         visual.simulate_click(header.center(), Default::default());
         visual.run_until_parked();
-        assert!(visual.debug_bounds("streaming-reserve-1").is_none());
+        assert!(visual.debug_bounds("orbit-log").is_none());
+        assert!(visual.debug_bounds("orbit-header").is_some());
     }
 }

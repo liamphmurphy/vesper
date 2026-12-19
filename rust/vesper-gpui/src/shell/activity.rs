@@ -5,12 +5,13 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-use vesper_client_scenes::character::ScCharacterState as State;
+
 use vesper_transport::Method;
 
 mod gates;
 mod lanes;
 mod log;
+mod orbit;
 mod progress;
 mod rows;
 mod scene;
@@ -45,6 +46,8 @@ fn waiting_status(
 pub(super) struct Activity {
     epoch: Rc<()>,
     busy: bool,
+    pub(super) streaming: bool,
+    pub(super) settled: Option<std::time::Instant>,
     log: log::State,
     reports: HashMap<String, Vec<gates::Gate>>,
     gate_toggles: HashMap<String, bool>,
@@ -108,8 +111,11 @@ impl Workspace {
             }
         }
         a.epoch = Rc::new(());
+        if busy != a.busy {
+            a.streaming = false;
+        }
         a.busy = busy;
-        a.log.live_collapsed = false;
+        a.log.live_open = false;
         a.log.scroll = ScrollHandle::new();
         a.stage = Default::default();
         let previous = a.live.take();
@@ -263,7 +269,21 @@ impl Workspace {
                             .and_then(|seq| history.cards.get(&seq))
                             .and_then(|c| c.gate.as_ref())
                             .is_some_and(gates::Gate::running);
+                        let previous = history
+                            .active
+                            .map(|seq| (seq, history.turns.get(&seq).map_or(0, Vec::len)));
                         history.ingest(&data);
+                        // A new call takes over from an earlier progress message. A
+                        // subsequent text delta takes priority over a lingering call.
+                        if live
+                            && history.active.is_some_and(|seq| {
+                                history.turns.get(&seq).is_some_and(|calls| {
+                                    !calls.is_empty() && previous != Some((seq, calls.len()))
+                                })
+                            })
+                        {
+                            doc.activity.streaming = false;
+                        }
                         if live
                             && running
                             && let Some(gate) = history
@@ -281,10 +301,12 @@ impl Workspace {
                             }
                             if follow {
                                 doc.scroll.scroll_to_bottom();
-                                let scroll = &doc.activity.log.scroll;
-                                if scroll.max_offset().y + scroll.offset().y <= px(4.) {
-                                    scroll.scroll_to_bottom();
-                                }
+                            }
+                            let scroll = &doc.activity.log.scroll;
+                            if doc.activity.log.live_open
+                                && scroll.max_offset().y + scroll.offset().y <= px(4.)
+                            {
+                                scroll.scroll_to_bottom();
                             }
                         } else if !live {
                             doc.scroll.invalidate();
@@ -309,143 +331,6 @@ impl Workspace {
                 }
             },
         );
-    }
-
-    pub(super) fn activity_strip(
-        &self,
-        i: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let d = &self.pages[i];
-        let Some(session) = d
-            .session
-            .as_ref()
-            .filter(|s| s.busy && !d.deleted && !d.pending_send())
-        else {
-            return div();
-        };
-        let a = &d.activity;
-        // When the live work log is open in the transcript, its unified header
-        // already renders the active SVG scene so we avoid duplicating it here.
-        if a.has_steps() && !a.log.live_collapsed {
-            return div();
-        }
-        let live_run = a.live.as_ref().and_then(|id| a.runs.get(id));
-        let calls = live_run
-            .and_then(|run| run.turns.get(&run.active?))
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let queued = live_run.is_some_and(|run| run.show_queued(jiff::Timestamp::now()));
-        #[cfg(target_os = "macos")]
-        if self.desktop.embedded
-            && !a.has_steps()
-            && session.partial.is_none()
-            && let Some(card) = progress::sandbox(&self.desktop.sandbox_prep, cx)
-        {
-            return div().flex().justify_center().px_6().py_1().child(card);
-        }
-        let active = calls.iter().rev().find(|s| {
-            s.done.is_none() && !vesper_client_store::turn_activity::events::is_bookkeeping(&s.tool)
-        });
-        let reply = live_run
-            .and_then(|run| {
-                run.reply
-                    .as_ref()
-                    .filter(|(seq, _)| Some(*seq) == run.active)
-                    .map(|(_, s)| s)
-            })
-            .filter(|s| s.kind != "thinking");
-        // The answer has its own live cursor and compact composer status.
-        // Keep the full activity strip for tools and the pre-answer wait.
-        if session.interrupted() || (session.partial.is_some() && active.is_none()) {
-            return div();
-        }
-        let completed;
-        let mut detail = None;
-        let (kind, label) = if let Some(call) = active {
-            detail = Some(call.live_detail());
-            (call.scene.kind.as_str(), call.heading())
-        } else if let Some(s) = reply {
-            (s.kind.as_str(), s.phrase.as_str())
-        } else if let Some(call) = calls
-            .iter()
-            .rev()
-            .find(|s| !vesper_client_store::turn_activity::events::is_bookkeeping(&s.tool))
-            .filter(|s| s.just_finished(jiff::Timestamp::now().as_second()))
-        {
-            completed = format!("Finished · {}", call.label());
-            (call.scene.kind.as_str(), completed.as_str())
-        } else if !calls.is_empty() {
-            ("next-step", "Planning the next step")
-        } else {
-            let (kind, label, wait_detail) = waiting_status(
-                queued,
-                d.extra["execution_backend"].as_str(),
-                self.desktop.embedded,
-            );
-            detail = wait_detail.map(str::to_owned);
-            (kind, label)
-        };
-        use vesper_client_chat::chat::character_state::{
-            CcChatCharacterState as Actor, cc_chat_character_state_for_activity,
-        };
-        let state = match cc_chat_character_state_for_activity(
-            kind.into(),
-            d.permissions.needs_attention(),
-            false,
-        ) {
-            Actor::StaticState => State::StaticState,
-            Actor::Thinking => State::Thinking,
-            Actor::Idle => State::Idle,
-            Actor::Working => State::Working,
-            Actor::Reading => State::Reading,
-            Actor::Creating => State::Creating,
-            Actor::Coding => State::Coding,
-            Actor::NeedsYou => State::NeedsYou,
-        };
-        let author = d.speaker(self.account.demo);
-        let avatar = character::portrait(usize::MAX - i, &author, &d.extra["persona"], state);
-        let mut info = div().flex_1().min_w_0().flex().flex_col().gap_1().child(
-            div()
-                .truncate()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{author} · {label}")),
-        );
-        if let Some(detail) = detail {
-            info = info.child(
-                div()
-                    .truncate()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .debug_selector(|| "activity-strip-detail".into())
-                    .child(detail),
-            );
-        }
-        let card = div()
-            .w_full()
-            .max_w(px(768.))
-            .flex()
-            .items_center()
-            .gap_3()
-            .p_2()
-            .bg(rgb(SURFACE))
-            .border_1()
-            .border_color(rgb(BORDER))
-            .rounded(px(12.))
-            .child(
-                a.stage
-                    .view(i, kind, self.hub.appearance.still || cx.reduce_motion()),
-            )
-            .child(avatar)
-            .child(info);
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .px_6()
-            .py_1()
-            .child(card)
     }
 }
 
