@@ -24,6 +24,7 @@ fn recover_partial_reply_without_resending_for_every_harness(cx: &mut TestAppCon
                 let d = &mut ws.pages[0];
                 d.session = Some(Session {
                     commands,
+                    timing: Some(ReplyTiming::start()),
                     busy: true,
                     ..Session::fixture()
                 });
@@ -58,6 +59,20 @@ fn recover_partial_reply_without_resending_for_every_harness(cx: &mut TestAppCon
         send(&mut ui, delta(1, "Hello"));
         assert!(ui.debug_bounds("body-0").is_some());
         eprintln!("{harness} first GPUI layout {:?}", started.elapsed());
+        ui.read(|cx| {
+            let timing = view.read(cx).pages[0]
+                .session
+                .as_ref()
+                .unwrap()
+                .timing
+                .as_ref()
+                .unwrap();
+            assert!(timing.first_delta.get().is_some());
+            assert!(
+                timing.painted.get(),
+                "{harness} must paint the partial response while still busy"
+            );
+        });
         send(&mut ui, delta(2, " world"));
         send(&mut ui, Update::Connection(false));
         assert!(ui.debug_bounds("reply-recovery").is_some());

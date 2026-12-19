@@ -746,6 +746,7 @@ struct UnackedCompletion {
 const COMPLETION_RESEND_AFTER: Duration = Duration::from_secs(15);
 
 struct SessionState {
+    preparation: Option<tokio::task::JoinHandle<()>>,
     active_turns: BTreeMap<String, ActiveTurnHandle>,
     active_node_jobs: BTreeMap<String, ActiveNodeJobHandle>,
     turn_buffers: BTreeMap<String, TurnBatchBuffer>,
@@ -762,6 +763,7 @@ struct SessionState {
 impl SessionState {
     fn new(drained_tx: watch::Sender<bool>, active_slots_tx: watch::Sender<u32>) -> Self {
         Self {
+            preparation: None,
             active_turns: BTreeMap::new(),
             active_node_jobs: BTreeMap::new(),
             turn_buffers: BTreeMap::new(),
@@ -772,6 +774,13 @@ impl SessionState {
             draining: false,
             drained_tx,
             active_slots_tx,
+        }
+    }
+
+    async fn stop_preparation(&mut self) {
+        if let Some(task) = self.preparation.take() {
+            task.abort();
+            let _ = task.await;
         }
     }
 
@@ -1104,6 +1113,9 @@ impl NodeLinkClient {
     /// the protocol features this node implements.
     fn advertised_capabilities(&self) -> Vec<String> {
         let mut caps = self.config.capabilities.clone();
+        if self.config.isolation == ISOLATION_MICROVM && self.config.pinned_chat_id.is_none() {
+            caps.push(vesper_node_proto::NODE_FEATURE_PREPARE_CHAT.into());
+        }
         if !caps.iter().any(|c| c == NODE_FEATURE_TURN_COMPLETE_ACK) {
             caps.push(NODE_FEATURE_TURN_COMPLETE_ACK.to_string());
         }
@@ -1144,6 +1156,7 @@ impl NodeLinkClient {
                 .run_single_connection(&mut state, &internal_tx, &mut internal_rx, &shutdown)
                 .await;
 
+            state.stop_preparation().await;
             self.executor.clear_idle_sessions();
             if let Some(handler) = &self.workload_handler {
                 handler.disconnected().await;
@@ -1472,11 +1485,51 @@ impl NodeLinkClient {
                 state.sync_gauges();
                 Ok(())
             }
+            ServerFrame::PrepareChat { spec } => {
+                // Never queue preparation behind work or run it outside the
+                // isolated backend. Real assignments always have priority.
+                if !state.draining
+                    && state.admin_state == NodeAdminState::Active
+                    && state.active_turns.is_empty()
+                    && state.preparation.as_ref().is_none_or(|t| t.is_finished())
+                    && (!self.config.ac_only
+                        || self.effective_power_state() != NodePowerState::Battery)
+                    && isolation_mismatch(&self.config.isolation, &spec.isolation).is_none()
+                    && spec.isolation == vesper_node_proto::ISOLATION_MICROVM
+                    && spec.instant_chat
+                    && spec.chat_id.is_some()
+                    && spec.seq > 0
+                    && spec.prompt.is_empty()
+                    && spec.warm_prompt.is_none()
+                    && spec.attachment_digests.is_empty()
+                    && spec.repo_checkouts.is_empty()
+                    && !spec.hydrate_from_checkpoint
+                {
+                    let executor = self.executor.clone();
+                    let cancel = session_cancel.child_token();
+                    state.preparation = Some(tokio::spawn(async move {
+                        let ctx = TurnExecutionContext {
+                            lease_id: String::new(),
+                            spec: *spec,
+                            cancel,
+                            event_tx: mpsc::unbounded_channel().0,
+                            steer_rx: mpsc::unbounded_channel().1,
+                        };
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(15),
+                            executor.prepare_chat(ctx),
+                        )
+                        .await;
+                    }));
+                }
+                Ok(())
+            }
             ServerFrame::AssignTurn {
                 lease_id,
                 lease_ttl_secs: _,
                 spec,
             } => {
+                state.stop_preparation().await;
                 self.handle_assign_turn(lease_id, *spec, state, internal_tx, ws_write)
                     .await
             }

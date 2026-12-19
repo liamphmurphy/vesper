@@ -402,6 +402,7 @@ pub(super) fn lesson_block(kind: &str, source: &str) -> Div {
 pub(super) fn body(id: usize, markdown: &str, streaming: bool) -> impl IntoElement + use<> {
     let (markdown, pending) = prepare(markdown, streaming);
     Body {
+        timing: None,
         id,
         markdown,
         pending,
@@ -413,6 +414,7 @@ pub(super) fn body(id: usize, markdown: &str, streaming: bool) -> impl IntoEleme
 }
 
 pub(super) struct Live {
+    pub timing: Option<session::ReplyTiming>,
     pub cards: Option<Entity<CardStates>>,
     pub display: Option<streaming::RbStreamingMarkdownDisplay>,
     pub writing: bool,
@@ -420,6 +422,7 @@ pub(super) struct Live {
 }
 
 pub(super) fn message_body(id: usize, text: &str, live: Option<Live>) -> impl IntoElement + use<> {
+    let timing = live.as_ref().and_then(|l| l.timing.clone());
     let streaming = live.is_some();
     let writing = live.as_ref().is_some_and(|v| v.writing);
     let still = live.as_ref().is_none_or(|v| v.still);
@@ -429,6 +432,7 @@ pub(super) fn message_body(id: usize, text: &str, live: Option<Live>) -> impl In
         |v| (v.markdown, v.pending_rich_block),
     );
     Body {
+        timing,
         id,
         markdown,
         pending,
@@ -441,6 +445,7 @@ pub(super) fn message_body(id: usize, text: &str, live: Option<Live>) -> impl In
 
 #[derive(IntoElement)]
 struct Body {
+    timing: Option<session::ReplyTiming>,
     id: usize,
     markdown: String,
     pending: Option<streaming::RbStreamingPendingRichBlock>,
@@ -453,6 +458,7 @@ struct Body {
 impl RenderOnce for Body {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
+            timing,
             id,
             markdown: mut text,
             mut pending,
@@ -605,7 +611,9 @@ impl RenderOnce for Body {
                 } else {
                     view
                 };
-                v.relative().child(view).children(cursor.map(stream_cursor))
+                v.relative()
+                    .child(view)
+                    .children(cursor.map(|state| stream_cursor(state, timing)))
             })
             .children(references.map(|(card, _)| card))
             .children(pending.map(|p| {
@@ -661,7 +669,10 @@ impl RenderOnce for Body {
 
 // Paint after Markdown layout. The cursor never becomes part of the source,
 // selection or clipboard, and cannot wrap a full line onto another row.
-fn stream_cursor(state: Entity<gpui_base::text::TextViewState>) -> impl IntoElement {
+fn stream_cursor(
+    state: Entity<gpui_base::text::TextViewState>,
+    timing: Option<session::ReplyTiming>,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
@@ -671,6 +682,13 @@ fn stream_cursor(state: Entity<gpui_base::text::TextViewState>) -> impl IntoElem
                 view.bounds_for_source_offset(end, gpui_base::text::CaretAffinity::Upstream)
                 && at.size.height <= px(48.)
             {
+                if let Some(timing) = &timing
+                    && end > 0
+                    && !view.rendered_text().source().trim().is_empty()
+                    && window.content_mask().bounds.intersects(&at)
+                {
+                    timing.painted();
+                }
                 let height = at.size.height * 0.75;
                 let x = (at.left() + px(2.)).min(bounds.right() - px(3.));
                 let origin = point(x, at.center().y - height * 0.5);

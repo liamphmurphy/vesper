@@ -415,11 +415,12 @@ pub(super) fn client(profile: Profile, demo: bool) -> (Client, Receiver<Result<D
                         }
                         Work::Open(Conversation {
                             existing,
+                            prepare,
                             commands,
                             events,
                         }) => {
                             if let Err(message) =
-                                conversation(&app, existing, commands, &events).await
+                                conversation(&app, existing, prepare, commands, &events).await
                             {
                                 let _ = events.send(Update::Connection(false)).await;
                                 let _ = events.send(Update::Failed(message)).await;

@@ -1209,6 +1209,7 @@ impl MicroVmNodeTurnExecutor {
         &'a self,
         mut ctx: vesper_node::TurnExecutionContext,
         sub: Option<microvm_subagent::MicroVmSubagent>,
+        prepare_only: bool,
     ) -> vesper_node::BoxTurnFuture<'a> {
         Box::pin(async move {
             use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -1232,7 +1233,7 @@ impl MicroVmNodeTurnExecutor {
                 .await
                 .map_err(vesper_node::NodeError::Io)?;
 
-            if !ctx.spec.nix_packages.is_empty() {
+            if !prepare_only && !ctx.spec.nix_packages.is_empty() {
                 self.ensure_nix_packages(&ctx).await;
                 if ctx.cancel.is_cancelled() {
                     return Err(vesper_node::NodeError::Cancelled);
@@ -1348,7 +1349,7 @@ impl MicroVmNodeTurnExecutor {
 
             // A zero-DB main turn reads its changes and pushes its checkpoint
             // itself, with the turn's git credentials.
-            let zero_db_git_env = if self.zero_db() && !is_subagent {
+            let zero_db_git_env = if !prepare_only && self.zero_db() && !is_subagent {
                 self.record_checkout_bases(&ctx.cancel, &ctx.spec).await;
                 Some(launch_env.clone())
             } else {
@@ -1485,8 +1486,7 @@ impl MicroVmNodeTurnExecutor {
             };
             // A session must never inherit a one-shot invocation's files
             // (which can include the prompt) or its environment.
-            let candidate =
-                !is_subagent && ctx.spec.instant_chat && ctx.spec.repo_checkouts.is_empty();
+            let candidate = !is_subagent && ctx.spec.instant_chat;
             let one_shot = |files: &mut HashMap<String, Vec<u8>>,
                             launch_env: &mut HashMap<String, String>| {
                 let inv = adapter
@@ -1521,7 +1521,10 @@ impl MicroVmNodeTurnExecutor {
                     vesper_node::NodeError::InvalidInput(err)
                 }
             };
-            if !is_subagent && let Some(control) = &self.control {
+            if !prepare_only
+                && !is_subagent
+                && let Some(control) = &self.control
+            {
                 let launch = control
                     .start(&ctx.spec, &ctx.cancel, launch_env, sensitive.clone())
                     .await
@@ -1577,6 +1580,8 @@ impl MicroVmNodeTurnExecutor {
             let instant = if candidate && turn_networks.is_empty() {
                 let input = vesper_node::instant::SessionTurn {
                     spec: &ctx.spec,
+                    reusable: true,
+                    prepare_only,
                     ws: &ws,
                     adapter: adapter.as_ref(),
                     turn: &turn,
@@ -1642,6 +1647,9 @@ impl MicroVmNodeTurnExecutor {
                 }
                 None
             };
+            if prepare_only {
+                return Ok(vesper_node::TurnSettlement::default());
+            }
             let (parsed, pump, timed_out, exit_code, nix_manifest, stderr_summary) = if let Some(
                 vesper_node::instant::SessionResult {
                     result,
@@ -1928,7 +1936,17 @@ impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
         &'a self,
         ctx: vesper_node::TurnExecutionContext,
     ) -> vesper_node::BoxTurnFuture<'a> {
-        self.run_turn(ctx, None)
+        self.run_turn(ctx, None, false)
+    }
+
+    fn prepare_chat<'a>(
+        &'a self,
+        ctx: vesper_node::TurnExecutionContext,
+    ) -> vesper_node::BoxTurnFuture<'a> {
+        if self.sessions.has_idle(&ctx.spec.run_id) {
+            return Box::pin(async { Ok(vesper_node::TurnSettlement::default()) });
+        }
+        self.run_turn(ctx, None, true)
     }
 
     fn execute_turn_job<'a>(

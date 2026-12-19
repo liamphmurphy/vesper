@@ -1942,6 +1942,37 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /chats/prepare:
+    post:
+      operationId: prepareChat
+      summary: Prepare an isolated chat session without sending a message
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                chat_id: { type: string, format: uuid }
+                space_id: { type: string, format: uuid }
+                persona_id: { type: string, format: uuid }
+                harness: { $ref: "#/components/schemas/Harness" }
+                model: { type: string }
+                effort: { $ref: "#/components/schemas/ChatEffort" }
+                temporary: { type: boolean }
+      responses:
+        "200":
+          description: Best effort. A new reservation expires after two minutes. Omitted when unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  chat_id: { type: string, format: uuid }
+        default: { $ref: "#/components/responses/Error" }
+
   /chat-attachments:
     post:
       operationId: uploadChatAttachment
@@ -9742,6 +9773,7 @@ components:
     NewChat:
       type: object
       properties:
+        prepared_chat_id: { type: string, format: uuid, description: Optional reservation from prepareChat. Expired or incompatible reservations start cold. }
         title: { type: string, maxLength: 200 }
         harness: { $ref: "#/components/schemas/Harness" }
         model: { type: string, description: "Defaults to the harness's default model in GET /chat-models; auto routes the model per turn (see ChatSession.auto_model)" }

@@ -126,6 +126,7 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     ("GET", "/chat-attachments/{attachmentId}/content"),
     ("GET", "/chats"),
     ("POST", "/chats"),
+    ("POST", "/chats/prepare"),
     ("GET", "/chats/{id}"),
     ("PATCH", "/chats/{id}"),
     ("DELETE", "/chats/{id}"),
@@ -205,6 +206,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/chats/{id}/edit-last", post(edit_last_chat_message))
         .route("/api/v1/chats/{id}/cancel", post(cancel_chat_turn))
+        .route("/api/v1/chats/prepare", post(prepare_chat))
         .route("/api/v1/chats/{id}/compact", post(compact_chat))
         .route("/api/v1/chats/{id}/fork", post(fork_chat))
         .route(
@@ -2689,6 +2691,7 @@ impl From<NewChatMessageReq> for ChatMessageInput {
 
 #[derive(Deserialize)]
 struct CreateChatReq {
+    prepared_chat_id: Option<Uuid>,
     title: Option<String>,
     harness: Option<String>,
     model: Option<String>,
@@ -2703,6 +2706,57 @@ struct CreateChatReq {
     space_id: Option<Uuid>,
     commit_email: Option<String>,
     message: Option<NewChatMessageReq>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrepareChatReq {
+    chat_id: Option<Uuid>,
+    space_id: Option<Uuid>,
+    persona_id: Option<Uuid>,
+    harness: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    temporary: Option<bool>,
+}
+
+async fn prepare_chat(State(state): State<AppState>, ext: Extensions, body: Bytes) -> Handled {
+    let u = acting_user(&ext)?;
+    let b: PrepareChatReq = parse_json(&body)?;
+    let skip = || json_response(StatusCode::OK, &serde_json::json!({}));
+    if !state.node_leases.can_prepare_chat(u.workspace_id) {
+        return Ok(skip());
+    }
+    let chat = if let Some(id) = b.chat_id {
+        own_chat(&state.pool, u, id).await?
+    } else {
+        let Some(chat) = state
+            .runs
+            .reserve_chat(
+                u.workspace_id,
+                u.id,
+                ChatInput {
+                    space_id: b.space_id,
+                    persona_id: b.persona_id,
+                    harness: b.harness.unwrap_or_default(),
+                    model: b.model.unwrap_or_default(),
+                    effort: b.effort.unwrap_or_default(),
+                    temporary: b.temporary.unwrap_or_default(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(ApiError::from)?
+        else {
+            return Ok(skip());
+        };
+        chat
+    };
+    state.node_leases.prepare_chat(u.workspace_id, chat.id);
+    Ok(json_response(
+        StatusCode::OK,
+        &serde_json::json!({"chat_id":chat.id}),
+    ))
 }
 
 async fn create_chat(State(state): State<AppState>, ext: Extensions, body: Bytes) -> Handled {
@@ -2726,6 +2780,17 @@ async fn create_chat(State(state): State<AppState>, ext: Extensions, body: Bytes
         // The person's own first message: its turn may run on host.
         message: b.message.map(|m| ChatMessageInput::from(m).from_person()),
     };
+    if let Some(id) = b.prepared_chat_id
+        && let Ok(Some(chat)) = state
+            .runs
+            .claim_prepared_chat(u.workspace_id, u.id, id, &input)
+            .await
+    {
+        return Ok(json_response(
+            StatusCode::CREATED,
+            &to_chat(&state, u, &chat).await?,
+        ));
+    }
     let chat = state
         .runs
         .start_chat(u.workspace_id, u.id, input)

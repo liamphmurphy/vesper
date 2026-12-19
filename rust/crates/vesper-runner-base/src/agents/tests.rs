@@ -490,6 +490,41 @@ async fn agents_delete_archives_agent() {
 }
 
 #[tokio::test]
+async fn preparation_token_only_allows_discovery_until_send() {
+    let Some(db) = migrated().await else { return };
+    let me = seeded_owner(&db).await;
+    let mut conn = db.pool.acquire().await.unwrap();
+    let ag = ensure_assistant(&mut conn, me.workspace_id).await.unwrap();
+    let (tok, row) = issue_token(&mut conn, ag.id, "policy", "discovery", None, None, None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agent_tokens SET preparation_only=true WHERE id=$1")
+        .bind(row.id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(resolve_token(&mut conn, &tok).await.is_err());
+    assert!(resolve_policy_token(&mut conn, &tok).await.is_err());
+    assert_eq!(
+        tokens::resolve_discovery_token(&mut conn, &tok)
+            .await
+            .unwrap()
+            .kind,
+        tokens::TOKEN_KIND_PREPARATION
+    );
+    sqlx::query("UPDATE agent_tokens SET created_at=now()-interval '3 minutes' WHERE id=$1")
+        .bind(row.id)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(
+        tokens::resolve_discovery_token(&mut conn, &tok)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn agents_tokens() {
     let Some(db) = migrated().await else { return };
     let me = seeded_owner(&db).await;

@@ -161,6 +161,8 @@ async fn exercise(pool: &SessionPool, s: &PreparedTurnSpec) -> Result<Option<Str
         .run(
             SessionTurn {
                 spec: s,
+                prepare_only: s.prompt.is_empty(),
+                reusable: s.isolation != vesper_node_proto::ISOLATION_CONTAINED,
                 ws: &ws,
                 turn: &turn,
                 adapter: adapter.as_ref(),
@@ -259,6 +261,75 @@ async fn registry_reuse_expiry_mismatch_and_recovery() {
         s.instant_chat = false;
         assert!(exercise(&pool, &s).await.unwrap().is_none());
         assert!(pool.0.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn registry_preparation_has_no_prompt_and_send_needs_no_new_process() {
+    for name in HARNESSES {
+        let pool = SessionPool::default();
+        let mut s = spec(name);
+        s.prompt.clear();
+        assert!(exercise(&pool, &s).await.unwrap().is_none());
+        assert!(pool.has_idle(&s.run_id), "{name}");
+        s.prompt = "question".into();
+        s.turn_id = "spawn-failure".into();
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1"),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn registry_repository_session_rechecks_checkout_on_followup() {
+    for name in HARNESSES {
+        let pool = SessionPool::default();
+        let mut s = spec(name);
+        s.repo_checkouts.push(vesper_node_proto::RepoCheckoutSpec {
+            clone_url: "https://example.org/repository.git".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1")
+        );
+        s.resume_session_id = Some("sid".into());
+        s.seq += 1;
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 2")
+        );
+        s.repo_checkouts[0].checkout_ref = Some("other".into());
+        s.seq += 1;
+        assert_eq!(
+            exercise(&pool, &s).await.unwrap().as_deref(),
+            Some("reply 1")
+        );
+        s.seq += 1;
+        s.hydrate_from_checkpoint = true;
+        assert!(exercise(&pool, &s).await.unwrap().is_none());
+        assert!(!pool.has_idle(&s.run_id));
+    }
+}
+
+#[tokio::test]
+async fn turn_scoped_sessions_stream_without_parking() {
+    for name in HARNESSES {
+        let pool = SessionPool::default();
+        let mut s = spec(name);
+        s.isolation = vesper_node_proto::ISOLATION_CONTAINED.into();
+        for seq in 1..=2 {
+            s.seq = seq;
+            assert_eq!(
+                exercise(&pool, &s).await.unwrap().as_deref(),
+                Some("reply 1"),
+                "{name}"
+            );
+            assert!(pool.0.lock().unwrap().is_empty());
+            s.resume_session_id = Some("sid".into());
+        }
     }
 }
 

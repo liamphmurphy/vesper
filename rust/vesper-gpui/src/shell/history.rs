@@ -225,6 +225,7 @@ impl Workspace {
                     author,
                     text,
                     Some(rich::Live {
+                        timing: live.timing.clone(),
                         cards: live.live_cards.clone(),
                         display: live.display(tab.existing.as_deref(), text),
                         writing: !live.interrupted() && !tab.interruptions.stopping(),

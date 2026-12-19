@@ -198,7 +198,7 @@ impl MicroVmNodeTurnExecutor {
             steer_rx,
             event_tx: raw_event_tx,
         };
-        let exec_res = self.run_turn(sub_ctx, Some(sub)).await;
+        let exec_res = self.run_turn(sub_ctx, Some(sub), false).await;
         let tool_calls = forwarder.await.unwrap_or(0);
 
         let settlement = match exec_res {

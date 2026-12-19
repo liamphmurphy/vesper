@@ -153,6 +153,7 @@ pub const DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS: u64 = 15;
 /// A node only holds `TurnComplete`/`TurnCheckpoint` frames for re-delivery
 /// when the server advertised it, so new nodes keep working with old servers.
 pub const NODE_FEATURE_TURN_COMPLETE_ACK: &str = "turn_complete_ack";
+pub const NODE_FEATURE_PREPARE_CHAT: &str = "prepare_chat";
 
 /// Extra `running_leases` entries a node may report beyond its `slot_limit`
 /// (turns still waiting for their completion ack); the control plane ignores
@@ -969,6 +970,10 @@ pub enum ServerFrame {
         lease_ttl_secs: u64,
         server_time: String,
     },
+    /// Optional, prompt-free initialization. This frame grants no turn lease.
+    PrepareChat {
+        spec: Box<PreparedTurnSpec>,
+    },
     AssignTurn {
         lease_id: String,
         lease_ttl_secs: u64,
@@ -1032,6 +1037,7 @@ impl ServerFrame {
         match self {
             Self::Welcome { .. } => "welcome",
             Self::HeartbeatAck { .. } => "heartbeat_ack",
+            Self::PrepareChat { .. } => "prepare_chat",
             Self::AssignTurn { .. } => "assign_turn",
             Self::TurnEventsAck { .. } => "turn_events_ack",
             Self::SteerTurn { .. } => "steer_turn",

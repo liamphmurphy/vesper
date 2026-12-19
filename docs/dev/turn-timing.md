@@ -7,20 +7,29 @@ Where a chat turn's wait goes, from the person pressing send to the first text.
 A turn is leased by the control plane to a Node Link node and run by a
 `TurnExecutor` there (`MicroVmNodeTurnExecutor` in `rust/bins/vesper` for the
 microVM backend, `ProcessTurnExecutor` in `vesper-node` for process/bwrap
-nodes). By default each turn starts a fresh harness process.
+nodes).
 
 ## Instant chat on Node Link
 
-Set `VESPER_INSTANT_CHAT=1` on the control plane (`vesper serve` or
-`vesper app`) to enable session reuse for ordinary chat messages. Update
-the runner too. Older nodes ignore the hint. Remove the setting and restart
-the control plane to return to one-shot invocations.
+Ordinary chat messages use the harness session protocol by default. Update
+the runner and control plane together. Older nodes ignore unsupported hints.
+Set `VESPER_INSTANT_CHAT=0` on the control plane (`vesper serve` or
+`vesper app`) and restart to disable preparation and return to one-shot
+invocations. An explicit `1` also enables the default.
 
-The first Send creates the run, selects the node, resolves permissions and
-prepares its workspace. The node opens an empty session, applies model
-settings and sends the submitted message once. There is no draft transport,
-pre-Send inference or automatic switch of model or effort. The benchmark's
-three seconds of lead time are absent here.
+Opening New Chat or attaching an existing idle chat in GPUI sends a
+best-effort `POST /api/v1/chats/prepare` with the chat ID or selection.
+The request never contains a draft, files or context references. An idle
+microVM node can start the harness handshake for an eligible chat without
+a repository. No turn is queued, no inference runs and the MCP bearer
+only permits discovery until an actual Send. A node handles one preparation
+at a time and drops unfinished preparation for real work.
+
+New reservations are hidden, capped at four per person and expire in two
+minutes. Send never waits for the optional request. It checks the current
+selection, permissions and assignment again. An expired reservation or
+a changed selection can start cold. Automatic model routing waits for
+Send. The submitted prompt goes through the ordinary turn path once.
 
 * The scheduler's existing sticky placement brings follow-ups to the same
   node when available. Each executor keeps up to eight idle sessions for
@@ -32,10 +41,12 @@ three seconds of lead time are absent here.
   cache holds at most 512 grants and zeroizes evicted values. A restart,
   node change, identity change or revocation requires a fresh grant. The
   ordinary token expiration and tool-policy endpoint still apply.
-* Attachments, checkpoint hydration, contained sandboxes, subagents and
-  non-chat jobs use the existing path. The microVM executor also keeps
-  repository and extra-network launches on that path. A process with a
-  reference to the turn's private scratch directory cannot be parked.
+* Repository-backed microVM chats can reuse sessions after Send. Normal
+  checkout, credential, sidecar and checkpoint handling still runs.
+  Contained processes and processes with turn-scoped scratch credentials
+  can stream through the session protocol but are never parked.
+  Attachments, checkpoint hydration, extra microVM networks, subagents and
+  non-chat jobs keep the one-shot path.
 * A missing session on the same node opens with the saved session ID.
   When the scheduler moves the chat to another node, the compiler drops
   that ID and supplies a bounded history of earlier messages. Harnesses
@@ -47,6 +58,16 @@ three seconds of lead time are absent here.
 * Session transcripts store redacted, normalized JSONL events. Raw protocol
   fragments can contain parts of a secret. The output pump holds possible
   secret prefixes until it can safely forward the text.
+
+## Visible streaming in GPUI
+
+For a foreground Send, look for `chat_timing` in desktop stderr. The
+monotonic `send_to_first_delta_ms` measures receipt of nonblank text and
+`send_to_first_paint_ms` measures the first visible streamed Markdown paint
+at the live cursor. Neither includes message content. A turn that settles
+without that paint logs `settled_before_live_paint=true` and whether text
+arrived. This can include background tabs, offscreen replies, rich blocks
+and replies that finish within a frame.
 
 ## The `turn_timing` event
 
@@ -68,9 +89,9 @@ plane adds the part only it can see when it stores the event
 | `total_ms` | control plane | `queue_wait_ms + node_total_ms` |
 
 Stages a turn never reached (a failure while preparing, a turn with no text)
-are `null`. `session_mode` distinguishes `one_shot`, `opened`, `reused` and
-`fallback`, plus `setup_timeout` if setup uses the whole turn budget.
-Only `reused` sets `warm_session` to true. `resume` independently indicates
+are `null`. `session_mode` distinguishes `one_shot`, `stream_only`, `opened`,
+`prepared`, `reused` and `fallback`, plus `setup_timeout` if setup uses the whole turn budget.
+Both `prepared` (opened before Send) and `reused` (follow-up) set `warm_session` to true. `resume` independently indicates
 that the server supplied a session ID. For sessions, `spawn_ms`
 includes checkout or handshake and model configuration.
 
@@ -95,8 +116,8 @@ WHERE payload->>'state' = 'turn_timing' AND payload->>'executor' = 'node'
 GROUP BY 1, 2, 3, 4, 5;
 ```
 
-Compare matched prompts on the same node, model and effort, with and without
-the setting. Include expired sessions and a lost node. Count cancellations and
+Compare matched prompts on the same node, model and effort, with the setting
+explicitly enabled and disabled. Include expired sessions and a lost node. Count cancellations and
 failures from the turn records too, since early failures may have no timing
 event. Measure first readable text at the hub and the client's first paint
 separately. Node timings omit event transport, network transit and rendering.

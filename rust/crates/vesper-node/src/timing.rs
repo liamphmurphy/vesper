@@ -107,7 +107,7 @@ impl TurnTimer {
             "model": spec.model.clone().unwrap_or_default(),
             "effort": spec.effort.clone().unwrap_or_default(),
             "resume": spec.resume_session_id.is_some(),
-            "warm_session": self.session_mode == "reused",
+            "warm_session": matches!(self.session_mode, "reused" | "prepared"),
             "session_mode": self.session_mode,
             "executor": "node",
             "workspace_ms": ms(self.entry, self.workspace_ready),
