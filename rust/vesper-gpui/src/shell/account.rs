@@ -488,7 +488,13 @@ impl Workspace {
         }
     }
 
-    fn register_row(&mut self, row: Value, archived: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn register_row(
+        &mut self,
+        row: Value,
+        archived: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let time = ["last_message_at", "updated_at", "created_at"]
             .iter()
             .find_map(|k| row[*k].as_str()?.parse::<jiff::Timestamp>().ok());
@@ -496,9 +502,13 @@ impl Workspace {
         let running = row["state"] == "running";
         let unread = row["unread"].as_i64().is_some_and(|n| n > 0);
         if let Some(chat) = parse_chat_summary(row) {
+            let space_id = chat.space_id.clone();
             let i = self.register_chat(chat, w, cx);
             let current = self.nav.current() == i;
             let d = &mut self.pages[i];
+            if !d.mutating {
+                d.space_id = space_id;
+            }
             d.options.temporary |= temporary;
             // A send here stamps the chat before the server's row catches up.
             d.last_activity = d.last_activity.max(time);

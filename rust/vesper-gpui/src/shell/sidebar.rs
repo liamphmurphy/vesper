@@ -105,8 +105,18 @@ impl Workspace {
         }
     }
 
+    pub(super) fn active_space(&self) -> Option<&str> {
+        let current = self.nav.current();
+        if current == SPACES {
+            self.space_view.id.as_deref()
+        } else {
+            self.pages[current].space_id.as_deref()
+        }
+    }
+
     fn results(&self, cx: &App) -> Vec<usize> {
         let query = self.search.read(cx).value().trim().to_lowercase();
+        let active_space = self.active_space();
         let mut results = (0..self.pages.len())
             .filter(|&index| {
                 let page = &self.pages[index];
@@ -116,7 +126,18 @@ impl Workspace {
                             !matches!(index, NOTE | SPACES)
                                 && (page.space_id.is_none() || self.account.demo)
                         }
-                        Area::Spaces => !matches!(index, NOTE | SPACES),
+                        Area::Spaces => {
+                            !matches!(index, NOTE | SPACES)
+                                && match active_space {
+                                    Some(space) => page.space_id.as_deref() == Some(space),
+                                    None => {
+                                        page.space_id.is_some()
+                                            || (self.client.is_none()
+                                                && self.nav.current() != SPACES
+                                                && self.spaces.is_empty())
+                                    }
+                                }
+                        }
                         Area::Knowledge => index == NOTE,
                         Area::Saved => page.saved,
                         Area::Home | Area::Library => true,
@@ -455,8 +476,7 @@ impl Workspace {
                                         && !self.is_inline_draft(*index)
                                 })
                                 .count();
-                            let active = self.nav.current() == SPACES
-                                && self.space_view.id.as_ref() == Some(&id);
+                            let active = self.active_space() == Some(id.as_str());
                             div()
                                 .id(("space", i))
                                 .flex()
@@ -551,16 +571,43 @@ impl Workspace {
                             )
                         },
                     )
-                    .when(chats && !self.archive_view && self.offset > 0, |v| {
-                        v.child(
-                            Button::new("more-chats")
-                                .small()
-                                .ghost()
-                                .label("Older chats")
-                                .disabled(self.paging)
-                                .on_click(cx.listener(|this, _, w, cx| this.more_chats(w, cx))),
-                        )
-                    }),
+                    .when(
+                        spaces
+                            && self.active_space().is_some()
+                            && self.space_view.id.as_deref() == self.active_space(),
+                        |v| {
+                            v.when(self.space_view.has_more("chats"), |v| {
+                                v.child(
+                                    Button::new("more-chats")
+                                        .small()
+                                        .ghost()
+                                        .label("Older chats")
+                                        .disabled(self.space_view.is_loading("chats"))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.read_spaces("chats", true, w, cx)
+                                        })),
+                                )
+                            })
+                        },
+                    )
+                    .when(
+                        chats
+                            && !self.archive_view
+                            && self.offset > 0
+                            && !(spaces
+                                && self.active_space().is_some()
+                                && self.space_view.id.as_deref() == self.active_space()),
+                        |v| {
+                            v.child(
+                                Button::new("more-chats")
+                                    .small()
+                                    .ghost()
+                                    .label("Older chats")
+                                    .disabled(self.paging)
+                                    .on_click(cx.listener(|this, _, w, cx| this.more_chats(w, cx))),
+                            )
+                        },
+                    ),
             )
             .when(
                 self.client.is_none()
@@ -822,4 +869,149 @@ fn primary_sections_stay_in_one_row_when_switching_areas(cx: &mut TestAppContext
         ui.simulate_click(target.center(), Default::default());
     }
     ui.run_until_parked();
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn space_sidebar_scopes_chat_list_to_selected_space(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let mut view = None;
+    let handle = cx.open_window(size(px(1200.), px(800.)), |w, cx| {
+        let (client, _) = crate::live::space_fixture_with(cx, |path| match path {
+            "/api/v1/chat-spaces/work" => serde_json::json!({"id":"work","name":"Work"}),
+            "/api/v1/chat-spaces/personal" => {
+                serde_json::json!({"id":"personal","name":"Personal"})
+            }
+            "/api/v1/chats?space=work&persona_id=all&offset=0" => serde_json::json!({
+                "chats": [
+                    {"id":"work-older","title":"Older work chat","space":{"id":"work"},"last_message_at":"2026-12-01T00:00:00Z"},
+                    {"id":"work-new","title":"Work chat","space":{"id":"work"},"last_message_at":"2026-12-03T00:00:00Z"}
+                ],
+                "has_more": false
+            }),
+            "/api/v1/chats?space=personal&persona_id=all&offset=0" => serde_json::json!({
+                "chats": [
+                    {"id":"personal-1","title":"Personal chat","space":{"id":"personal"},"last_message_at":"2026-12-02T00:00:00Z"}
+                ],
+                "has_more": false
+            }),
+            _ => serde_json::json!({
+                "spaces": [
+                    {"id":"work","name":"Work"},
+                    {"id":"personal","name":"Personal"}
+                ],
+                "chats": [],
+                "items": [],
+                "branches": [],
+                "tasks": [],
+                "proposals": [],
+                "result-pins": []
+            }),
+        });
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.client = Some(client);
+            ws.spaces = vec![
+                vesper_app_core::SpaceSummary {
+                    id: "work".into(),
+                    name: "Work".into(),
+                },
+                vesper_app_core::SpaceSummary {
+                    id: "personal".into(),
+                    name: "Personal".into(),
+                },
+            ];
+            ws.register_row(
+                serde_json::json!({"id":"main-1","title":"Main chat","last_message_at":"2026-12-04T00:00:00Z"}),
+                false,
+                w,
+                cx,
+            );
+            ws.register_row(
+                serde_json::json!({"id":"work-new","title":"Work chat","space":{"id":"work"},"last_message_at":"2026-12-03T00:00:00Z"}),
+                false,
+                w,
+                cx,
+            );
+            ws.register_row(
+                serde_json::json!({"id":"personal-1","title":"Personal chat","space":{"id":"personal"},"last_message_at":"2026-12-02T00:00:00Z"}),
+                false,
+                w,
+                cx,
+            );
+            ws
+        });
+        view = Some(ws.clone());
+        gpui_component::Root::new(ws, w, cx)
+    });
+    let view = view.unwrap();
+    let ids = |cx: &mut TestAppContext| {
+        handle
+            .update(cx, |_, _, cx| {
+                view.read_with(cx, |s, cx| {
+                    s.results(cx)
+                        .into_iter()
+                        .filter_map(|i| s.pages[i].existing.clone())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap()
+    };
+
+    // Entering the "work" Space scopes the sidebar chat list to "work" only,
+    // including older chats loaded by the Space's scoped request.
+    handle
+        .update(cx, |_, w, cx| {
+            view.update(cx, |s, cx| s.show_spaces(Some("work".into()), w, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(ids(cx), vec!["work-new", "work-older"]);
+
+    // Switching to "personal" drops "work" and main chats from the sidebar list.
+    handle
+        .update(cx, |_, w, cx| {
+            view.update(cx, |s, cx| s.show_spaces(Some("personal".into()), w, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(ids(cx), vec!["personal-1"]);
+
+    // Opening a chat belonging to "work" directly still scopes the sidebar to "work",
+    // even though space_view was last on "personal".
+    handle
+        .update(cx, |_, w, cx| {
+            view.update(cx, |s, cx| {
+                let work_idx = s
+                    .pages
+                    .iter()
+                    .position(|p| p.existing.as_deref() == Some("work-new"))
+                    .unwrap();
+                s.navigate(work_idx, w, cx);
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(ids(cx), vec!["work-new", "work-older"]);
+
+    // "All spaces" lists only Space chats, never main-window chats.
+    handle
+        .update(cx, |_, w, cx| {
+            view.update(cx, |s, cx| s.show_spaces(None, w, cx))
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(ids(cx), vec!["work-new", "personal-1", "work-older"]);
+
+    // Main Chats area still shows only main-window chats.
+    handle
+        .update(cx, |_, _, cx| {
+            view.update(cx, |s, cx| {
+                s.area = Area::Chats;
+                cx.notify();
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(ids(cx), vec!["main-1"]);
 }
