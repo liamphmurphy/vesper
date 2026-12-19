@@ -17,6 +17,8 @@ use vesper_runner::agents::tokens::Caller;
 use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
 
+#[path = "chat_tools/k8s.rs"]
+mod k8s;
 #[path = "chat_tools/mesh.rs"]
 mod mesh;
 

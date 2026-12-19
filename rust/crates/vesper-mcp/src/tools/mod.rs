@@ -11,6 +11,7 @@ pub mod desktop_copilot;
 pub mod dev_tools;
 pub mod dev_workbench;
 pub mod goals;
+pub mod k8s;
 pub mod knowledge;
 pub mod parity;
 pub mod runs_coord;
@@ -95,7 +96,7 @@ pub const ASIDE_TOOLS: &[&str] = &[
     "fetch_url", "list_messaging_bridges", "list_turn_checkpoints", "list_skill_proposals",
     "list_skill_mining_jobs", "get_pr_gate_config", "validate_gates_yaml",
     "list_installed_packages", "list_home_feed",
-    "get_runner_storage", "desktop_observe", "desktop_screenshot",
+    "get_runner_storage", "k8s_snapshot", "desktop_observe", "desktop_screenshot",
 ];
 
 /// Default-deny MCP surface of a Space Coordinator run (`runs.CoordinatorTools`).
@@ -193,7 +194,7 @@ pub const LEAD_HIDDEN_TOOLS: &[&str] = &[
     "update_space_thread_state", "propose_space_memory", "request_packages",
     "list_installed_packages", "propose_space_packages",
     "list_home_feed", "post_home_card", "dismiss_home_card",
-    "get_runner_storage", "prune_runner_storage",
+    "get_runner_storage", "prune_runner_storage", "k8s_snapshot",
 ];
 
 /// Read-only tools a regular chat's `run_script` program may call.
@@ -999,6 +1000,7 @@ pub fn register_all(reg: &mut ToolRegistry) {
     dev_workbench::register(reg);
     goals::register(reg);
     desktop_copilot::register(reg);
+    k8s::register(reg);
     parity::register(reg);
 }
 

@@ -58,7 +58,7 @@ The result has status (ok, runtime_error, syntax_error, timeout, limit_exceeded)
 
 /// Reports whether `name` returns untrusted external content that taints a script.
 pub fn is_untrusted_script_tool(name: &str) -> bool {
-    name.starts_with("mail_") || UNTRUSTED_SCRIPT_TOOLS.contains(&name)
+    name.starts_with("mail_") || name.starts_with("k8s_") || UNTRUSTED_SCRIPT_TOOLS.contains(&name)
 }
 
 /// Reports whether `tool` is allowed to be invoked inside `run_script` for `run`.
@@ -568,6 +568,7 @@ mod tests {
     #[test]
     fn untrusted_script_tools_match_mail_prefix_and_list() {
         assert!(is_untrusted_script_tool("mail_search"));
+        assert!(is_untrusted_script_tool("k8s_snapshot"));
         assert!(is_untrusted_script_tool("fetch_url"));
         assert!(!is_untrusted_script_tool("whoami"));
     }
