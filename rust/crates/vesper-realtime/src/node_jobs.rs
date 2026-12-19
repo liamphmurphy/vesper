@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
+use vesper_node_proto::harness_caps::harness_compatible;
 use vesper_node_proto::{
     NodeAdminState, NodeJobCancel, NodeJobEvent, NodeJobInput, NodeJobKind, NodeJobRequest,
     NodeJobResult, ServerFrame,
@@ -137,6 +138,19 @@ impl NodeJobDispatcher {
     /// that advertises `kind.capability()` (or wildcard `"job:*"`).
     #[must_use]
     pub fn pick_capable_node(&self, workspace_id: Uuid, kind: NodeJobKind) -> Option<String> {
+        self.pick_capable_node_for_harness(workspace_id, kind, "")
+    }
+
+    /// [`Self::pick_capable_node`] for a job that runs `harness`'s CLI: among
+    /// capable nodes, only those that can run it (see
+    /// [`vesper_node_proto::harness_caps`]), unless none can.
+    #[must_use]
+    pub fn pick_capable_node_for_harness(
+        &self,
+        workspace_id: Uuid,
+        kind: NodeJobKind,
+        harness: &str,
+    ) -> Option<String> {
         let cap = kind.capability();
         let mut candidates = self
             .leases
@@ -148,6 +162,12 @@ impl NodeJobDispatcher {
                     && n.capabilities.iter().any(|c| c == cap || c == "job:*")
             })
             .collect::<Vec<_>>();
+        if candidates
+            .iter()
+            .any(|n| harness_compatible(&n.capabilities, harness))
+        {
+            candidates.retain(|n| harness_compatible(&n.capabilities, harness));
+        }
         candidates.sort_by_key(|n| {
             let active_bonus = usize::from(n.admin_state != NodeAdminState::Active);
             (active_bonus, n.active_slots, n.node_id.clone())
@@ -181,11 +201,25 @@ impl NodeJobDispatcher {
         event_tx: Option<mpsc::UnboundedSender<NodeJobEvent>>,
         timeout: Duration,
     ) -> Result<NodeJobResult, NodeJobError> {
-        let node_id =
-            self.pick_capable_node(workspace_id, req.kind)
-                .ok_or(NodeJobError::NoCapableNode {
-                    capability: req.kind.capability(),
-                })?;
+        self.dispatch_for_harness(workspace_id, "", req, event_tx, timeout)
+            .await
+    }
+
+    /// [`Self::dispatch`] for a job that runs `harness`'s CLI (a model
+    /// listing or usage check), on a node that can run it.
+    pub async fn dispatch_for_harness(
+        &self,
+        workspace_id: Uuid,
+        harness: &str,
+        req: NodeJobRequest,
+        event_tx: Option<mpsc::UnboundedSender<NodeJobEvent>>,
+        timeout: Duration,
+    ) -> Result<NodeJobResult, NodeJobError> {
+        let node_id = self
+            .pick_capable_node_for_harness(workspace_id, req.kind, harness)
+            .ok_or(NodeJobError::NoCapableNode {
+                capability: req.kind.capability(),
+            })?;
         self.dispatch_to_node(&node_id, req, event_tx, timeout)
             .await
     }
@@ -508,6 +542,42 @@ mod tests {
         let nodes = dispatcher.inference_nodes(ws);
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].node_id, "ready");
+    }
+
+    #[tokio::test]
+    async fn harness_jobs_go_to_nodes_that_can_run_the_harness() {
+        let leases = Arc::new(NodeLeaseCoordinator::default());
+        let ws = Uuid::now_v7();
+        let dispatcher = NodeJobDispatcher::new(Arc::clone(&leases));
+        // "a-claude" sorts first and is idle, so it would win without harness routing.
+        let claude = reg(
+            "a-claude",
+            ws,
+            vec!["job:model_list", "harness:claude-code"],
+        );
+        let mut codex = reg("b-codex", ws, vec!["job:model_list", "harness:codex"]);
+        codex.active_slots = 2;
+        let _c1 = leases.register_node(claude).expect("register");
+        let _c2 = leases.register_node(codex).expect("register");
+
+        let pick =
+            |h: &str| dispatcher.pick_capable_node_for_harness(ws, NodeJobKind::ModelList, h);
+        assert_eq!(pick("codex").as_deref(), Some("b-codex"));
+        assert_eq!(pick("claude-code").as_deref(), Some("a-claude"));
+        // No node lists antigravity: any capable node, as before.
+        assert_eq!(pick("antigravity").as_deref(), Some("a-claude"));
+        assert_eq!(
+            dispatcher
+                .pick_capable_node(ws, NodeJobKind::ModelList)
+                .as_deref(),
+            Some("a-claude")
+        );
+
+        // A node listing no harnesses (a microVM node) may run any of them.
+        let _c3 = leases
+            .register_node(reg("0-microvm", ws, vec!["job:model_list"]))
+            .expect("register");
+        assert_eq!(pick("antigravity").as_deref(), Some("0-microvm"));
     }
 
     #[tokio::test]

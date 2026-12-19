@@ -82,6 +82,15 @@ private final class FakeContributedRunnerProcess: ContributedRunnerProcessHandle
     }
 }
 
+/// The node ids the fake remote server reports as connected.
+private final class ConnectedRunnerNodes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: [String] = []
+
+    func set(_ ids: [String]) { lock.withLock { self.ids = ids } }
+    func all() -> [String] { lock.withLock { ids } }
+}
+
 private final class RecordedHTTPRequests: @unchecked Sendable {
     struct Entry: Sendable {
         let method: String
@@ -177,8 +186,12 @@ struct ServerProfileConnectionTests {
     }
 
     /// A fake remote server for the contributed runner tests: mints numbered
-    /// enrollment tokens and accepts `PATCH /runner-nodes/{id}`.
-    private func contributedRunnerClient(_ requests: RecordedHTTPRequests) throws -> APIClient {
+    /// enrollment tokens, accepts `PATCH /runner-nodes/{id}`, and lists the
+    /// `connected` nodes as holding a Node Link session.
+    private func contributedRunnerClient(
+        _ requests: RecordedHTTPRequests,
+        connected: ConnectedRunnerNodes = ConnectedRunnerNodes()
+    ) throws -> APIClient {
         let remoteURL = try #require(URL(string: "https://vesper.tailnet.ts.net"))
         let minted = RecordedHTTPRequests()
         let transport: HTTPTransport = { req in
@@ -191,6 +204,9 @@ struct ServerProfileConnectionTests {
                 minted.record(req)
                 status = 201
                 bodyData = Data(#"{"id":"tok","enrollment_token":"vre_one_time_enroll_secret_\#(minted.all().count)"}"#.utf8)
+            } else if method == "GET" && url.path == "/api/v1/runner-nodes" {
+                let nodes = connected.all().map { ["id": $0, "node_id": $0, "connected": true] as [String: Any] }
+                bodyData = try JSONSerialization.data(withJSONObject: ["nodes": nodes])
             }
             let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
             return (bodyData, resp)
@@ -204,7 +220,8 @@ struct ServerProfileConnectionTests {
         defer { try? FileManager.default.removeItem(at: dataDir) }
 
         let requests = RecordedHTTPRequests()
-        let remoteClient = try contributedRunnerClient(requests)
+        let connected = ConnectedRunnerNodes()
+        let remoteClient = try contributedRunnerClient(requests, connected: connected)
 
         var launchedSpecs: [ContributedRunnerLaunchSpec] = []
         var spawnedHandles: [FakeContributedRunnerProcess] = []
@@ -231,7 +248,8 @@ struct ServerProfileConnectionTests {
                 spawnedHandles.append(handle)
                 return handle
             },
-            autoRestartDelay: nil
+            autoRestartDelay: nil,
+            connectionPollInterval: nil
         )
 
         var profile = crProfileRemoteAuthenticated(
@@ -252,9 +270,10 @@ struct ServerProfileConnectionTests {
             dataDirectory: dataDir,
             onBattery: false
         )
-        #expect(supervisor.status == .running(pid: 4101))
-        #expect(supervisor.roleStatuses[.microvm] == .running(pid: 4101))
-        #expect(supervisor.roleStatuses[.host] == .running(pid: 4102))
+        // Launched, but not shown as connected until the server says so.
+        #expect(supervisor.status == .starting(pid: 4101))
+        #expect(supervisor.roleStatuses[.microvm] == .starting(pid: 4101))
+        #expect(supervisor.roleStatuses[.host] == .starting(pid: 4102))
         #expect(launchedSpecs.map(\.role) == [.microvm, .host])
 
         for (spec, role) in zip(launchedSpecs, ContributedRunnerRole.allCases) {
@@ -291,6 +310,24 @@ struct ServerProfileConnectionTests {
                 .write(to: stateDir.appendingPathComponent("node.json"))
         }
 
+        // Each runner reads as connected once the server holds its session.
+        await supervisor.refreshConnections()
+        #expect(supervisor.status == .starting(pid: 4101))
+        connected.set(["mac-studio-s-mac-microvm"])
+        await supervisor.refreshConnections()
+        #expect(supervisor.roleStatuses[.microvm] == .running(pid: 4101))
+        #expect(supervisor.roleStatuses[.host] == .starting(pid: 4102))
+        #expect(supervisor.status == .starting(pid: 4102))
+        connected.set(["mac-studio-s-mac-microvm", "mac-studio-s-mac-host"])
+        await supervisor.refreshConnections()
+        #expect(supervisor.status == .running(pid: 4101))
+        #expect(supervisor.roleStatuses[.host] == .running(pid: 4102))
+        // A runner that loses its session reads as starting again.
+        connected.set(["mac-studio-s-mac-host"])
+        await supervisor.refreshConnections()
+        #expect(supervisor.roleStatuses[.microvm] == .starting(pid: 4101))
+        connected.set([])
+
         // 2. Switch to battery power while runnerAcOnly == true -> SIGTERM to both, .pausedOnBattery.
         await supervisor.handleBatteryStateChanged(onBattery: true)
         #expect(supervisor.status == .pausedOnBattery)
@@ -300,7 +337,7 @@ struct ServerProfileConnectionTests {
 
         // 3. Return to AC power -> both resume without minting new enrollment tokens.
         await supervisor.handleBatteryStateChanged(onBattery: false)
-        #expect(supervisor.status == .running(pid: 4103))
+        #expect(supervisor.status == .starting(pid: 4103))
         #expect(launchedSpecs.count == 4)
         for resumed in launchedSpecs[2...] {
             #expect(resumed.environment["RUNNER_ENROLL_TOKEN"] == nil)
@@ -321,7 +358,7 @@ struct ServerProfileConnectionTests {
             dataDirectory: dataDir,
             onBattery: false
         )
-        #expect(supervisor.status == .running(pid: 4105))
+        #expect(supervisor.status == .starting(pid: 4105))
         #expect(launchedSpecs.count == 6)
         #expect(!launchedSpecs[4].arguments.contains("--ac-only"))
         #expect(!launchedSpecs[5].arguments.contains("--ac-only"))
@@ -367,7 +404,8 @@ struct ServerProfileConnectionTests {
                 spawned[spec.role, default: []].append(handle)
                 return handle
             },
-            autoRestartDelay: .seconds(60)
+            autoRestartDelay: .seconds(60),
+            connectionPollInterval: nil
         )
         let profile = crProfileRemoteAuthenticated(
             id: "remote-studio",
@@ -394,12 +432,12 @@ struct ServerProfileConnectionTests {
         """#.utf8).write(to: logURL)
         spawned[.microvm]?[0].crash(code: 1)
         await Task.yield()
-        for _ in 0..<50 where supervisor.roleStatuses[.microvm] == .running(pid: 5101) {
+        for _ in 0..<50 where supervisor.roleStatuses[.microvm] == .starting(pid: 5101) {
             try await Task.sleep(for: .milliseconds(10))
         }
 
         #expect(supervisor.roleStatuses[.microvm] == .error("start the microVM backend: microvm kernel (vmlinux) not found"))
-        #expect(supervisor.roleStatuses[.host] == .running(pid: 5102))
+        #expect(supervisor.roleStatuses[.host] == .starting(pid: 5102))
         #expect(supervisor.status == .error("microVM runner: start the microVM backend: microvm kernel (vmlinux) not found"))
 
         // Nothing restarts it (or mints a token) before its backoff is up.

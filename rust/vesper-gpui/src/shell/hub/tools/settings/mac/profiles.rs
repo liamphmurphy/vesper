@@ -1286,6 +1286,13 @@ fn contributed_runner_status_lines(status: &Value, server: &str) -> Vec<(String,
                 MUTED,
             )),
             Some("enrolling") => Some((named(&format!("enrolling with {server}…")), MUTED)),
+            Some("starting") => Some((
+                named(&format!(
+                    "started (PID {}), waiting for {server} to confirm the connection…",
+                    state["pid"].as_i64().unwrap_or_default()
+                )),
+                MUTED,
+            )),
             Some("running") => Some((
                 named(&format!(
                     "connected (PID {}).",
@@ -1327,6 +1334,29 @@ mod runner_status_tests {
             vec![
                 ("microVM runner: kernel not found".to_owned(), RED),
                 ("Host runner: connected (PID 42).".to_owned(), GREEN),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_launched_runner_reads_as_connected_only_once_the_server_confirms() {
+        let status = json!({
+            "state": "starting",
+            "pid": 7,
+            "runners": [
+                {"role": "microvm", "label": "microVM", "state": "starting", "pid": 7},
+                {"role": "host", "label": "Host", "state": "running", "pid": 8},
+            ],
+        });
+        assert_eq!(
+            contributed_runner_status_lines(&status, "gke"),
+            vec![
+                (
+                    "microVM runner: started (PID 7), waiting for gke to confirm the connection…"
+                        .to_owned(),
+                    MUTED
+                ),
+                ("Host runner: connected (PID 8).".to_owned(), GREEN),
             ]
         );
     }

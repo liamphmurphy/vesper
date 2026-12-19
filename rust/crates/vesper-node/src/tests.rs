@@ -3480,3 +3480,37 @@ async fn codex_one_shot_turn_closes_stdin_so_exec_does_not_hang() {
     assert_eq!(settled.session_id.as_deref(), Some("th_stdin_eof"));
     assert_eq!(settled.final_text.trim(), "codex-ok");
 }
+
+#[test]
+fn process_node_advertises_the_harnesses_whose_cli_it_finds() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let agy = bin.join("agy");
+    std::fs::write(&agy, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let claude = dir.path().join("claude-override");
+    std::fs::write(&claude, "#!/bin/sh\n").unwrap();
+
+    let mut cfg = crate::executor::ProcessTurnExecutorConfig::from_env(dir.path());
+    cfg.binary_overrides = [
+        ("claude".to_owned(), claude),
+        ("codex".to_owned(), dir.path().join("missing-codex")),
+    ]
+    .into_iter()
+    .collect();
+    cfg.extra_env
+        .insert("PATH".into(), bin.to_string_lossy().into_owned());
+
+    // Claude by its override, agy on PATH; codex's override doesn't exist,
+    // and local runs in vesper itself.
+    assert_eq!(
+        cfg.harness_capabilities(),
+        vec![
+            "harness:claude-code".to_owned(),
+            "harness:antigravity".to_owned(),
+            "harness:local".to_owned(),
+        ]
+    );
+}

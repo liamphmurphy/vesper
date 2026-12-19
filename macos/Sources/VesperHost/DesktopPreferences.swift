@@ -175,6 +175,8 @@ import VesperCore
             ["state": "stopped"]
         case .enrolling:
             ["state": "enrolling"]
+        case .starting(let pid):
+            ["state": "starting", "pid": Int(pid)]
         case .running(let pid):
             ["state": "running", "pid": Int(pid)]
         case .pausedOnBattery:

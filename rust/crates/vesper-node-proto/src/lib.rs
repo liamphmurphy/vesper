@@ -6,6 +6,7 @@
 //! Apple XCFramework) so runner-node protocol changes never invalidate
 //! `VesperClientFFI` or trigger Swift/iOS rebuilds.
 
+pub mod harness_caps;
 pub mod runner_node;
 
 pub use runner_node::*;

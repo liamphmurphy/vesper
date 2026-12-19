@@ -18,6 +18,8 @@ use vesper_runner::engine::signin::{build_antigravity_auth_bundle, is_antigravit
 use vesper_runner::engine::storage::RunnerStorageBackend as _;
 use vesper_runner::engine::usage_checks::node_usage_output;
 
+pub mod process_utility;
+
 /// Builds a [`NodeJobRegistry`] with all 10 host job handlers backed by `mv`.
 #[must_use]
 pub fn build_microvm_job_registry(mv: Arc<MicroVm>) -> NodeJobRegistry {

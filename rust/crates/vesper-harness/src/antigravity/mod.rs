@@ -457,6 +457,7 @@ impl Harness for Antigravity {
             images: ImageInputSupport::Both,
             reports_context_tokens: true,
             loads_workspace_rules: true,
+            cli: Some("agy"),
         }
     }
 
