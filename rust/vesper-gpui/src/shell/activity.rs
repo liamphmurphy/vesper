@@ -91,13 +91,18 @@ fn hydrate(doc: &mut Document) -> bool {
 
 impl Workspace {
     pub(super) fn sync_activity(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let doc = &mut self.pages[i];
+        let doc = &self.pages[i];
         if doc.deleted {
             return;
         }
         let Some(chat) = doc.existing.clone().filter(|s| valid(s)) else {
             return;
         };
+        // A mid-turn refresh replaces message rows with server copies that
+        // only carry has_character, so restore portraits before the busy
+        // early return below.
+        self.sync_characters(i, w, cx);
+        let doc = &mut self.pages[i];
         let busy = doc.session.as_ref().is_some_and(|s| s.busy);
         let a = &mut doc.activity;
         if busy && a.busy {
@@ -120,7 +125,6 @@ impl Workspace {
         a.stage = Default::default();
         let previous = a.live.take();
         let recent = doc.items.iter().rev().find_map(|m| m.run_id.clone());
-        self.sync_characters(i, w, cx);
         if busy {
             self.find_live_run(i, chat, w, cx);
         } else if let Some(run) = recent.or(previous) {
@@ -128,7 +132,9 @@ impl Workspace {
         }
     }
 
-    fn sync_characters(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+    /// Persona summaries carry only `has_character`; every write of server
+    /// persona JSON must come through here or portraits fall back to initials.
+    pub(super) fn sync_characters(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let doc = &mut self.pages[i];
         if !hydrate(doc) || doc.activity.fetching {
             return;
