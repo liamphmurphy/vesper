@@ -1,6 +1,12 @@
-# Resume the Instant chat spike
+# Instant chat on Node Link
 
-The goal is to make ordinary Vesper conversations feel immediate while keeping the selected harness, conversation history and ability to do agent work. The experiments are complete. The next decision is how to integrate session reuse into Node Link. **Normal chats still start a fresh harness per turn.** Deploying this branch to GKE will not turn on Instant mode.
+For the implementation, rollout setting and measurement plan, see
+[Turn timing](../../docs/dev/turn-timing.md). The original experiments below
+measure a separate test executor. Their results predate production integration.
+
+## Original experiment handoff
+
+The goal is to make ordinary Vesper conversations feel immediate while keeping the selected harness, conversation history and ability to do agent work. During the original experiments, normal chats started a fresh harness per turn. The benchmark used a separate Node Link executor.
 
 ## Start in a new Vesper chat
 

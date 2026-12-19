@@ -93,6 +93,40 @@ impl Redactor {
         self.needles.is_empty()
     }
 
+    /// Consume only a safe prefix. Hold back any trailing prefix of a
+    /// secret, even when a shorter secret is already a complete match.
+    pub(crate) fn stream(&self, pending: &mut String, delta: &str) -> String {
+        pending.push_str(delta);
+        let mut rest = pending.as_str();
+        let mut safe = String::new();
+        while !rest.is_empty() {
+            let Some(pos) = rest.find(|ch| self.needles.iter().any(|n| n.starts_with(ch))) else {
+                safe.push_str(rest);
+                rest = "";
+                break;
+            };
+            safe.push_str(&rest[..pos]);
+            rest = &rest[pos..];
+            if self
+                .needles
+                .iter()
+                .any(|n| n.len() > rest.len() && n.starts_with(rest))
+            {
+                break;
+            }
+            if let Some(n) = self.needles.iter().find(|n| rest.starts_with(n.as_str())) {
+                safe.push_str(REDACTED);
+                rest = &rest[n.len()..];
+            } else {
+                let Some(ch) = rest.chars().next() else { break };
+                safe.push(ch);
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+        pending.drain(..pending.len() - rest.len());
+        safe
+    }
+
     /// `text` with every secret replaced by [`REDACTED`].
     pub(crate) fn redact(&self, text: &str) -> String {
         if !self.needles.iter().any(|n| text.contains(n.as_str())) {

@@ -1002,6 +1002,23 @@ impl MicroVm {
             .clone()
     }
 
+    /// Persistent processes do not exit at turn boundaries. Sample the
+    /// same manifest for the per-turn control service without booting a VM.
+    pub async fn chat_nix_manifest(&self, run_id: &str) -> Option<Vec<u8>> {
+        let rvm = lock(&self.st.runs).vms.get(run_id)?.clone();
+        let client = rvm.st.lock().await.vm.as_ref()?.client();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            client.read_file(
+                &path_join(HOME_PATH, ".nix-profile/manifest.json"),
+                MAX_NIX_MANIFEST_BYTES,
+            ),
+        )
+        .await
+        .ok()?
+        .ok()
+    }
+
     pub(crate) async fn acquire_vm(
         &self,
         ctx: &CancellationToken,

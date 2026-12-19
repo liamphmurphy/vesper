@@ -209,6 +209,8 @@ pub enum ImageInputSupport {
 pub struct HarnessCapabilities {
     pub sessions: bool,
     pub persistent_sessions: bool,
+    /// Can a newly launched CLI restore history from a session ID?
+    pub restores_session: bool,
     pub steer_mode: SteerMode,
     pub images: ImageInputSupport,
     pub reports_context_tokens: bool,

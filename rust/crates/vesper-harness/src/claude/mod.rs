@@ -352,6 +352,7 @@ impl Harness for ClaudeCode {
         HarnessCapabilities {
             sessions: true,
             persistent_sessions: true,
+            restores_session: true,
             steer_mode: SteerMode::Push,
             images: ImageInputSupport::InlineBytes,
             reports_context_tokens: true,

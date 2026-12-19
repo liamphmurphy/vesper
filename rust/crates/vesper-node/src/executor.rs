@@ -142,6 +142,10 @@ pub struct TurnSettlement {
 
 /// Pluggable turn execution engine driven by [`crate::link::NodeLinkClient`].
 pub trait TurnExecutor: Send + Sync + 'static {
+    /// Drop idle processes on disconnect. Active turns still follow Node
+    /// Link's existing lease recovery and event replay protocol.
+    fn clear_idle_sessions(&self) {}
+
     fn execute_turn<'a>(&'a self, ctx: TurnExecutionContext) -> BoxTurnFuture<'a>;
 
     fn execute_turn_job<'a>(
@@ -285,11 +289,26 @@ impl ProcessTurnExecutorConfig {
 /// wrapped in Linux `bwrap`) while streaming [`RunnerTurnEvent`]s.
 #[derive(Debug, Clone)]
 pub struct ProcessTurnExecutor {
+    sessions: crate::instant::SessionPool,
     cfg: ProcessTurnExecutorConfig,
     blobs: Option<Arc<NodeCasBlobClient>>,
     /// Runs with a live `contained` turn on this node (count of turns): its
     /// subagent and gate jobs run contained too.
     contained_runs: Arc<std::sync::Mutex<BTreeMap<String, usize>>>,
+}
+
+struct ChatChild(tokio::process::Child);
+
+impl crate::instant::SessionGuard for ChatChild {
+    fn alive(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for ChatChild {
+    fn drop(&mut self) {
+        kill_group_remnants(self.0.id());
+    }
 }
 
 /// Marks a run contained while its turn executes.
@@ -348,6 +367,7 @@ impl ProcessTurnExecutor {
             cfg,
             blobs,
             contained_runs: Arc::default(),
+            sessions: Default::default(),
         };
         crate::sandbox::make_process_undumpable();
         exec.sweep_stale_turn_scratch();
@@ -731,6 +751,100 @@ impl ProcessTurnExecutor {
                 system_append: spec.system_append.clone().unwrap_or_default(),
                 config_tag,
             };
+
+            if spec.instant_chat
+                && subagent.is_none()
+                && mode != NodeSandboxMode::Contained
+                && !launch_env_base
+                    .values()
+                    .any(|v| v.contains(turn_scratch.to_string_lossy().as_ref()))
+                && let Some(timer) = timer.as_deref_mut()
+            {
+                let input = crate::instant::SessionTurn {
+                    spec,
+                    adapter: adapter.as_ref(),
+                    ws: &ws,
+                    turn: &turn,
+                    redactor: redactor.clone(),
+                    env: launch_env.clone(),
+                    cancel,
+                    timer,
+                    tx: event_tx,
+                    steer: steer_rx,
+                };
+                let cache_dir = cache_dir.clone();
+                let session = self
+                    .sessions
+                    .run(input, |inv, env| async move {
+                        for (path, content) in inv.files {
+                            let rel = validate_safe_relative_path(&path)?;
+                            safe_fs::write_file_in_root(workspace_dir, &rel, &content, 0o600)?;
+                        }
+                        let mut argv = inv.argv;
+                        if let Some(program) = argv.first_mut()
+                            && let Some(name) =
+                                Path::new(program).file_name().and_then(|s| s.to_str())
+                            && let Some(bin) = self.cfg.binary_overrides.get(name)
+                        {
+                            *program = bin.to_string_lossy().into_owned();
+                        }
+                        let binds = SandboxBinds {
+                            chdir: workspace_dir.to_owned(),
+                            rw: vec![workspace_dir.to_owned(), cache_dir.clone()],
+                            ro: Vec::new(),
+                        };
+                        let argv = self.wrap_command_argv(
+                            mode,
+                            &binds,
+                            argv,
+                            &ContainedNet::default(),
+                            None,
+                        )?;
+                        let mut cmd = Command::new(&argv[0]);
+                        cmd.args(&argv[1..])
+                            .current_dir(workspace_dir)
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::null());
+                        configure_agent_command(&mut cmd, &env);
+                        let mut child = ChatChild(cmd.spawn()?);
+                        let io = vesper_harness::session::SessionIo {
+                            stdin: Box::new(child.0.stdin.take().ok_or_else(|| {
+                                NodeError::Protocol("missing session stdin".into())
+                            })?),
+                            stdout: Box::new(child.0.stdout.take().ok_or_else(|| {
+                                NodeError::Protocol("missing session stdout".into())
+                            })?),
+                        };
+                        Ok((io, Box::new(child) as Box<dyn crate::instant::SessionGuard>))
+                    })
+                    .await?;
+                if let Some(crate::instant::SessionResult {
+                    result,
+                    pump,
+                    timed_out,
+                }) = session
+                {
+                    return Ok((
+                        TurnSettlement {
+                            session_id: settled_session_id(
+                                &result,
+                                spec.resume_session_id.as_ref(),
+                            ),
+                            exit_code: Some(if timed_out {
+                                124
+                            } else {
+                                i32::from(result.is_error)
+                            }),
+                            usage: harness_usage(&result, true),
+                            final_text: result.final_text,
+                            error: result.is_error.then_some(result.error),
+                            ..Default::default()
+                        },
+                        pump.into_transcript(),
+                    ));
+                }
+            }
 
             let inv = adapter
                 .invocation(&ws, &turn)
@@ -2216,8 +2330,15 @@ fn resolve_harness_kind(backend: &str) -> Option<HarnessKind> {
 }
 
 impl TurnExecutor for ProcessTurnExecutor {
+    fn clear_idle_sessions(&self) {
+        self.sessions.clear();
+    }
+
     fn execute_turn<'a>(&'a self, mut ctx: TurnExecutionContext) -> BoxTurnFuture<'a> {
         Box::pin(async move {
+            if !ctx.spec.instant_chat || ctx.cancel.is_cancelled() {
+                self.sessions.invalidate(&ctx.spec.run_id);
+            }
             if ctx.cancel.is_cancelled() {
                 return Err(NodeError::Cancelled);
             }

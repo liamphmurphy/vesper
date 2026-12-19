@@ -453,6 +453,7 @@ impl Harness for Antigravity {
         HarnessCapabilities {
             sessions: true,
             persistent_sessions: true,
+            restores_session: true,
             steer_mode: SteerMode::ExternalClaim,
             images: ImageInputSupport::Both,
             reports_context_tokens: true,

@@ -150,10 +150,6 @@ async fn decide<R: AsyncRead + Unpin>(
         stdin.read_to_end(&mut raw).await?;
         serde_json::from_slice(&raw).map_err(|e| Unavailable::Event(e.to_string()))?
     };
-    let token = env
-        .token
-        .as_deref()
-        .ok_or(Unavailable::Env("VESPER_POLICY_TOKEN"))?;
     let Value::Object(event) = event else {
         return Err(Unavailable::Event("not an object".into()));
     };
@@ -164,6 +160,39 @@ async fn decide<R: AsyncRead + Unpin>(
         .get("tool_input")
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()));
+    request(env, tool, input).await
+}
+
+/// Apply the same endpoint, decision format, redirect restrictions and
+/// failure behavior as the command-line hook to protocol permission calls.
+pub fn session_policy(env: PolicyEnv) -> crate::session::PolicyFn {
+    use crate::session::PolicyDecision;
+    std::sync::Arc::new(move |tool, input| {
+        let env = env.clone();
+        Box::pin(async move {
+            match request(&env, &Value::String(tool), Value::Object(input)).await {
+                Ok(None) => PolicyDecision::Allow,
+                Ok(Some(reason)) => PolicyDecision::Deny(
+                    reason
+                        .as_str()
+                        .unwrap_or("Vesper denied the tool")
+                        .to_owned(),
+                ),
+                Err(_) => PolicyDecision::Deny(POLICY_UNAVAILABLE_REASON.to_owned()),
+            }
+        })
+    })
+}
+
+async fn request(
+    env: &PolicyEnv,
+    tool: &Value,
+    input: Value,
+) -> Result<Option<Value>, Unavailable> {
+    let token = env
+        .token
+        .as_deref()
+        .ok_or(Unavailable::Env("VESPER_POLICY_TOKEN"))?;
     let url = env
         .url
         .as_deref()

@@ -580,6 +580,7 @@ pub(crate) async fn build_remote_microvm_node(
         cancel,
     ));
     let executor: Arc<dyn vesper_node::TurnExecutor> = Arc::new(MicroVmNodeTurnExecutor {
+        sessions: Default::default(),
         workloads: Arc::clone(&workload_handler),
         mv: Arc::clone(&mv),
         blobs,
@@ -1010,9 +1011,31 @@ pub async fn run_app(args: AppArgs, shutdown: Shutdown) -> anyhow::Result<()> {
 mod microvm_remote;
 mod microvm_subagent;
 
+struct GuestSession {
+    process: Arc<dyn vesper_runner::engine::backend::Process>,
+    waiter: tokio::task::JoinHandle<()>,
+}
+
+impl vesper_node::instant::SessionGuard for GuestSession {
+    fn alive(&mut self) -> bool {
+        !self.waiter.is_finished()
+    }
+}
+
+impl Drop for GuestSession {
+    fn drop(&mut self) {
+        // Leave the waiter running. Process::wait releases the VM, syncs
+        // refreshed credentials and removes guest login files.
+        if !self.waiter.is_finished() {
+            let _ = self.process.kill();
+        }
+    }
+}
+
 /// Plane 2 [`vesper_node::TurnExecutor`] driving turns and mid-turn jobs inside
 /// `vesper app`'s booted [`MicroVm`] backend over the loopback Node Link.
 struct MicroVmNodeTurnExecutor {
+    sessions: vesper_node::instant::SessionPool,
     workloads: Arc<crate::node_workloads::MicroVmWorkloadHandler>,
     mv: Arc<MicroVm>,
     blobs: Arc<vesper_node::NodeCasBlobClient>,
@@ -1460,20 +1483,34 @@ impl MicroVmNodeTurnExecutor {
                 system_append: ctx.spec.system_append.clone().unwrap_or_default(),
                 config_tag,
             };
-            let inv = adapter
-                .invocation(&ws, &turn)
-                .map_err(|e| vesper_node::NodeError::Protocol(e.to_string()))?;
-            if inv.argv.is_empty() {
-                return Err(vesper_node::NodeError::Protocol(
-                    "harness invocation returned empty argv".into(),
-                ));
-            }
-            for (rel, content) in inv.files {
-                files.insert(rel, content);
-            }
-            for (k, v) in inv.env {
-                launch_env.insert(k, v);
-            }
+            // A session must never inherit a one-shot invocation's files
+            // (which can include the prompt) or its environment.
+            let candidate =
+                !is_subagent && ctx.spec.instant_chat && ctx.spec.repo_checkouts.is_empty();
+            let one_shot = |files: &mut HashMap<String, Vec<u8>>,
+                            launch_env: &mut HashMap<String, String>| {
+                let inv = adapter
+                    .invocation(&ws, &turn)
+                    .map_err(|e| vesper_node::NodeError::Protocol(e.to_string()))?;
+                if inv.argv.is_empty() {
+                    return Err(vesper_node::NodeError::Protocol(
+                        "harness invocation returned empty argv".into(),
+                    ));
+                }
+                for (rel, content) in inv.files {
+                    files.insert(rel, content);
+                }
+                for (k, v) in inv.env {
+                    launch_env.insert(k, v);
+                }
+
+                Ok(inv.argv)
+            };
+            let argv = if candidate {
+                None
+            } else {
+                Some(one_shot(&mut files, &mut launch_env)?)
+            };
 
             let mut turn_networks = Vec::new();
             let mut session = None;
@@ -1537,119 +1574,217 @@ impl MicroVmNodeTurnExecutor {
                 return Err(vesper_node::NodeError::Cancelled);
             }
 
-            let argv = microvm_subagent::launch_argv(is_subagent, inv.argv);
-            let mut parser = adapter.new_parser(&model_str);
-            // Only a main turn's context is the chat's.
-            let mut pump = vesper_node::HarnessOutputPump::new(redactor.build(), !is_subagent);
-
-            timer.spawn_started();
-            let proc = Backend::start(
-                self.mv.as_ref(),
-                &ctx.cancel,
-                &ctx.spec.run_id,
-                ExecSpec {
-                    // Each subagent gets its own process (and cgroup): a
-                    // shared name would let the first to finish kill the rest.
-                    name: match &sub {
-                        Some(s) => microvm_subagent::process_name(&s.job_id),
-                        None => format!("turn-{}", ctx.spec.seq.max(1)),
-                    },
-                    argv,
-                    env: launch_env,
-                    dir: exec_dir,
-                    files,
-                    networks: turn_networks,
-                },
-            )
-            .await
-            .map_err(vesper_node::NodeError::Io)?;
-            timer.harness_started();
-
-            // One-shot `adapter.invocation()` turns (`codex exec`, `claude -p`,
-            // `agy -p`, `vesper local-harness --prompt-file`) pass the prompt via
-            // argv/file and do not read steer lines from stdin. Closing the guest
-            // stdin immediately prevents `codex exec` from blocking on EOF
-            // ("Reading additional input from stdin...").
-            drop(proc.take_stdin());
-            let stdout = proc.take_stdout().ok_or_else(|| {
-                vesper_node::NodeError::Protocol("microVM process stdout unavailable".into())
-            })?;
-            let stderr = proc.take_stderr();
-            let stderr_task = tokio::spawn(async move {
-                let Some(stderr) = stderr else {
-                    return String::new();
+            let instant = if candidate && turn_networks.is_empty() {
+                let input = vesper_node::instant::SessionTurn {
+                    spec: &ctx.spec,
+                    ws: &ws,
+                    adapter: adapter.as_ref(),
+                    turn: &turn,
+                    env: launch_env.clone().into_iter().collect(),
+                    redactor: redactor.clone(),
+                    cancel: &ctx.cancel,
+                    timer: &mut timer,
+                    tx: &ctx.event_tx,
+                    steer: &mut ctx.steer_rx,
                 };
-                let mut reader = BufReader::new(stderr).lines();
-                let mut lines = std::collections::VecDeque::with_capacity(32);
-                while let Ok(Some(line)) = reader.next_line().await {
-                    if lines.len() == 32 {
-                        lines.pop_front();
-                    }
-                    lines.push_back(line);
-                }
-                lines.into_iter().collect::<Vec<_>>().join("\n")
-            });
-
-            let mut stdout_lines = BufReader::new(stdout).lines();
-            let mut timed_out = false;
-            let mut cancelled = false;
-            let timeout_dur = ctx
-                .spec
-                .timeout_secs
-                .filter(|&s| s > 0)
-                .map(Duration::from_secs);
-            let has_timeout = timeout_dur.is_some();
-            let mut timeout_fut = Box::pin(tokio::time::sleep(
-                timeout_dur.unwrap_or(Duration::from_secs(86_400 * 365)),
-            ));
-
-            loop {
-                tokio::select! {
-                    () = ctx.cancel.cancelled() => {
-                        cancelled = true;
-                        let _ = proc.interrupt();
-                        let _ = proc.kill();
-                        break;
-                    }
-                    () = &mut timeout_fut, if has_timeout => {
-                        timed_out = true;
-                        let _ = proc.interrupt();
-                        let _ = proc.kill();
-                        break;
-                    }
-                    maybe_steer = ctx.steer_rx.recv() => {
-                        if let Some(msg) = maybe_steer {
-                            let _ = ctx.event_tx.send(vesper_node::steered_event(&msg));
+                let mut session_files = files.clone();
+                let cancel = &ctx.cancel;
+                let spec = &ctx.spec;
+                self.sessions
+                    .run(input, |inv, env| async move {
+                        session_files.extend(inv.files);
+                        let process: Arc<dyn vesper_runner::engine::backend::Process> =
+                            Backend::start(
+                                self.mv.as_ref(),
+                                cancel,
+                                &spec.run_id,
+                                ExecSpec {
+                                    name: format!("chat-{}", spec.turn_id),
+                                    argv: microvm_subagent::launch_argv(false, inv.argv),
+                                    dir: String::new(),
+                                    env: env.into_iter().collect(),
+                                    files: session_files,
+                                    networks: vec![],
+                                },
+                            )
+                            .await?
+                            .into();
+                        let stdin = process.take_stdin();
+                        let stdout = process.take_stdout();
+                        if let Some(mut stderr) = process.take_stderr() {
+                            tokio::spawn(async move {
+                                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+                            });
                         }
+                        let wait = process.clone();
+                        let waiter = tokio::spawn(async move {
+                            let _ = wait.wait().await;
+                            wait.close();
+                        });
+                        let guard = GuestSession { process, waiter };
+                        let io = vesper_harness::session::SessionIo {
+                            stdin: stdin.ok_or_else(|| {
+                                vesper_node::NodeError::Protocol("missing guest stdin".into())
+                            })?,
+                            stdout: stdout.ok_or_else(|| {
+                                vesper_node::NodeError::Protocol("missing guest stdout".into())
+                            })?,
+                        };
+                        Ok((
+                            io,
+                            Box::new(guard) as Box<dyn vesper_node::instant::SessionGuard>,
+                        ))
+                    })
+                    .await?
+            } else {
+                if !is_subagent {
+                    self.sessions.invalidate(&ctx.spec.run_id);
+                }
+                None
+            };
+            let (parsed, pump, timed_out, exit_code, nix_manifest, stderr_summary) = if let Some(
+                vesper_node::instant::SessionResult {
+                    result,
+                    pump,
+                    timed_out,
+                },
+            ) = instant
+            {
+                let manifest = if self.control.is_some() {
+                    self.mv.chat_nix_manifest(&ctx.spec.run_id).await
+                } else {
+                    None
+                };
+                let code = i32::from(result.is_error);
+                (result, pump, timed_out, code, manifest, String::new())
+            } else {
+                let argv = match argv {
+                    Some(argv) => argv,
+                    None => one_shot(&mut files, &mut launch_env)?,
+                };
+                let argv = microvm_subagent::launch_argv(is_subagent, argv);
+                let mut parser = adapter.new_parser(&model_str);
+                // Only a main turn's context is the chat's.
+                let mut pump = vesper_node::HarnessOutputPump::new(redactor.build(), !is_subagent);
+
+                timer.spawn_started();
+                let proc = Backend::start(
+                    self.mv.as_ref(),
+                    &ctx.cancel,
+                    &ctx.spec.run_id,
+                    ExecSpec {
+                        // Each subagent gets its own process (and cgroup): a
+                        // shared name would let the first to finish kill the rest.
+                        name: match &sub {
+                            Some(s) => microvm_subagent::process_name(&s.job_id),
+                            None => format!("turn-{}", ctx.spec.seq.max(1)),
+                        },
+                        argv,
+                        env: launch_env,
+                        dir: exec_dir,
+                        files,
+                        networks: turn_networks,
+                    },
+                )
+                .await
+                .map_err(vesper_node::NodeError::Io)?;
+                timer.harness_started();
+
+                // One-shot `adapter.invocation()` turns (`codex exec`, `claude -p`,
+                // `agy -p`, `vesper local-harness --prompt-file`) pass the prompt via
+                // argv/file and do not read steer lines from stdin. Closing the guest
+                // stdin immediately prevents `codex exec` from blocking on EOF
+                // ("Reading additional input from stdin...").
+                drop(proc.take_stdin());
+                let stdout = proc.take_stdout().ok_or_else(|| {
+                    vesper_node::NodeError::Protocol("microVM process stdout unavailable".into())
+                })?;
+                let stderr = proc.take_stderr();
+                let stderr_task = tokio::spawn(async move {
+                    let Some(stderr) = stderr else {
+                        return String::new();
+                    };
+                    let mut reader = BufReader::new(stderr).lines();
+                    let mut lines = std::collections::VecDeque::with_capacity(32);
+                    while let Ok(Some(line)) = reader.next_line().await {
+                        if lines.len() == 32 {
+                            lines.pop_front();
+                        }
+                        lines.push_back(line);
                     }
-                    line_res = stdout_lines.next_line() => {
-                        match line_res {
-                            Ok(Some(line)) => {
-                                if pump.harness_line(parser.as_mut(), &line, &ctx.event_tx) {
-                                    timer.first_text();
+                    lines.into_iter().collect::<Vec<_>>().join("\n")
+                });
+
+                let mut stdout_lines = BufReader::new(stdout).lines();
+                let mut timed_out = false;
+                let mut cancelled = false;
+                let timeout_dur = ctx
+                    .spec
+                    .timeout_secs
+                    .filter(|&s| s > 0)
+                    .map(Duration::from_secs);
+                let has_timeout = timeout_dur.is_some();
+                let mut timeout_fut = Box::pin(tokio::time::sleep(
+                    timeout_dur.unwrap_or(Duration::from_secs(86_400 * 365)),
+                ));
+
+                loop {
+                    tokio::select! {
+                        () = ctx.cancel.cancelled() => {
+                            cancelled = true;
+                            let _ = proc.interrupt();
+                            let _ = proc.kill();
+                            break;
+                        }
+                        () = &mut timeout_fut, if has_timeout => {
+                            timed_out = true;
+                            let _ = proc.interrupt();
+                            let _ = proc.kill();
+                            break;
+                        }
+                        maybe_steer = ctx.steer_rx.recv() => {
+                            if let Some(msg) = maybe_steer {
+                                let _ = ctx.event_tx.send(vesper_node::steered_event(&msg));
+                            }
+                        }
+                        line_res = stdout_lines.next_line() => {
+                            match line_res {
+                                Ok(Some(line)) => {
+                                    if pump.harness_line(parser.as_mut(), &line, &ctx.event_tx) {
+                                        timer.first_text();
+                                    }
+                                }
+                                Ok(None) => break,
+                                Err(err) => {
+                                    let _ = proc.kill();
+                                    proc.close();
+                                    return Err(vesper_node::NodeError::Io(err));
                                 }
                             }
-                            Ok(None) => break,
-                            Err(err) => {
-                                let _ = proc.kill();
-                                proc.close();
-                                return Err(vesper_node::NodeError::Io(err));
-                            }
                         }
                     }
                 }
-            }
 
-            let exit_code = proc.wait().await.unwrap_or(1);
-            // What the turn left in the run's Nix profile teaches the repo's
-            // test recipe; read it before the process is closed.
-            let nix_manifest = proc.nix_manifest();
-            proc.close();
-            let stderr_summary = pump.redact(&stderr_task.await.unwrap_or_default());
+                let exit_code = proc.wait().await.unwrap_or(1);
+                // What the turn left in the run's Nix profile teaches the repo's
+                // test recipe; read it before the process is closed.
+                let nix_manifest = proc.nix_manifest();
+                proc.close();
+                let stderr_summary = pump.redact(&stderr_task.await.unwrap_or_default());
 
-            if cancelled {
-                return Err(vesper_node::NodeError::Cancelled);
-            }
+                if cancelled {
+                    return Err(vesper_node::NodeError::Cancelled);
+                }
+
+                (
+                    parser.result(),
+                    pump,
+                    timed_out,
+                    exit_code,
+                    nix_manifest,
+                    stderr_summary,
+                )
+            };
 
             // Subagent jobs have their own events; only a main turn's wait
             // before its first text is what a person feels.
@@ -1657,7 +1792,6 @@ impl MicroVmNodeTurnExecutor {
                 let _ = ctx.event_tx.send(timer.run_event(&ctx.spec));
             }
 
-            let parsed = parser.result();
             let usage = vesper_node::harness_usage(&parsed, pump.record_context());
             let session_id =
                 vesper_node::settled_session_id(&parsed, ctx.spec.resume_session_id.as_ref());
@@ -1786,6 +1920,10 @@ impl MicroVmNodeTurnExecutor {
 }
 
 impl vesper_node::TurnExecutor for MicroVmNodeTurnExecutor {
+    fn clear_idle_sessions(&self) {
+        self.sessions.clear();
+    }
+
     fn execute_turn<'a>(
         &'a self,
         ctx: vesper_node::TurnExecutionContext,
@@ -2423,6 +2561,7 @@ async fn run_app_with_db(
                                 ));
                             let executor: Arc<dyn vesper_node::TurnExecutor> =
                                 Arc::new(MicroVmNodeTurnExecutor {
+                                    sessions: Default::default(),
                                     workloads: workload_handler.clone(),
                                     mv: Arc::clone(&mv),
                                     blobs: Arc::new(blob_client),

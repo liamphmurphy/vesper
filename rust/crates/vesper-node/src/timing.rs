@@ -23,6 +23,7 @@ pub struct TurnTimer {
     spawn_started: Option<Instant>,
     harness_started: Option<Instant>,
     first_text: Option<Instant>,
+    session_mode: &'static str,
 }
 
 impl TurnTimer {
@@ -40,6 +41,7 @@ impl TurnTimer {
             spawn_started: None,
             harness_started: None,
             first_text: None,
+            session_mode: "one_shot",
         }
     }
 
@@ -51,6 +53,10 @@ impl TurnTimer {
     /// The launch is prepared and the harness process is about to start.
     pub fn spawn_started(&mut self) {
         self.spawn_started.get_or_insert_with(Instant::now);
+    }
+
+    pub(crate) fn session_mode(&mut self, mode: &'static str) {
+        self.session_mode = mode;
     }
 
     /// The harness process is running.
@@ -101,7 +107,8 @@ impl TurnTimer {
             "model": spec.model.clone().unwrap_or_default(),
             "effort": spec.effort.clone().unwrap_or_default(),
             "resume": spec.resume_session_id.is_some(),
-            "warm_session": false,
+            "warm_session": self.session_mode == "reused",
+            "session_mode": self.session_mode,
             "executor": "node",
             "workspace_ms": ms(self.entry, self.workspace_ready),
             "prepare_ms": between(self.workspace_ready, self.spawn_started),
@@ -158,6 +165,7 @@ mod tests {
             spawn_started: spawn.map(at),
             harness_started: harness.map(at),
             first_text: text.map(at),
+            session_mode: "one_shot",
         };
         (t, entry)
     }

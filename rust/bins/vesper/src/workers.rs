@@ -647,10 +647,19 @@ impl AppWorkers {
     /// `TurnJobRequest`s, and schedules turns onto connected runner nodes via
     /// [`vesper_runner::store::node_scheduler`] + [`TurnCompiler`].
     #[must_use]
-    pub fn with_node_leases(
+    pub fn with_node_leases(self, leases: Arc<NodeLeaseCoordinator>, public_url: String) -> Self {
+        self.with_node_leases_and_instant(
+            leases,
+            public_url,
+            std::env::var("VESPER_INSTANT_CHAT").as_deref() == Ok("1"),
+        )
+    }
+
+    pub(crate) fn with_node_leases_and_instant(
         mut self,
         leases: Arc<NodeLeaseCoordinator>,
         public_url: String,
+        instant_chat: bool,
     ) -> Self {
         if let Some(ctx) = self.node_dispatch.take() {
             // Gemini-engine workflow image steps are drawn here, not on a node.
@@ -675,6 +684,7 @@ impl AppWorkers {
                 ));
             let mut compiler =
                 TurnCompiler::with_secret_box(ctx.pool.clone(), ctx.secret_box, public_url)
+                    .with_instant_chat(instant_chat)
                     .with_workflow_gemini(workflow_gemini)
                     .with_blobs(ctx.blobs, ctx.artifact_bucket)
                     .with_chat_refs(vesper_http::chat_ports::canvas_chat_refs())
@@ -3938,6 +3948,7 @@ async fn dispatch_turns_via_scheduler(
         // `TurnCompiler` hydrate whenever a saved checkpoint ref exists.
         let warm_same_node = claimed.decision.warm_affinity && claimed.turn.seq > 1;
         compile_in.hydrate_from_checkpoint_override = warm_same_node.then_some(false);
+        compile_in.node_changed = claimed.decision.failover_from_node_id.is_some();
 
         let (compiled, versions) = match compiler
             .compile_for_dispatch(compile_in, &run, &claimed.turn)

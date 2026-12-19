@@ -171,6 +171,14 @@ impl Spine {
         custom_executor: Option<Arc<dyn TurnExecutor>>,
         workflow_media: Option<Arc<dyn vesper_runner::engine::chat_images::ImageMedia>>,
     ) -> Option<Self> {
+        Self::configured(custom_executor, workflow_media, false).await
+    }
+
+    async fn configured(
+        custom_executor: Option<Arc<dyn TurnExecutor>>,
+        workflow_media: Option<Arc<dyn vesper_runner::engine::chat_images::ImageMedia>>,
+        instant: bool,
+    ) -> Option<Self> {
         let db = match testdb::new().await {
             Ok(db) => db,
             Err(err) if err.is_skip() => return None,
@@ -250,7 +258,7 @@ impl Spine {
             workers = workers.with_workflow_image_media(media);
         }
         let workers = workers
-            .with_node_leases(Arc::clone(&node_leases), base_url.clone())
+            .with_node_leases_and_instant(Arc::clone(&node_leases), base_url.clone(), instant)
             .with_node_jobs(node_jobs, Arc::clone(&node_leases), resolver);
 
         let hold = dir.path().join("release-held-turn");
@@ -1341,4 +1349,75 @@ fn golden_spine_local_completion_preserves_one_copy_of_streamed_text() {
         assert_eq!(live, "Hello world", "partial {partial:?}");
         assert_eq!(stored, [json!("Hello world")]);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn golden_spine_instant_chat_reuses_only_a_live_authorized_session() {
+    let Some(spine) = Spine::configured(None, None, true).await else {
+        return;
+    };
+    // A deterministic bidirectional CLI. It has no state outside the
+    // process, so only an actual reuse can produce "answer 2".
+    std::fs::write(spine._dir.path().join("harness-env"), r#"
+[ -z "$VESPER_TURN_PROMPT" ] || exit 10
+read -r init || exit 11
+echo '{"type":"control_response","response":{"request_id":"init-1","subtype":"success"}}'
+n=0
+while read -r prompt; do
+    n=$((n + 1))
+    echo '{"type":"control_request","request_id":"permit","request":{"subtype":"can_use_tool","tool_name":"mcp__vesper__whoami","input":{}}}'
+    read -r verdict || exit 12
+    case "$verdict" in *'"behavior":"allow"'*) ;; *) exit 13 ;; esac
+    printf '{"type":"assistant","session_id":"test-session","message":{"content":[{"type":"text","text":"answer %s"}]}}\n' "$n"
+    printf '{"type":"result","subtype":"success","session_id":"test-session","result":"answer %s"}\n' "$n"
+done
+exit 0
+"#).unwrap();
+    let chat = spine.new_chat("Instant session").await;
+    spine.post(chat, "first").await;
+    let run = spine.run_id(chat).await;
+    for (seq, expected) in [(1, "answer 1"), (2, "answer 2"), (3, "answer 1")] {
+        if seq == 3 {
+            sqlx::query("UPDATE agent_tokens SET revoked_at=now() WHERE run_id=$1")
+                .bind(run)
+                .execute(&spine.pool)
+                .await
+                .unwrap();
+        }
+        if seq > 1 {
+            spine.post(chat, "continue").await;
+        }
+        let turn = spine.settled_turn(run, seq).await;
+        assert_eq!(turn.exit_code, Some(0));
+        let timing: serde_json::Value = sqlx::query_scalar(
+            "SELECT payload FROM run_events WHERE run_id=$1 AND type='lifecycle' AND payload->>'state'='turn_timing' ORDER BY seq DESC LIMIT 1"
+        ).bind(run).fetch_one(&spine.pool).await.unwrap();
+        assert_eq!(timing["warm_session"], seq == 2, "turn {seq}: {timing}");
+        assert_eq!(spine.reply(turn.id).await.trim(), expected);
+    }
+    // Simulate the scheduler moving a follow-up to a node without
+    // the CLI's disk history. The handoff must exclude later messages.
+    use vesper_runner::engine::turn_compiler::{CompileTurnInput, TurnCompiler};
+    let saved = vesper_runner::store::runs::get_run(&spine.pool, run, spine.workspace_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let second = spine.settled_turn(run, 2).await;
+    let turn = vesper_runner::store::runner::get_turn(&spine.pool, second.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut input = CompileTurnInput::from_run_and_turn(&saved, &turn, Some(chat));
+    assert!(input.resume_session_id.is_some());
+    input.node_changed = true;
+    let spec = TurnCompiler::new(spine.pool.clone(), None, "http://localhost")
+        .with_instant_chat(true)
+        .compile(input)
+        .await
+        .unwrap();
+    assert!(spec.resume_session_id.is_none());
+    assert!(spec.warm_prompt.is_none());
+    assert!(spec.prompt.contains("answer 1"));
+    assert!(!spec.prompt.contains("answer 2"));
+    spine.stop().await;
 }
