@@ -12,6 +12,7 @@ use vesper_runner::runs::goals::{
     CriterionVerdict, GoalCriterion, GoalPauseOption, GoalProgressReport, GoalProposalInput,
     GoalVerdictSubmission, StandingGoalInput, WakeSourceInput,
 };
+use vesper_runner::store::goal_wakes::{GOAL_LIFETIME_STANDING, wisps_enabled};
 
 use super::{ToolContext, ToolDef, ToolRegistry, require_chat};
 use crate::error::McpError;
@@ -19,7 +20,7 @@ use crate::error::McpError;
 pub fn register(reg: &mut ToolRegistry) {
     reg.register(ToolDef::new(
         "propose_goal",
-        "Suggest a Goal mode run (mode='suggestion') or open a pre-filled Goal contract card (mode='contract') for the person to review and start. Use only when a task has a checkable end state AND likely needs 3+ turns (or immediately with mode='contract' when the person says 'keep going until it's done'). For a standing errand with no end state (\"watch my PRs and tell me when CI fails\", \"every morning summarize my inbox\"), set lifetime='standing' with wake_sources and a notify_policy: that drafts a Wisp. Never starts the run on its own.",
+        "Suggest a Goal mode run (mode='suggestion') or open a pre-filled Goal contract card (mode='contract') for the person to review and start. For bounded goals, use only when a task has a checkable end state AND likely needs 3+ turns (or immediately with mode='contract' when the person says 'keep going until it's done'). For an explicit request for an ongoing errand, use lifetime='standing' only after list_wisps returns enabled=true. Include wake_sources and a notify_policy. Never starts the run on its own.",
         json!({
             "type": "object",
             "properties": {
@@ -75,7 +76,7 @@ pub fn register(reg: &mut ToolRegistry) {
                 "lifetime": {
                     "type": "string",
                     "enum": ["bounded", "standing"],
-                    "description": "'standing' for an ongoing errand that wakes, checks and parks instead of finishing (a Wisp). Defaults to 'bounded'."
+                    "description": "'standing' for an ongoing errand (a Wisp), available when list_wisps returns enabled=true. Defaults to 'bounded'."
                 },
                 "notify_policy": {
                     "type": "string",
@@ -263,7 +264,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "list_wisps",
-        "List the person's Wisps (standing goals): each one's status (running, waiting_wake, paused, asleep), ping policy, budget and spend this period, quiet wakes held back, and last wake.",
+        "Check whether Wisps are enabled and list the person's existing Wisps (standing goals), even when disabled. Each entry includes status, ping policy, budget and spend this period, quiet wakes held back, and last wake.",
         json!({
             "type": "object",
             "properties": {
@@ -292,7 +293,7 @@ pub fn register(reg: &mut ToolRegistry) {
 
     reg.register(ToolDef::new(
         "wake_wisp",
-        "Wake one of the person's sleeping or paused Wisps back into its wake loop when they ask; with run_now or a note, it also runs a wake straight away carrying that note.",
+        "When the person asks and list_wisps returns enabled=true, wake one of their sleeping or paused Wisps back into its wake loop. With run_now or a note, it also runs a wake straight away carrying that note.",
         json!({
             "type": "object",
             "properties": {
@@ -310,6 +311,15 @@ pub fn register(reg: &mut ToolRegistry) {
 
 fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, McpError> {
     serde_json::from_value(args).map_err(|e| McpError::invalid(format!("invalid arguments: {e}")))
+}
+
+async fn require_wisps_enabled(ctx: &ToolContext, user_id: Uuid) -> Result<(), McpError> {
+    if !wisps_enabled(&ctx.deps.pool, ctx.caller.agent.workspace_id, user_id).await? {
+        return Err(McpError::forbidden(
+            "wisps_disabled: Enable Wisps in Settings → Personal → Wisps.",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -368,6 +378,13 @@ struct ProposeCriterionArg {
 async fn propose_goal_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: ProposeGoalArgs = parse_args(args)?;
     let scope = require_chat(&ctx.deps, &ctx.caller).await?;
+    if input
+        .lifetime
+        .as_deref()
+        .is_some_and(|lifetime| lifetime.trim().eq_ignore_ascii_case(GOAL_LIFETIME_STANDING))
+    {
+        require_wisps_enabled(&ctx, scope.user_id).await?;
+    }
     let criteria = input
         .criteria
         .into_iter()
@@ -580,16 +597,14 @@ struct ListWispsArgs {
 async fn list_wisps_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
     let input: ListWispsArgs = parse_args(args)?;
     let scope = require_chat(&ctx.deps, &ctx.caller).await?;
+    let workspace_id = ctx.caller.agent.workspace_id;
+    let enabled = wisps_enabled(&ctx.deps.pool, workspace_id, scope.user_id).await?;
     let wisps = ctx
         .deps
         .runs
-        .list_standing_goals(
-            ctx.caller.agent.workspace_id,
-            scope.user_id,
-            input.include_finished,
-        )
+        .list_standing_goals(workspace_id, scope.user_id, input.include_finished)
         .await?;
-    Ok(json!({ "wisps": wisps }))
+    Ok(json!({ "enabled": enabled, "wisps": wisps }))
 }
 
 #[derive(Deserialize)]
@@ -616,17 +631,20 @@ async fn owned_wisp(ctx: &ToolContext, args: Value) -> Result<(WispArgs, Uuid), 
     if !owned {
         return Err(McpError::not_found("no such Wisp"));
     }
-    Ok((input, ws))
+    Ok((input, scope.user_id))
 }
 
 async fn sleep_wisp_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let (input, ws) = owned_wisp(&ctx, args).await?;
+    let (input, _) = owned_wisp(&ctx, args).await?;
+    let ws = ctx.caller.agent.workspace_id;
     let goal = ctx.deps.runs.sleep_goal(ws, input.goal_id).await?;
     serde_json::to_value(goal).map_err(|e| McpError::internal(e.to_string()))
 }
 
 async fn wake_wisp_tool(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
-    let (input, ws) = owned_wisp(&ctx, args).await?;
+    let (input, user_id) = owned_wisp(&ctx, args).await?;
+    require_wisps_enabled(&ctx, user_id).await?;
+    let ws = ctx.caller.agent.workspace_id;
     let goal = ctx
         .deps
         .runs

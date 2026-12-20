@@ -1,5 +1,5 @@
 //! DB-backed integration tests for Phase 0/1 chat, space, history, schedule,
-//! and local model MCP tools registered in `tools::chat`.
+//! local model, and Goal mode MCP tools.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 use vesper_db::testdb;
+use vesper_harness::agentdef::HARNESSES;
 use vesper_mcp::error::McpError;
 use vesper_mcp::{Deps, ToolContext, ToolRegistry};
 use vesper_realtime::hub::Hub;
@@ -16,6 +17,7 @@ use vesper_runner::agents::store::Agent;
 use vesper_runner::agents::tokens::Caller;
 use vesper_runner::localmodel::Service as LocalModelService;
 use vesper_runner::runs::Service as RunsService;
+use vesper_runner::store::goal_wakes::change_wisp_settings;
 
 #[path = "chat_tools/k8s.rs"]
 mod k8s;
@@ -225,6 +227,119 @@ fn registry_has_expected_chat_tools_and_read_only_flags() {
         assert!(!def.description.is_empty(), "empty description for {name}");
         assert_eq!(def.input_schema["type"], "object", "schema for {name}");
     }
+}
+
+#[tokio::test]
+async fn wisp_opt_in_applies_to_all_registered_harnesses() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+    let wisp_chat: Uuid = sqlx::query_scalar(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model)
+         VALUES ($1, 'Existing Wisp', $2, $3, 'claude-code', 'sonnet') RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(h.agent.id)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    let wisp_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO goal_runs
+            (workspace_id, chat_id, lifetime, surface, status, title, original_prompt, verifier_harness)
+         VALUES ($1, $2, 'standing', 'wisp', 'waiting_wake', 'Check CI', 'Watch my PRs', 'codex')
+         RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(wisp_chat)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+
+    let wisp_args = json!({"goal_id": wisp_id});
+    let standing = json!({
+        "mode": "contract",
+        "title": "Watch CI",
+        "lifetime": " Standing ",
+        "notify_policy": "Only when CI fails",
+        "wake_sources": [{"kind": "interval", "interval_sec": 3600}]
+    });
+    let mut revision = 0;
+    for harness in HARNESSES {
+        sqlx::query("UPDATE runs SET harness = $1 WHERE id = $2")
+            .bind(harness)
+            .bind(h.run_id)
+            .execute(&h.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE chat_sessions SET harness = $1 WHERE current_run_id = $2")
+            .bind(harness)
+            .bind(h.run_id)
+            .execute(&h.pool)
+            .await
+            .unwrap();
+
+        let listed = h.call("list_wisps", json!({})).await.unwrap();
+        assert_eq!(listed["enabled"], false, "{harness}");
+        assert_eq!(listed["wisps"][0]["id"], json!(wisp_id), "{harness}");
+
+        let err = h.call("propose_goal", standing.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, McpError::Forbidden(message) if message.contains("wisps_disabled")),
+            "{harness}"
+        );
+        let bounded = h
+            .call(
+                "propose_goal",
+                json!({"mode": "contract", "title": "Fix CI", "criteria": [{"text": "CI passes"}]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bounded["staged"], true, "{harness}");
+
+        let slept = h.call("sleep_wisp", wisp_args.clone()).await.unwrap();
+        assert_eq!(slept["status"], "paused_user", "{harness}");
+        for args in [
+            wisp_args.clone(),
+            json!({"goal_id": wisp_id, "run_now": true, "note": "Check it now"}),
+        ] {
+            let err = h.call("wake_wisp", args).await.unwrap_err();
+            assert!(
+                matches!(err, McpError::Forbidden(message) if message.contains("wisps_disabled")),
+                "{harness}"
+            );
+        }
+        let listed = h.call("list_wisps", json!({})).await.unwrap();
+        assert_eq!(listed["wisps"][0]["status"], "paused_user", "{harness}");
+
+        let enabled_revision = change_wisp_settings(&h.pool, h.ws, h.user, true, revision)
+            .await
+            .unwrap()
+            .unwrap();
+        let listed = h.call("list_wisps", json!({})).await.unwrap();
+        assert_eq!(listed["enabled"], true, "{harness}");
+        let drafted = h.call("propose_goal", standing.clone()).await.unwrap();
+        assert_eq!(drafted["staged"], true, "{harness}");
+        assert_eq!(
+            drafted["proposal"]["draft_contract"]["lifetime"], "standing",
+            "{harness}"
+        );
+        let woken = h.call("wake_wisp", wisp_args.clone()).await.unwrap();
+        assert_eq!(woken["status"], "waiting_wake", "{harness}");
+
+        revision = change_wisp_settings(&h.pool, h.ws, h.user, false, enabled_revision)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let stopped = h.deps.runs.stop_goal_run(h.ws, wisp_id).await.unwrap();
+    assert_eq!(stopped.status, "stopped");
+    let listed = h
+        .call("list_wisps", json!({"include_finished": true}))
+        .await
+        .unwrap();
+    assert_eq!(listed["enabled"], false);
+    assert_eq!(listed["wisps"][0]["status"], "stopped");
 }
 
 #[tokio::test]
