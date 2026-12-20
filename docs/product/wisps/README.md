@@ -6,7 +6,13 @@ Open the [interactive mockups](mockups.html) offline. Each scene uses independen
 
 ## Phase 3 · Opt in, draft and release
 
-**Proposed revision · 20 December 2026.** One PR, in this order. Ship the switch and the Chat review card here. The full feed and companion surfaces follow in Phase 4.
+**20 December 2026.** The first implementation covers the master switch for standing errands, owner checks on the server and Settings on desktop. Automatic release stays unavailable. The new draft and review flow, custom artwork, one-shots and Undo remain planned. The mockups illustrate the intended end state.
+
+### Character design
+
+People can describe a companion when asking for an errand. A sleepy fox can watch builds and a tiny robot can check the calendar. Keep the flame as the default and the shared toolbar symbol. A Persona determines who does the work. The contract determines what it can do. Changing the artwork changes neither.
+
+Preview the artwork alongside the contract. Let the person regenerate it or restore the default without losing edits. Reuse the existing animated SVG support and show the same six activity states across characters. Keep status legible in text and use a still pose with reduced motion. Keep the existing harness characters and tool activity scenes. A Wisp has no care requirements or rewards for checking in.
 
 ### 1. Enforce Off on the server
 
