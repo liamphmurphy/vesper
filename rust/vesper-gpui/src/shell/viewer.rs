@@ -116,7 +116,7 @@ impl Viewer {
     pub fn wrap(&self, body: Div, cx: &App) -> Div {
         self.wrap_keys(body, cx, |_, _, _| {})
     }
-    fn wrap_keys(
+    pub(super) fn wrap_keys(
         &self,
         body: Div,
         cx: &App,

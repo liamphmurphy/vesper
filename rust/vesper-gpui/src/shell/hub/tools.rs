@@ -732,6 +732,9 @@ impl Workspace {
     }
     pub(super) fn tool_loaded(&mut self, key: &'static str, w: &mut Window, cx: &mut Cx) {
         self.settings_loaded(key, w, cx);
+        if key == "Clusters" {
+            self.reload_cluster_releases(w, cx);
+        }
         if key == "Workbook" {
             self.ensure_spreadsheet_editor(w, cx);
             if self.doc_inspector_open && self.document_dock_host().is_some() {
