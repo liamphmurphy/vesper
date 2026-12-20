@@ -660,7 +660,7 @@ pub(super) async fn post_message(
     path: &str,
     data: &Value,
     events: &Sender<Update>,
-) -> Result<()> {
+) -> Result<Option<vesper_app_core::ChatMessageItem>> {
     let result = timeout(
         Duration::from_secs(20),
         app.http()
@@ -677,7 +677,12 @@ pub(super) async fn post_message(
     ) {
         events.send(Update::Rejected).await.ok();
     }
-    result.map(|_| ()).map_err(classify)
+    // Acceptance is authoritative even on an older server with no receipt.
+    let bytes = result.map_err(classify)?;
+    Ok(serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|v| vesper_app_core::api::parse_chat_message(&v["message"]))
+        .filter(|m| m.role == "user" && m.body_md == data["body"]))
 }
 
 pub(super) async fn chat_upload(

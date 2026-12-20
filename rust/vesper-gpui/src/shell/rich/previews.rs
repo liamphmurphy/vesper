@@ -31,6 +31,7 @@ struct Batch {
 struct Photo {
     value: PreviewImageLoad,
     failed: Option<Instant>,
+    presented: std::cell::Cell<Option<Instant>>,
 }
 
 const RETRY: Duration = Duration::from_secs(15);
@@ -77,6 +78,29 @@ impl PreviewCache {
         if let Some((entry, _)) = cache.metadata.iter_mut().find(|(k, _)| *k == key) {
             *entry = format!("{epoch}-0-/api/v1/chat-messages/{message}/link-previews");
         }
+    }
+
+    // Keep the first presentation time with the cached raster. Reopening a
+    // tab or moving from a streaming reply to its saved row must not replay it.
+    pub(super) fn opacity(&self, image: &Image, still: bool, w: &Window, cx: &App) -> f32 {
+        let entries = self.0.borrow();
+        let Some(photo) =
+            entries.images.iter().map(|(_, slot)| slot.read(cx)).find(
+                |p| matches!(&p.value, PreviewImageLoad::Ready(im,_) if im.id() == image.id()),
+            )
+        else {
+            return 1.;
+        };
+        let start = photo.presented.get().unwrap_or_else(Instant::now);
+        photo.presented.set(Some(start));
+        if still {
+            return 1.;
+        }
+        let t = (start.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.);
+        if t < 1. {
+            w.request_animation_frame();
+        }
+        1. - (1. - t).powi(3)
     }
 
     pub(super) fn image(
@@ -126,6 +150,7 @@ impl PreviewCache {
                         Photo {
                             value: PreviewImageLoad::Loading,
                             failed: None,
+                            presented: Default::default(),
                         }
                     })
                 },
@@ -167,9 +192,26 @@ impl Reply {
             (format!("/api/v1/chat-messages/{id}/link-previews"), 0, 0)
         };
         let key = format!("{}-{segment}-{path}", ws.account.epoch);
+        Some(cache.metadata(&client, key, path, revision, w, cx))
+    }
+}
+
+impl PreviewCache {
+    pub(super) fn metadata(
+        &self,
+        client: &crate::live::Client,
+        key: String,
+        path: String,
+        revision: usize,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Value {
+        let plan = path.ends_with("/link-previews");
+        let client = client.clone();
+
         let slot = w.use_keyed_state(key.clone(), cx, |_, cx| {
             retain(
-                &mut cache.0.borrow_mut().metadata,
+                &mut self.0.borrow_mut().metadata,
                 &key,
                 96,
                 |_, _| true,
@@ -192,14 +234,67 @@ impl Reply {
             state.update(cx, |batch, cx| {
                 batch.loading = true;
                 batch.revision = Some(revision);
-                let rx = client.request(Method::GET, path, None);
+                let request = if plan {
+                    format!("{path}?plan=true")
+                } else {
+                    path.clone()
+                };
+                let rx = client.request(Method::GET, request, None);
                 cx.spawn_in(w, async move |this, cx| {
-                    let result = rx.recv().await.ok().and_then(Result::ok);
+                    use futures_util::{StreamExt, stream};
+                    let mut result = rx.recv().await.ok().and_then(Result::ok);
+                    // Older servers ignore the query and return a normal batch.
+                    if plan && let Some(count) = result.as_ref().and_then(|v| v["count"].as_u64()) {
+                        let mut rows = vec![None; count.min(12) as usize];
+                        let mut jobs = stream::iter(0..rows.len())
+                            .map(|i| {
+                                let rx =
+                                    client.request(Method::GET, format!("{path}?index={i}"), None);
+                                async move { (i, rx.recv().await.ok().and_then(Result::ok)) }
+                            })
+                            .buffer_unordered(6);
+                        let mut failed = false;
+                        while let Some((i, response)) = jobs.next().await {
+                            let Some(row) = response.and_then(|v| v["previews"].get(0).cloned())
+                            else {
+                                failed = true;
+                                continue;
+                            };
+                            rows[i] = Some(row);
+                            let ready: Vec<_> = rows.iter().flatten().collect();
+                            let partial = serde_json::json!({"previews":ready});
+                            // Preserve the previous revision's photos while refreshing.
+                            if this
+                                .update_in(cx, |batch, w, cx| {
+                                    let mut visible = partial.clone();
+                                    if let Some(items) = visible["previews"].as_array_mut() {
+                                        for old in
+                                            batch.value["previews"].as_array().into_iter().flatten()
+                                        {
+                                            if !items.iter().any(|r| r["url"] == old["url"]) {
+                                                items.push(old.clone());
+                                            }
+                                        }
+                                    }
+                                    batch.value = visible;
+                                    cx.notify();
+                                    w.refresh();
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                            result = Some(partial);
+                        }
+                        if failed {
+                            result = None;
+                        }
+                    }
                     let _ = this.update_in(cx, |batch, w, cx| {
                         if let Some(value) = result {
                             batch.value = value;
-                        } else if batch.value.is_null() {
-                            batch.value = serde_json::json!({"unavailable":true});
+                        } else {
+                            batch.value["unavailable"] = true.into();
                         }
                         batch.fetched = Some(Instant::now());
                         batch.loading = false;
@@ -210,7 +305,7 @@ impl Reply {
                 .detach();
             });
         }
-        Some(value)
+        value
     }
 }
 
@@ -239,8 +334,14 @@ mod tests {
                 doc.items[1].body_md=body.into();
                 doc.meta[1]["body_md"]=body.into();
                 let (client,_)=crate::live::review_fixture_with_image_size(cx,640,480,move |path|{
-                    assert_eq!(path,"/api/v1/chat-messages/reply/link-previews");
-                    count.set(count.get()+1);
+                    let (_,query)=path.split_once('?').unwrap();
+                    if query=="plan=true" {
+                        count.set(count.get()+1);
+                        return json!({"count":2,"previews":[]});
+                    }
+                    // A failed publisher must not erase the other photograph.
+                    if query=="index=0" {return json!({"previews":[]});}
+                    assert_eq!(query,"index=1");
                     json!({"previews":[{"url":"https://example.org/profile","title":"Florence Pugh","image_url":"/api/v1/link-previews/portrait/image"}]})
                 });
                 ws.client=Some(client);

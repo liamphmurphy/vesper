@@ -743,6 +743,19 @@ async fn link_previews_read_the_workspace_link_previews_table() {
     let path = format!("/api/v1/chat-messages/{msg}/link-previews");
     let (st, out) = call(&app, Method::GET, &path, &cookie, None).await;
     assert_eq!(st, StatusCode::OK, "{out}");
+    let (_, plan) = call(
+        &app,
+        Method::GET,
+        &format!("{path}?plan=true"),
+        &cookie,
+        None,
+    )
+    .await;
+    assert_eq!(plan, json!({"count":1,"previews":[]}));
+    let (_, one) = call(&app, Method::GET, &format!("{path}?index=0"), &cookie, None).await;
+    assert_eq!(one, out);
+    let (_, missing) = call(&app, Method::GET, &format!("{path}?index=1"), &cookie, None).await;
+    assert_eq!(missing, json!({"previews":[]}));
     let p = &out["previews"][0];
     assert_eq!(p["url"], url);
     assert_eq!(p["kind"], "site");
@@ -1180,4 +1193,59 @@ async fn artifact_add_version_is_scoped_to_the_workspace() {
             .await
             .unwrap();
     assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn subject_photo_checks_chat_and_web_access_before_cache_hits() {
+    let Some(f) = fixture().await else { return };
+    let app = router(f.state.clone());
+    let cookie = sign_in(&app, &f).await;
+    let (chat, msg) = assistant_reply(&f, "Tell me about Florence Pugh").await;
+    let path = format!("/api/v1/chat-messages/{msg}/subject-photo");
+    let read = || call(&app, Method::GET, &path, &cookie, None);
+    let credit = json!({"entity":"Q22277803","source":"https://commons.wikimedia.org/wiki/File:Portrait.jpg","author":"Test","license":"CC0","license_url":"https://creativecommons.org/publicdomain/zero/1.0/"});
+    sqlx::query("INSERT INTO link_previews (workspace_id,url,kind,title,description,blob_key,image_type) VALUES ($1,'commons:v1:Florence Pugh','image','Florence Pugh',$2,'photo','image/jpeg')")
+        .bind(f.ws).bind(credit.to_string()).execute(&f.db.pool).await.unwrap();
+    assert_eq!(read().await.1, json!({"photo":null}));
+    sqlx::query("UPDATE chat_messages SET role='user' WHERE id=$1")
+        .bind(msg)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.1, json!({"photo":null}));
+    sqlx::query(
+        "UPDATE runs SET resolved_spec=$1 WHERE id=(SELECT run_id FROM chat_messages WHERE id=$2)",
+    )
+    .bind(json!({"harness_options":{"web_search":"true"}}))
+    .bind(msg)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(read().await.1["photo"]["credit"], credit);
+    // The unqualified cache hit must never satisfy a different identity.
+    sqlx::query(
+        "UPDATE chat_messages SET body_md='Tell me about Florence Pugh from Smosh' WHERE id=$1",
+    )
+    .bind(msg)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO link_previews (workspace_id,url,kind) VALUES ($1,'commons:v1:Florence Pugh:Smosh','image')")
+        .bind(f.ws).execute(&f.db.pool).await.unwrap();
+    assert_eq!(read().await.1, json!({"photo":null}));
+    sqlx::query("UPDATE chat_messages SET body_md='Tell me about Florence Pugh' WHERE id=$1")
+        .bind(msg)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    for (temp, local) in [(true, false), (false, true), (false, false)] {
+        sqlx::query("UPDATE chat_sessions SET temporary=$1,local_only=$2 WHERE id=$3")
+            .bind(temp)
+            .bind(local)
+            .bind(chat)
+            .execute(&f.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(read().await.1["photo"].is_null(), temp || local);
+    }
 }

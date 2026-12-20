@@ -468,7 +468,7 @@ impl Workspace {
                 });
             }
             match update {
-                Update::Accepted(text, _)
+                Update::Accepted(text, ..)
                     if dc.sending.as_ref().is_some_and(|(sent, _)| sent == text) =>
                 {
                     if let Some((_, raw)) = dc.sending.take()

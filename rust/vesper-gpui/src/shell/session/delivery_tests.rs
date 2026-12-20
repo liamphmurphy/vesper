@@ -111,7 +111,12 @@ fn check_delivery_layout(cx: &mut TestAppContext, width: f32, mode: &str, text_s
         view.update(cx, |ws, cx| {
             ws.receive(0, Update::Uploaded("receipt-two".into()), w, cx);
             ws.receive(0, Update::Posting, w, cx);
-            ws.receive(0, Update::Accepted("Inspect both".into(), false), w, cx);
+            ws.receive(
+                0,
+                Update::Accepted("Inspect both".into(), false, None),
+                w,
+                cx,
+            );
             let d = &ws.pages[0];
             assert_eq!(d.editor.read(cx).value().as_ref(), "Inspect both");
             assert_eq!(d.options.files[0].name(), "followup.txt");

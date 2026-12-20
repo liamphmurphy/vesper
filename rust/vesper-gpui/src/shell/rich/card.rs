@@ -194,13 +194,13 @@ impl RenderOnce for View {
                     Target::Streaming(_, offset, _) => (String::new(), *offset, hash.finish()),
                     Target::Stored(r) => (r.message.clone()?, r.offset, hash.finish()),
                 };
-                if let Some(entity) = target.states(cx)?.0.borrow().get(&key).cloned() {
+                if let Some(entity) = target.states(cx)?.controls.borrow().get(&key).cloned() {
                     return Some(entity);
                 }
                 let entity = cx.new(|_| controls::State::default());
                 target
                     .states(cx)?
-                    .0
+                    .controls
                     .borrow_mut()
                     .insert(key, entity.clone());
                 Some(entity)
@@ -464,7 +464,7 @@ impl RenderOnce for View {
             Table(v) => displays::table(base, v, &state, &s),
             Tree(v) => displays::file_tree(base, v, &state, &s),
             Chart(v, diagram) => displays::chart(base, v, diagram.as_ref(), &state, &s),
-            Stats(v) => displays::stats(base, v, width, f32::from(window.rem_size()) / 16.),
+            Stats(v) => displays::stats(base, v, width, f32::from(window.rem_size()) / 16., &[]),
             Gauge(v) => planning_cards::gauge(base, v, &state, &s),
             Palette(v) => planning_cards::palette(base, v, &state, &s),
             Diff(v) => displays::diff(base, v, &card.source, &state, &s),
