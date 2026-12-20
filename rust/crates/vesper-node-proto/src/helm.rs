@@ -87,9 +87,49 @@ pub struct HelmPreview {
     pub secrets_omitted: bool,
 }
 
+/// Read-only evidence for one control-plane render. There is deliberately
+/// no authorization bit. Missing or incomplete checks never enable writes.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    Passed,
+    Failed,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MigrationMode {
+    InitContainer,
+    Hook,
+    Disabled,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ControlPlaneReadiness {
+    pub checked_at: i64,
+    pub deployment: Check,
+    pub storage: Check,
+    pub permissions: Check,
+    pub backup: Check,
+    pub backup_at: Option<i64>,
+    pub migration: MigrationMode,
+    pub target_schema: Option<u32>,
+    pub chart_signature: Check,
+    pub image_signature: Check,
+    // Only for correlating the selected pod with the connected server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pod_uid_sha256: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct HelmReview {
     pub installed: Vec<InstalledRelease>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<ControlPlaneReadiness>,
     pub preview: Option<HelmPreview>,
 }
 
@@ -102,7 +142,15 @@ impl HelmReview {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
         };
-        self.installed.len() <= 2
+        self.readiness.as_ref().is_none_or(|r| {
+            request.release == Some(HelmRelease::ControlPlane)
+                && r.checked_at > 0
+                && r.target_schema != Some(0)
+                && r.pod_uid_sha256.as_deref().is_none_or(digest)
+                && r.backup_at.is_none_or(|ts| ts > 0 && ts <= r.checked_at)
+                && (r.backup != Check::Passed
+                    || r.backup_at.is_some_and(|ts| r.checked_at - ts <= 86_400))
+        }) && self.installed.len() <= 2
             && self
                 .installed
                 .iter()
@@ -256,6 +304,7 @@ impl DeployReport {
                         && !plan.preview.secrets_omitted
                         && HelmReview {
                             installed: Vec::new(),
+                            readiness: None,
                             preview: Some(plan.preview.clone()),
                         }
                         .valid_for(&HelmReviewRequest {

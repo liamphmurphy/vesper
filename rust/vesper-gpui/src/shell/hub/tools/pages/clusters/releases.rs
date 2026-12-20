@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) mod deployment;
+mod readiness;
 const KEY: &str = "Helm review";
 
 fn target(data: &Value) -> Option<(&str, &str)> {
@@ -23,6 +24,16 @@ impl Workspace {
     }
 
     pub(super) fn review_release(&mut self, release: Option<&str>, w: &mut Window, cx: &mut Cx) {
+        self.review_at(release, None, w, cx)
+    }
+
+    fn review_at(
+        &mut self,
+        release: Option<&str>,
+        pinned: Option<&str>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
         if self.hub.pending.contains_key("Clusters") {
             return;
         }
@@ -35,7 +46,9 @@ impl Workspace {
             .append_pair("context", context);
         if let Some(name) = release {
             params.append_pair("release", name);
-            if let Some(input) = &self.hub.tools.pages.clusters.chart_version {
+            if let Some(version) = pinned {
+                params.append_pair("version", version);
+            } else if let Some(input) = &self.hub.tools.pages.clusters.chart_version {
                 let version = input.read(cx).value();
                 if !version.trim().is_empty() {
                     params.append_pair("version", version.trim());
@@ -100,6 +113,10 @@ impl Workspace {
                 );
         }
         let review = &data["review"];
+        if review["preview"]["release"] == "vesper" {
+            return changes(stack().gap_3().child(readiness::panel(data, cx)), &review["preview"])
+                .child(meta("The diff compares the installed Helm manifest with the rendered chart. Secrets and hooks are excluded.").whitespace_normal());
+        }
         if self.hub.tools.pages.clusters.deploy.data["report"]["plan"].is_object() {
             return self.deployment_panel(stack(), &review["preview"], cx);
         }
@@ -159,13 +176,12 @@ impl Workspace {
         let preview = &review["preview"];
         if preview.is_object() {
             let release = field(preview, "release");
-            view=view.child(label(format!("Preview · {release} {}",field(preview,"version"))))
-                .child(meta(if release=="vesper"{
-                    "Recreate restarts the single control plane. Check backups and database migrations before upgrading."
-                }else{"Includes the separate runner NetworkPolicy comparison against the cluster."}).text_color(rgb(GOLD)).whitespace_normal());
+            view = view.child(label(format!("Preview · {release} {}", field(preview,"version"))))
+                    .child(meta("Includes the separate runner NetworkPolicy comparison against the cluster.")
+                        .text_color(rgb(GOLD)).whitespace_normal());
             view = changes(view, preview);
         }
-        view.child(meta("Compares the installed Helm manifest with a local render using vesper-infra values. Secrets and Helm hooks are excluded. This preview makes no changes and does not check live drift.").whitespace_normal())
+        view.child(meta("Compares the installed Helm manifest with a local render using vesper-infra values. The resource diff excludes Secrets and Helm hooks. Preview makes no changes.").whitespace_normal())
     }
 }
 

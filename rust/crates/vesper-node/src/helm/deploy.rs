@@ -38,6 +38,16 @@ struct Journal {
     lock: Option<File>,
 }
 
+impl Drop for Journal {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly retain a duplicate descriptor before
+        // exec. Release our lock explicitly at the end of the operation.
+        if let Some(file) = &self.lock {
+            let _ = file.unlock();
+        }
+    }
+}
+
 impl Journal {
     fn open(dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(&dir).map_err(|_| "journal")?;

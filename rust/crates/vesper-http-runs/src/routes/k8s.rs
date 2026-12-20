@@ -14,6 +14,7 @@ use axum::http::{Extensions, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 mod deploy;
+mod readiness;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vesper_node_proto::helm::{HelmRelease, HelmReview, HelmReviewRequest};
@@ -129,12 +130,14 @@ async fn get_releases(
             "Select a Vesper release and a stable chart version such as 0.9.9.",
         ));
     }
-    let respond = |data: Option<HelmReview>, reason: Option<&str>| {
+    let respond = |data: Option<HelmReview>,
+                   reason: Option<&str>,
+                   activity: Option<readiness::Activity>| {
         Ok(json_response(
             StatusCode::OK,
             &serde_json::json!({
                 "tainted":true,"node_id":node,"context":review.context,"namespace":"vesper",
-                "review":data,"reason":reason,"runner_deployment_available": deploy::enabled(&state,user.workspace_id,&node)
+                "review":data,"reason":reason,"control_plane_activity":activity,"runner_deployment_available": deploy::enabled(&state,user.workspace_id,&node)
             }),
         ))
     };
@@ -150,6 +153,7 @@ async fn get_releases(
             Some(
                 "This runner does not advertise Helm review. Install Helm and kubectl, reconnect the runner and retry.",
             ),
+            None,
         );
     }
     let req = NodeJobRequest {
@@ -167,6 +171,7 @@ async fn get_releases(
         return respond(
             None,
             Some("The runner disconnected or timed out. Reconnect and retry."),
+            None,
         );
     };
     if !result.ok || result.kind != NodeJobKind::HelmReview {
@@ -190,9 +195,9 @@ async fn get_releases(
             }
             _ => "Helm review failed. Check the runner and retry.",
         };
-        return respond(None, Some(reason));
+        return respond(None, Some(reason), None);
     }
-    let data = serde_json::from_value::<HelmReview>(result.output)
+    let mut data = serde_json::from_value::<HelmReview>(result.output)
         .ok()
         .filter(|r| r.valid_for(&review))
         .ok_or_else(|| {
@@ -202,7 +207,24 @@ async fn get_releases(
                 "Invalid Helm review from runner",
             )
         })?;
-    respond(Some(data), None)
+    let activity = if let Some(report) = data.readiness.as_mut() {
+        // Consume this correlation hint. Never forward pod identifiers to the client.
+        let uid = report.pod_uid_sha256.take();
+        let local = std::env::var("VESPER_CONTROL_PLANE_POD_UID").ok();
+        if !state.anonymous_api && readiness::same_pod(local.as_deref(), uid.as_deref()) {
+            readiness::activity(
+                &state.pool,
+                user.workspace_id,
+                state.is_migration_commit_in_flight(),
+            )
+            .await
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    respond(Some(data), None, activity)
 }
 
 async fn get_k8s_snapshot(
@@ -617,6 +639,52 @@ mod tests {
         assert_eq!(body["tainted"], true);
         assert_eq!(body["review"]["installed"][0]["revision"], 1);
         assert!(!body.to_string().contains("private"));
+        assert_eq!(
+            call_route(state, uri, test_user(ws), None).await.0,
+            StatusCode::CONFLICT
+        );
+        responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn control_preview_strips_host_evidence_and_rejects_invalid_checks() {
+        let state = test_state();
+        let ws = Uuid::now_v7();
+        let uri = "/api/v1/k8s/releases?context=dev&node_id=host&release=vesper&version=1.2.3";
+        let mut conn = register_node(&state, ws, "host", vec!["job:helm_review"]);
+        let jobs = Arc::clone(&state.node_jobs);
+        let responder = tokio::spawn(async move {
+            for signature in ["unknown", "untrusted text"] {
+                let ServerFrame::NodeJobRequest(req) = conn.rx.recv().await.unwrap() else {
+                    panic!("wrong frame")
+                };
+                assert_eq!(req.kind, NodeJobKind::HelmReview);
+                assert_eq!(req.payload["release"], "vesper");
+                assert!(req.secrets.is_empty());
+                jobs.handle_result("host",NodeJobResult{
+                    job_id:req.job_id, kind:req.kind, ok:true, error:None,
+                    output:json!({
+                        "installed":[],
+                        "preview":{"release":"vesper","version":"1.2.3","chart_sha256":"b".repeat(64),
+                            "values_sha256":"c".repeat(64),"changes":[],"secrets_omitted":false},
+                        "readiness":{
+                            "checked_at":chrono::Utc::now().timestamp(),"deployment":"failed","storage":"unknown",
+                            "permissions":"unknown","backup":"unknown","migration":"init_container",
+                            "chart_signature":signature,"image_signature":"passed","pod_uid_sha256":"d".repeat(64),
+                            "raw":"private values","control_plane_activity":{"turns":42}
+                        }
+                    })
+                });
+            }
+        });
+        let (status, body) = call_route(state.clone(), uri, test_user(ws), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let report = &body["review"]["readiness"];
+        assert_eq!(report["deployment"], "failed");
+        assert!(report.get("pod_uid_sha256").is_none());
+        assert!(report.get("raw").is_none());
+        assert!(report.get("control_plane_activity").is_none());
+        assert!(body["control_plane_activity"].is_null());
         assert_eq!(
             call_route(state, uri, test_user(ws), None).await.0,
             StatusCode::CONFLICT
