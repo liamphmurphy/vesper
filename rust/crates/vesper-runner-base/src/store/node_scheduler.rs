@@ -661,7 +661,7 @@ impl UnplacedReason {
 /// Outcome of [`evaluate_schedule_outcome`]: either a placement or a typed reason.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScheduleOutcome {
-    Placed(ScheduleDecision),
+    Placed(Box<ScheduleDecision>),
     Unplaced(UnplacedReason),
 }
 
@@ -971,13 +971,13 @@ pub fn evaluate_schedule_outcome(
             if healthy_for_warm {
                 if prev.active_slots < prev.slot_limit {
                     let score = score_candidate_node(prev, Some(prev));
-                    return ScheduleOutcome::Placed(ScheduleDecision {
+                    return ScheduleOutcome::Placed(Box::new(ScheduleDecision {
                         node: prev.clone(),
                         warm_affinity: true,
                         hydrate_from_checkpoint: false,
                         failover_from_node_id: None,
                         score,
-                    });
+                    }));
                 }
                 if !reqs.failover_when_full {
                     // Warm owner is alive and eligible, just temporarily at slot capacity;
@@ -994,13 +994,13 @@ pub fn evaluate_schedule_outcome(
             .map(|n| (n, score_candidate_node(n, prev_node)))
             .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))
         {
-            return ScheduleOutcome::Placed(ScheduleDecision {
+            return ScheduleOutcome::Placed(Box::new(ScheduleDecision {
                 node: best.clone(),
                 warm_affinity: false,
                 hydrate_from_checkpoint: true,
                 failover_from_node_id: Some(prev_id.to_owned()),
                 score,
-            });
+            }));
         }
         return ScheduleOutcome::Unplaced(classify_unplaced_reason(nodes, reqs, now));
     }
@@ -1011,13 +1011,13 @@ pub fn evaluate_schedule_outcome(
         .map(|n| (n, score_candidate_node(n, None)))
         .max_by_key(|(n, score)| (*score, Reverse(n.id.as_str())))
     {
-        Some((best, score)) => ScheduleOutcome::Placed(ScheduleDecision {
+        Some((best, score)) => ScheduleOutcome::Placed(Box::new(ScheduleDecision {
             node: best.clone(),
             warm_affinity: false,
             hydrate_from_checkpoint: false,
             failover_from_node_id: None,
             score,
-        }),
+        })),
         None => ScheduleOutcome::Unplaced(classify_unplaced_reason(nodes, reqs, now)),
     }
 }
@@ -1042,7 +1042,7 @@ pub fn evaluate_schedule_decision(
     now: DateTime<Utc>,
 ) -> Option<ScheduleDecision> {
     match evaluate_schedule_outcome(nodes, assigned_node_id, reqs, now) {
-        ScheduleOutcome::Placed(decision) => Some(decision),
+        ScheduleOutcome::Placed(decision) => Some(*decision),
         ScheduleOutcome::Unplaced(_) => None,
     }
 }
