@@ -12218,6 +12218,21 @@ components:
         hostname: { type: string }
         os: { type: string }
         online: { type: boolean, description: "Connected recently and accepting work" }
+    RunnerChoice:
+      type: object
+      required: [id, name, hostname, os, arch, isolation, sandbox_kind, online, slot_limit, active_slots, free_slots]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        hostname: { type: string }
+        os: { type: string }
+        arch: { type: string }
+        isolation: { type: string }
+        sandbox_kind: { type: string, enum: [vm, bwrap, seatbelt, none, unknown] }
+        online: { type: boolean }
+        slot_limit: { type: integer }
+        active_slots: { type: integer }
+        free_slots: { type: integer }
     ChatExecution:
       type: object
       required: [backend, space_default, locked, approval_mode, waiting_for_host, host_run_ids, host_nodes, host_tool_allows]
@@ -12235,6 +12250,14 @@ components:
         contained_run_ids: { type: array, items: { type: string, format: uuid }, description: "The subset of host_run_ids that ran contained" }
         host_nodes: { type: array, items: { $ref: "#/components/schemas/HostNode" }, description: "Enrolled host runner nodes in the workspace" }
         host_tool_allows: { type: array, items: { $ref: "#/components/schemas/HostToolAllow" }, description: "What the person allowed for the rest of this chat on host, oldest first. Installs, sudo and chained commands always ask, so they're never here." }
+        placement_settings_visible: { type: boolean, description: "Any isolation class has at least two enrolled, non-revoked, non-pinned runner nodes" }
+        show_runner_chip: { type: boolean, description: "This chat has at least one online alternative runner in the same isolation class" }
+        assigned_node: { $ref: "#/components/schemas/RunnerChoice", description: "Current segment's assigned runner node" }
+        alternatives: { type: array, items: { $ref: "#/components/schemas/RunnerChoice" }, description: "Other enrolled, non-revoked, non-pinned nodes matching this chat's isolation class and hard requirements" }
+        waiting_for_runner: { type: boolean, description: "A pending turn currently has no eligible online runner" }
+        stranded: { type: boolean, description: "The chat's assigned or pinned runner is unavailable while at least one alternative is online" }
+        waiting_node_name: { type: string, description: "Display name of the unavailable runner when waiting or stranded" }
+        unplaced_reason: { type: string, description: "Typed scheduler reason when a pending turn cannot be placed" }
     HostToolAllow:
       type: object
       required: [tool, program, subcommand, label]

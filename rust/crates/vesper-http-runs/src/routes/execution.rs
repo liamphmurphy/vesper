@@ -84,9 +84,16 @@ async fn get_chat_execution(
 ) -> Handled {
     let u = acting_user(&ext)?;
     let chat_id = parse_uuid(&id, "id")?;
+    let pinned_node_ids: Vec<String> = state
+        .node_leases
+        .connected_nodes(u.workspace_id)
+        .into_iter()
+        .filter(|n| n.pinned_chat_id.is_some())
+        .map(|n| n.node_id)
+        .collect();
     let view = state
         .runs
-        .get_chat_execution(u.workspace_id, u.id, chat_id)
+        .get_chat_execution_with_pinned(u.workspace_id, u.id, chat_id, &pinned_node_ids)
         .await?;
     Ok(json_response(StatusCode::OK, &view))
 }

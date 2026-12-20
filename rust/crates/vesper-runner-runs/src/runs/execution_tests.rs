@@ -950,6 +950,11 @@ async fn a_turn_waiting_for_an_offline_host_runs_in_microvm() {
         .await
         .unwrap();
     assert!(v.waiting_for_host);
+    assert!(v.waiting_for_runner);
+    assert_eq!(v.unplaced_reason.as_deref(), Some("all_offline"));
+    assert!(!v.stranded);
+    assert!(!v.placement_settings_visible);
+    assert!(!v.show_runner_chip);
     assert!(v.waiting_since.is_some());
     let (run, _) = e.current_spec(chat.id).await;
     let v = e
