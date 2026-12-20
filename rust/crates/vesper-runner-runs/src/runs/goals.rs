@@ -182,6 +182,8 @@ pub struct GoalRunCreateInput {
 /// its per-period budget. All optional so a bounded goal ignores it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StandingGoalInput {
+    #[serde(default)]
+    pub character_svg: Option<String>,
     /// bounded (default) | standing.
     #[serde(default)]
     pub lifetime: Option<String>,
@@ -361,6 +363,8 @@ impl From<GoalWakeEvent> for GoalWakeEventView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoalRunView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_svg: Option<String>,
     pub id: Uuid,
     pub chat_id: Uuid,
     pub status: String,
@@ -499,6 +503,7 @@ impl From<GoalRun> for GoalRunView {
         let pause_options = serde_json::from_value(r.pause_options_json).unwrap_or_default();
         Self {
             id: r.id,
+            character_svg: None,
             chat_id: r.chat_id,
             status: r.status,
             title: r.title,
@@ -1268,8 +1273,10 @@ impl Service {
             Some(g) => wake_views(&mut conn, g.id).await?,
             None => (Vec::new(), Vec::new()),
         };
+        let mut goal = goal.map(GoalRunView::from);
+        attach_characters(&mut conn, goal.as_mut_slice()).await?;
         Ok(GoalStateBundle {
-            goal: goal.map(GoalRunView::from),
+            goal,
             iterations,
             proposals,
             suppress_goal_suggestions: suppress,
@@ -1398,6 +1405,9 @@ impl Service {
             } else {
                 instructions
             });
+            if let Some(art) = character(&input.standing)? {
+                draft_contract["character_svg"] = json!(art);
+            }
             draft_contract["lifetime"] = json!(shape.lifetime);
             draft_contract["surface"] = json!(shape.surface);
             draft_contract["budget_period"] = json!(shape.budget_period);
@@ -1608,6 +1618,14 @@ impl Service {
         .map_err(db)?;
 
         if standing {
+            if let Some(art) = character(&standing_in)? {
+                sqlx::query("INSERT INTO wisp_characters (goal_id, character_svg) VALUES ($1, $2)")
+                    .bind(goal.id)
+                    .bind(art)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            }
             // The first wake runs on release; the wake sources take it from there.
             self.insert_wake_sources(&mut tx, &goal, &standing_in.wake_sources)
                 .await?;
@@ -2395,8 +2413,10 @@ async fn goal_bundle(
         .map(GoalIterationView::from)
         .collect();
     let (wake_sources, wake_events) = wake_views(conn, goal.id).await?;
+    let mut goal = GoalRunView::from(goal);
+    attach_characters(conn, std::slice::from_mut(&mut goal)).await?;
     Ok(GoalStateBundle {
-        goal: Some(GoalRunView::from(goal)),
+        goal: Some(goal),
         iterations,
         proposals: Vec::new(),
         suppress_goal_suggestions: false,
@@ -2404,6 +2424,40 @@ async fn goal_bundle(
         wake_sources,
         wake_events,
     })
+}
+
+fn character(input: &StandingGoalInput) -> Result<Option<String>, AppError> {
+    input
+        .character_svg
+        .as_deref()
+        .map(crate::personas::character::check_character_svg)
+        .transpose()
+}
+
+pub(super) async fn attach_characters(
+    conn: &mut PgConnection,
+    goals: &mut [GoalRunView],
+) -> Result<(), AppError> {
+    let ids: Vec<_> = goals
+        .iter()
+        .filter(|g| g.lifetime == GOAL_LIFETIME_STANDING)
+        .map(|g| g.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT goal_id, character_svg FROM wisp_characters WHERE goal_id = ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(conn)
+    .await
+    .map_err(db)?;
+    let mut art: std::collections::HashMap<_, _> = rows.into_iter().collect();
+    for goal in goals {
+        goal.character_svg = art.remove(&goal.id);
+    }
+    Ok(())
 }
 
 /// Checks the standing fields of a create request and turns them into the

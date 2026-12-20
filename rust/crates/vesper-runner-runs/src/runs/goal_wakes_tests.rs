@@ -781,3 +781,42 @@ async fn wisp_review_requires_a_pending_proposal_from_this_chat_and_consent_peri
         1
     );
 }
+
+#[tokio::test]
+async fn wisp_character_is_validated_at_release_and_survives_a_reload() {
+    let Some(e) = env().await else { return };
+    let mut input = ci_wisp();
+    input.goal.standing.character_svg =
+        Some("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' onload='oops'/>".into());
+    assert!(
+        e.svc
+            .create_wisp(e.ws, e.user, input.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        e.svc
+            .list_standing_goals(e.ws, e.user, false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let art = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='25'/></svg>";
+    input.goal.standing.character_svg = Some(art.into());
+    let goal = e
+        .svc
+        .create_wisp(e.ws, e.user, input)
+        .await
+        .unwrap()
+        .goal
+        .unwrap();
+    assert_eq!(goal.character_svg.as_deref(), Some(art));
+    let listed = e
+        .svc
+        .list_standing_goals(e.ws, e.user, false)
+        .await
+        .unwrap();
+    assert_eq!(listed[0].character_svg, goal.character_svg);
+    assert!(!listed[0].original_prompt.contains("<svg"));
+    e._db.close().await;
+}

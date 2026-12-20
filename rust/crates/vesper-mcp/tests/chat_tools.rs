@@ -261,6 +261,7 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
         "mode": "contract",
         "title": "Watch CI",
         "lifetime": " Standing ",
+        "character_svg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='25'/></svg>",
         "instructions": "Check my open PRs in the desktop repository. Exclude drafts.",
         "notify_policy": "Only when CI fails",
         "wake_sources": [{"kind": "interval", "interval_sec": 3600}]
@@ -328,6 +329,17 @@ async fn wisp_opt_in_applies_to_all_registered_harnesses() {
         let contract = &drafted["proposal"]["draft_contract"];
         assert_eq!(
             contract["original_prompt"], standing["instructions"],
+            "{harness}"
+        );
+        assert_eq!(
+            contract["character_svg"], standing["character_svg"],
+            "{harness}"
+        );
+        let mut unsafe_art = standing.clone();
+        unsafe_art["character_svg"] =
+            json!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><script/></svg>");
+        assert!(
+            h.call("propose_goal", unsafe_art).await.is_err(),
             "{harness}"
         );
         assert_eq!(contract["worker_speed"], "fast", "{harness}");

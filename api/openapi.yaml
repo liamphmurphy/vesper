@@ -12999,6 +12999,7 @@ components:
         worker_speed: { type: string, enum: [fast, standard] }
         source: { type: string, description: Where the goal was created (chat, flyout, hotkey...) }
         quiet_wakes: { type: integer, description: Consecutive wakes that ended with a quiet verdict }
+        character_svg: { type: string, nullable: true, description: Optional validated 64×64 Wisp artwork }
         last_wake_at: { type: string, format: date-time, nullable: true }
     GoalIteration:
       type: object
@@ -13209,6 +13210,7 @@ components:
         max_wall_clock_sec: { type: integer, nullable: true }
         stall_threshold: { type: integer, nullable: true }
         auto_continue_sec: { type: integer, nullable: true }
+        character_svg: { type: string, nullable: true, description: Optional validated 64×64 Wisp artwork }
         proposal_id: { type: string, format: uuid, nullable: true }
         lifetime: { type: string, enum: [bounded, standing], nullable: true, description: Defaults to bounded. The fields below apply only when lifetime is standing }
         surface: { type: string, enum: [chat, wisp], nullable: true, description: A Wisp is a standing goal in a hidden chat }
