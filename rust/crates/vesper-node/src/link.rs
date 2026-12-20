@@ -789,7 +789,6 @@ struct SessionState {
     server_acks_completions: bool,
     unacked_completions: BTreeMap<String, UnackedCompletion>,
     admin_state: NodeAdminState,
-    draining: bool,
     drained_tx: watch::Sender<bool>,
     active_slots_tx: watch::Sender<u32>,
 }
@@ -806,7 +805,6 @@ impl SessionState {
             server_acks_completions: false,
             unacked_completions: BTreeMap::new(),
             admin_state: NodeAdminState::Active,
-            draining: false,
             drained_tx,
             active_slots_tx,
         }
@@ -823,9 +821,20 @@ impl SessionState {
     fn sync_gauges(&self) {
         let slots = u32::try_from(self.active_turns.len()).unwrap_or(u32::MAX);
         let _ = self.active_slots_tx.send(slots);
-        if self.draining && self.active_turns.is_empty() {
+        if self.admin_state == NodeAdminState::Draining && self.active_turns.is_empty() {
             let _ = self.drained_tx.send(true);
         }
+    }
+
+    /// Follows the server's admin state both ways: a node set back to active
+    /// after a drain must take turns again on this same session.
+    fn set_admin_state(&mut self, admin_state: NodeAdminState) {
+        self.admin_state = admin_state;
+        if admin_state != NodeAdminState::Draining {
+            self.drained_tx
+                .send_if_modified(|d| std::mem::replace(d, false));
+        }
+        self.sync_gauges();
     }
 
     /// The lease id the server currently knows `turn_id` by (it changes when
@@ -1340,11 +1349,7 @@ impl NodeLinkClient {
             } => {
                 state.server_acks_completions =
                     features.iter().any(|f| f == NODE_FEATURE_TURN_COMPLETE_ACK);
-                state.admin_state = admin_state;
-                if admin_state == NodeAdminState::Draining {
-                    state.draining = true;
-                }
-                state.sync_gauges();
+                state.set_admin_state(admin_state);
                 if heartbeat_interval_secs == 0 {
                     DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS
                 } else {
@@ -1545,8 +1550,7 @@ impl NodeLinkClient {
     ) {
         // Never queue preparation behind work or run it outside the
         // isolated backend. Real assignments always have priority.
-        if !state.draining
-            && state.admin_state == NodeAdminState::Active
+        if state.admin_state == NodeAdminState::Active
             && state.active_turns.is_empty()
             && (!self.config.ac_only || self.effective_power_state() != NodePowerState::Battery)
             && isolation_mismatch(&self.config.isolation, &spec.isolation).is_none()
@@ -1597,11 +1601,7 @@ impl NodeLinkClient {
         match frame {
             ServerFrame::Welcome { admin_state, .. }
             | ServerFrame::HeartbeatAck { admin_state, .. } => {
-                state.admin_state = admin_state;
-                if admin_state == NodeAdminState::Draining {
-                    state.draining = true;
-                }
-                state.sync_gauges();
+                state.set_admin_state(admin_state);
                 Ok(())
             }
             ServerFrame::PrepareChat { spec } => {
@@ -1699,11 +1699,7 @@ impl NodeLinkClient {
                 grace_period_secs: _,
                 reason: _,
             } => {
-                state.admin_state = admin_state;
-                if admin_state == NodeAdminState::Draining {
-                    state.draining = true;
-                }
-                state.sync_gauges();
+                state.set_admin_state(admin_state);
                 Ok(())
             }
             ServerFrame::TunnelOpen(open) => {
@@ -1918,7 +1914,7 @@ impl NodeLinkClient {
             return send_client_frame(ws_write, &accept).await;
         }
 
-        if state.draining || state.admin_state == NodeAdminState::Draining {
+        if state.admin_state == NodeAdminState::Draining {
             let reject = ClientFrame::LeaseReject {
                 turn_id,
                 run_id,
@@ -2561,6 +2557,84 @@ mod lease_state_tests {
         let (drained_tx, _) = watch::channel(false);
         let (slots_tx, _) = watch::channel(0);
         SessionState::new(drained_tx, slots_tx)
+    }
+
+    #[tokio::test]
+    async fn node_set_back_to_active_after_drain_accepts_turns_again() {
+        struct Parked;
+        impl TurnExecutor for Parked {
+            fn execute_turn<'a>(&'a self, _: TurnExecutionContext) -> BoxTurnFuture<'a> {
+                Box::pin(std::future::pending())
+            }
+        }
+        let node = NodeLinkClient::new(
+            NodeLinkConfig::new("http://127.0.0.1", "vrn_drain_fixture", "node"),
+            Arc::new(Parked),
+        )
+        .unwrap();
+        let (drained_tx, drained_rx) = watch::channel(false);
+        let (slots_tx, _) = watch::channel(0);
+        let mut state = SessionState::new(drained_tx, slots_tx);
+        let mut tunnels = BTreeMap::new();
+        let (internal_tx, _internal_rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+        let mut ws = Box::pin(futures_util::sink::unfold(out_tx, |tx, msg| async move {
+            let _ = tx.send(msg);
+            Ok::<_, tokio_tungstenite::tungstenite::Error>(tx)
+        }));
+
+        let frames = [
+            ServerFrame::DrainNode {
+                admin_state: NodeAdminState::Draining,
+                grace_period_secs: None,
+                reason: None,
+            },
+            ServerFrame::HeartbeatAck {
+                admin_state: NodeAdminState::Active,
+                ac_only: false,
+                lease_ttl_secs: 30,
+                server_time: String::new(),
+            },
+            ServerFrame::AssignTurn {
+                lease_id: "lease-1".into(),
+                lease_ttl_secs: 30,
+                spec: Box::new(PreparedTurnSpec {
+                    run_id: "run-1".into(),
+                    turn_id: "turn-1".into(),
+                    seq: 1,
+                    isolation: ISOLATION_MICROVM.into(),
+                    ..Default::default()
+                }),
+            },
+        ];
+        for frame in frames {
+            if matches!(frame, ServerFrame::AssignTurn { .. }) {
+                assert!(
+                    !*drained_rx.borrow(),
+                    "undrained node still reports drained"
+                );
+            }
+            node.handle_server_frame(
+                frame,
+                &mut state,
+                &mut tunnels,
+                &internal_tx,
+                &cancel,
+                &mut ws,
+            )
+            .await
+            .unwrap();
+        }
+        let Ok(Message::Text(raw)) = out_rx.try_recv() else {
+            panic!("the assignment got no reply");
+        };
+        let reply: ClientFrame = serde_json::from_str(&raw).unwrap();
+        assert!(
+            matches!(reply, ClientFrame::LeaseAccept { ref turn_id, .. } if turn_id == "turn-1"),
+            "{reply:?}"
+        );
+        cancel.cancel();
     }
 
     #[tokio::test]
