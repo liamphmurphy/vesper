@@ -9,3 +9,4 @@ pub mod personas_workflows;
 pub mod runner_blobs;
 pub mod runner_nodes;
 pub mod sessions_research;
+pub mod timings;

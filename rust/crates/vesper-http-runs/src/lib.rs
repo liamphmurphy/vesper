@@ -22,6 +22,7 @@ pub fn router() -> Router<AppState> {
         .merge(routes::canvas_actions::router())
         .merge(routes::runner_blobs::router())
         .merge(routes::runner_nodes::router())
+        .merge(routes::timings::router())
 }
 
 /// OpenAPI-relative `(method, path)` entries registered by this group's
@@ -34,5 +35,6 @@ pub fn registered_openapi_routes() -> Vec<(&'static str, &'static str)> {
     out.extend_from_slice(routes::k8s::OPENAPI_ROUTES);
     out.extend_from_slice(routes::personas_workflows::OPENAPI_ROUTES);
     out.extend_from_slice(routes::sessions_research::OPENAPI_ROUTES);
+    out.extend_from_slice(routes::timings::OPENAPI_ROUTES);
     out
 }
