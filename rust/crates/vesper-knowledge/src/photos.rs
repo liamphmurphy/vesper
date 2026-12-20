@@ -596,7 +596,13 @@ impl Service {
         let Some(blobs) = &self.blobs else {
             return Ok(row);
         };
-        let mut obj = blobs.get(&self.bucket, &row.blob_key).await?;
+        // Backfilling dimensions is optional. A swept legacy image must
+        // not turn the credit or the entire link-preview list into a 500.
+        let mut obj = match blobs.get(&self.bucket, &row.blob_key).await {
+            Ok(obj) => obj,
+            Err(blob::BlobError::NotFound) => return Ok(row),
+            Err(err) => return Err(err.into()),
+        };
         let mut bytes = Vec::new();
         if tokio::io::AsyncReadExt::read_to_end(&mut obj.body, &mut bytes)
             .await
