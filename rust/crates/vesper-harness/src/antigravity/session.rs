@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use futures_util::future::BoxFuture;
@@ -242,7 +243,7 @@ fn rpc_id(id: &Value) -> Option<i64> {
 // ---------------------------------------------------------------- handshake
 
 enum Opened {
-    Session(String),
+    Session(String, Duration),
     /// session/new or session/load failed with this message.
     Refused(String),
 }
@@ -256,6 +257,7 @@ async fn open(
     ws: &Workspace,
     t: &Turn,
 ) -> Result<Opened, HarnessError> {
+    let started = Instant::now();
     let init = conn
         .call(
             cancel,
@@ -270,6 +272,7 @@ async fn open(
             e.message
         )));
     }
+    let initialize = started.elapsed();
     let mut resp = open_once(conn, cancel, cb, ws, t).await?;
     let api_key = std::env::var("GEMINI_API_KEY").unwrap_or_default();
     if resp.error.as_ref().is_some_and(|e| e.code == AUTH_REQUIRED) && !api_key.is_empty() {
@@ -300,7 +303,7 @@ async fn open(
         .filter(|s| !s.is_empty())
         .unwrap_or(&t.session_id)
         .to_string();
-    Ok(Opened::Session(sid))
+    Ok(Opened::Session(sid, initialize))
 }
 
 async fn open_once(
@@ -974,12 +977,12 @@ impl Antigravity {
                     ..TurnResult::default()
                 });
             }
-            Opened::Session(sid) if sid.is_empty() => {
+            Opened::Session(sid, _) if sid.is_empty() => {
                 return Err(HarnessError::Protocol(
                     "agy session response missing sessionId".into(),
                 ));
             }
-            Opened::Session(sid) => sid,
+            Opened::Session(sid, _) => sid,
         };
         ctrl.set_session(&sid);
         let mut st = SessionState::new(&t.spec.model, self.prices.clone(), &sid, cb.clone());
@@ -1065,6 +1068,7 @@ impl SessionHarness for Antigravity {
 /// A warm `agy acp --stdio` process: follow-up chat turns send a new
 /// session/prompt without restarting the CLI.
 struct AgyPersistent {
+    initialize: Duration,
     conn: Conn,
     ctrl: Arc<AgyControl>,
     sid: String,
@@ -1152,6 +1156,10 @@ impl AgyPersistent {
 }
 
 impl PersistentSession for AgyPersistent {
+    fn initialize_duration(&self) -> Option<Duration> {
+        Some(self.initialize)
+    }
+
     fn prepare_model<'a>(
         &'a mut self,
         cancel: CancellationToken,
@@ -1224,6 +1232,7 @@ impl PersistentSessionHarness for Antigravity {
             let ctrl = Arc::new(AgyControl::new(conn.w.clone()));
             cb.control(ctrl.clone());
             let mut s = AgyPersistent {
+                initialize: Duration::ZERO,
                 conn,
                 ctrl,
                 sid: String::new(),
@@ -1235,7 +1244,10 @@ impl PersistentSessionHarness for Antigravity {
             };
             let opened = open(&mut s.conn, &cancel, &cb, ws, turn).await;
             let sid = match opened {
-                Ok(Opened::Session(sid)) => sid,
+                Ok(Opened::Session(sid, initialize)) => {
+                    s.initialize = initialize;
+                    sid
+                }
                 Ok(Opened::Refused(msg)) => {
                     let _ = s.close_now().await;
                     return Err(HarnessError::Protocol(format!("agy open session: {msg}")));

@@ -433,14 +433,8 @@ impl Workspace {
         home.options.files.clear();
         home.options.context_refs.clear();
         home.options.research = false;
-        self.new_in_space(None, w, cx);
+        self.new_with_options(None, choice, w, cx);
         let chat = &mut self.pages[self.nav.current()];
-        chat.options = choice;
-        chat.persona = self
-            .personas
-            .iter()
-            .find(|p| Some(&p.id) == chat.options.persona.as_ref())
-            .map(|p| p.name.clone());
         editor.update(cx, |s, cx| s.set_value("", w, cx));
         chat.begin_send(raw, text, w, cx);
         cx.notify();

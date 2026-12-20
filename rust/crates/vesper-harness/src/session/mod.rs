@@ -183,6 +183,12 @@ pub trait SessionHarness: Harness {
 /// consecutive chat turns to skip CLI boot, MCP connection, and session
 /// resume on follow-up messages.
 pub trait PersistentSession: Send {
+    /// Time spent waiting for protocol initialization within open_session,
+    /// when the adapter has a distinct initialization exchange.
+    fn initialize_duration(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// Optionally move deferred model selection ahead of the first turn.
     /// No prompt or inference. Other adapters already select at launch or
     /// thread open, or only accept certain options with the turn itself.

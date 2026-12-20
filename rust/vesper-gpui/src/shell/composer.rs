@@ -113,6 +113,12 @@ impl Workspace {
             }
             _ => {}
         }
+        if matches!(
+            choice,
+            Choice::Persona(..) | Choice::Repo(_) | Choice::Temporary
+        ) {
+            d.refresh_preparation();
+        }
         d.editor.update(cx, |s, cx| s.focus(w, cx));
         cx.notify();
     }
@@ -697,5 +703,49 @@ fn composer_bubbles_apply_choices_and_keep_the_draft(cx: &mut TestAppContext) {
         let d = &view.unwrap().read(cx).pages[0];
         assert!(d.options.research);
         assert_eq!(d.editor.read(cx).value(), "Draft");
+    });
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn new_chat_preparation_tracks_persona_repo_and_temporary_without_losing_text(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_component::init);
+    cx.open_window(size(px(1280.), px(790.)), |w, cx| {
+        let view = cx.new(|cx| Workspace::new(w, cx));
+        view.update(cx, |ws, cx| {
+            let d = &mut ws.pages[0];
+            d.existing = None;
+            d.space_id = None;
+            d.options = Default::default();
+            let mut session = Session::fixture();
+            let mut selection = session.watch_preparation();
+            d.session = Some(session);
+            d.editor
+                .update(cx, |e, cx| e.set_value("Private draft", w, cx));
+            ws.pick(
+                0,
+                &Choice::Persona(Some("iris".into()), "Iris".into()),
+                w,
+                cx,
+            );
+            assert_eq!(
+                *selection.borrow_and_update(),
+                Some(serde_json::json!({"persona_id":"iris"}))
+            );
+            ws.pick(0, &Choice::Research, w, cx);
+            assert!(!selection.has_changed().unwrap());
+            ws.pick(0, &Choice::Repo(Some("repo".into())), w, cx);
+            assert!(selection.borrow_and_update().is_none());
+            ws.pick(0, &Choice::Temporary, w, cx);
+            ws.pick(0, &Choice::Repo(None), w, cx);
+            assert_eq!(
+                *selection.borrow_and_update(),
+                Some(serde_json::json!({"persona_id":"iris","temporary":true}))
+            );
+            assert_eq!(ws.pages[0].editor.read(cx).value(), "Private draft");
+        });
+        gpui_component::Root::new(view, w, cx)
     });
 }

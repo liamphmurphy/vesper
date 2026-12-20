@@ -157,6 +157,7 @@ async fn exercise(pool: &SessionPool, s: &PreparedTurnSpec) -> Result<Option<Str
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (_sender, mut steer) = mpsc::unbounded_channel();
     let child_cancel = cancel.clone();
+    let mut timer = TurnTimer::start();
     let result = pool
         .run(
             SessionTurn {
@@ -172,7 +173,7 @@ async fn exercise(pool: &SessionPool, s: &PreparedTurnSpec) -> Result<Option<Str
                     ("VESPER_TURN_PROMPT".into(), s.prompt.clone()),
                     ("VESPER_TURN_ID".into(), "id".into()),
                 ]),
-                timer: &mut TurnTimer::start(),
+                timer: &mut timer,
                 tx: &tx,
                 steer: &mut steer,
             },
@@ -188,6 +189,20 @@ async fn exercise(pool: &SessionPool, s: &PreparedTurnSpec) -> Result<Option<Str
             },
         )
         .await?;
+    let timing = timer.payload(s, std::time::Instant::now());
+    let opened = matches!(
+        timing["session_mode"].as_str(),
+        Some("opened" | "stream_only")
+    );
+    for key in ["process_spawn_ms", "open_session_ms", "prepare_model_ms"] {
+        assert_eq!(timing[key].is_number(), opened, "{key}: {timing}");
+    }
+    if s.backend == HARNESS_ANTIGRAVITY && opened {
+        assert!(
+            timing["initialize_ms"].as_u64().unwrap()
+                <= timing["open_session_ms"].as_u64().unwrap()
+        );
+    }
     let Some(out) = result else { return Ok(None) };
     if out.result.is_error {
         return Err(NodeError::Protocol(out.result.error));

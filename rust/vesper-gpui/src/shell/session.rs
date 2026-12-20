@@ -4,6 +4,27 @@ use crate::model::Message;
 use crate::shell::style as hig;
 use vesper_client_store::chat_stream::stream_store::CsStreamStore;
 impl Document {
+    fn preparation_selection(&self) -> Option<serde_json::Value> {
+        (self.existing.is_none()
+            && self.options.repo.is_none()
+            && self.options.files.is_empty()
+            && self.options.context_refs.is_empty())
+        .then(|| self.options.preparation(self.space_id.clone()))
+    }
+
+    pub(super) fn refresh_preparation(&self) {
+        if let Some(tx) = self.session.as_ref().and_then(|s| s.preparation.as_ref()) {
+            let next = self.preparation_selection();
+            tx.send_if_modified(|current| {
+                if *current == next {
+                    return false;
+                }
+                *current = next;
+                true
+            });
+        }
+    }
+
     pub(super) fn rebuild(&mut self) {
         if let Some(time) = self
             .meta
@@ -82,6 +103,7 @@ impl ReplyTiming {
 pub(super) struct Session {
     pub(super) timing: Option<ReplyTiming>,
     commands: async_channel::Sender<Intent>,
+    preparation: Option<tokio::sync::watch::Sender<Option<serde_json::Value>>>,
     online: bool,
     syncing: bool,
     pub(super) busy: bool,
@@ -95,10 +117,20 @@ pub(super) struct Session {
 }
 
 impl Session {
+    #[cfg(all(test, feature = "snapshots"))]
+    pub(super) fn watch_preparation(
+        &mut self,
+    ) -> tokio::sync::watch::Receiver<Option<serde_json::Value>> {
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        self.preparation = Some(tx);
+        rx
+    }
+
     #[cfg(feature = "snapshots")]
     pub(super) fn fixture() -> Self {
         Self {
             commands: async_channel::bounded(1).0,
+            preparation: None,
             online: true,
             syncing: false,
             busy: false,
@@ -329,14 +361,19 @@ impl Workspace {
             None
         } else if let Some(id) = &tab.existing {
             Some(serde_json::json!({"chat_id": id}))
-        } else if new_chat && tab.options.repo.is_none() {
-            Some(tab.options.preparation(tab.space_id.clone()))
+        } else if new_chat {
+            tab.preparation_selection()
         } else {
             None
         };
+        // Selection changes must never compete with Send for the one command slot.
+        let (selection, prepare) = tokio::sync::watch::channel(prepare);
+        // Restoring a draft alone leaves it cold. An explicit picker change
+        // on that draft can still request the selected session.
+        let preparation = (!self.account.demo && tab.existing.is_none()).then_some(selection);
         let (commands, updates) = client.conversation(tab.existing.clone(), prepare);
         let tab = &mut self.pages[page];
-        if self.account.demo && tab.existing.is_none() {
+        if self.account.demo && tab.existing.is_none() && tab.options.harness.is_none() {
             tab.options.harness = Some("claude-code".into());
         }
         tab.editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 7));
@@ -356,6 +393,7 @@ impl Workspace {
         tab.dock_send = None;
         tab.session = Some(Session {
             commands,
+            preparation,
             online: false,
             syncing: false,
             busy: false,
@@ -399,6 +437,9 @@ impl Workspace {
         }
         if let Update::Opened(chat) = update {
             let first = tab.existing.is_none();
+            if let Some(session) = &mut tab.session {
+                session.preparation = None;
+            }
             tab.adopt(chat);
             self.refresh_speaker(page, window, cx);
             if first {

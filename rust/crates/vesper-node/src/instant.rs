@@ -245,15 +245,24 @@ impl SessionPool {
         } else {
             env.extend(inv.env.clone());
             let open = async {
+                let start = std::time::Instant::now();
                 let (io, guard) = spawn(inv, env).await.ok()?;
+                let spawned = std::time::Instant::now();
                 let mut session = driver
                     .open_session(cancel.clone(), io, ws, &init, SessionCallbacks::default())
                     .await
                     .ok()?;
+                let opened = std::time::Instant::now();
                 session
                     .prepare_model(cancel.clone(), &init.spec)
                     .await
                     .ok()?;
+                timer.session_setup(crate::timing::SessionSetup {
+                    process_spawn: spawned.duration_since(start),
+                    open_session: opened.duration_since(spawned),
+                    initialize: session.initialize_duration(),
+                    prepare_model: opened.elapsed(),
+                });
                 Some(Live { session, guard })
             };
             let opened = tokio::select! {
