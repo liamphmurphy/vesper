@@ -77,6 +77,32 @@ pub fn tools(c: &Connector) -> Vec<Tool> {
 
 /// Classifies a discovered MCP tool's write-ness and safe default policy
 /// (`allow` for read-only, `ask` for write) using MCP `readOnlyHint`.
+/// Validates an optional URL override when approving a connector proposal.
+/// Only permits switching between a preset's standard URL and its read-only URL.
+pub(crate) fn resolve_proposal_approval_url(
+    proposal_url: &str,
+    url_override: Option<&str>,
+) -> Result<String, AppError> {
+    let Some(raw) = url_override.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(proposal_url.to_string());
+    };
+    let candidate = validate_url(raw)?;
+    let Some(preset) = preset_for_url(proposal_url) else {
+        return Err(AppError::invalid(
+            "url",
+            "only official template proposals support switching endpoints",
+        ));
+    };
+    let matches_preset = preset_for_url(&candidate).is_some_and(|p| p.id == preset.id);
+    if !matches_preset {
+        return Err(AppError::invalid(
+            "url",
+            format!("endpoint must match the {} template", preset.name),
+        ));
+    }
+    Ok(candidate)
+}
+
 pub(crate) fn classify_tool(
     name: String,
     description: Option<String>,
@@ -1271,6 +1297,7 @@ impl Service {
         expected_sha256: Option<&str>,
         token: Option<&str>,
         space_ids: Option<Vec<Uuid>>,
+        url_override: Option<&str>,
     ) -> Result<(Connector, String), AppError> {
         let proposal = match self.get_connector_proposal(proposal_id, ws, user).await? {
             Some(p) if p.state == "pending" => p,
@@ -1439,6 +1466,7 @@ impl Service {
         }
 
         // Default: install proposal.
+        let effective_url = resolve_proposal_approval_url(&proposal.url, url_override)?;
         let bundle_files_opt = if files.is_empty() { None } else { Some(files) };
         let bundle_sha_opt = if proposal.bundle_sha256.is_empty() {
             None
@@ -1450,7 +1478,7 @@ impl Service {
             user,
             CreateInput {
                 name: proposal.name,
-                url: proposal.url,
+                url: effective_url,
                 auth: proposal.auth_kind,
                 token: token.unwrap_or_default().to_string(),
                 proposal_id: Some(proposal.id),
@@ -2372,6 +2400,36 @@ mod tests {
             headers,
             body: body.as_bytes().to_vec(),
         }
+    }
+
+    #[test]
+    fn proposal_url_override_only_allows_same_template_variant() {
+        assert_eq!(
+            resolve_proposal_approval_url(
+                "https://mcp.linear.app/mcp",
+                Some("https://mcp.linear.app/mcp/readonly")
+            )
+            .unwrap(),
+            "https://mcp.linear.app/mcp/readonly"
+        );
+        assert_eq!(
+            resolve_proposal_approval_url("https://mcp.linear.app/mcp", None).unwrap(),
+            "https://mcp.linear.app/mcp"
+        );
+        assert!(
+            resolve_proposal_approval_url(
+                "https://mcp.linear.app/mcp",
+                Some("https://mcp.notion.com/mcp")
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_proposal_approval_url(
+                "https://custom.example.com/mcp",
+                Some("https://other.example.com/mcp")
+            )
+            .is_err()
+        );
     }
 
     #[test]
