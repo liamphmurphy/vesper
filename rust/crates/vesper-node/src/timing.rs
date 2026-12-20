@@ -2,7 +2,7 @@
 //!
 //! A turn's wait before the first token is spread over several stages, and
 //! only the node can see the ones that happen on it: getting the run's
-//! workspace (and VM) ready, preparing the launch, starting the harness, and
+//! workspace ready, preparing the launch, starting the harness, and
 //! the harness's time to its first text. [`TurnTimer`] records them as the
 //! executor passes each mark and turns them into one `turn_timing` run event.
 //!
@@ -10,7 +10,7 @@
 //! `queue_wait_ms`, the time from the turn being created to a node claiming
 //! it), so every part of "send to first text" ends up in one place.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use vesper_node_proto::{PreparedTurnSpec, RunnerTurnEvent, TURN_TIMING_STATE};
@@ -24,6 +24,15 @@ pub struct TurnTimer {
     harness_started: Option<Instant>,
     first_text: Option<Instant>,
     session_mode: &'static str,
+    session_setup: Option<SessionSetup>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SessionSetup {
+    pub process_spawn: Duration,
+    pub open_session: Duration,
+    pub initialize: Option<Duration>,
+    pub prepare_model: Duration,
 }
 
 impl TurnTimer {
@@ -42,10 +51,11 @@ impl TurnTimer {
             harness_started: None,
             first_text: None,
             session_mode: "one_shot",
+            session_setup: None,
         }
     }
 
-    /// The run's workspace (and VM) is ready for the turn.
+    /// Workspace setup is complete. A lazy VM can still boot at launch.
     pub fn workspace_ready(&mut self) {
         self.workspace_ready.get_or_insert_with(Instant::now);
     }
@@ -53,6 +63,10 @@ impl TurnTimer {
     /// The launch is prepared and the harness process is about to start.
     pub fn spawn_started(&mut self) {
         self.spawn_started.get_or_insert_with(Instant::now);
+    }
+
+    pub(crate) fn session_setup(&mut self, setup: SessionSetup) {
+        self.session_setup = Some(setup);
     }
 
     pub(crate) fn session_mode(&mut self, mode: &'static str) {
@@ -78,7 +92,7 @@ impl TurnTimer {
     /// - `workspace_ms`: node received the turn → workspace ready.
     /// - `prepare_ms`: workspace ready → harness about to start (credentials,
     ///   test environment, sidecars).
-    /// - `spawn_ms`: starting the harness process.
+    /// - `spawn_ms`: launch including any persistent session handshake.
     /// - `setup_ms`: node received the turn → harness running (the sum of the
     ///   three above).
     /// - `first_text_ms`: harness running → first text.
@@ -100,7 +114,7 @@ impl TurnTimer {
                 _ => Value::Null,
             }
         };
-        json!({
+        let mut payload = json!({
             "state": TURN_TIMING_STATE,
             "turn": spec.seq,
             "harness": spec.backend,
@@ -119,7 +133,18 @@ impl TurnTimer {
                 .harness_started
                 .map_or(Value::Null, |started| ms(started, Some(now))),
             "node_total_ms": ms(self.entry, Some(now)),
-        })
+        });
+        // Subsets of spawn_ms on a successful open. A cache hit should
+        // never inherit the setup time from a previous turn.
+        if let Some(setup) = &self.session_setup {
+            payload["process_spawn_ms"] = json!(setup.process_spawn.as_millis());
+            payload["open_session_ms"] = json!(setup.open_session.as_millis());
+            payload["prepare_model_ms"] = json!(setup.prepare_model.as_millis());
+            if let Some(initialize) = setup.initialize {
+                payload["initialize_ms"] = json!(initialize.as_millis());
+            }
+        }
+        payload
     }
 
     /// The run event that stores [`TurnTimer::payload`] with the turn's
@@ -166,6 +191,7 @@ mod tests {
             harness_started: harness.map(at),
             first_text: text.map(at),
             session_mode: "one_shot",
+            session_setup: None,
         };
         (t, entry)
     }

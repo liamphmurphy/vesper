@@ -462,3 +462,145 @@ fn preparing_a_chat_sends_only_the_selection() {
         json!({"space_id":"space","model":"chosen"})
     );
 }
+
+#[test]
+fn preparation_matches_only_the_final_unattached_send_for_every_harness() {
+    for group in chat_catalog_fixture().as_array().unwrap() {
+        let model = &group["models"][0];
+        let mut options = Choices {
+            harness: group["harness"].as_str().map(str::to_owned),
+            model: model["id"].as_str().map(str::to_owned),
+            effort: model["efforts"][0].as_str().map(str::to_owned),
+            persona: Some("iris".into()),
+            ..Default::default()
+        };
+        let selection = options.preparation(None);
+        let claim = |opts: &Choices| {
+            matching_reservation(
+                Some((selection.clone(), "ready".into())),
+                &Intent::Send {
+                    text: "private message".into(),
+                    options: Box::new(opts.clone()),
+                    edit: false,
+                    delivery: None,
+                },
+            )
+        };
+        assert_eq!(claim(&options).as_deref(), Some("ready"));
+        options.files.push("notes.txt".into());
+        assert_eq!(claim(&options), None);
+        options.files.clear();
+        options.context_refs.push(json!({"id":"page"}));
+        assert_eq!(claim(&options), None);
+        options.context_refs.clear();
+        options.persona = None;
+        assert_eq!(claim(&options), None);
+    }
+}
+
+#[tokio::test]
+async fn selection_changes_replace_stalled_preparation_and_send_never_waits() {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http =
+        VesperHttpClient::new(format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+    app.chat().set_connection(RuntimeConnectionState::Connected);
+    let (options, selection) = watch::channel(Some(json!({})));
+    let (commands, pending) = async_channel::bounded(1);
+    let (events, _updates) = async_channel::unbounded();
+    let worker = conversation(&app, None, selection, pending, &events);
+    let read_request = || async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut bytes = Vec::new();
+        loop {
+            let mut buf = [0; 2048];
+            let n = socket.read(&mut buf).await.unwrap();
+            assert_ne!(n, 0);
+            bytes.extend_from_slice(&buf[..n]);
+            let Some((headers, body)) = std::str::from_utf8(&bytes).unwrap().split_once("\r\n\r\n")
+            else {
+                continue;
+            };
+            if let Ok(value) = serde_json::from_str::<Value>(body) {
+                return (
+                    socket,
+                    headers.split_whitespace().nth(1).unwrap().to_owned(),
+                    value,
+                );
+            }
+        }
+    };
+    let scenario = async {
+        let (_stalled, path, body) = read_request().await;
+        assert_eq!(path, "/api/v1/chats/prepare");
+        assert_eq!(body, json!({}));
+        options.send(Some(json!({"persona_id":"iris"}))).unwrap();
+        let latest = json!({"persona_id":"iris","effort":"low"});
+        options.send(Some(latest.clone())).unwrap();
+        let (_also_stalled, path, body) = read_request().await;
+        assert_eq!(path, "/api/v1/chats/prepare");
+        assert_eq!(body, latest);
+        commands
+            .try_send(Intent::Send {
+                text: "First message".into(),
+                edit: false,
+                delivery: None,
+                options: Box::new(Choices {
+                    persona: Some("iris".into()),
+                    effort: Some("low".into()),
+                    ..Default::default()
+                }),
+            })
+            .unwrap();
+        let (_send, path, body) = read_request().await;
+        assert_eq!(path, "/api/v1/chats");
+        assert_eq!(
+            body,
+            json!({"persona_id":"iris","effort":"low","title":"First message"})
+        );
+    };
+    tokio::select! {
+        _ = worker => panic!("conversation stopped before Send"),
+        result = timeout(Duration::from_secs(3), scenario) => result.unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn failed_preparation_recovers_and_only_the_matching_chat_id_reaches_create() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let http =
+        VesperHttpClient::new(format!("http://{}", listener.local_addr().unwrap()), None).unwrap();
+    let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
+    let server = std::thread::spawn(move || {
+        let path = "/api/v1/chats/prepare";
+        receive(&listener, path, "503 Unavailable", "{}");
+        let prepared = receive(&listener, path, "200 OK", r#"{"chat_id":"iris-session"}"#);
+        let created = receive(&listener, "/api/v1/chats", "422 Unprocessable Entity", "{}");
+        (
+            serde_json::from_slice::<Value>(&prepared).unwrap(),
+            serde_json::from_slice::<Value>(&created).unwrap(),
+        )
+    });
+    assert!(prepare_chat(&app, json!({})).await.is_none());
+    let options = Choices {
+        persona: Some("iris".into()),
+        ..Default::default()
+    };
+    let reservation = prepare_chat(&app, options.preparation(None)).await;
+    let send = Intent::Send {
+        text: "Hello".into(),
+        options: Box::new(options),
+        edit: false,
+        delivery: None,
+    };
+    let reserved = matching_reservation(reservation, &send);
+    let (events, _updates) = async_channel::unbounded();
+    assert!(run(&app, &mut None, send, &events, reserved).await.is_err());
+    let (prepared, created) = server.join().unwrap();
+    assert_eq!(prepared, json!({"persona_id":"iris"}));
+    assert_eq!(
+        created,
+        json!({"persona_id":"iris","prepared_chat_id":"iris-session","title":"Hello"})
+    );
+}

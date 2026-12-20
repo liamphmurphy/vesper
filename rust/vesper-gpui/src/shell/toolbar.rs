@@ -409,10 +409,15 @@ impl Workspace {
                 {
                     return;
                 }
-                s.new_in_space(None, w, cx);
-                let i = s.nav.current();
-                s.pages[i].options.persona = Some(target.id.clone());
-                s.refresh_speaker(i, w, cx)
+                s.new_with_options(
+                    None,
+                    crate::live::Choices {
+                        persona: Some(target.id.clone()),
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                )
             } else {
                 s.open_waiting_item(&target.id, w, cx)
             }
@@ -589,6 +594,16 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_with_options(space_id, Default::default(), w, cx);
+    }
+
+    pub(super) fn new_with_options(
+        &mut self,
+        space_id: Option<String>,
+        options: crate::live::Choices,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.area = sidebar::Area::Chats;
         self.archive_view = false;
         self.searching = false;
@@ -596,6 +611,7 @@ impl Workspace {
         let page = Self::new_chat(&mut self.pages, w, cx);
         // Set the scope before resolving the persona or remembering the personal draft.
         self.pages[page].space_id = space_id;
+        self.pages[page].options = options;
         self.attach_conversation(page, true, w, cx);
         self.nav.open(page);
         self.focus_document(w, cx);

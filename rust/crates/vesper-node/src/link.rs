@@ -780,6 +780,7 @@ const COMPLETION_RESEND_AFTER: Duration = Duration::from_secs(15);
 
 struct SessionState {
     preparation: Option<tokio::task::JoinHandle<()>>,
+    pending_preparation: Option<Box<PreparedTurnSpec>>,
     active_turns: BTreeMap<String, ActiveTurnHandle>,
     active_node_jobs: BTreeMap<String, ActiveNodeJobHandle>,
     turn_buffers: BTreeMap<String, TurnBatchBuffer>,
@@ -797,6 +798,7 @@ impl SessionState {
     fn new(drained_tx: watch::Sender<bool>, active_slots_tx: watch::Sender<u32>) -> Self {
         Self {
             preparation: None,
+            pending_preparation: None,
             active_turns: BTreeMap::new(),
             active_node_jobs: BTreeMap::new(),
             turn_buffers: BTreeMap::new(),
@@ -811,6 +813,7 @@ impl SessionState {
     }
 
     async fn stop_preparation(&mut self) {
+        self.pending_preparation = None;
         if let Some(task) = self.preparation.take() {
             task.abort();
             let _ = task.await;
@@ -1422,6 +1425,13 @@ impl NodeLinkClient {
                             send_client_frame(&mut ws_write, &frame).await?;
                         }
                     }
+                    Some(_) = futures_util::future::OptionFuture::from(state.preparation.as_mut()) => {
+                        state.preparation = None;
+                        if let Some(spec) = state.pending_preparation.take() {
+                            // Recheck idle state, power, isolation and eligibility.
+                            self.prepare_chat(state, spec, shutdown);
+                        }
+                    }
                     maybe_internal = internal_rx.recv() => {
                         if let Some(msg) = maybe_internal {
                             handle_internal_msg(msg, state, &mut tunnels, &mut ws_write).await?;
@@ -1523,6 +1533,51 @@ impl NodeLinkClient {
         }
     }
 
+    fn prepare_chat(
+        &self,
+        state: &mut SessionState,
+        spec: Box<PreparedTurnSpec>,
+        session_cancel: &CancellationToken,
+    ) {
+        // Never queue preparation behind work or run it outside the
+        // isolated backend. Real assignments always have priority.
+        if !state.draining
+            && state.admin_state == NodeAdminState::Active
+            && state.active_turns.is_empty()
+            && (!self.config.ac_only || self.effective_power_state() != NodePowerState::Battery)
+            && isolation_mismatch(&self.config.isolation, &spec.isolation).is_none()
+            && spec.isolation == vesper_node_proto::ISOLATION_MICROVM
+            && spec.instant_chat
+            && spec.chat_id.is_some()
+            && spec.seq > 0
+            && spec.prompt.is_empty()
+            && spec.warm_prompt.is_none()
+            && spec.attachment_digests.is_empty()
+            && spec.repo_checkouts.is_empty()
+            && !spec.hydrate_from_checkpoint
+        {
+            // A new selection can arrive during the blank tab's handshake.
+            // Keep only the latest eligible hint, never a queue of launches.
+            if state.preparation.is_some() {
+                state.pending_preparation = Some(spec);
+                return;
+            }
+            let executor = self.executor.clone();
+            let cancel = session_cancel.child_token();
+            state.preparation = Some(tokio::spawn(async move {
+                let ctx = TurnExecutionContext {
+                    lease_id: String::new(),
+                    spec: *spec,
+                    cancel,
+                    event_tx: mpsc::unbounded_channel().0,
+                    steer_rx: mpsc::unbounded_channel().1,
+                };
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(15), executor.prepare_chat(ctx)).await;
+            }));
+        }
+    }
+
     async fn handle_server_frame<S>(
         &self,
         frame: ServerFrame,
@@ -1546,42 +1601,7 @@ impl NodeLinkClient {
                 Ok(())
             }
             ServerFrame::PrepareChat { spec } => {
-                // Never queue preparation behind work or run it outside the
-                // isolated backend. Real assignments always have priority.
-                if !state.draining
-                    && state.admin_state == NodeAdminState::Active
-                    && state.active_turns.is_empty()
-                    && state.preparation.as_ref().is_none_or(|t| t.is_finished())
-                    && (!self.config.ac_only
-                        || self.effective_power_state() != NodePowerState::Battery)
-                    && isolation_mismatch(&self.config.isolation, &spec.isolation).is_none()
-                    && spec.isolation == vesper_node_proto::ISOLATION_MICROVM
-                    && spec.instant_chat
-                    && spec.chat_id.is_some()
-                    && spec.seq > 0
-                    && spec.prompt.is_empty()
-                    && spec.warm_prompt.is_none()
-                    && spec.attachment_digests.is_empty()
-                    && spec.repo_checkouts.is_empty()
-                    && !spec.hydrate_from_checkpoint
-                {
-                    let executor = self.executor.clone();
-                    let cancel = session_cancel.child_token();
-                    state.preparation = Some(tokio::spawn(async move {
-                        let ctx = TurnExecutionContext {
-                            lease_id: String::new(),
-                            spec: *spec,
-                            cancel,
-                            event_tx: mpsc::unbounded_channel().0,
-                            steer_rx: mpsc::unbounded_channel().1,
-                        };
-                        let _ = tokio::time::timeout(
-                            Duration::from_secs(15),
-                            executor.prepare_chat(ctx),
-                        )
-                        .await;
-                    }));
-                }
+                self.prepare_chat(state, spec, session_cancel);
                 Ok(())
             }
             ServerFrame::AssignTurn {
@@ -2537,6 +2557,46 @@ mod lease_state_tests {
         let (drained_tx, _) = watch::channel(false);
         let (slots_tx, _) = watch::channel(0);
         SessionState::new(drained_tx, slots_tx)
+    }
+
+    #[tokio::test]
+    async fn latest_preparation_waits_for_the_idle_slot_and_real_work_clears_both() {
+        struct Idle;
+        impl TurnExecutor for Idle {
+            fn execute_turn<'a>(&'a self, _: TurnExecutionContext) -> BoxTurnFuture<'a> {
+                panic!("no turn expected")
+            }
+        }
+        let node = NodeLinkClient::new(
+            NodeLinkConfig::new("http://127.0.0.1", "vrn_prepare_fixture", "node"),
+            Arc::new(Idle),
+        )
+        .unwrap();
+        let mut state = session();
+        let cancel = CancellationToken::new();
+        let hint = |name: &str| {
+            Box::new(PreparedTurnSpec {
+                run_id: name.into(),
+                chat_id: Some(name.into()),
+                seq: 1,
+                instant_chat: true,
+                isolation: ISOLATION_MICROVM.into(),
+                ..Default::default()
+            })
+        };
+        node.prepare_chat(&mut state, hint("default"), &cancel);
+        assert!(state.preparation.is_some());
+        node.prepare_chat(&mut state, hint("persona"), &cancel);
+        node.prepare_chat(&mut state, hint("effort"), &cancel);
+        let mut bad = hint("invalid");
+        bad.prompt = "unsent".into();
+        node.prepare_chat(&mut state, bad, &cancel);
+        assert_eq!(state.pending_preparation.as_ref().unwrap().run_id, "effort");
+        state.stop_preparation().await;
+        assert!(state.preparation.is_none() && state.pending_preparation.is_none());
+        running(&mut state, "turn", "lease");
+        node.prepare_chat(&mut state, hint("busy"), &cancel);
+        assert!(state.preparation.is_none() && state.pending_preparation.is_none());
     }
 
     fn running(state: &mut SessionState, turn_id: &str, lease_id: &str) {

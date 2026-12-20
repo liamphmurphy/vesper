@@ -955,6 +955,14 @@ pub struct TurnTimingEntry {
     pub workspace_ms: Option<i64>,
     pub prepare_ms: Option<i64>,
     pub spawn_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_spawn_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_session_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initialize_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepare_model_ms: Option<i64>,
     pub setup_ms: Option<i64>,
     pub first_text_ms: Option<i64>,
     pub harness_ms: Option<i64>,
@@ -1064,6 +1072,10 @@ impl From<TurnTimingRawRow> for TurnTimingEntry {
             workspace_ms: json_i64(&r.payload, "workspace_ms"),
             prepare_ms: json_i64(&r.payload, "prepare_ms"),
             spawn_ms: json_i64(&r.payload, "spawn_ms"),
+            process_spawn_ms: json_i64(&r.payload, "process_spawn_ms"),
+            open_session_ms: json_i64(&r.payload, "open_session_ms"),
+            initialize_ms: json_i64(&r.payload, "initialize_ms"),
+            prepare_model_ms: json_i64(&r.payload, "prepare_model_ms"),
             setup_ms,
             first_text_ms,
             harness_ms: json_i64(&r.payload, "harness_ms"),

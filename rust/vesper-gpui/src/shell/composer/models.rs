@@ -347,6 +347,7 @@ impl Workspace {
                     o.harness = None;
                     o.model = None;
                     o.effort = None;
+                    s.pages[i].refresh_preparation();
                     cx.notify()
                 })),
         );
@@ -377,6 +378,7 @@ impl Workspace {
                     o.effort = preserve
                         .clone()
                         .or_else(|| doc.extra["effort"].as_str().map(|_| "default".into()));
+                    doc.refresh_preparation();
                     if close {
                         s.close_model(i, w, cx)
                     } else {
@@ -413,6 +415,7 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.pages[i].options.effort = Some(value.clone());
+                        s.pages[i].refresh_preparation();
                         s.close_model(i, w, cx);
                     })),
                 );
@@ -429,6 +432,7 @@ impl Workspace {
                 .accessibility_label(format!("Reset effort to {title}"))
                 .on_click(cx.listener(move |s, _, w, cx| {
                     s.pages[i].options.effort = Some("default".into());
+                    s.pages[i].refresh_preparation();
                     s.close_model(i, w, cx);
                 }));
             reset_effort = Some(reset);
@@ -538,6 +542,7 @@ impl Workspace {
             }
             self.pages[i].options.effort = Some(value.into());
         }
+        self.pages[i].refresh_preparation();
         true
     }
 }
@@ -597,10 +602,15 @@ mod tests {
     fn picker_switches_harness_and_effort_then_returns_to_draft(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
         let mut view = None;
+        let mut selection = None;
         let handle = cx.open_window(size(px(760.), px(720.)), |w, cx| {
             let ws = cx.new(|cx| {
                 let mut ws = Workspace::new(w, cx);
                 ws.reference(true, w, cx);
+                let doc = &mut ws.pages[0];
+                doc.existing = None;
+                let session = doc.session.get_or_insert_with(Session::fixture);
+                selection = Some(session.watch_preparation());
                 ws.pages[0]
                     .editor
                     .update(cx, |s, cx| s.set_value("Unsent draft", w, cx));
@@ -610,6 +620,7 @@ mod tests {
             gpui_component::Root::new(ws, w, cx)
         });
         let view = view.unwrap();
+        let mut selection = selection.unwrap();
         let mut ui = VisualTestContext::from_window(handle.into(), cx);
         ui.run_until_parked();
         assert!(ui.debug_bounds("model-character-codex").is_some());
@@ -627,6 +638,10 @@ mod tests {
             ui.simulate_click(point, Default::default());
             ui.run_until_parked();
         }
+        let prepared = selection.borrow_and_update().clone().unwrap();
+        assert_eq!(prepared["harness"], "claude-code");
+        assert_eq!(prepared["model"], "opus");
+        assert_eq!(prepared["effort"], "medium");
         assert!(ui.debug_bounds("model-character-claude-code").is_some());
         cx.read(|cx| {
             let ws = view.read(cx);

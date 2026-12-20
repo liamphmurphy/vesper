@@ -13356,6 +13356,10 @@ components:
         workspace_ms: { type: integer, format: int64, nullable: true }
         prepare_ms: { type: integer, format: int64, nullable: true }
         spawn_ms: { type: integer, format: int64, nullable: true }
+        process_spawn_ms: { type: integer, format: int64, nullable: true }
+        open_session_ms: { type: integer, format: int64, nullable: true }
+        initialize_ms: { type: integer, format: int64, nullable: true }
+        prepare_model_ms: { type: integer, format: int64, nullable: true }
         setup_ms: { type: integer, format: int64, nullable: true }
         first_text_ms: { type: integer, format: int64, nullable: true }
         harness_ms: { type: integer, format: int64, nullable: true }

@@ -11,7 +11,7 @@ pub use network::{EXPIRED, Login, login, origin};
 use network::{Work, request};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
-use tokio::time::timeout;
+use tokio::{sync::watch, time::timeout};
 use vesper_app_core::{
     ChatMessageItem, ChatSummary, RuntimeConnectionState, VesperAppRuntime,
     api::{parse_chat_message, parse_chat_summary},
@@ -160,7 +160,7 @@ pub enum Update {
 
 type Result<T> = std::result::Result<T, &'static str>;
 struct Conversation {
-    prepare: Option<Value>,
+    prepare: watch::Receiver<Option<Value>>,
     existing: Option<String>,
     commands: Receiver<Intent>,
     events: Sender<Update>,
@@ -497,7 +497,7 @@ impl Client {
     pub fn conversation(
         &self,
         existing: Option<String>,
-        prepare: Option<Value>,
+        prepare: watch::Receiver<Option<Value>>,
     ) -> (Sender<Intent>, Receiver<Update>) {
         let (tx, commands) = async_channel::bounded(1);
         let (events, rx) = async_channel::bounded(32);
@@ -517,10 +517,41 @@ impl Client {
 /// recovery chrome.
 pub(super) const DISCONNECT_GRACE: Duration = Duration::from_millis(2_000);
 
+async fn prepare_chat(app: &VesperAppRuntime, selection: Value) -> Option<(Value, String)> {
+    // Coalesce rapid picker changes before consuming a hidden reservation.
+    if selection.get("chat_id").is_none() {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let response = timeout(
+        Duration::from_secs(5),
+        request(app, Method::POST, "/api/v1/chats/prepare", Some(&selection)),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    Some((selection, response["chat_id"].as_str()?.to_owned()))
+}
+
+fn matching_reservation(reservation: Option<(Value, String)>, command: &Intent) -> Option<String> {
+    let (selection, id) = reservation?;
+    let Intent::Send {
+        options,
+        edit: false,
+        ..
+    } = command
+    else {
+        return None;
+    };
+    (options.files.is_empty()
+        && options.context_refs.is_empty()
+        && options.options(true) == selection)
+        .then_some(id)
+}
+
 async fn conversation(
     app: &VesperAppRuntime,
     mut id: Option<String>,
-    prepare: Option<Value>,
+    mut prepare: watch::Receiver<Option<Value>>,
     commands: Receiver<Intent>,
     events: &Sender<Update>,
 ) -> Result<()> {
@@ -536,15 +567,16 @@ async fn conversation(
     }
     let mut online = false;
     // Poll alongside input. A fast Send never waits on this optional request.
-    let preparing = prepare.is_some() && active.is_none();
     let mut reservation = None;
-    let prepare = prepare.unwrap_or(Value::Null);
-    let mut request_preparation = preparing.then(|| {
-        Box::pin(timeout(
-            Duration::from_secs(5),
-            request(app, Method::POST, "/api/v1/chats/prepare", Some(&prepare)),
-        ))
-    });
+    let mut request_preparation = if active.is_none() {
+        prepare
+            .borrow_and_update()
+            .clone()
+            .map(|selection| Box::pin(prepare_chat(app, selection)))
+    } else {
+        None
+    };
+    let mut follow_selection = id.is_none();
     let mut connected_once = false;
     let mut hints = app.subscribe_sse();
     // Coalesce hints, but don't let a stream of events from unrelated chats
@@ -600,11 +632,22 @@ async fn conversation(
                     }
                     continue;
                 }
+                changed = prepare.changed(), if follow_selection && id.is_none() => {
+                    if changed.is_err() {
+                        follow_selection = false;
+                    } else {
+                        // Drop both an in-flight request and any prior reservation.
+                        reservation = None;
+                        request_preparation = prepare.borrow_and_update().clone()
+                            .map(|selection| Box::pin(prepare_chat(app, selection)));
+                    }
+                    continue;
+                }
                 result = async { request_preparation.as_mut().expect("guarded").await },
                     if request_preparation.is_some() && online => {
                     request_preparation = None;
-                    if id.is_none() && let Ok(Ok(value)) = result {
-                        reservation = value["chat_id"].as_str().map(str::to_owned);
+                    if id.is_none() {
+                        reservation = result;
                     }
                     continue;
                 }
@@ -644,8 +687,7 @@ async fn conversation(
         }
         refresh_at = None;
         request_preparation = None;
-        let reserved = reservation.take().filter(|_| matches!(&command, Intent::Send {options, ..}
-            if options.options(true) == prepare && options.files.is_empty() && options.context_refs.is_empty()));
+        let reserved = matching_reservation(reservation.take(), &command);
         let result = run(app, &mut id, command, events, reserved).await;
         // A settled turn already includes the changes that arrived during execution.
         hints = app.subscribe_sse();

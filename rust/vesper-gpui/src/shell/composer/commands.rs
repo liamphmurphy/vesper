@@ -29,6 +29,8 @@ impl Workspace {
         self.pages[i].options.temporary = temporary;
         if let Some(choice) = choice {
             self.pick(i, &choice, w, cx);
+        } else if temporary {
+            self.pages[i].refresh_preparation();
         }
         true
     }
