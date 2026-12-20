@@ -113,6 +113,7 @@ pub(super) struct Session {
     // Keep the replay cursor across a failed observation and a manual refresh.
     stream: std::sync::Arc<CsStreamStore>,
     partial_run: Option<String>,
+    pub(super) partial_turn: Option<(String, i64)>,
     pub(super) live_cards: Option<Entity<rich::CardStates>>,
 }
 
@@ -140,6 +141,7 @@ impl Session {
             stream: CsStreamStore::new(),
             timing: None,
             partial_run: None,
+            partial_turn: None,
             live_cards: None,
         }
     }
@@ -161,6 +163,10 @@ impl Session {
                     )
                 }),
         )
+    }
+
+    pub(super) fn preview_revision(&self, chat: &str) -> usize {
+        self.stream.preview_revision(chat)
     }
 
     pub(super) fn interrupted(&self) -> bool {
@@ -403,6 +409,7 @@ impl Workspace {
             stream: CsStreamStore::new(),
             timing: None,
             partial_run: None,
+            partial_turn: None,
             live_cards: None,
         });
         self.refresh_speaker(page, window, cx);
@@ -581,6 +588,7 @@ impl Workspace {
                     timing.first_delta.set(Some(timing.sent.elapsed()));
                 }
                 tab.activity.streaming = session.partial.is_some();
+                session.partial_turn = Some((turn.turn_id, turn.segment_generation));
                 session.partial_run = Some(turn.run_id);
                 // GPUI coalesces notifications into the next display frame. A
                 // detached reader never needs to lay out the offscreen tail.
@@ -663,9 +671,21 @@ impl Workspace {
                         })
                     {
                         tab.card_states.adopt(cards.read(cx), &item.id);
+                        if let (Some(chat), Some((turn, segment))) =
+                            (&tab.existing, &session.partial_turn)
+                        {
+                            self.media.previews.adopt(
+                                self.account.epoch,
+                                chat,
+                                turn,
+                                *segment,
+                                &item.id,
+                            );
+                        }
                     }
                     session.partial = None;
                     session.partial_run = None;
+                    session.partial_turn = None;
                     session.stream.clear_all();
                 }
                 // Preserve earlier pages only when the fresh window overlaps them.

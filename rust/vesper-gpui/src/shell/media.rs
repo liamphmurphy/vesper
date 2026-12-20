@@ -9,7 +9,10 @@ enum State {
     Failed(&'static str),
 }
 #[derive(Default)]
-pub(super) struct Media(VecDeque<(String, State)>);
+pub(super) struct Media {
+    files: VecDeque<(String, State)>,
+    pub(super) previews: rich::PreviewCache,
+}
 
 impl Workspace {
     pub(super) fn preview_recent(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -27,7 +30,7 @@ impl Workspace {
             .take(3)
             .collect::<Vec<_>>();
         for path in files {
-            if !self.media.0.iter().any(|(key, _)| key == &path) {
+            if !self.media.files.iter().any(|(key, _)| key == &path) {
                 self.load_preview(path, w, cx);
             }
         }
@@ -37,7 +40,7 @@ impl Workspace {
         let Some(client) = &self.client else {
             return;
         };
-        let cache = &mut self.media.0;
+        let cache = &mut self.media.files;
         if cache
             .iter()
             .filter(|(_, s)| matches!(s, State::Loading))
@@ -59,7 +62,8 @@ impl Workspace {
                 if this.account.epoch != epoch {
                     return;
                 }
-                let Some((_, slot)) = this.media.0.iter_mut().find(|(key, _)| key == &path) else {
+                let Some((_, slot)) = this.media.files.iter_mut().find(|(key, _)| key == &path)
+                else {
                     return;
                 };
                 *slot = match result {
@@ -116,7 +120,7 @@ impl Workspace {
             .tooltip("Hide preview")
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.media.0.retain(|(key, _)| key != &path);
+                this.media.files.retain(|(key, _)| key != &path);
                 cx.notify();
             }));
         column.py_1().child(div().id(id).child(Files {
@@ -177,7 +181,7 @@ impl Workspace {
             .text_color(rgb(MUTED));
         let state = self
             .media
-            .0
+            .files
             .iter()
             .find(|(key, _)| key == &path)
             .map(|(_, s)| s);
@@ -221,7 +225,7 @@ impl Workspace {
                 .disabled(matches!(state, Some(State::Loading)))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if expanded {
-                        this.media.0.retain(|(key, _)| key != &path);
+                        this.media.files.retain(|(key, _)| key != &path);
                         cx.notify();
                     } else {
                         this.load_preview(path.clone(), w, cx);
@@ -254,7 +258,12 @@ impl Workspace {
 
 impl Media {
     pub(super) fn picture(&self, path: &str) -> Result<Option<Arc<Image>>, &'static str> {
-        match self.0.iter().find(|(key, _)| key == path).map(|(_, s)| s) {
+        match self
+            .files
+            .iter()
+            .find(|(key, _)| key == path)
+            .map(|(_, s)| s)
+        {
             Some(State::Image(image)) => Ok(Some(image.clone())),
             Some(State::Loading) => Err("Loading image…"),
             Some(State::Failed(message)) => Err(message),

@@ -5,10 +5,10 @@
 use super::*;
 use std::collections::HashMap;
 use vesper_client_chat::chat::topic_images::{
-    TopicImageCandidate, select_topic_images, should_show_topic_images,
+    TopicImageCandidate, select_topic_images_for_reply, should_show_topic_images,
 };
 
-/// Checks whether a completed assistant reply should look up cached topic
+/// Checks whether an assistant reply should look up cached topic
 /// images (it cites web URLs and does not already render an explicit visual
 /// fence).
 pub(super) fn eligible(markdown: &str) -> bool {
@@ -17,7 +17,7 @@ pub(super) fn eligible(markdown: &str) -> bool {
 }
 
 /// Renders the adaptive topic-image strip (or its fullscreen viewer when open)
-/// for a stored assistant reply. Collapses to `None` when nothing qualifies.
+/// for an assistant reply. Collapses to `None` when nothing qualifies.
 pub(super) fn render(
     markdown: &str,
     row_id: usize,
@@ -33,17 +33,12 @@ pub(super) fn render(
     reply.current(ws)?;
     let msg_id = reply
         .message
-        .as_deref()
-        .filter(|id| briefing::identifier(id))?;
+        .clone()
+        .or_else(|| reply.live.as_ref().map(|(turn, _)| turn.clone()))?;
     let client = ws.client.clone()?;
     let epoch = ws.account.epoch;
-
-    let previews = references::metadata(
-        format!("/api/v1/chat-messages/{msg_id}/link-previews"),
-        reply,
-        w,
-        cx,
-    );
+    let cache = ws.media.previews.clone();
+    let previews = reply.previews(w, cx);
     let rows = previews["previews"].as_array()?;
 
     let mut raw_candidates = Vec::new();
@@ -55,7 +50,7 @@ pub(super) fn render(
         let Some(path) = briefing::preview_path(row) else {
             continue;
         };
-        let (image, dims) = match briefing::preview_image_load(&client, epoch, &path, w, cx) {
+        let (image, dims) = match cache.image(&client, epoch, &path, w, cx) {
             briefing::PreviewImageLoad::Ready(im, dims) => (im, dims),
             briefing::PreviewImageLoad::Loading | briefing::PreviewImageLoad::Failed => continue,
         };
@@ -70,11 +65,14 @@ pub(super) fn render(
         });
     }
 
-    let images: Vec<_> = select_topic_images(&raw_candidates)
+    let mut seen = std::collections::HashSet::new();
+    let images: Vec<_> = select_topic_images_for_reply(markdown, &raw_candidates)
         .into_iter()
         .filter_map(|candidate| {
             let image = images_by_path.remove(&candidate.image_path)?;
-            Some((candidate, image))
+            // GPUI computes the image id from its bytes, including when two
+            // publishers serve the same syndicated photo under different URLs.
+            seen.insert(image.id()).then_some((candidate, image))
         })
         .collect();
     if images.is_empty() {

@@ -622,6 +622,8 @@ fn personal_reading_rail_preserves_draft_and_space_tools(cx: &mut TestAppContext
         let ws = cx.new(|cx| {
             let mut ws = Workspace::new(w, cx);
             ws.reference(true, w, cx);
+            gpui_component::Theme::update(cx, |t| t.font_size = px(28.));
+            w.set_rem_size(px(28.));
             ws.area = sidebar::Area::Chats;
             ws.pages[0].space_id = None;
             ws.pages[0]
@@ -638,8 +640,19 @@ fn personal_reading_rail_preserves_draft_and_space_tools(cx: &mut TestAppContext
     let view = view.unwrap();
     let mut ui = VisualTestContext::from_window(handle.into(), cx);
     ui.run_until_parked();
-    assert!(ui.debug_bounds("chat-title").is_some());
-    assert!(ui.debug_bounds("chat-global-search").is_some());
+    let strip = ui.debug_bounds("open-tabs").unwrap();
+    let active = ui.debug_bounds("tab-0").unwrap();
+    assert!(active.left() >= strip.left() && active.right() <= strip.right());
+    assert!(ui.debug_bounds("topbar-inspector-toggle").unwrap().right() <= px(760.));
+    assert!(ui.debug_bounds("document-subheader").is_none());
+    assert!(ui.debug_bounds("global-search").is_some());
+    assert!(ui.debug_bounds("chat-tab-tools").is_some());
+    let icon_size = ui.debug_bounds("inspector-rail-Outline").unwrap().size;
+    assert_eq!(icon_size, size(px(32.), px(32.)));
+    assert_eq!(
+        ui.debug_bounds("inspector-rail-Threads").unwrap().size,
+        icon_size
+    );
     assert!(ui.debug_bounds("inspector-close").is_none());
     assert!(ui.debug_bounds("chat-execution-info").is_none());
     for id in [
@@ -676,7 +689,12 @@ fn personal_reading_rail_preserves_draft_and_space_tools(cx: &mut TestAppContext
         })
     });
     ui.run_until_parked();
-    assert!(ui.debug_bounds("chat-title").is_none());
+    assert!(ui.debug_bounds("open-tabs").is_some());
+    assert!(ui.debug_bounds("document-subheader").is_some());
+    assert_eq!(
+        ui.debug_bounds("inspector-rail-Outline").unwrap().size,
+        icon_size
+    );
     assert!(ui.debug_bounds("chat-execution-info").is_some());
     assert!(ui.debug_bounds("inspector-rail-Goals").is_some());
     assert!(ui.debug_bounds("inspector-rail-Activity").is_some());

@@ -160,13 +160,13 @@ pub(super) struct View(pub(super) Arc<Card>, pub(super) Option<Target>);
 pub(super) enum Target {
     Stored(Reply),
     // A live row can be inspected but has no durable message to act on.
-    Streaming(Entity<CardStates>, usize),
+    Streaming(Entity<CardStates>, usize, Option<Reply>),
 }
 
 impl Target {
     fn states<'a>(&self, cx: &'a App) -> Option<&'a CardStates> {
         match self {
-            Self::Streaming(states, _) => Some(states.read(cx)),
+            Self::Streaming(states, ..) => Some(states.read(cx)),
             Self::Stored(r) => Some(&r.current(r.owner.upgrade()?.read(cx))?.card_states),
         }
     }
@@ -180,6 +180,10 @@ impl RenderOnce for View {
             Some(Target::Stored(r)) => Some(r),
             _ => None,
         };
+        let media_reply = match &self.1 {
+            Some(Target::Streaming(_, _, live)) => live.as_ref(),
+            _ => reply,
+        };
         let state = self
             .1
             .as_ref()
@@ -187,7 +191,7 @@ impl RenderOnce for View {
                 let mut hash = DefaultHasher::new();
                 (&card.kind, &card.source).hash(&mut hash);
                 let key = match target {
-                    Target::Streaming(_, offset) => (String::new(), *offset, hash.finish()),
+                    Target::Streaming(_, offset, _) => (String::new(), *offset, hash.finish()),
                     Target::Stored(r) => (r.message.clone()?, r.offset, hash.finish()),
                 };
                 if let Some(entity) = target.states(cx)?.0.borrow().get(&key).cloned() {
@@ -412,7 +416,7 @@ impl RenderOnce for View {
             Workout(v) => everyday::workout(base, v, &state, &s, window, cx),
             Recipe(v) => everyday::recipe(base, v, &state, &s, window, cx),
             Week(v) => planning_cards::week(base, v, &state, &s, reply, window, cx),
-            Briefing(v) => briefing::view(base, v, &state, reply, window, cx),
+            Briefing(v) => briefing::view(base, v, &state, media_reply, window, cx),
             Annotate(v) => plans::annotate(base, v, &state, &s, reply, cx),
             Positions(v) => plans::positions(base, v),
             Decision(v) => planning_cards::decision(base, v, &state, &s, reply, window, cx),
@@ -425,7 +429,7 @@ impl RenderOnce for View {
             Changeset(v) => special::changeset(base, v),
             Run(v) => special::run(base, v, &state, &s),
             Choices(v) => controls::choices(base, v, reply, reply.and_then(|r| r.next_user(cx))),
-            Recommend(v) => media_cards::recommend(base, v, &state, reply, window, cx, width),
+            Recommend(v) => media_cards::recommend(base, v, &state, media_reply, window, cx, width),
             Ask(v) => {
                 if let Some(submitted) = v.submitted_answers(reply.and_then(|r| r.next_user(cx))) {
                     controls::submitted_ask(base, v, &submitted)
@@ -464,8 +468,8 @@ impl RenderOnce for View {
             Gauge(v) => planning_cards::gauge(base, v, &state, &s),
             Palette(v) => planning_cards::palette(base, v, &state, &s),
             Diff(v) => displays::diff(base, v, &card.source, &state, &s),
-            Products(v) => media_cards::products(base, v, &state, reply, window, cx, width),
-            Gallery(v) => media_cards::gallery(base, v, &state, reply, window, cx, width),
+            Products(v) => media_cards::products(base, v, &state, media_reply, window, cx, width),
+            Gallery(v) => media_cards::gallery(base, v, &state, media_reply, window, cx, width),
             Pictures(v) => plans::pictures(base, v, reply, window, cx),
             Workflow(v) => actions::workflow(base, v, reply, window, cx),
             Research(v) => actions::research(base, v, &state, &s, reply, cx),

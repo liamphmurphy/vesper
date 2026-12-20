@@ -223,7 +223,7 @@ impl Table {
 
 // Leave CSV and sorting values intact. Only shorten machine precision noise
 // when the rounded value is within two floating point steps of the original.
-fn display_cell(raw: &str, numeric: bool) -> String {
+pub(super) fn display_cell(raw: &str, numeric: bool) -> String {
     if numeric
         && raw.len() >= 16
         && raw.contains('.')
@@ -266,7 +266,7 @@ fn machine_precision_is_not_display_precision() {
     );
 }
 
-fn cell(
+pub(super) fn cell(
     value: &data::RbDataTableCellValue,
     col: &data::RbDataTableColumn,
 ) -> (String, Option<f64>) {

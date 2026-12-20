@@ -261,11 +261,12 @@ pub(crate) fn review_fixture_with_image_size(
                     post.try_send((path, body.unwrap_or_default())).unwrap();
                     reply.try_send(Ok(Value::Null)).unwrap();
                 }
-                Work::Preview(_, media::PreviewKind::Image, reply) => {
-                    let png = resvg::tiny_skia::Pixmap::new(width, height)
-                        .unwrap()
-                        .encode_png()
-                        .unwrap();
+                Work::Preview(path, media::PreviewKind::Image, reply) => {
+                    let mut pixels = resvg::tiny_skia::Pixmap::new(width, height).unwrap();
+                    // Simulate distinct artwork for distinct preview URLs.
+                    let tint = path.bytes().fold(0u8, u8::wrapping_add);
+                    pixels.fill(resvg::tiny_skia::Color::from_rgba8(tint, 0, 0, 255));
+                    let png = pixels.encode_png().unwrap();
                     reply.try_send(Ok(media::Preview::Png(png))).unwrap();
                 }
                 _ => panic!("Unexpected review request"),

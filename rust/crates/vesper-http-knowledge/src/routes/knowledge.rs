@@ -107,6 +107,7 @@ pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
     // Highlights & Link Previews
     ("GET", "/highlights"),
     ("GET", "/chat-messages/{messageId}/link-previews"),
+    ("GET", "/chats/{id}/turns/{turnId}/link-previews"),
     ("GET", "/link-previews/{id}/image"),
     ("POST", "/link-previews/source-image"),
     // Knowledge graph / links / search
@@ -257,6 +258,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/chat-messages/{messageId}/link-previews",
             get(list_message_link_previews),
+        )
+        .route(
+            "/api/v1/chats/{id}/turns/{turnId}/link-previews",
+            get(list_live_link_previews),
         )
         .route(
             "/api/v1/link-previews/{id}/image",
@@ -2600,10 +2605,46 @@ async fn list_message_link_previews(
     if msg.1 != "assistant" {
         return Ok(json_response(StatusCode::OK, &json!({ "previews": [] })));
     }
-    let recs = vesper_knowledge::linkpreview::previewable(&msg.2);
+    reply_previews(&state, user, &msg.2).await
+}
+
+/// A caller cannot nominate a URL or supply the text for an in-flight preview.
+/// The server sees only redacted, accepted deltas for the requested chat.
+async fn list_live_link_previews(
+    State(state): State<AppState>,
+    ext: Extensions,
+    Path((id, turn)): Path<(String, String)>,
+) -> Handled {
+    let user = acting_user(&ext)?;
+    let chat = own_chat_id(&state, user, parse_uuid(&id, "id")?).await?;
+    let text = state
+        .node_leases
+        .live_preview_text(user.workspace_id, chat, &turn)
+        .ok_or_else(|| {
+            ApiError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "turn not found")
+        })?;
+    reply_previews(&state, user, complete_preview_lines(&text)).await
+}
+
+/// Never resolve a partial source URL. Allow a closing fence to mount even
+/// when a harness pauses before sending the next newline.
+fn complete_preview_lines(text: &str) -> &str {
+    let (prefix, tail) = text.rsplit_once('\n').unwrap_or(("", text));
+    let last = tail.trim();
+    if last.is_empty()
+        || (last.len() >= 3 && (last.bytes().all(|b| b == b'`') || last.bytes().all(|b| b == b'~')))
+    {
+        text
+    } else {
+        prefix
+    }
+}
+
+async fn reply_previews(state: &AppState, user: &vesper_db::identity::User, text: &str) -> Handled {
+    let recs = vesper_knowledge::linkpreview::previewable(text);
     let rows = futures_util::future::try_join_all(
         recs.iter()
-            .map(|r| link_preview(&state, user.workspace_id, &r.url)),
+            .map(|r| link_preview(state, user.workspace_id, &r.url)),
     )
     .await?;
     let urls: Vec<String> = recs.iter().map(|r| r.url.clone()).collect();

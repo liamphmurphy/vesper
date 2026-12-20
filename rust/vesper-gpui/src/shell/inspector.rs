@@ -17,7 +17,7 @@ use gpui_kit_assets::IconName as Glyph;
 mod tests;
 mod timeline;
 
-const RAIL_WIDTH: f32 = 45.;
+pub(super) const RAIL_WIDTH: f32 = 45.;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum Panel {
@@ -989,14 +989,6 @@ impl Workspace {
         pane.child(main)
     }
 
-    pub(super) fn inspector_rail_width(&self) -> f32 {
-        if self.personal_chat_view(self.nav.current()) {
-            72.
-        } else {
-            RAIL_WIDTH
-        }
-    }
-
     pub(super) fn inspector_rail(&self, cx: &mut Context<Self>) -> Div {
         use gpui_kit_assets::IconName as Glyph;
         let personal = self.personal_chat_view(self.nav.current());
@@ -1006,13 +998,12 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .w(px(self.inspector_rail_width()))
+            .w(px(RAIL_WIDTH))
             .h_full()
             .bg(rgb(SIDE))
             .items_center()
             .flex_none()
-            .pt(px(if personal { 12. } else { 7. }))
-            .when(personal, |v| v.bg(rgb(hig::CHROME)))
+            .pt(px(7.))
             .text_color(rgb(MUTED))
             .border_l_1()
             .border_color(rgb(style::LINE));
@@ -1033,42 +1024,6 @@ impl Workspace {
                 continue;
             }
             let active = self.inspector && tab.same_rail_tab(p);
-            if personal {
-                rail = rail.child(
-                    Button::new(name)
-                        .small()
-                        .ghost()
-                        .debug_selector(move || format!("inspector-rail-{name}"))
-                        .accessibility_label(name)
-                        .aria_expanded(active)
-                        .tooltip(name)
-                        .px_0()
-                        .w(px(64.))
-                        .h(px(56.))
-                        .rounded(px(7.))
-                        .when(active, |b| {
-                            b.bg(rgb(hig::SELECTED))
-                                .border_l_2()
-                                .border_color(rgb(hig::BLUE))
-                        })
-                        .disabled(!active && r.sending)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_1()
-                                .child(style::icon(
-                                    icon,
-                                    if active { hig::BLUE } else { MUTED },
-                                    19.,
-                                ))
-                                .child(div().text_size(px(12.)).child(name)),
-                        )
-                        .on_click(cx.listener(move |ws, _, w, cx| ws.toggle_panel(tab, w, cx))),
-                );
-                continue;
-            }
             rail = rail.child(
                 div()
                     .relative()
@@ -1087,6 +1042,7 @@ impl Workspace {
                             b.tooltip("Push review · Needs your decision")
                         })
                         .debug_selector(move || format!("inspector-rail-{name}"))
+                        .aria_expanded(active)
                         .disabled(!tab.same_rail_tab(p) && r.sending)
                         .on_click(cx.listener(move |ws, _, w, cx| ws.toggle_panel(tab, w, cx))),
                     )

@@ -7,6 +7,9 @@
 
 use std::sync::{Arc, Mutex};
 
+mod preview;
+pub use preview::{preview_csv_source, preview_source};
+
 const RICH_FENCE_LANGUAGES: &[&str] = &[
     // Core visualization & interactive fences
     "chart",
@@ -324,6 +327,7 @@ fn streaming_prepare_for_display_impl(raw: &str) -> RbStreamingMarkdownDisplay {
 /// re-splitting and scanning the entire growing reply from line 0 on every flush/tick.
 #[derive(Debug, Clone, Default)]
 pub struct StreamingFenceState {
+    preview_revision: usize,
     scanned_bytes: usize,
     visible_prefix: String,
     has_visible_lines: bool,
@@ -340,8 +344,18 @@ struct OpenFenceState {
     body_raw_start: usize,
 }
 
+impl OpenFenceState {
+    fn media(&self) -> bool {
+        matches!(
+            self.lang.as_str(),
+            "gallery" | "product" | "recommend" | "briefing" | "hero"
+        )
+    }
+}
+
 impl StreamingFenceState {
     pub fn reset(&mut self) {
+        self.preview_revision = 0;
         self.scanned_bytes = 0;
         self.visible_prefix.clear();
         self.has_visible_lines = false;
@@ -363,6 +377,21 @@ impl StreamingFenceState {
             .as_ref()
             .map(|f| f.lang.as_str())
             .filter(|lang| is_rich_fence(lang))
+    }
+
+    /// The last completed media fence or source line. An unterminated
+    /// closing delimiter may be followed by a pause before the next token.
+    pub fn preview_revision(&self, raw: &str) -> usize {
+        if let Some(active) = &self.open_fence
+            && active.media()
+            && let Some(tail) = raw.get(self.scanned_bytes..)
+        {
+            let line = tail.trim();
+            if line.len() >= active.len && line.bytes().all(|b| b == active.ch as u8) {
+                return self.scanned_bytes + active.len;
+            }
+        }
+        self.preview_revision
     }
 
     pub fn advance(&mut self, raw: &str) {
@@ -387,6 +416,9 @@ impl StreamingFenceState {
                 let rest = trim_horizontal_whitespace(&trimmed[run_len..]);
                 if let Some(active) = &self.open_fence {
                     if first == active.ch && run_len >= active.len && rest.is_empty() {
+                        if active.media() {
+                            self.preview_revision = self.scanned_bytes + active.len;
+                        }
                         if is_silent_fence(&active.lang) {
                             self.stripped_silent_fence = true;
                         } else {
@@ -415,6 +447,9 @@ impl StreamingFenceState {
                     return;
                 }
             }
+        }
+        if self.open_fence.is_none() && (line.contains("https://") || line.contains("http://")) {
+            self.preview_revision = next_pos;
         }
         if self
             .open_fence
@@ -1309,6 +1344,26 @@ mod tests {
 
     fn inspect(kind: &str, body: &str) -> RbStreamingPendingRichBlock {
         rb_streaming_inspect_pending_rich_block(kind.to_string(), body.to_string())
+    }
+
+    #[test]
+    fn preview_requests_follow_closed_media_and_complete_url_lines() {
+        let mut scanner = StreamingFenceState::default();
+        let mut text = "~~~gallery\nhttps://example.org/photo\n~~".to_owned();
+        scanner.advance(&text);
+        assert_eq!(scanner.preview_revision(&text), 0);
+        text.push('~');
+        scanner.advance(&text);
+        let closed = scanner.preview_revision(&text);
+        assert!(closed > 0);
+        text.push_str("\n\n~~~stats\n[]\n~~~\nSources:\n1. https://example.org/");
+        scanner.advance(&text);
+        assert_eq!(scanner.preview_revision(&text), closed);
+        text.push_str("page\n");
+        scanner.advance(&text);
+        assert_eq!(scanner.preview_revision(&text), text.len());
+        scanner.reset();
+        assert_eq!(scanner.preview_revision(""), 0);
     }
 
     #[test]

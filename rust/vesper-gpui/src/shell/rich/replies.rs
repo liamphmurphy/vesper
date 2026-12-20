@@ -19,6 +19,7 @@ pub(super) struct Reply {
     row: usize,
     pub(super) offset: usize,
     pub(super) message: Option<String>,
+    pub(super) live: Option<(String, i64)>,
 }
 
 impl Reply {
@@ -38,6 +39,35 @@ impl Reply {
             row,
             offset: 0,
             message,
+            live: None,
+        })
+    }
+
+    /// A live row may read previews. It never owns a saved message or its
+    /// submission actions. A new turn or segment invalidates this binding.
+    pub(super) fn for_stream(row: usize, w: &Window, cx: &App) -> Option<Self> {
+        let owner = w
+            .root::<gpui_component::Root>()??
+            .read(cx)
+            .view()
+            .clone()
+            .downcast::<Workspace>()
+            .ok()?;
+        let ws = owner.read(cx);
+        let page = ws.visible_chat();
+        let d = ws.pages.get(page)?;
+        let session = d.session.as_ref()?;
+        if row != d.page.messages.len() || session.partial.is_none() || d.deleted {
+            return None;
+        }
+        Some(Self {
+            owner: owner.downgrade(),
+            page,
+            editor: d.editor.entity_id(),
+            row,
+            offset: 0,
+            message: None,
+            live: Some(session.partial_turn.clone()?),
         })
     }
 
@@ -63,6 +93,9 @@ impl Reply {
         if workspace.visible_chat() != self.page
             || d.editor.entity_id() != self.editor
             || d.deleted
+            || (self.live.is_some()
+                && (d.page.messages.len() != self.row
+                    || d.session.as_ref()?.partial_turn != self.live))
             || d.items.get(self.row).map(|m| &m.id) != self.message.as_ref()
         {
             return None;

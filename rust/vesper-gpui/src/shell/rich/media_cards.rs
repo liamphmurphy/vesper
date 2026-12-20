@@ -1,4 +1,4 @@
-//! Artwork and saved IDs come only from the preview of this stored assistant reply.
+//! Artwork and saved IDs come only from the preview of this assistant turn.
 mod gallery;
 use super::*;
 use briefing::PreviewImageLoad as PictureState;
@@ -15,19 +15,7 @@ struct Media<'a> {
 
 impl<'a> Media<'a> {
     fn new(reply: Option<&'a Reply>, w: &mut Window, cx: &mut App) -> Self {
-        let previews = reply
-            .and_then(|r| {
-                let owner = r.owner.upgrade()?;
-                r.current(owner.read(cx))?;
-                let id = r.message.as_deref().filter(|x| briefing::identifier(x))?;
-                Some(references::metadata(
-                    format!("/api/v1/chat-messages/{id}/link-previews"),
-                    r,
-                    w,
-                    cx,
-                ))
-            })
-            .unwrap_or_default();
+        let previews = reply.map(|r| r.previews(w, cx)).unwrap_or_default();
         Self { reply, previews }
     }
     fn meta(&self, url: &str) -> &Value {
@@ -66,9 +54,7 @@ impl<'a> Media<'a> {
             return PictureState::Failed;
         };
         let ws = owner.read(cx);
-        if reply.current(ws).is_none()
-            || !reply.message.as_deref().is_some_and(briefing::identifier)
-        {
+        if reply.current(ws).is_none() {
             return PictureState::Failed;
         }
         let Some(client) = ws.client.clone() else {
@@ -86,7 +72,10 @@ impl<'a> Media<'a> {
         else {
             return PictureState::Failed;
         };
-        briefing::preview_image_load(&client, epoch, &path, w, cx)
+        ws.media
+            .previews
+            .clone()
+            .image(&client, epoch, &path, w, cx)
     }
     fn saved(&self, url: &str, cx: &App) -> Option<String> {
         let owner = self.reply?.owner.upgrade()?;

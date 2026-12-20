@@ -2042,6 +2042,24 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /chats/{id}/turns/{turnId}/link-previews:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: turnId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listLiveLinkPreviews
+      summary: Preview completed links in the active assistant reply
+      description: Reads the current streamed segment for an owned chat. Use message previews after the turn settles.
+      tags: [chats]
+      responses:
+        "200":
+          description: Previews in reply order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LinkPreviews" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
   /link-previews/source-image:
     post:
       operationId: previewSourceImage

@@ -899,9 +899,12 @@ fn primary_sections_stay_in_one_row_when_switching_areas(cx: &mut TestAppContext
         "section-Knowledge",
         "section-Library",
     ];
+    ui.run_until_parked();
+    let positions = selectors.map(|id| ui.debug_bounds(id).unwrap());
     for dest in selectors {
         ui.run_until_parked();
         let buttons = selectors.map(|id| ui.debug_bounds(id).unwrap());
+        assert_eq!(buttons, positions, "the app row moved before {dest}");
         let sidebar = ui.debug_bounds("area-sidebar").unwrap();
         // Navigation comes first, with only the sidebar padding above it.
         assert!(buttons[0].top() - sidebar.top() <= px(16.));

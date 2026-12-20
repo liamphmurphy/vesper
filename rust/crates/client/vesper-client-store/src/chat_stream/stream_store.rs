@@ -286,6 +286,17 @@ pub struct CsStreamStore {
     inner: Mutex<StreamStoreInner>,
 }
 
+impl CsStreamStore {
+    /// Polling for media never copies or rescans the whole reply.
+    pub fn preview_revision(&self, chat_id: &str) -> usize {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .turns
+            .get(chat_id)
+            .map_or(0, |t| t.fence_state.preview_revision(&t.raw_text))
+    }
+}
+
 #[uniffi::export]
 impl CsStreamStore {
     #[uniffi::constructor]
