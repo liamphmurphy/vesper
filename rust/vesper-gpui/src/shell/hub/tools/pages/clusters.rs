@@ -9,13 +9,21 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use super::*;
+use vesper_client_workbenches::engineering::clusters::{
+    Kind, Resource, matches_query as row_matches_query,
+};
+mod topology;
+const TOPOLOGY: usize = 4;
+const DOCKER: usize = 5;
 
 #[derive(Debug, Clone)]
 pub(in crate::shell) struct ClusterViewState {
     pub(super) node_id: String,
     pub(super) context: String,
     pub(super) namespace: String,
-    pub(super) selected_key: String,
+    selected: Option<Resource>,
+    tables: [ScrollHandle; TOPOLOGY],
+    topology: topology::State,
     pub(super) sort_col: &'static str,
     pub(super) sort_asc: bool,
 }
@@ -26,7 +34,9 @@ impl Default for ClusterViewState {
             node_id: String::new(),
             context: String::new(),
             namespace: String::new(),
-            selected_key: String::new(),
+            selected: None,
+            tables: Default::default(),
+            topology: Default::default(),
             sort_col: "name",
             sort_asc: true,
         }
@@ -179,16 +189,6 @@ fn badge_pill(text: impl Into<SharedString>, color: u32, bg_alpha: f32) -> Div {
         .child(text.into())
 }
 
-fn row_matches_query(v: &Value, q: &str) -> bool {
-    if q.is_empty() {
-        return true;
-    }
-    let needle = q.to_ascii_lowercase();
-    serde_json::to_string(v)
-        .map(|s| s.to_ascii_lowercase().contains(&needle))
-        .unwrap_or(false)
-}
-
 fn cmp_str(a: &str, b: &str) -> Ordering {
     a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())
 }
@@ -263,7 +263,8 @@ fn sort_header(
 fn kv_cell(label: &'static str, val: String) -> Div {
     div()
         .flex_1()
-        .min_w(px(96.))
+        .min_w(rems(7.))
+        .when(val.chars().count() > 14, |d| d.min_w_full())
         .flex()
         .flex_col()
         .gap(px(1.))
@@ -310,7 +311,7 @@ fn chain_card(role: &'static str, value: String) -> Div {
 fn table_row_shell(
     id: (&'static str, usize),
     selected: bool,
-    on_key: String,
+    resource: Resource,
     cx: &Cx,
     inner: Div,
 ) -> Stateful<Div> {
@@ -326,7 +327,7 @@ fn table_row_shell(
         .when(selected, |d| d.border_l_3().border_color(rgb(BLUE)))
         .hover(|d| d.bg(rgb(if selected { hig::SELECTED } else { hig::HOVER })))
         .on_click(cx.listener(move |s, _, _, cx| {
-            s.hub.tools.pages.clusters.selected_key = on_key.clone();
+            s.hub.tools.pages.clusters.selected = Some(resource.clone());
             cx.notify();
         }))
         .child(inner);
@@ -337,7 +338,13 @@ fn table_row_shell(
 
 fn discovered_namespaces(snap: &Value) -> Vec<String> {
     let mut set = BTreeSet::new();
-    for key in ["deployments", "pods", "services", "ingresses"] {
+    for key in [
+        "deployments",
+        "replica_sets",
+        "pods",
+        "services",
+        "ingresses",
+    ] {
         for item in array(snap, key) {
             let ns = field(item, "namespace");
             if !ns.is_empty() {
@@ -415,7 +422,8 @@ impl Workspace {
                         let st = &mut s.hub.tools.pages.clusters;
                         st.context = ctx_name.clone();
                         st.namespace.clear();
-                        st.selected_key.clear();
+                        st.selected = None;
+                        st.topology = Default::default();
                         s.choose_tool(Route::Page(Clusters), w, cx);
                     })),
                 );
@@ -451,7 +459,8 @@ impl Workspace {
                             st.node_id = rid.clone();
                             st.context.clear();
                             st.namespace.clear();
-                            st.selected_key.clear();
+                            st.selected = None;
+                            st.topology = Default::default();
                             s.choose_tool(Route::Page(Clusters), w, cx);
                         })),
                 );
@@ -654,6 +663,9 @@ impl Workspace {
             && nodes.is_empty()
             && deployments.is_empty()
             && pods.is_empty()
+            && replica_sets.is_empty()
+            && services.is_empty()
+            && ingresses.is_empty()
         {
             return page.child(
                 div()
@@ -711,6 +723,14 @@ impl Workspace {
                     .text_color(rgb(GOLD))
                     .child(format!("Partial snapshot: {w}")),
             );
+        }
+
+        if snap["truncated"] == true {
+            page = page.child(meta(format!(
+                "Partial snapshot · Showing {} of {} pods.",
+                pods.len(),
+                n(snap, "total_pods")
+            )));
         }
 
         // KPI strip
@@ -778,6 +798,7 @@ impl Workspace {
                 "Services & Ingress",
                 (services.len() + ingresses.len()).to_string(),
             ),
+            ("Topology", String::new()),
             ("Docker", "P3".into()),
         ];
         let mut tabs_bar = row().gap_1().flex_wrap();
@@ -785,12 +806,19 @@ impl Workspace {
             tabs_bar = tabs_bar.child(
                 tab(
                     ("cluster-tab", i),
-                    format!("{label} ({cnt})"),
+                    if cnt.is_empty() {
+                        label.to_owned()
+                    } else {
+                        format!("{label} ({cnt})")
+                    },
                     active_tab == i,
                 )
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |s, _, w, cx| {
                     s.hub.tools.pages.section.insert(Clusters, i);
-                    s.hub.tools.pages.clusters.selected_key.clear();
+                    if i == TOPOLOGY && active_tab != TOPOLOGY {
+                        let st = &mut s.hub.tools.pages.clusters;
+                        st.topology.open(active_tab == 2, w, cx);
+                    }
                     cx.notify();
                 })),
             );
@@ -802,7 +830,7 @@ impl Workspace {
             .map(|e| e.read(cx).value().trim().to_owned())
             .unwrap_or_default();
         let mut filter_bar = row().gap_2().items_center().flex_wrap();
-        if active_tab != 2 && active_tab != 4 {
+        if active_tab != 2 && active_tab != DOCKER {
             let ns_list = discovered_namespaces(snap);
             filter_bar = filter_bar.child(
                 tab("cluster-ns-all", "ns: All", st.namespace.is_empty()).on_click(cx.listener(
@@ -834,18 +862,21 @@ impl Workspace {
                     ),
                 )
             })
-            .child(meta(format!(
-                "Sorted by {} {}",
-                st.sort_col,
-                if st.sort_asc { "▲" } else { "▼" }
-            )));
+            .when(active_tab != TOPOLOGY && active_tab != DOCKER, |bar| {
+                bar.child(meta(format!(
+                    "Sorted by {} {}",
+                    st.sort_col,
+                    if st.sort_asc { "▲" } else { "▼" }
+                )))
+            });
 
         // Main table + selected inspector payload
         let (table_card, inspector) = match active_tab {
             1 => self.clusters_pods_table(pods, &query, st, cx),
             2 => self.clusters_nodes_table(nodes, &warnings, &query, st, cx),
             3 => self.clusters_routing_table(services, ingresses, &query, st, cx),
-            4 => (
+            TOPOLOGY => self.cluster_topology(snap, &query, scale, cx),
+            DOCKER => (
                 div()
                     .w_full()
                     .bg(rgb(SURFACE))
@@ -871,6 +902,20 @@ impl Workspace {
             _ => self.clusters_deployments_table(deployments, replica_sets, services, ingresses, &query, st, cx),
         };
 
+        // Keep the selected resource readable when returning from Topology
+        // at large text sizes. Each table retains its own horizontal offset.
+        let table_card = if let Some(scroll) = st.tables.get(active_tab) {
+            div().w_full().child(
+                div()
+                    .id(("cluster-table", active_tab))
+                    .w_full()
+                    .overflow_x_scroll()
+                    .track_scroll(scroll)
+                    .child(table_card.min_w(rems(43.)).flex_none()),
+            )
+        } else {
+            table_card
+        };
         let left_col = stack()
             .flex_1()
             .min_w_0()
@@ -926,7 +971,7 @@ impl Workspace {
         let selected = rows
             .iter()
             .copied()
-            .find(|d| field(d, "name") == st.selected_key)
+            .find(|d| st.selected.as_ref() == Some(&Resource::new(Kind::Deployment, d)))
             .or_else(|| rows.first().copied());
 
         let mut card = div()
@@ -955,7 +1000,7 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(100.)).flex_none().child(sort_header(
+                    .child(div().w(rems(100. / 16.)).flex_none().child(sort_header(
                         "sort-dep-ns",
                         "Namespace",
                         "ns",
@@ -963,7 +1008,7 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(108.)).flex_none().child(sort_header(
+                    .child(div().w(rems(108. / 16.)).flex_none().child(sort_header(
                         "sort-dep-ready",
                         "Ready",
                         "ready",
@@ -971,7 +1016,7 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(96.)).flex_none().child(sort_header(
+                    .child(div().w(rems(96. / 16.)).flex_none().child(sort_header(
                         "sort-dep-strat",
                         "Strategy",
                         "strategy",
@@ -979,7 +1024,7 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(110.)).flex_none().child(sort_header(
+                    .child(div().w(rems(110. / 16.)).flex_none().child(sort_header(
                         "sort-dep-stat",
                         "Status",
                         "status",
@@ -999,11 +1044,11 @@ impl Workspace {
                 let desired = n(d, "desired_replicas");
                 let frac = ready as f32 / desired.max(1) as f32;
                 let (st_label, st_col, _) = dep_status(d);
-                let is_sel = selected.is_some_and(|s| field(s, "name") == name);
+                let is_sel = selected.is_some_and(|sel| std::ptr::eq(sel, *d));
                 card = card.child(table_row_shell(
                     ("dep-row", i),
                     is_sel,
-                    name.clone(),
+                    Resource::new(Kind::Deployment, d),
                     cx,
                     row()
                         .gap_2()
@@ -1023,18 +1068,24 @@ impl Workspace {
                                 )
                                 .child(meta(first_image(d)).truncate()),
                         )
-                        .child(div().w(px(100.)).text_xs().truncate().child(ns.to_owned()))
+                        .child(
+                            div()
+                                .w(rems(100. / 16.))
+                                .text_xs()
+                                .truncate()
+                                .child(ns.to_owned()),
+                        )
                         .child(
                             row()
-                                .w(px(108.))
+                                .w(rems(108. / 16.))
                                 .gap_2()
                                 .items_center()
-                                .child(div().w(px(48.)).child(hig::meter(frac, st_col)))
+                                .child(div().w(rems(48. / 16.)).child(hig::meter(frac, st_col)))
                                 .child(div().text_xs().child(format!("{ready}/{desired}"))),
                         )
                         .child(
                             div()
-                                .w(px(96.))
+                                .w(rems(96. / 16.))
                                 .text_xs()
                                 .text_color(rgb(MUTED))
                                 .truncate()
@@ -1042,7 +1093,7 @@ impl Workspace {
                         )
                         .child(
                             div()
-                                .w(px(110.))
+                                .w(rems(110. / 16.))
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(st_col))
@@ -1132,6 +1183,10 @@ impl Workspace {
                     ("Image", first_image(d).to_owned()),
                 ],
             )
+            .child(topology::open_button(
+                Resource::new(Kind::Deployment, d),
+                cx,
+            ))
         } else {
             self.cluster_inspector_shell("Deployment", "None selected".into(), vec![], vec![])
         };
@@ -1163,7 +1218,7 @@ impl Workspace {
         let selected = rows
             .iter()
             .copied()
-            .find(|p| field(p, "name") == st.selected_key)
+            .find(|p| st.selected.as_ref() == Some(&Resource::new(Kind::Pod, p)))
             .or_else(|| rows.first().copied());
 
         let mut card = div()
@@ -1192,7 +1247,7 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(90.)).child(sort_header(
+                    .child(div().w(rems(90. / 16.)).child(sort_header(
                         "sort-pod-ns",
                         "Namespace",
                         "ns",
@@ -1200,7 +1255,7 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(120.)).child(sort_header(
+                    .child(div().w(rems(120. / 16.)).child(sort_header(
                         "sort-pod-node",
                         "Node",
                         "node",
@@ -1208,8 +1263,8 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(50.)).child(meta("Ready")))
-                    .child(div().w(px(72.)).child(sort_header(
+                    .child(div().w(rems(50. / 16.)).child(meta("Ready")))
+                    .child(div().w(rems(72. / 16.)).child(sort_header(
                         "sort-pod-restarts",
                         "Restarts",
                         "restarts",
@@ -1217,7 +1272,7 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(116.)).child(sort_header(
+                    .child(div().w(rems(116. / 16.)).child(sort_header(
                         "sort-pod-stat",
                         "Status",
                         "status",
@@ -1233,11 +1288,11 @@ impl Workspace {
             for (i, p) in rows.iter().enumerate() {
                 let name = string(p, "name");
                 let (st_label, st_col, _) = pod_status(p);
-                let is_sel = selected.is_some_and(|s| field(s, "name") == name);
+                let is_sel = selected.is_some_and(|sel| std::ptr::eq(sel, *p));
                 card = card.child(table_row_shell(
                     ("pod-row", i),
                     is_sel,
-                    name.clone(),
+                    Resource::new(Kind::Pod, p),
                     cx,
                     row()
                         .gap_2()
@@ -1259,32 +1314,32 @@ impl Workspace {
                         )
                         .child(
                             div()
-                                .w(px(90.))
+                                .w(rems(90. / 16.))
                                 .text_xs()
                                 .truncate()
                                 .child(or_dash(field(p, "namespace")).to_owned()),
                         )
                         .child(
                             div()
-                                .w(px(120.))
+                                .w(rems(120. / 16.))
                                 .text_xs()
                                 .truncate()
                                 .child(or_dash(field(p, "node_name")).to_owned()),
                         )
-                        .child(div().w(px(50.)).text_xs().child(format!(
+                        .child(div().w(rems(50. / 16.)).text_xs().child(format!(
                             "{}/{}",
                             n(p, "ready_containers"),
                             n(p, "total_containers")
                         )))
                         .child(
                             div()
-                                .w(px(72.))
+                                .w(rems(72. / 16.))
                                 .text_xs()
                                 .child(n(p, "restarts").to_string()),
                         )
                         .child(
                             div()
-                                .w(px(116.))
+                                .w(rems(116. / 16.))
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(st_col))
@@ -1337,6 +1392,7 @@ impl Workspace {
                     ("Image", first_image(p).to_owned()),
                 ],
             )
+            .child(topology::open_button(Resource::new(Kind::Pod, p), cx))
         } else {
             self.cluster_inspector_shell("Pod", "None selected".into(), vec![], vec![])
         };
@@ -1395,7 +1451,7 @@ impl Workspace {
         let selected = rows
             .iter()
             .copied()
-            .find(|nd| field(nd, "name") == st.selected_key)
+            .find(|nd| st.selected.as_ref() == Some(&Resource::new(Kind::Node, nd)))
             .or_else(|| rows.first().copied());
 
         let mut card = div()
@@ -1424,8 +1480,8 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(72.)).child(meta("Provider")))
-                    .child(div().w(px(108.)).child(sort_header(
+                    .child(div().w(rems(72. / 16.)).child(meta("Provider")))
+                    .child(div().w(rems(108. / 16.)).child(sort_header(
                         "sort-node-region",
                         "Region / Zone",
                         "region",
@@ -1433,7 +1489,7 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(108.)).child(sort_header(
+                    .child(div().w(rems(108. / 16.)).child(sort_header(
                         "sort-node-type",
                         "Instance / Arch",
                         "type",
@@ -1441,8 +1497,8 @@ impl Workspace {
                         st.sort_asc,
                         cx,
                     )))
-                    .child(div().w(px(104.)).child(meta("Allocatable")))
-                    .child(div().w(px(84.)).child(sort_header(
+                    .child(div().w(rems(104. / 16.)).child(meta("Allocatable")))
+                    .child(div().w(rems(84. / 16.)).child(sort_header(
                         "sort-node-stat",
                         "Status",
                         "status",
@@ -1456,11 +1512,11 @@ impl Workspace {
             let name = string(nd, "name");
             let ready = nd["ready"] == true;
             let (p_label, p_col) = provider_meta(field(nd, "provider"));
-            let is_sel = selected.is_some_and(|s| field(s, "name") == name);
+            let is_sel = selected.is_some_and(|sel| std::ptr::eq(sel, *nd));
             card = card.child(table_row_shell(
                 ("node-row", i),
                 is_sel,
-                name.clone(),
+                Resource::new(Kind::Node, nd),
                 cx,
                 row()
                     .gap_2()
@@ -1480,10 +1536,14 @@ impl Workspace {
                             )
                             .child(meta(or_dash(field(nd, "kubelet_version"))).truncate()),
                     )
-                    .child(div().w(px(72.)).child(badge_pill(p_label, p_col, 0.14)))
                     .child(
                         div()
-                            .w(px(108.))
+                            .w(rems(72. / 16.))
+                            .child(badge_pill(p_label, p_col, 0.14)),
+                    )
+                    .child(
+                        div()
+                            .w(rems(108. / 16.))
                             .flex()
                             .flex_col()
                             .child(
@@ -1496,7 +1556,7 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .w(px(108.))
+                            .w(rems(108. / 16.))
                             .flex()
                             .flex_col()
                             .child(
@@ -1509,7 +1569,7 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .w(px(104.))
+                            .w(rems(104. / 16.))
                             .flex()
                             .flex_col()
                             .child(div().text_xs().truncate().child(format!(
@@ -1524,7 +1584,7 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .w(px(84.))
+                            .w(rems(84. / 16.))
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(if ready { GREEN } else { RED }))
@@ -1556,6 +1616,7 @@ impl Workspace {
                     ),
                 ],
             )
+            .child(topology::open_button(Resource::new(Kind::Node, nd), cx))
         } else {
             self.cluster_inspector_shell("Node", "None selected".into(), vec![], vec![])
         };
@@ -1582,7 +1643,7 @@ impl Workspace {
         let selected_svc = svc_rows
             .iter()
             .copied()
-            .find(|s| field(s, "name") == st.selected_key)
+            .find(|s| st.selected.as_ref() == Some(&Resource::new(Kind::Service, s)))
             .or_else(|| svc_rows.first().copied());
 
         let mut card = div()
@@ -1619,11 +1680,11 @@ impl Workspace {
                 } else {
                     targets.join(", ")
                 };
-                let is_sel = selected_svc.is_some_and(|sel| field(sel, "name") == name);
+                let is_sel = selected_svc.is_some_and(|sel| std::ptr::eq(sel, *s));
                 card = card.child(table_row_shell(
                     ("svc-row", i),
                     is_sel,
-                    name.clone(),
+                    Resource::new(Kind::Service, s),
                     cx,
                     row()
                         .gap_2()
@@ -1649,21 +1710,21 @@ impl Workspace {
                         )
                         .child(
                             div()
-                                .w(px(108.))
+                                .w(rems(108. / 16.))
                                 .text_xs()
                                 .truncate()
                                 .child(or_dash(field(s, "cluster_ip")).to_owned()),
                         )
                         .child(
                             div()
-                                .w(px(120.))
+                                .w(rems(120. / 16.))
                                 .text_xs()
                                 .truncate()
                                 .child(format_ports(s)),
                         )
                         .child(
                             div()
-                                .w(px(120.))
+                                .w(rems(120. / 16.))
                                 .text_xs()
                                 .truncate()
                                 .child(format!("{target_txt} ({} pods)", n(s, "matching_pods"))),
@@ -1732,12 +1793,18 @@ impl Workspace {
                                 )
                                 .child(
                                     div()
-                                        .w(px(160.))
+                                        .w(rems(160. / 16.))
                                         .text_xs()
                                         .truncate()
                                         .child(host.to_owned()),
                                 )
-                                .child(div().w(px(140.)).text_xs().truncate().child(backend)),
+                                .child(
+                                    div()
+                                        .w(rems(140. / 16.))
+                                        .text_xs()
+                                        .truncate()
+                                        .child(backend),
+                                ),
                         ),
                 );
             }
@@ -1769,6 +1836,7 @@ impl Workspace {
                     ),
                 ],
             )
+            .child(topology::open_button(Resource::new(Kind::Service, s), cx))
         } else {
             self.cluster_inspector_shell("Routing", "None selected".into(), vec![], vec![])
         };
@@ -1837,13 +1905,6 @@ impl Workspace {
         }
 
         panel
-            .child(
-                div()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(hig::LINE))
-                    .child(meta("Topology Graph opens in Phase 2.")),
-            )
             .child(
                 div()
                     .w_full()
@@ -1938,9 +1999,15 @@ mod unit_tests {
 
 #[cfg(all(test, feature = "snapshots"))]
 #[gpui::test]
-fn clusters_page_switches_contexts_sorts_filters_and_handles_unavailable(cx: &mut TestAppContext) {
+fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContext) {
     cx.update(gpui_component::init);
-    for i in 0..2 {
+    for (index, harness) in crate::live::chat_catalog_fixture()
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        let i = index % 2;
         let requested = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let req_log = requested.clone();
         let mut view = None;
@@ -1964,6 +2031,7 @@ fn clusters_page_switches_contexts_sorts_filters_and_handles_unavailable(cx: &mu
                 let ws = cx.new(|cx| Workspace::new(w, cx));
                 ws.update(cx, |s, cx| {
                     s.client = Some(client);
+                    s.pages[0].options.harness = Some(string(harness, "harness"));
                     s.change_appearance(
                         if i == 0 {
                             json!({"appearance":{"mode":"dark","textSize":"default"}})
@@ -2016,6 +2084,12 @@ fn clusters_page_switches_contexts_sorts_filters_and_handles_unavailable(cx: &mu
         });
         ui.run_until_parked();
 
+        let scroll = ui.read(|cx| ws.read(cx).hub.tools.pages.clusters.tables[0].clone());
+        ui.update(|w, _| {
+            scroll.set_offset(point(-scroll.max_offset().x, px(0.)));
+            w.refresh();
+        });
+        ui.run_until_parked();
         click(&mut ui, "sort-dep-stat");
         ui.read(|cx| {
             let st = &ws.read(cx).hub.tools.pages.clusters;
@@ -2030,10 +2104,74 @@ fn clusters_page_switches_contexts_sorts_filters_and_handles_unavailable(cx: &mu
             assert!(!st.sort_asc);
         });
 
+        ui.update(|w, _| {
+            scroll.set_offset(point(-scroll.max_offset().x / 2., px(0.)));
+            w.refresh();
+        });
+        ui.run_until_parked();
         click(&mut ui, "dep-row-1");
         ui.read(|cx| {
-            assert!(!ws.read(cx).hub.tools.pages.clusters.selected_key.is_empty());
+            assert!(ws.read(cx).hub.tools.pages.clusters.selected.is_some());
         });
+
+        let requests_before = requested.borrow().len();
+        if i == 0 {
+            click(&mut ui, "hub-Open in Topology");
+        } else {
+            click(&mut ui, "hub-Topology");
+        }
+        let pod = "topology-vesper-vesper-api-7d9b-p2";
+        assert!(ui.debug_bounds(pod).is_none());
+        click(&mut ui, "hub-Show replicas");
+        assert!(ui.debug_bounds(pod).is_some());
+        click(&mut ui, "hub-Collapse replicas");
+        assert!(ui.debug_bounds(pod).is_none());
+        // Opening the graph focuses Ownership. Tab to Placement and activate it.
+        ui.update(|w, cx| {
+            w.focus_next(cx);
+            w.draw(cx).clear(cx);
+        });
+        let keystroke = Keystroke::parse("enter").unwrap();
+        ui.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        ui.simulate_event(KeyUpEvent { keystroke });
+        ui.run_until_parked();
+        ui.read(|cx| assert!(ws.read(cx).hub.tools.pages.clusters.topology.placement));
+        if i == 0 {
+            click(&mut ui, pod);
+            click(&mut ui, "hub-Show in table");
+            ui.read(|cx| {
+                let s = ws.read(cx);
+                assert_eq!(s.section(Clusters), 1);
+                assert_eq!(
+                    s.hub.tools.pages.clusters.selected.as_ref().unwrap().name,
+                    "vesper-api-7d9b-p2"
+                );
+            });
+            click(&mut ui, "hub-Open in Topology");
+            assert!(ui.debug_bounds(pod).is_some());
+        }
+        click(&mut ui, "hub-Ownership");
+        ui.update(|w, cx| {
+            let filter = ws.read(cx).hub.tools.pages.filters[&Clusters].clone();
+            filter.update(cx, |input, cx| input.set_value("crashloop", w, cx));
+        });
+        ui.run_until_parked();
+        assert!(ui.debug_bounds(pod).is_some());
+        assert!(
+            ui.debug_bounds("topology-vesper-vesper-api-7d9b-p1")
+                .is_none()
+        );
+        click(&mut ui, "hub-Reset view");
+        assert!(ui.debug_bounds(pod).is_none());
+        assert_eq!(
+            requested.borrow().len(),
+            requests_before,
+            "Topology must reuse the snapshot"
+        );
 
         ui.update(|w, cx| {
             ws.update(cx, |s, cx| {
@@ -2059,7 +2197,8 @@ fn clusters_page_switches_contexts_sorts_filters_and_handles_unavailable(cx: &mu
                 warn_snap["snapshot"]["warnings"] = json!(["nodes returned 403 Forbidden"]);
                 warn_snap["snapshot"]["nodes"] = json!([]);
                 s.hub.data.insert("Clusters", warn_snap);
-                s.hub.tools.pages.section.insert(Clusters, 2);
+                s.hub.tools.pages.section.insert(Clusters, TOPOLOGY);
+                s.hub.tools.pages.clusters.topology.placement = true;
                 cx.notify();
             });
         });
@@ -2081,6 +2220,15 @@ fn clusters_page_switches_contexts_sorts_filters_and_handles_unavailable(cx: &mu
             });
         });
         ui.run_until_parked();
+        assert!(ui.debug_bounds(pod).is_none());
+        ui.update(|_, cx| {
+            ws.update(cx, |s, cx| {
+                s.hub.data.insert("Clusters", sample_snapshot());
+                cx.notify();
+            })
+        });
+        ui.run_until_parked();
+        assert!(ui.debug_bounds(pod).is_some());
         assert!(
             requested
                 .borrow()
