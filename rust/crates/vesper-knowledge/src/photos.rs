@@ -264,6 +264,42 @@ fn commons_caption(file: &str) -> String {
         .to_owned()
 }
 
+/// Keep the uploader's evidence alongside the credit. A file name often
+/// omits the event or clothing that qualified it during tool discovery.
+/// Flattening keeps older portrait readers compatible with this cache.
+#[derive(Serialize, Deserialize)]
+struct CommonsMetadata {
+    #[serde(flatten)]
+    credit: Credit,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    categories: String,
+}
+
+// A category can establish clothing, never a person's identity or event.
+// Only the file name and uploader's description count for those checks.
+fn score_commons(
+    plan: &Plan,
+    item: &TopicImageCandidate,
+    description: &str,
+    categories: &str,
+) -> Option<(usize, bool, u64)> {
+    plan.score(
+        item,
+        Some(description),
+        &format!("{description} {categories}"),
+    )
+}
+
+fn series_name(file: &str) -> String {
+    let caption = commons_caption(file);
+    match caption.rsplit_once(' ') {
+        Some((name, n)) if n.len() <= 3 && n.bytes().all(|c| c.is_ascii_digit()) => name.to_owned(),
+        _ => caption,
+    }
+}
+
 /// A scored candidate before history is applied.
 struct Pick {
     score: (usize, bool, u64),
@@ -474,6 +510,7 @@ impl Service {
             .await
             .unwrap_or_default()
         };
+        let mut series = std::collections::HashSet::new();
         let keep: Vec<CommonsPhoto> = found
             .into_iter()
             .filter(|p| {
@@ -485,8 +522,9 @@ impl Service {
                     width: Some(p.width),
                     height: Some(p.height),
                 };
-                plan.score(&probe, Some(&p.description), &p.description)
-                    .is_some()
+                score_commons(plan, &probe, &p.description, &p.categories).is_some()
+                    // An outfit gallery needs one shot from a numbered sequence.
+                    && (!plan.seeks_outfits() || series.insert(series_name(&p.file)))
             })
             .take(plan.limit + COMMONS_SPARE)
             .collect();
@@ -533,7 +571,12 @@ impl Service {
             p.final_url = photo.credit.source.clone();
             p.image_url = photo.thumb_url.clone();
             p.dimensions = Some(dims);
-            p.description = serde_json::to_string(&credit).unwrap_or_default();
+            p.description = serde_json::to_string(&CommonsMetadata {
+                credit,
+                description: photo.description.clone(),
+                categories: photo.categories.clone(),
+            })
+            .unwrap_or_default();
             p.image = Some(bytes);
             p.image_type = "image/jpeg".into();
         }
@@ -661,21 +704,19 @@ impl Service {
                 .caption
                 .as_deref()
                 .filter(|c| !c.trim().is_empty());
-            let credit = row
+            let metadata = row
                 .url
                 .starts_with("commons:")
-                .then(|| serde_json::from_str::<Credit>(&row.description).ok())
+                .then(|| serde_json::from_str::<CommonsMetadata>(&row.description).ok())
                 .flatten();
-            let evidence = if credit.is_some() {
-                // Commons stores attribution in description. A credit is not
-                // evidence of what appears in the image.
-                row.title.as_str()
-            } else {
-                row.description.as_str()
+            // Use the same evidence as the original search. Neither an
+            // author's name nor a license is evidence of the subject.
+            let score = match &metadata {
+                Some(meta) => score_commons(&req.plan, &item, &meta.description, &meta.categories),
+                None => req.plan.score(&item, caption, &row.description),
             };
-            let Some(score) = req.plan.score(&item, caption, evidence) else {
-                continue;
-            };
+            let Some(score) = score else { continue };
+            let credit = metadata.map(|meta| meta.credit);
             let seen = Self::seen(&row, &page_url);
             picks.push(Pick {
                 score,
@@ -716,9 +757,8 @@ impl Service {
                 width: Some(w),
                 height: Some(h),
             };
-            let Some(score) = req
-                .plan
-                .score(&item, Some(&photo.description), &photo.description)
+            let Some(score) =
+                score_commons(&req.plan, &item, &photo.description, &photo.categories)
             else {
                 continue;
             };

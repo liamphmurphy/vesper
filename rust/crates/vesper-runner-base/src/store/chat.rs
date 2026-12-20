@@ -474,7 +474,7 @@ pub async fn set_chat_message_photos<'e>(
     id: Uuid,
     photos: &serde_json::Value,
 ) -> sqlx::Result<()> {
-    sqlx::query(r#"UPDATE chat_messages SET photos = $2 WHERE id = $1"#)
+    sqlx::query(r#"UPDATE chat_messages SET photos = $2 WHERE id = $1 AND photos IS NULL"#)
         .bind(id)
         .bind(photos)
         .execute(db)

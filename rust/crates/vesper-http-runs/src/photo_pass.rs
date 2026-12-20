@@ -33,6 +33,7 @@ pub struct PhotoPass {
 struct Reply {
     session_id: Uuid,
     seq: i64,
+    question_seq: i64,
     body_md: String,
 }
 
@@ -52,10 +53,15 @@ impl PhotoPass {
     ) -> Result<Option<Resolved>, AppError> {
         let db = |e: sqlx::Error| AppError::internal(e);
         let reply: Option<Reply> = sqlx::query_as(
-            "SELECT m.session_id, m.seq, m.body_md FROM chat_messages m
+            // A queued message can already precede the reply in the log.
+            // Only use the question belonging to this turn and its history.
+            "SELECT m.session_id, m.seq, m.body_md, COALESCE((
+                 SELECT max(q.seq) FROM chat_messages q WHERE q.session_id=m.session_id
+                 AND q.role='user' AND q.run_turn_id=m.run_turn_id AND q.seq<m.seq
+             ), m.seq-1) AS question_seq FROM chat_messages m
              JOIN chat_sessions s ON s.id = m.session_id
              JOIN runs r ON r.id = m.run_id AND r.workspace_id = s.workspace_id
-             WHERE m.id = $1 AND s.workspace_id = $2 AND m.role = 'assistant'
+             WHERE m.id = $1 AND s.workspace_id = $2 AND m.role = 'assistant' AND m.photos IS NULL
                AND s.space_id IS NULL AND NOT s.local_only AND NOT s.temporary
                AND NOT s.hidden AND s.repo_url IS NULL
                AND r.resolved_spec->'harness_options'->>'web_search' = 'true'",
@@ -71,26 +77,49 @@ impl PhotoPass {
         let questions: Vec<String> = sqlx::query_scalar(
             "SELECT CASE WHEN context_refs='[]'::jsonb AND NOT EXISTS
              (SELECT 1 FROM chat_attachments a WHERE a.message_id=m.id) THEN body_md ELSE '' END
-             FROM chat_messages m WHERE session_id = $1 AND seq < $2 AND role = 'user'
+             FROM chat_messages m WHERE session_id = $1 AND seq <= $2 AND role = 'user'
              ORDER BY seq DESC LIMIT $3",
         )
         .bind(reply.session_id)
-        .bind(reply.seq)
+        .bind(reply.question_seq)
         .bind(QUESTION_HISTORY)
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
-        let resolved = match questions.first() {
+        let mut resolved = match questions.first() {
             Some(question) => {
                 self.choose(workspace_id, &reply, question, &questions[1..])
                     .await?
             }
             None => Resolved::new(vec![]),
         };
-        let payload = serde_json::to_value(&resolved).map_err(|e| AppError::internal(e))?;
-        qc::set_chat_message_photos(&self.pool, message_id, &payload)
-            .await
-            .map_err(db)?;
+        // Two replies can finish their network work out of order. Serialize
+        // only the final check and write, never the fetches. The first set
+        // already visible in the chat wins, even if its turn started later.
+        if resolved.items.is_empty() {
+            let payload = serde_json::to_value(&resolved).map_err(AppError::internal)?;
+            qc::set_chat_message_photos(&self.pool, message_id, &payload)
+                .await
+                .map_err(db)?;
+        } else {
+            let mut tx = self.pool.begin().await.map_err(db)?;
+            qc::lock_chat_session(&mut *tx, reply.session_id, workspace_id)
+                .await
+                .map_err(db)?;
+            let shown = Resolved::history(
+                &qc::chat_photo_history(&mut *tx, reply.session_id, None)
+                    .await
+                    .map_err(db)?,
+            );
+            resolved
+                .items
+                .retain(|p| !shown.iter().any(|old| old.matches(&p.seen)));
+            let payload = serde_json::to_value(&resolved).map_err(AppError::internal)?;
+            qc::set_chat_message_photos(&mut *tx, message_id, &payload)
+                .await
+                .map_err(db)?;
+            tx.commit().await.map_err(db)?;
+        }
         Ok(Some(resolved))
     }
 
@@ -162,7 +191,7 @@ impl PhotoPass {
         let shown = Resolved::history(
             &qc::chat_photo_history(&self.pool, reply.session_id, Some(reply.seq))
                 .await
-                .map_err(|e| AppError::internal(e))?,
+                .map_err(AppError::internal)?,
         );
         let request = Request {
             workspace_id,
@@ -181,7 +210,7 @@ impl PhotoPass {
         self.photos
             .resolve(request)
             .await
-            .map_err(|e| AppError::internal(e))
+            .map_err(AppError::internal)
     }
 }
 
@@ -386,6 +415,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_question_cannot_change_the_current_turns_intent() {
+        let Some(e) = setup().await else { return };
+        sqlx::query("UPDATE runs SET resolved_spec=$2 WHERE id=$1")
+            .bind(e.run)
+            .bind(serde_json::json!({"harness_options":{"web_search":"true"}}))
+            .execute(&e.db.pool)
+            .await
+            .unwrap();
+        let turn: Uuid = sqlx::query_scalar(
+            "INSERT INTO run_turns (run_id, seq, trigger, status) VALUES ($1, 1, 'start', 'running') RETURNING id"
+        ).bind(e.run).fetch_one(&e.db.pool).await.unwrap();
+        sqlx::query("INSERT INTO link_previews (workspace_id,url,kind,title,blob_key,image_width,image_height)
+            VALUES ($1,'https://news.example/gala','site','A gala gown','fixture',800,1200)")
+            .bind(e.ws).execute(&e.db.pool).await.unwrap();
+        let question = message(&e, 1, "user", "Show me the gala outfits").await;
+        message(&e, 2, "user", "How old is she?").await;
+        let reply = message(
+            &e,
+            3,
+            "assistant",
+            "A gown.\n\nSources:\n[1] [News](https://news.example/gala)",
+        )
+        .await;
+        sqlx::query("UPDATE chat_messages SET run_turn_id=$1 WHERE id IN ($2,$3)")
+            .bind(turn)
+            .bind(question)
+            .bind(reply)
+            .execute(&e.db.pool)
+            .await
+            .unwrap();
+        let out = e.pass.run(e.ws, reply).await.unwrap().unwrap();
+        assert_eq!(out.items.len(), 1);
+        e.db.close().await;
+    }
+
+    #[tokio::test]
     async fn gallery_ids_reuse_the_publisher_and_history_survives_reloading() {
         let Some(e) = setup().await else { return };
         sqlx::query("UPDATE runs SET resolved_spec=$2 WHERE id=$1")
@@ -420,6 +485,18 @@ mod tests {
                 .unwrap()
                 .items
                 .is_empty()
+        );
+        // Recreate the race between two settlement tasks. Neither has a
+        // stored selection to consult until one completes its write.
+        sqlx::query("UPDATE chat_messages SET photos=NULL WHERE session_id=$1")
+            .bind(e.chat)
+            .execute(&e.db.pool)
+            .await
+            .unwrap();
+        let (a, b) = tokio::join!(e.pass.run(e.ws, first), reloaded.run(e.ws, next));
+        assert_eq!(
+            a.unwrap().unwrap().items.len() + b.unwrap().unwrap().items.len(),
+            1
         );
         e.db.close().await;
     }

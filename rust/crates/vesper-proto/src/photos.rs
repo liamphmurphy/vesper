@@ -415,6 +415,10 @@ impl Plan {
         self.profile
     }
 
+    pub fn seeks_outfits(&self) -> bool {
+        self.fashion
+    }
+
     /// The lowercase words that must name the pictured subject.
     pub fn identity(&self) -> &[String] {
         &self.identity

@@ -32,6 +32,8 @@ pub struct CommonsPhoto {
     pub file: String,
     /// The uploader's description, as plain text.
     pub description: String,
+    /// Categories can document clothing omitted from the event caption.
+    pub categories: String,
     pub credit: Credit,
     pub thumb_url: String,
     /// The thumbnail's pixel size as reported by Commons.
@@ -269,7 +271,7 @@ impl Fetcher {
             .append_pair("iiurlwidth", "1280")
             .append_pair(
                 "iiextmetadatafilter",
-                "Artist|Attribution|LicenseShortName|LicenseUrl|ImageDescription",
+                "Artist|Attribution|LicenseShortName|LicenseUrl|ImageDescription|Categories",
             );
         let Some(bytes) = self.commons_bytes(url, 1024 * 1024).await else {
             return vec![];
@@ -303,6 +305,12 @@ impl Fetcher {
                 Some(CommonsPhoto {
                     file: file.to_owned(),
                     description: description.chars().take(300).collect(),
+                    categories: info["extmetadata"]["Categories"]["value"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(1024)
+                        .collect(),
                     credit,
                     thumb_url: thumb_url.to_owned(),
                     width,

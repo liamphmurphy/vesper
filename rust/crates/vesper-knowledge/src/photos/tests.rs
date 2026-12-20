@@ -53,6 +53,14 @@ fn captions_history_and_keys() {
         "Alex Rivera at the 2024 gala"
     );
     assert_eq!(commons_caption("Plain.jpeg"), "Plain");
+    assert_eq!(
+        series_name("Alex_Rivera_gala_2025_07_(edited).jpg"),
+        "Alex Rivera gala 2025"
+    );
+    assert_eq!(
+        series_name("Alex_Rivera_gala_2025.jpg"),
+        "Alex Rivera gala 2025"
+    );
     assert_eq!(page_id("https://a.example/x/#top"), "https://a.example/x");
     let stored = json!({"v":1,"items":[{"preview_id":Uuid::nil(),"image_url":"/i","page_url":"p","caption":"c","source":"s","width":1,"height":2,"seen":{"source":"p","pixels":2,"hashes":[7]}}]});
     let history = Resolved::history(&[stored, json!("not a payload")]);
@@ -117,7 +125,8 @@ async fn setup() -> Option<Env> {
                         "LicenseShortName": {"value": "CC BY-SA 4.0"},
                         "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0/"},
                         "Artist": {"value": "Ana"},
-                        "ImageDescription": {"value": "Alex Rivera in a gown at the gala"}
+                        "ImageDescription": {"value": "Alex Rivera at the gala"},
+                        "Categories": {"value": "Women wearing gray dresses|Black boots"}
                     }
                 })
             };
@@ -226,6 +235,18 @@ async fn resolves_cited_pages_and_commons_in_parallel_and_skips_repeats() {
         .unwrap();
     assert_eq!(commons.source, "Ana · Wikimedia Commons · CC BY-SA 4.0");
     assert_eq!(commons.caption, "Alex Rivera gala");
+
+    // Replaying a tool gallery at settlement must keep the photo even
+    // though only a Commons category identifies the dress.
+    let mut replay = request(&e, plan.clone(), &[], vec![]);
+    replay.search = None;
+    replay.candidates.push(Candidate {
+        preview_id: Some(commons.preview_id),
+        url: commons.page_url.clone(),
+        caption: Some(commons.caption.clone()),
+    });
+    let settled = e.svc.resolve(replay).await.unwrap();
+    assert_eq!(settled.items, [commons.clone()]);
 
     // The publisher's final page and the image itself are cached under their
     // own URLs, so a gallery naming them costs no second download.
