@@ -1249,3 +1249,23 @@ async fn subject_photo_checks_chat_and_web_access_before_cache_hits() {
         assert_eq!(read().await.1["photo"].is_null(), temp || local);
     }
 }
+
+#[tokio::test]
+async fn markdown_link_previews_require_web_access_and_skip_examples() {
+    let Some(f) = fixture().await else { return };
+    let app = router(f.state.clone());
+    let cookie = sign_in(&app, &f).await;
+    let (_, msg) = assistant_reply(&f, "![Event](https://example.org/event.jpg)\n~~~md\n![Example](https://example.org/example.png)\n~~~").await;
+    let path = format!("/api/v1/chat-messages/{msg}/link-previews?plan=true");
+    let count = || call(&app, Method::GET, &path, &cookie, None);
+    assert_eq!(count().await.1["count"], 0);
+    sqlx::query(
+        "UPDATE runs SET resolved_spec=$1 WHERE id=(SELECT run_id FROM chat_messages WHERE id=$2)",
+    )
+    .bind(json!({"harness_options":{"web_search":true}}))
+    .bind(msg)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(count().await.1["count"], 1);
+}

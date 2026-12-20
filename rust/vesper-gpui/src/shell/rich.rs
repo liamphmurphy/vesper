@@ -20,6 +20,9 @@ pub(super) struct CardStates {
     // Owned by the live segment, surviving virtualization and tab changes.
     reveal: std::cell::RefCell<vesper_client_chat::chat::reveal::Reveal>,
     records: std::cell::RefCell<progressive::RecordFades>,
+    photos: std::cell::RefCell<
+        std::collections::HashMap<String, Vec<vesper_client_chat::chat::photos::Seen>>,
+    >,
 }
 impl CardStates {
     pub(super) fn adopt(&mut self, live: &Self, id: &str) {
@@ -31,6 +34,9 @@ impl CardStates {
     }
 
     pub(super) fn retain_messages(&mut self, ids: &std::collections::HashSet<&str>) {
+        self.photos
+            .get_mut()
+            .retain(|id, _| ids.contains(id.as_str()));
         self.controls
             .get_mut()
             .retain(|(msg, _, _), _| ids.contains(msg.as_str()));
@@ -648,7 +654,7 @@ impl RenderOnce for Body {
             writing,
             still,
         } = self;
-        let reply = if streaming
+        let mut reply = if streaming
             || !(text.contains("~~~")
                 || text.contains("```")
                 || text.contains('[')
@@ -659,7 +665,7 @@ impl RenderOnce for Body {
         } else {
             Reply::for_body(id, &text, window, cx)
         };
-        let live = streaming
+        let mut live = streaming
             .then(|| Reply::for_stream(id, window, cx))
             .flatten();
         let automatic = pending.as_ref().is_none_or(|p| {
@@ -668,14 +674,25 @@ impl RenderOnce for Body {
                 "gallery" | "hero" | "briefing" | "recommend"
             )
         });
-        let mut qualified = false;
-        let profile = automatic
-            .then(|| subject::resolve(id, &text, streaming, &mut qualified, window, cx))
-            .flatten();
+        let mut photos = None;
+        let profile = subject::resolve(id, &text, streaming, automatic, &mut photos, window, cx);
+        if let Some(context) = &mut photos {
+            if profile.is_some() {
+                context.plan.limit = 0;
+            }
+            if context.plan.limit == 0 && pending.as_ref().is_some_and(|p| p.kind == "gallery") {
+                pending = None;
+            }
+        }
+        if let Some(target) = reply.as_mut().or(live.as_mut()) {
+            target.photos = photos;
+        }
         let topic_strip = reply
             .as_ref()
             .or(live.as_ref())
-            .filter(|_| automatic && !qualified && profile.is_none())
+            .filter(|r| {
+                automatic && profile.is_none() && r.photos.as_ref().is_none_or(|c| c.plan.limit > 0)
+            })
             .and_then(|r| topic_images::render(&text, id, r, window, cx));
         let references = references::strip(&mut text, id, streaming, window, cx);
         // Parse and resolve against the real stream. Only pace the visible

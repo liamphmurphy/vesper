@@ -638,3 +638,21 @@ async fn source_images_require_https_and_pages_can_fall_back_to_icons() {
     );
     assert_eq!(f.fetch(&base).await.image, Some(png()));
 }
+
+#[test]
+fn publisher_photos_include_official_and_editorial_artwork() {
+    for kind in [
+        "Person",
+        "Movie",
+        "MusicAlbum",
+        "Event",
+        "Photograph",
+        "TouristAttraction",
+        "WebPage",
+    ] {
+        let html = format!(
+            r#"<script type="application/ld+json">{{"@type":"{kind}","primaryImageOfPage":{{"@type":"ImageObject","url":"/cover.jpg"}}}}</script>"#
+        );
+        assert_eq!(parse_page(html.as_bytes()).other_ld_images, ["/cover.jpg"]);
+    }
+}

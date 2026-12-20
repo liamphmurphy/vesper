@@ -3,7 +3,7 @@
 //! cache so no third-party hosts are contacted directly from the client.
 
 use super::*;
-use std::collections::HashMap;
+
 use vesper_client_chat::chat::topic_images::{
     TopicImageCandidate, select_topic_images_for_reply, should_show_topic_images,
 };
@@ -35,52 +35,173 @@ pub(super) fn render(
         .message
         .clone()
         .or_else(|| reply.live.as_ref().map(|(turn, _)| turn.clone()))?;
-    let client = ws.client.clone()?;
     let epoch = ws.account.epoch;
-    let cache = ws.media.previews.clone();
     let previews = reply.previews(w, cx);
-    let rows = previews["previews"].as_array()?;
+    let images = select(reply, markdown, None, &previews, w, cx);
+    if images.is_empty() {
+        return None;
+    }
+    Some(
+        w.with_id(format!("topic-images-{epoch}-{msg_id}-{row_id}"), |w| {
+            media_cards::topic_gallery(reply, previews, images, None, w, cx).into_any_element()
+        }),
+    )
+}
 
-    let mut raw_candidates = Vec::new();
-    let mut images_by_path: HashMap<String, Arc<Image>> = HashMap::new();
-    for row in rows {
+pub(super) struct Selected {
+    pub candidate: TopicImageCandidate,
+    pub image: Arc<Image>,
+    pub item: Option<cards::RbGalleryItem>,
+}
+
+/// Authored galleries compete with the cited pages in the same reply. Only
+/// loaded images enter the ranking, so a missing publisher can't block a peer.
+pub(super) fn select(
+    reply: &Reply,
+    markdown: &str,
+    album: Option<&cards::RbGallerySpec>,
+    previews: &Value,
+    w: &mut Window,
+    cx: &mut App,
+) -> Vec<Selected> {
+    let Some(owner) = reply.owner.upgrade() else {
+        return vec![];
+    };
+    let ws = owner.read(cx);
+    if reply.current(ws).is_none() {
+        return vec![];
+    };
+    let Some(client) = ws.client.clone() else {
+        return vec![];
+    };
+    let cache = ws.media.previews.clone();
+    let epoch = ws.account.epoch;
+    let inline = vesper_app_core::markdown_photos(markdown).collect::<Vec<_>>();
+    let mut ranked = vec![];
+    let mut other = vec![];
+    for row in previews["previews"].as_array().into_iter().flatten() {
         let Some(url) = row["url"].as_str().filter(|u| safe_link(u)) else {
             continue;
         };
         let Some(path) = briefing::preview_path(row) else {
             continue;
         };
-        let (image, dims) = match cache.image(&client, epoch, &path, w, cx) {
-            briefing::PreviewImageLoad::Ready(im, dims) => (im, dims),
-            briefing::PreviewImageLoad::Loading | briefing::PreviewImageLoad::Failed => continue,
+        let briefing::PreviewImageLoad::Ready(image, dims) =
+            cache.image(&client, epoch, &path, w, cx)
+        else {
+            continue;
         };
-        images_by_path.insert(path.clone(), image);
-        raw_candidates.push(TopicImageCandidate {
-            source_url: url.to_owned(),
+        let item = album
+            .and_then(|a| {
+                a.items
+                    .iter()
+                    .find(|i| i.image.as_deref() == Some(url) || i.url.as_deref() == Some(url))
+            })
+            .cloned();
+        let caption = item
+            .as_ref()
+            .and_then(|i| i.caption.as_deref())
+            .or_else(|| inline.iter().find_map(|(u, c)| (*u == url).then_some(*c)));
+        let mut candidate = TopicImageCandidate {
+            source_url: url.into(),
             image_path: path,
             title: row["title"].as_str().unwrap_or_default().to_owned(),
             site: row["site"].as_str().unwrap_or_default().to_owned(),
-            width: dims.map(|(x, _)| x),
-            height: dims.map(|(_, y)| y),
+            width: dims.map(|d| d.0),
+            height: dims.map(|d| d.1),
+        };
+        let Some(context) = &reply.photos else {
+            other.push(Selected {
+                candidate,
+                image,
+                item,
+            });
+            continue;
+        };
+        let Some(score) = context.plan.score(
+            &candidate,
+            caption,
+            row["description"].as_str().unwrap_or_default(),
+        ) else {
+            continue;
+        };
+        if let Some(label) = caption {
+            candidate.title = label.into();
+        }
+        let direct = item
+            .as_ref()
+            .is_some_and(|i| i.image.as_deref() == Some(url));
+        ranked.push((
+            (score.0, score.1, direct, score.2),
+            Selected {
+                candidate,
+                image,
+                item,
+            },
+        ));
+    }
+    // Keep the original adaptive ordering for Spaces and legacy transcripts.
+    let Some(context) = &reply.photos else {
+        let candidates = other
+            .iter()
+            .map(|p| p.candidate.clone())
+            .collect::<Vec<_>>();
+        let mut seen = std::collections::HashSet::new();
+        return select_topic_images_for_reply(markdown, &candidates)
+            .into_iter()
+            .filter_map(|candidate| {
+                let i = other
+                    .iter()
+                    .position(|p| p.candidate.image_path == candidate.image_path)?;
+                let pick = other.swap_remove(i);
+                seen.insert(pick.image.id()).then_some(pick)
+            })
+            .collect();
+    };
+    let Some(doc) = reply.current(owner.read(cx)) else {
+        return vec![];
+    };
+    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    let mut seen = vec![];
+    let mut images = vec![];
+    for (_, image) in ranked {
+        let mark = cache.mark(&image.candidate.source_url, &image.image, cx);
+        if seen.iter().any(|s| mark.matches(s)) || context.shown(doc, &mark) {
+            continue;
+        }
+        if let Some(item) = &image.item
+            && images
+                .iter()
+                .any(|p: &Selected| p.item.as_ref() == Some(item))
+        {
+            continue;
+        }
+        images.push(image);
+        seen.push(mark);
+        if images.len() >= context.plan.limit {
+            break;
+        }
+    }
+    // Select by relevance, then keep the author's order for numbered
+    // explanations and timelines. Extra cited alternatives come last.
+    if let Some(album) = album {
+        images.sort_by_key(|p| {
+            album
+                .items
+                .iter()
+                .position(|item| Some(item) == p.item.as_ref())
+                .unwrap_or(usize::MAX)
+        });
+    } else if !inline.is_empty() {
+        images.sort_by_key(|p| {
+            inline
+                .iter()
+                .position(|(url, _)| *url == p.candidate.source_url)
+                .unwrap_or(usize::MAX)
         });
     }
-
-    let mut seen = std::collections::HashSet::new();
-    let images: Vec<_> = select_topic_images_for_reply(markdown, &raw_candidates)
-        .into_iter()
-        .filter_map(|candidate| {
-            let image = images_by_path.remove(&candidate.image_path)?;
-            // GPUI computes the image id from its bytes, including when two
-            // publishers serve the same syndicated photo under different URLs.
-            seen.insert(image.id()).then_some((candidate, image))
-        })
-        .collect();
-    if images.is_empty() {
-        return None;
+    if !seen.is_empty() {
+        context.remember(doc, seen);
     }
-    Some(
-        w.with_id(format!("topic-images-{epoch}-{msg_id}-{row_id}"), |w| {
-            media_cards::topic_gallery(reply, previews, images, w, cx).into_any_element()
-        }),
-    )
+    images
 }

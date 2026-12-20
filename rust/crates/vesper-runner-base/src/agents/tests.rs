@@ -164,6 +164,11 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
             );
             assert!(md.contains("fenced `gallery`"), "{harness}");
             assert!(md.contains("Check each photo"), "{harness}");
+            assert!(
+                md.contains("Keep factual follow-ups text-only"),
+                "{harness}"
+            );
+            assert!(md.contains("Avoid repeating earlier photos"), "{harness}");
         }
     }
 }

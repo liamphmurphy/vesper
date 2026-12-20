@@ -3,6 +3,34 @@
 use super::*;
 use briefing::PreviewImageLoad;
 use vesper_app_core::Subject;
+use vesper_client_chat::chat::photos::{Plan, Seen};
+
+#[derive(Clone, Hash)]
+pub(super) struct Context {
+    pub plan: Plan,
+    pub question: String,
+    pub before: usize,
+}
+
+impl Context {
+    pub fn shown(&self, doc: &Document, photo: &Seen) -> bool {
+        let history = doc.card_states.photos.borrow();
+        doc.items
+            .iter()
+            .take(self.before)
+            .filter(|m| m.role == "user")
+            .filter_map(|m| history.get(&m.id))
+            .flatten()
+            .any(|p| p.matches(photo))
+    }
+
+    pub fn remember(&self, doc: &Document, photos: Vec<Seen>) {
+        doc.card_states
+            .photos
+            .borrow_mut()
+            .insert(self.question.clone(), photos);
+    }
+}
 
 pub(super) struct Profile {
     pub photo: Div,
@@ -14,7 +42,8 @@ pub(super) fn resolve(
     row: usize,
     text: &str,
     streaming: bool,
-    qualified: &mut bool,
+    automatic: bool,
+    context: &mut Option<Context>,
     w: &mut Window,
     cx: &mut App,
 ) -> Option<Profile> {
@@ -68,8 +97,44 @@ pub(super) fn resolve(
     if question.run_id.as_ref() != Some(run) || !briefing::identifier(&question.id) {
         return None;
     }
-    let subject = Subject::from_question(&question.body_md)?;
-    *qualified = !warming && subject.affiliation.is_some();
+    let subject = Subject::from_question(&question.body_md);
+    if subject.is_none() && (warming || (automatic && !text.contains("://"))) {
+        return None;
+    }
+    let before = doc
+        .items
+        .iter()
+        .rposition(|m| m.id == question.id)
+        .unwrap_or(doc.items.len());
+    let mut history = doc.items[..before]
+        .iter()
+        .rev()
+        .filter(|m| m.role == "user")
+        .filter_map(|m| Subject::from_question(&m.body_md));
+    let previous = history.next();
+    let repeated = subject
+        .as_ref()
+        .is_some_and(|s| previous.as_ref() == Some(s) || history.any(|old| old == *s));
+    let mut plan = Plan::new(
+        &question.body_md,
+        subject.as_ref().map(|s| s.title.as_str()),
+        previous.as_ref().map(|s| s.title.as_str()),
+        repeated,
+    );
+    let lookup = plan.limit == 1 && !repeated && subject.is_some();
+    if subject.as_ref().is_some_and(|s| s.affiliation.is_some()) {
+        // Ambiguous names need the identity-checked source.
+        plan.limit = 0;
+    }
+    *context = Some(Context {
+        plan,
+        question: question.id.clone(),
+        before,
+    });
+    if !lookup || !automatic {
+        return None;
+    }
+    let subject = subject?;
     if !warming
         && (!subject.introduces(text)
             || !vesper_client_chat::chat::topic_images::should_show_topic_images(text))
@@ -136,6 +201,16 @@ pub(super) fn resolve(
             source.clone(),
         ))
         .child(link("commons-license", license.to_string(), terms));
+    if let PreviewImageLoad::Ready(im, _) = &image {
+        let mark = cache.mark(&source, im, cx);
+        let context = context.as_ref()?;
+        let ws = owner.read(cx);
+        let doc = ws.pages.get(ws.visible_chat())?;
+        if context.shown(doc, &mark) {
+            return None;
+        }
+        context.remember(doc, vec![mark]);
+    }
     let item = cards::RbGalleryItem {
         url: Some(source),
         caption: Some(subject.title),

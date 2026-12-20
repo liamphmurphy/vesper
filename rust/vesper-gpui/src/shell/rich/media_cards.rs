@@ -6,7 +6,6 @@ use controls::{State, chip};
 use frame::color;
 use gpui_kit_assets::IconName as Glyph;
 use special::{row, stack, strong};
-use vesper_client_chat::chat::topic_images::TopicImageCandidate;
 
 struct Media<'a> {
     reply: Option<&'a Reply>,
@@ -588,12 +587,56 @@ pub(super) fn products(
 pub(super) fn gallery(
     base: Div,
     v: &cards::RbGallerySpec,
-    _state: &Entity<State>,
+    state: &Entity<State>,
     reply: Option<&Reply>,
     w: &mut Window,
     cx: &mut App,
     _width: f32,
 ) -> Div {
+    if let Some(reply) = reply
+        && let Some(context) = &reply.photos
+        && state.read(cx).expanded != Some(true)
+    {
+        if context.plan.limit > 0 {
+            let previews = reply.previews(w, cx);
+            let images = topic_images::select(reply, "", Some(v), &previews, w, cx);
+            if !images.is_empty() {
+                return base.child(topic_gallery(reply, previews, images, Some(v), w, cx));
+            }
+        }
+        // Preserve publisher links even when imagery is unnecessary, duplicated
+        // or unavailable. Do not fetch an unsolicited gallery just to show links.
+        return base.child(
+            div()
+                .debug_selector(|| "gallery-links".into())
+                .flex()
+                .flex_wrap()
+                .child(
+                    chip("view-photos", "View photos", false, state, |s| {
+                        s.expanded = Some(true)
+                    })
+                    .ghost()
+                    .debug_selector(|| "view-photos".into()),
+                )
+                .children(v.items.iter().enumerate().filter_map(|(i, item)| {
+                    let url = item
+                        .url
+                        .as_ref()
+                        .or(item.image.as_ref())
+                        .filter(|u| safe_link(u))?
+                        .clone();
+                    Some(
+                        Button::new(("photo-source", i))
+                            .ghost()
+                            .small()
+                            .max_w_full()
+                            .label(item.source.clone().unwrap_or_else(|| host(&url)))
+                            .tooltip(item.caption.clone().unwrap_or_else(|| url.clone()))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                })),
+        );
+    }
     let media = Media::new(reply, w, cx);
     let photos = v
         .items
@@ -614,7 +657,16 @@ pub(super) fn gallery(
         subtitle: v.subtitle.clone(),
         automatic: false,
     };
-    base.child(album.render(&media, w, cx))
+    base.when(state.read(cx).expanded == Some(true), |v| {
+        v.child(
+            chip("hide-photos", "Hide photos", false, state, |s| {
+                s.expanded = None
+            })
+            .ghost()
+            .debug_selector(|| "hide-photos".into()),
+        )
+    })
+    .child(album.render(&media, w, cx))
 }
 
 pub(super) fn subject_photo(
@@ -643,7 +695,8 @@ pub(super) fn subject_photo(
 pub(super) fn topic_gallery(
     reply: &Reply,
     previews: Value,
-    images: Vec<(TopicImageCandidate, Arc<Image>)>,
+    images: Vec<topic_images::Selected>,
+    album: Option<&cards::RbGallerySpec>,
     w: &mut Window,
     cx: &mut App,
 ) -> Div {
@@ -653,25 +706,31 @@ pub(super) fn topic_gallery(
     };
     let photos = images
         .into_iter()
-        .map(|(candidate, image)| {
-            let source = candidate.domain();
-            gallery::Photo {
-                key: candidate.image_path,
-                picture: PictureState::Ready(image, candidate.width.zip(candidate.height)),
-                item: cards::RbGalleryItem {
-                    url: Some(candidate.source_url),
-                    image: None,
-                    caption: Some(candidate.title).filter(|t| !t.trim().is_empty()),
-                    source: Some(source),
-                },
-            }
-        })
+        .map(
+            |topic_images::Selected {
+                 candidate,
+                 image,
+                 item,
+             }| {
+                let source = candidate.domain();
+                gallery::Photo {
+                    key: candidate.image_path,
+                    picture: PictureState::Ready(image, candidate.width.zip(candidate.height)),
+                    item: item.unwrap_or_else(|| cards::RbGalleryItem {
+                        url: Some(candidate.source_url),
+                        image: None,
+                        caption: Some(candidate.title).filter(|t| !t.trim().is_empty()),
+                        source: Some(source),
+                    }),
+                }
+            },
+        )
         .collect();
     gallery::Album {
         photos,
-        title: None,
-        subtitle: None,
-        automatic: true,
+        title: album.and_then(|v| v.title.clone()),
+        subtitle: album.and_then(|v| v.subtitle.clone()),
+        automatic: album.is_none(),
     }
     .render(&media, w, cx)
 }
