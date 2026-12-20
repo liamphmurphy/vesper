@@ -100,6 +100,19 @@ Both clocks involved are single-sided: the control plane's difference of two
 database timestamps, and the node's own monotonic durations, so skew between
 the machines doesn't enter.
 
+Query recent `turn_timing` events and stage percentiles without touching
+Postgres directly via:
+
+- **HTTP API**: `GET /api/v1/metrics/turn-timings` (optional query params:
+  `chat_id`, `run_id`, `persona`, `harness`, `model`, `effort`, `session_mode`,
+  `node_id`, `first_turn_only`, `since`, `until`, `limit`).
+- **MCP tool (every runner backend and harness)**: `list_turn_timings` (same
+  filters, callable directly over `/mcp`, inside `run_script`, or via the REST
+  Agent API `POST /api/v1/agent/tools/list_turn_timings`).
+
+Both endpoints scope results to the caller's workspace and owned non-temporary
+chats/runs. The MCP tool omits `chat_title` on rows from other chats/personas.
+
 ```sql
 SELECT payload->>'harness' AS harness, payload->>'model' AS model,
        payload->>'effort' AS effort, coalesce(payload->>'session_mode', 'one_shot') AS mode,

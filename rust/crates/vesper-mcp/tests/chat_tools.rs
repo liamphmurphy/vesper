@@ -210,6 +210,7 @@ fn registry_has_expected_chat_tools_and_read_only_flags() {
         ("create_learning_module", false),
         ("search_chats", true),
         ("read_chat", true),
+        ("list_turn_timings", true),
         ("list_scheduled_tasks", true),
         ("update_scheduled_task", false),
         ("delete_scheduled_task", false),
@@ -589,4 +590,164 @@ async fn list_connectors_and_secret_names_work_in_chat() {
     let secrets = h.call("list_secret_names", json!({})).await.unwrap();
     assert_eq!(secrets["href"], "/settings?section=secrets&tab=api");
     assert!(secrets["secrets"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn list_turn_timings_strips_other_titles_and_excludes_temp_and_other_users() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+
+    assert!(vesper_mcp::tools::CHAT_TOOLS.contains(&"list_turn_timings"));
+    assert!(vesper_mcp::tools::ASIDE_TOOLS.contains(&"list_turn_timings"));
+
+    // Same-persona chat (Scout) should keep its title.
+    let scout_run: Uuid = sqlx::query_scalar(
+        "INSERT INTO runs (workspace_id, agent_id, mode, state, purpose, harness, model, resolved_spec) \
+         VALUES ($1, $2, 'managed', 'completed', 'chat', 'codex', 'gpt-5', '{}'::jsonb) RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.agent.id)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, persona_id) \
+         VALUES ($1, 'Scout Timing Chat', $2, $3, 'codex', 'gpt-5', $4, 'idle', $5)",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(h.agent.id)
+    .bind(scout_run)
+    .bind(h.persona)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    // Other-persona chat (Sage) must return timing data but strip chat_title.
+    let sage_run: Uuid = sqlx::query_scalar(
+        "INSERT INTO runs (workspace_id, agent_id, mode, state, purpose, harness, model, resolved_spec) \
+         VALUES ($1, $2, 'managed', 'completed', 'chat', 'claude-code', 'sonnet', '{}'::jsonb) RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.agent.id)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, persona_id) \
+         VALUES ($1, 'Private Sage Title', $2, $3, 'claude-code', 'sonnet', $4, 'idle', $5)",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(h.agent.id)
+    .bind(sage_run)
+    .bind(h.other_persona)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    // Temporary chat must be excluded completely.
+    let temp_run: Uuid = sqlx::query_scalar(
+        "INSERT INTO runs (workspace_id, agent_id, mode, state, purpose, harness, model, resolved_spec) \
+         VALUES ($1, $2, 'managed', 'completed', 'chat', 'claude-code', 'sonnet', '{}'::jsonb) RETURNING id",
+    )
+    .bind(h.ws)
+    .bind(h.agent.id)
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO chat_sessions (workspace_id, title, created_by, agent_id, harness, model, current_run_id, state, persona_id, temporary) \
+         VALUES ($1, 'Temp Timing', $2, $3, 'claude-code', 'sonnet', $4, 'idle', $5, true)",
+    )
+    .bind(h.ws)
+    .bind(h.user)
+    .bind(h.agent.id)
+    .bind(temp_run)
+    .bind(h.persona)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    for (rid, harness, mode, q, setup, ft) in [
+        (scout_run, "codex", "prepared", 15, 250, 300),
+        (sage_run, "claude-code", "opened", 80, 1400, 900),
+        (temp_run, "claude-code", "opened", 5, 5, 5),
+    ] {
+        let payload = json!({
+            "state": "turn_timing",
+            "turn": 1,
+            "harness": harness,
+            "model": "sonnet",
+            "effort": "low",
+            "session_mode": mode,
+            "warm_session": mode == "prepared",
+            "resume": false,
+            "executor": "node",
+            "queue_wait_ms": q,
+            "workspace_ms": setup,
+            "setup_ms": setup,
+            "first_text_ms": ft,
+            "harness_ms": ft + 100,
+            "node_total_ms": setup + ft + 100,
+            "total_ms": q + setup + ft + 100,
+        });
+        sqlx::query("INSERT INTO run_events (run_id, type, payload) VALUES ($1, 'lifecycle', $2)")
+            .bind(rid)
+            .bind(payload)
+            .execute(&h.pool)
+            .await
+            .unwrap();
+    }
+
+    let res = h.call("list_turn_timings", json!({})).await.unwrap();
+    let turns = res["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(res["summary"]["count"], 2);
+    assert_eq!(res["summary"]["warm_count"], 1);
+    assert_eq!(res["summary"]["cold_count"], 1);
+
+    let scout_row = turns
+        .iter()
+        .find(|t| t["run_id"] == scout_run.to_string())
+        .unwrap();
+    assert_eq!(scout_row["chat_title"], "Scout Timing Chat");
+    assert_eq!(scout_row["send_to_first_text_ms"], 565);
+
+    let sage_row = turns
+        .iter()
+        .find(|t| t["run_id"] == sage_run.to_string())
+        .unwrap();
+    assert_eq!(sage_row["persona"], "Sage");
+    assert!(sage_row.get("chat_title").is_none());
+    assert_eq!(sage_row["send_to_first_text_ms"], 2380);
+
+    // Filter by persona (case-insensitive).
+    let sage_only = h
+        .call("list_turn_timings", json!({"persona": "sage"}))
+        .await
+        .unwrap();
+    assert_eq!(sage_only["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(sage_only["turns"][0]["run_id"], sage_run.to_string());
+
+    // Invalid parameters are rejected.
+    assert!(
+        h.call("list_turn_timings", json!({"limit": 0}))
+            .await
+            .is_err()
+    );
+    assert!(
+        h.call("list_turn_timings", json!({"chat_id": "not-a-uuid"}))
+            .await
+            .is_err()
+    );
+    assert!(
+        h.call(
+            "list_turn_timings",
+            json!({"since": "2026-12-19T12:00:00Z", "until": "2026-12-19T11:00:00Z"})
+        )
+        .await
+        .is_err()
+    );
 }
