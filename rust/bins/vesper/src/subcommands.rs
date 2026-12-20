@@ -1438,16 +1438,7 @@ impl MicroVmNodeTurnExecutor {
                 })
                 .collect();
             let model_str = ctx.spec.model.clone().unwrap_or_default();
-            let mut harness_options = std::collections::BTreeMap::new();
-            if let Some(effort) = ctx
-                .spec
-                .effort
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                harness_options.insert("effort".to_string(), effort.to_string());
-            }
+            let harness_options = vesper_node::turn_common::harness_options(&ctx.spec);
             let resolved = match sub.as_ref().and_then(|s| s.resolved.clone()) {
                 // The isolated spec the server resolved for the job: no MCP,
                 // no nested subagents, read-only for explorers.

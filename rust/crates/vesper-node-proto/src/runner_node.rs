@@ -25,6 +25,9 @@ pub enum RunnerPolicyMode {
     Yolo,
     /// Automatically enforce run scopes (microVM parity mode).
     VmAuto,
+    /// No built-in tools or MCP. An older node must reject this assignment
+    /// instead of ignoring an optional restriction.
+    NoTools,
 }
 
 /// Interactive tool approval verdict returned by the TUI user.
