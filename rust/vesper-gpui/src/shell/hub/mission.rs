@@ -30,6 +30,7 @@ pub(super) struct Mission {
     pub(super) cleared: Value,
     tray: bool,
     updates: bool,
+    tray_wisps: bool,
     rules: bool,
 }
 impl Hub {
@@ -65,6 +66,7 @@ impl Mission {
             cleared: Value::Null,
             tray: false,
             updates: false,
+            tray_wisps: false,
             rules: false,
         }
     }
@@ -171,6 +173,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Cx,
     ) {
+        self.hub.wisps.feed = false;
         let m = &mut self.hub.mission;
         m.rules = false;
         m.lane = lane;
@@ -213,9 +216,10 @@ impl Workspace {
                     .px(px(6.))
                     .rounded(px(7.))
                     .accessibility_label(*name)
-                    .when(m.lane == i && m.inbox.is_none() && !m.rules, |b| {
-                        b.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE))
-                    })
+                    .when(
+                        m.lane == i && m.inbox.is_none() && !m.rules && !self.hub.wisps.feed,
+                        |b| b.bg(rgb(hig::SELECTED)).text_color(rgb(BLUE)),
+                    )
                     .child(
                         row()
                             .flex_1()
@@ -250,10 +254,24 @@ impl Workspace {
                     )
                     .on_click(cx.listener(move |s, _, w, cx| s.choose_lane(i, None, w, cx)))
             }))
+            .child(sidebar_group("Activity").mt_2())
+            .child(
+                side_item("mission-wisps", "Wisps", self.hub.wisps.feed)
+                    .on_click(cx.listener(|s, _, w, cx| s.open_wisp_feed(None, w, cx))),
+            )
+            .child(
+                side_item(
+                    "mission-updates",
+                    "Updates",
+                    m.inbox == Some(false) && !self.hub.wisps.feed,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.choose_lane(0, Some(false), w, cx))),
+            )
             .child(
                 side_item("mail-rules", "Mail rules", m.rules)
                     .icon(Icon::new(Glyph::Inbox))
                     .on_click(cx.listener(|s, _, _, cx| {
+                        s.hub.wisps.feed = false;
                         s.hub.mission.rules = true;
                         cx.notify()
                     })),
@@ -290,7 +308,7 @@ impl Workspace {
                 )
             })
     }
-    fn mission_do(&mut self, item: &Item, action: &str, w: &mut Window, cx: &mut Cx) {
+    pub(super) fn mission_do(&mut self, item: &Item, action: &str, w: &mut Window, cx: &mut Cx) {
         if self.hub.busy || self.hub.confirmation.is_some() {
             return;
         }
@@ -385,6 +403,9 @@ impl Workspace {
         }
     }
     pub(in crate::shell) fn mission_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.hub.wisps.feed {
+            return;
+        }
         let compact = self.pane_width < 830. * self.interface_scale;
         let m = &mut self.hub.mission;
         let key = e.keystroke.key.as_str();
@@ -688,6 +709,9 @@ impl Workspace {
             )
     }
     pub(super) fn mission_screen(&self, width: f32, cx: &mut Cx) -> Div {
+        if self.hub.wisps.feed {
+            return self.wisp_feed(width, cx);
+        }
         let compact = width < 830. * self.interface_scale;
         let m = &self.hub.mission;
         if m.rules {

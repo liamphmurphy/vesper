@@ -169,6 +169,9 @@ pub fn start(tx: Sender<Value>, events: Receiver<Value>, cx: &mut App) {
 }
 
 pub fn deep_link(raw: String) -> Option<Value> {
+    if raw == "vesper://wisps/new" {
+        return Some(serde_json::json!({"open":"/wisps/new"}));
+    }
     let ShBrDeepLinkResult::Ok { target } = sh_br_deep_link_parse(raw) else {
         return None;
     };
@@ -648,6 +651,11 @@ mod tests {
 
     #[test]
     fn only_validated_deep_links_reach_the_workspace() {
+        assert_eq!(
+            deep_link("vesper://wisps/new".into()).unwrap()["open"],
+            "/wisps/new"
+        );
+        assert!(deep_link("vesper://wisps/new?persona=other".into()).is_none());
         assert_eq!(
             deep_link("vesper://mission".into()).unwrap()["open"],
             "/mission"

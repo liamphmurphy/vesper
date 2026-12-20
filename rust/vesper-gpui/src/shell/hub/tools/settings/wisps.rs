@@ -57,6 +57,8 @@ impl Workspace {
                 } else {
                     Status::Failed("Couldn’t load Wisps settings.")
                 };
+                let enabled = state.saved.is_some_and(|v| v.enabled);
+                s.sync_wisp_permission(enabled);
             },
         );
         cx.notify();
@@ -110,9 +112,48 @@ impl Workspace {
                     }
                     s.close_sheet(cx);
                     s.focus_wisps_switch(w, cx);
-                    s.save_wisp_settings(saved, w, cx);
+                    s.save_wisp_settings(saved, false, w, cx);
                     Ok(())
                 }),
+            w,
+            cx,
+        );
+    }
+
+    fn confirm_auto(&mut self, w: &mut Window, cx: &mut Cx) {
+        let state = &self.hub.tools.prefs.wisps;
+        let Some(saved) = state.saved.filter(|v| {
+            v.enabled && state.status == Status::Idle && state.epoch == Some(self.account.epoch)
+        }) else {
+            return;
+        };
+        let epoch = self.account.epoch;
+        let (title, action, detail) = if saved.auto_release {
+            (
+                "Review every Wisp?",
+                "Turn off auto-release",
+                "Pending automatic releases will be cancelled. Released Wisps will keep running.",
+            )
+        } else {
+            (
+                "Allow automatic release?",
+                "Allow auto-release",
+                "Only read-only desktop drafts with no open questions or missing setup qualify. The limit is one check per hour and $2 per week or $1 once. You have 10 seconds to undo before checks can start.",
+            )
+        };
+        self.show_sheet(
+            Sheet::new(title, detail).action(action, move |s, _, w, cx| {
+                let state = &s.hub.tools.prefs.wisps;
+                if epoch != s.account.epoch
+                    || state.saved != Some(saved)
+                    || state.status != Status::Idle
+                {
+                    return Err("Settings changed. Reopen Wisps.".into());
+                }
+                s.close_sheet(cx);
+                s.save_wisp_settings(saved, true, w, cx);
+                Ok(())
+            }),
             w,
             cx,
         );
@@ -124,13 +165,16 @@ impl Workspace {
         }
     }
 
-    fn save_wisp_settings(&mut self, saved: Saved, w: &mut Window, cx: &mut Cx) {
-        let enabled = !saved.enabled;
+    fn save_wisp_settings(&mut self, saved: Saved, auto: bool, w: &mut Window, cx: &mut Cx) {
+        let mut body = json!({"enabled":!saved.enabled, "revision":saved.revision});
+        if auto {
+            body = json!({"enabled":true,"revision":saved.revision,"auto_release":!saved.auto_release});
+        }
         self.hub.tools.prefs.wisps.status = Status::Saving;
         self.request(
             Method::PUT,
             SETTINGS.into(),
-            Some(json!({"enabled":enabled, "revision":saved.revision})),
+            Some(body),
             w,
             cx,
             move |s, result, w, cx| {
@@ -142,6 +186,8 @@ impl Workspace {
                     Ok(saved) => {
                         state.saved = Some(saved);
                         state.status = Status::Idle;
+                        s.sync_wisp_permission(saved.enabled);
+                        s.refresh_visible_wisps(w, cx);
                         if s.route() == Some(Route::Settings) && s.hub.tools.prefs.page == "wisps" {
                             s.fetch_hub(ERRANDS, "wisps".into(), w, cx);
                         }
@@ -284,7 +330,7 @@ impl Workspace {
                 pref_row()
                     .child(setting(
                         "Draft an errand",
-                        "Describe what to watch and choose a character. Review before release.",
+                        "Choose a persona, duration and companion.",
                     ))
                     .child(
                         link("new-wisp", "New Wisp…", cx, Self::new_wisp)
@@ -321,17 +367,17 @@ impl Workspace {
             .child(stack().gap_2().child(pref_header("Release")).child(
                 pref_group().child(
                     pref_row()
-                        .child(setting("Auto-release low-risk Wisps", "Unavailable until you can undo a release. Review and start each errand yourself."))
+                        .child(setting("Auto-release low-risk Wisps", "Read-only desktop drafts can start after 10 seconds. Undo keeps the draft for review."))
                         .child(row().gap_2().child(label(release_status)).child(
                             pref_switch("wisps-auto-release", "Auto-release low-risk Wisps", auto_release)
                                 .debug_selector(|| "wisps-auto-release".into())
-                                .disabled(true),
+                                .disabled(!enabled || !can_toggle).on_click(cx.listener(|s,_,w,cx|s.confirm_auto(w,cx))),
                         )),
                 ),
             ))
             .child(stack().gap_2().child(pref_header("Defaults for new Wisps")).child(
                 pref_group()
-                    .child(pref_row().child(setting("Spending limit", "$2 per week. Weekly budgets reset Monday at 00:00 UTC. A final check can exceed the limit.")))
+                    .child(pref_row().child(setting("Spending limit", "$1 once or $2 per week. Weekly budgets reset Monday at 00:00 UTC. A final check can exceed the limit.")))
             ))
     }
 }

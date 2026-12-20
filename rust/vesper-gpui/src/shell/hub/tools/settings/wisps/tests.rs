@@ -16,7 +16,7 @@ fn settings(
                 cx,
                 move |method, path, body| match path {
                     "/api/v1/me" | "/api/v1/personas" | "/api/v1/chat-spaces" | "/api/v1/api-secrets" => Ok(json!({})),
-                    "/api/v1/wisps" => Ok(json!({"wisps":[{
+                    "/api/v1/wisps" | "/api/v1/wisps?include_finished=true" => Ok(json!({"wisps":[{
                         "id":"wisp-1","chat_id":"chat-1","title":"Build watch","status":"paused_user"
                     }]})),
                     _ => respond(method, path, body),
@@ -61,7 +61,7 @@ fn assert_saved(ui: &VisualTestContext, ws: &Entity<Workspace>, enabled: bool, r
 }
 
 #[gpui::test]
-fn wisps_require_confirmation_and_auto_release_has_no_action(cx: &mut TestAppContext) {
+fn wisps_and_automatic_release_require_separate_confirmation(cx: &mut TestAppContext) {
     let writes = Rc::new(RefCell::new(vec![]));
     let recorded = writes.clone();
     let mut saved = response(false, 0);
@@ -122,7 +122,9 @@ fn wisps_require_confirmation_and_auto_release_has_no_action(cx: &mut TestAppCon
     ui.run_until_parked();
     click(&mut ui, "wisps-auto-release");
     assert_eq!(writes.borrow().len(), 1);
-    ui.read(|cx| assert!(!ws.read(cx).sheet_open()));
+    assert!(ui.debug_bounds("hub-Allow auto-release").is_some());
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
 
     click(&mut ui, "wisps-switch");
     click(&mut ui, "hub-Cancel");
@@ -212,4 +214,44 @@ fn wisps_resume_one_errand_without_an_immediate_paid_check(cx: &mut TestAppConte
         assert_eq!(pending.path, "goals/wisp-1/stop");
     });
     assert_eq!(writes.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn wisp_undo_replaces_the_countdown_and_prevents_a_late_release(cx: &mut TestAppContext) {
+    let clock = cx.executor();
+    let decisions = Rc::new(RefCell::new(Vec::new()));
+    let seen = decisions.clone();
+    let (ws, mut ui) = settings(cx, 760., "wisps", move |method, path, body| {
+        if method == Method::POST {
+            assert_eq!(path, "/api/v1/wisps/drafts/demo/release");
+            seen.borrow_mut().push(body);
+        }
+        Ok(response(true, 1))
+    });
+    for cancel in [true, false] {
+        ui.update(|w, cx| {
+            ws.update(cx, |s, cx| {
+                s.wisp_undo(
+                    json!({"id":"demo","title":"Build watch"}),
+                    Rc::new(|s, _, _, cx| s.close_sheet(cx)),
+                    w,
+                    cx,
+                );
+            })
+        });
+        ui.run_until_parked();
+        clock.advance_clock(std::time::Duration::from_secs(9));
+        ui.run_until_parked();
+        if cancel {
+            assert!(decisions.borrow().is_empty());
+            click(&mut ui, "hub-Undo");
+        }
+        clock.advance_clock(std::time::Duration::from_secs(1));
+        ui.run_until_parked();
+        assert_eq!(decisions.borrow().len(), if cancel { 1 } else { 2 });
+    }
+    assert_eq!(
+        *decisions.borrow(),
+        [json!({"undo":true}), json!({"undo":false})]
+    );
 }

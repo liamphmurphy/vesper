@@ -70,6 +70,7 @@ pub(super) fn label(t: &Ticket, a: Decision) -> String {
             Skill if skill(v).is_curator_cleanup => "Approve removal",
             Skill => "Approve skill",
             Push => "Push once",
+            Goal if v["draft_contract"]["updates_goal_id"].is_string() => "Apply changes",
             Goal if wisp::is_draft(v) => "Release Wisp",
             Goal => "Start goal",
             Secret => "Save secret",
@@ -323,15 +324,17 @@ pub(super) fn summary(t: &Ticket) -> String {
         Goal if wisp::is_draft(v) => {
             let draft = &v["draft_contract"];
             parts.push(field(draft, "title").into());
-            parts.push(wisp::budget(draft));
-            parts.push(
-                if draft["worker_speed"] == "fast" {
-                    "Fast"
-                } else {
-                    "Standard"
-                }
-                .into(),
-            );
+            if draft["updates_goal_id"].is_null() {
+                parts.push(wisp::budget(draft));
+                parts.push(
+                    if draft["worker_speed"] == "fast" {
+                        "Fast"
+                    } else {
+                        "Standard"
+                    }
+                    .into(),
+                );
+            }
         }
         Goal => {
             let draft = &v["draft_contract"];
@@ -666,7 +669,13 @@ impl Workspace {
                         div()
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if is_wisp { "Wisp draft" } else { kind.title() }),
+                            .child(if v["draft_contract"]["updates_goal_id"].is_string() {
+                                "Wisp changes"
+                            } else if is_wisp {
+                                "Wisp draft"
+                            } else {
+                                kind.title()
+                            }),
                     )
                     .child(
                         div()
@@ -924,7 +933,10 @@ impl Workspace {
                     .child("Review details before approving."),
             );
         }
-        if kind == Goal && v["draft_contract"].is_object() {
+        if kind == Goal
+            && v["draft_contract"].is_object()
+            && v["draft_contract"]["updates_goal_id"].is_null()
+        {
             let target = t.clone();
             let editing = goal_editor.is_some();
             if let Some(editor) = goal_editor {

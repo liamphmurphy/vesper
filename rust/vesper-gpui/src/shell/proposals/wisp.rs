@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn is_draft(v: &Value) -> bool {
-    v["draft_contract"]["lifetime"] == "standing"
+    v["draft_contract"]["lifetime"] == "standing" || v["draft_contract"]["surface"] == "wisp"
 }
 
 pub(super) fn policy(d: &Value) -> &str {
@@ -110,13 +110,16 @@ pub(super) fn details(d: &Value, expanded: bool, editing: bool, stacked: bool) -
         row("Instructions", field(d, "original_prompt").into());
     }
     let sources = array(d, "wake_sources");
-    if sources.is_empty() {
+    let update = d["updates_goal_id"].is_string();
+    if d["lifetime"] == "bounded" {
+        row("Checks", "Once on release".into());
+    } else if sources.is_empty() && (!update || d["wake_sources"].is_array()) {
         row("Wakes", "Manually after the first check".into());
     }
     for source in sources {
         row("Wakes", wake(source));
     }
-    if !editing {
+    if !editing && (!update || !policy(d).is_empty()) {
         row(
             "Notify me",
             if policy(d).is_empty() {
