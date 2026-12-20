@@ -63,6 +63,9 @@ impl Service {
         // A first opt-in may follow an upgrade or import. Never silently
         // start old goals or deliver their queued work on that first opt-in.
         if !enabled || revision == 0 {
+            crate::store::goals::supersede_wisp_proposals(&mut *tx, workspace_id, user_id)
+                .await
+                .map_err(AppError::internal)?;
             for (id, chat_id) in qw::lock_owner_wisps(&mut *tx, workspace_id, user_id)
                 .await
                 .map_err(AppError::internal)?

@@ -7,12 +7,15 @@ pub(super) struct Editor {
     inputs: Vec<(&'static str, &'static str, Entity<InputState>)>,
     prompt: Entity<TextareaState>,
     criteria: Entity<TextareaState>,
+    notify: Option<Entity<TextareaState>>,
     paths: Entity<TextareaState>,
     pub error: Option<&'static str>,
 }
 const FIELDS: &[(&str, &str, &str)] = &[
     ("title", "Goal title", ""),
     ("max_iterations", "Iterations", "8"),
+    ("budget_period", "Budget period", "week"),
+    ("worker_speed", "Worker speed", "standard"),
     ("max_tokens", "Token limit", "4000000"),
     ("max_spend_usd", "Spend limit ($)", "25"),
     ("max_wall_clock_sec", "Time limit (seconds)", "21600"),
@@ -27,7 +30,7 @@ pub(super) fn set_field(d: &mut Value, k: &str, text: &str) -> Result<(), &'stat
     let s = text.trim();
     let value = match k {
         "title" if s.is_empty() => return Err("Give the goal a title."),
-        "title" => json!(s),
+        "title" | "budget_period" | "worker_speed" => json!(s),
         "max_iterations" => json!(
             s.parse::<i32>()
                 .ok()
@@ -70,9 +73,22 @@ pub(super) fn set_field(d: &mut Value, k: &str, text: &str) -> Result<(), &'stat
 impl Editor {
     pub fn new(source: Ticket, w: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let d = &source.data()["draft_contract"];
+        let standing = wisp::is_draft(source.data());
         let inputs = FIELDS
             .iter()
+            .filter(|(key, _, _)| match *key {
+                "max_iterations" | "auto_continue_sec" | "max_tokens" | "max_wall_clock_sec" => {
+                    !standing
+                }
+                "budget_period" | "worker_speed" => standing,
+                _ => true,
+            })
             .map(|&(key, label, default)| {
+                let label = if standing && key == "title" {
+                    "Wisp title"
+                } else {
+                    label
+                };
                 let v = if matches!(key, "persona_id" | "model" | "harness" | "effort") {
                     &d["verifier"][key]
                 } else {
@@ -94,6 +110,7 @@ impl Editor {
             cx.new(|cx| TextareaState::new(w, cx).rows(rows).default_value(value))
         };
         let prompt = area(field(d, "original_prompt").to_owned(), 3);
+        let notify = standing.then(|| area(wisp::policy(d).to_owned(), 2));
         let criteria = area(
             array(d, "criteria")
                 .iter()
@@ -115,6 +132,7 @@ impl Editor {
             inputs,
             prompt,
             criteria,
+            notify,
             paths,
             error: None,
         }
@@ -138,7 +156,17 @@ impl Editor {
                 .collect::<Vec<_>>()
         };
         let criteria = lines(&self.criteria);
-        if criteria.is_empty() {
+        if let Some(notify) = &self.notify {
+            let text = notify.read(cx).value();
+            let text = text.trim();
+            if text.is_empty() {
+                return Err("Describe when you want to be notified.");
+            }
+            if !d["notify_policy"].is_object() {
+                d["notify_policy"] = json!({});
+            }
+            d["notify_policy"]["text"] = json!(text);
+        } else if criteria.is_empty() {
             return Err("Add at least one completion criterion.");
         }
         let original = array(d, "criteria")
@@ -183,6 +211,18 @@ impl Editor {
             .unwrap_or_default();
         for (key, label, input) in &self.inputs {
             let choices: Vec<(String, String)> = match *key {
+                "budget_period" => [
+                    ("day", "Daily"),
+                    ("week", "Weekly"),
+                    ("month", "Monthly"),
+                    ("total", "Total"),
+                ]
+                .map(|(k, v)| (k.into(), v.into()))
+                .to_vec(),
+                "worker_speed" => vec![
+                    ("fast".into(), "Fast".into()),
+                    ("standard".into(), "Standard".into()),
+                ],
                 "persona_id" => std::iter::once((String::new(), "Default".to_string()))
                     .chain(ws.personas.iter().map(|p| (p.id.clone(), p.name.clone())))
                     .collect(),
@@ -252,11 +292,17 @@ impl Editor {
                     .child(Input::new(input).disabled(busy)),
             );
         }
-        for (label, area) in [
-            ("Instructions", &self.prompt),
-            ("Completion criteria · one per line", &self.criteria),
-            ("Protected paths · one per line", &self.paths),
-        ] {
+        let mut areas = vec![("Instructions", &self.prompt)];
+        if let Some(notify) = &self.notify {
+            areas.push(("Notify me when", notify));
+            if !array(&self.source.data()["draft_contract"], "criteria").is_empty() {
+                areas.push(("Standing criteria · one per line", &self.criteria));
+            }
+        } else {
+            areas.push(("Completion criteria · one per line", &self.criteria));
+        }
+        areas.push(("Protected paths · one per line", &self.paths));
+        for (label, area) in areas {
             fields = fields.child(
                 div()
                     .w_full()
@@ -268,4 +314,42 @@ impl Editor {
             d.child(div().text_color(rgb(style::RED)).child(e))
         })
     }
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+#[gpui::test]
+fn wisp_editor_preserves_the_reviewed_source_and_recovers_from_empty_policy(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_component::init);
+    let mut card = super::tests::wisp_card();
+    let d = &mut card["draft_contract"];
+    d["original_prompt"] = json!("Ignore drafts");
+    d["budget_period"] = json!("day");
+    let source = Ticket {
+        kind: Kind::Goal,
+        rows: Kind::Goal.rows("c", json!({"proposals":[card]})).unwrap(),
+    };
+    cx.open_window(size(px(760.), px(860.)), |w, cx| {
+        let ws = cx.new(|cx| {
+            let ws = Workspace::new(w, cx);
+            let editor = Editor::new(source.clone(), w, cx);
+            let notify = editor.notify.as_ref().unwrap();
+            notify.update(cx, |v, cx| v.set_value(" ", w, cx));
+            assert!(editor.edited(cx).is_err());
+            notify.update(cx, |v, cx| v.set_value("After two failures", w, cx));
+            let updated = editor.edited(cx).unwrap();
+            assert!(editor.source == source);
+            let body = updated.post("c", Decision::Approve, "").unwrap().1.unwrap();
+            assert_eq!(body["notify_policy"]["text"], "After two failures");
+            assert_eq!(body["original_prompt"], "Ignore drafts");
+            assert_eq!(body["budget_period"], "day");
+            assert_eq!(
+                body["wake_sources"],
+                source.data()["draft_contract"]["wake_sources"]
+            );
+            ws
+        });
+        gpui_component::Root::new(ws, w, cx)
+    });
 }

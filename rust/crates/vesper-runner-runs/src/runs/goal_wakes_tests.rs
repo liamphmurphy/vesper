@@ -697,3 +697,87 @@ async fn chat_standing_goal_requires_its_owners_grant() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn wisp_review_requires_a_pending_proposal_from_this_chat_and_consent_period() {
+    use crate::runs::goals::GoalProposalInput;
+    let Some(e) = env().await else { return };
+    let new_chat = || {
+        e.svc.start_chat(
+            e.ws,
+            e.user,
+            ChatInput {
+                title: "Build alerts".into(),
+                ..Default::default()
+            },
+        )
+    };
+    let chat = new_chat().await.unwrap();
+    let other = new_chat().await.unwrap();
+    let mut input = ci_wisp().goal;
+    input.standing.lifetime = Some("standing".into());
+    let draft = || {
+        e.svc.propose_goal(
+            e.ws,
+            chat.id,
+            None,
+            None,
+            GoalProposalInput {
+                mode: "contract".into(),
+                title: "Watch CI".into(),
+                standing: input.standing.clone(),
+                ..Default::default()
+            },
+        )
+    };
+    let original = draft().await.unwrap().unwrap();
+    let mut release = input.clone();
+    release.proposal_id = Some(original.id);
+    let start = |id, contract| e.svc.create_and_start_goal_run(e.ws, id, contract);
+    assert!(start(other.id, release.clone()).await.is_err());
+    let mut bounded = release.clone();
+    bounded.standing = Default::default();
+    assert!(start(chat.id, bounded).await.is_err());
+    e.svc
+        .dismiss_goal_proposal(e.ws, original.id, false)
+        .await
+        .unwrap();
+    assert!(start(chat.id, release.clone()).await.is_err());
+    let superseded = draft().await.unwrap().unwrap();
+    release.proposal_id = Some(superseded.id);
+    let next = draft().await.unwrap().unwrap();
+    assert!(start(chat.id, release.clone()).await.is_err());
+    release.proposal_id = Some(next.id);
+    e.svc
+        .update_wisp_settings(e.ws, e.user, false, 1)
+        .await
+        .unwrap();
+    e.svc
+        .update_wisp_settings(e.ws, e.user, true, 2)
+        .await
+        .unwrap();
+    assert!(start(chat.id, release.clone()).await.is_err());
+    let current = draft().await.unwrap().unwrap();
+    release.proposal_id = Some(current.id);
+    assert!(
+        e.svc
+            .get_goal_state_for_chat(e.ws, chat.id)
+            .await
+            .unwrap()
+            .goal
+            .is_none()
+    );
+    let result = start(chat.id, release.clone()).await.unwrap();
+    assert_eq!(result.iterations.len(), 1);
+    assert_eq!(result.wake_sources.len(), 2);
+    assert!(start(chat.id, release).await.is_err());
+    assert_eq!(
+        e.svc
+            .get_goal_state_for_chat(e.ws, chat.id)
+            .await
+            .unwrap()
+            .iterations
+            .len(),
+        1
+    );
+}
