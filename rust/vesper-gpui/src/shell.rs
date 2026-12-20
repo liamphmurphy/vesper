@@ -34,6 +34,7 @@ mod voice;
 const SPACES: usize = 2;
 use serde_json::Value;
 mod panes;
+mod terminal;
 mod toolbar;
 use crate::navigation::Navigation;
 pub use toolbar::install_menu;
@@ -216,7 +217,7 @@ pub struct Workspace {
     desktop: restore::Desktop,
     // One local session registry per window. Page switches and restore
     // snapshots never own a PTY or its contents.
-    terminals: vesper_terminal::Sessions,
+    terminal: Entity<terminal::Terminal>,
     hub: hub::Hub,
     knowledge: knowledge::Knowledge,
     keyboard_tab: Option<bool>,
@@ -286,8 +287,11 @@ fn tool(id: &'static str, icon: impl Into<gpui_component::Icon>) -> Button {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::register_workspace(cx);
-        cx.on_app_quit(|workspace, _| workspace.terminals.shutdown())
-            .detach();
+        let terminal = cx.new(|cx| terminal::Terminal::new(window, cx));
+        cx.subscribe(&terminal, |_, _, _: &terminal::LayoutChanged, cx| {
+            cx.notify()
+        })
+        .detach();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search spaces"));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let pages = if host::managed()
@@ -328,7 +332,7 @@ impl Workspace {
             history_failed: false,
             account: account::Account::new(window, cx),
             desktop: Default::default(),
-            terminals: Default::default(),
+            terminal,
             hub: hub::Hub::new(window, cx),
             knowledge: knowledge::Knowledge::new(window, cx),
             keyboard_tab: None,
@@ -644,7 +648,11 @@ impl Render for Workspace {
                 right_width * right + doc_right_width * doc_right
             }))
             / if side_by_side { 2. } else { 1. };
-        self.pane_height = ((height - 52.) / if split_vertical { 2. } else { 1. }).max(240.);
+        let drawer = self.terminal.read(cx);
+        let terminal_height = drawer.height(height - 52.);
+        let maximized = drawer.visible && drawer.maximized;
+        self.pane_height =
+            ((height - 52. - terminal_height) / if split_vertical { 2. } else { 1. }).max(240.);
         let narrow = self.pane_width < 580. || side_by_side;
         let main = div()
             .flex()
@@ -863,7 +871,29 @@ impl Render for Workspace {
                                 .child(self.sidebar(side_width, cx)),
                         )
                     })
-                    .child(workspace)
+                    .map(|row| {
+                        if terminal_height > 0. {
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .flex()
+                                    .flex_col()
+                                    .when(!maximized, |v| v.child(workspace))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .h(px(terminal_height))
+                                            .min_h_0()
+                                            .when(maximized, |d| d.flex_1())
+                                            .child(self.terminal.clone()),
+                                    ),
+                            )
+                        } else {
+                            row.child(workspace)
+                        }
+                    })
                     .when(doc_right > 0., |v| {
                         v.child(
                             style::sliding_pane(doc_right_width, doc_right)

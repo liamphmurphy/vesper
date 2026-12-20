@@ -731,14 +731,17 @@ mod tests {
                     view.update(cx, |ws, cx| {
                         ws.navigate(0, w, cx);
                         ws.pages[0].options.harness = Some(harness.into());
-                        let id = ws
-                            .terminals
-                            .open(launch.clone(), dimensions(80, 24))
-                            .unwrap();
-                        let session = ws.terminals.get(id).unwrap();
-                        session.hide();
-                        session.send(b"printf 'terminal-%s' private\r").unwrap();
-                        (id, session.pid())
+                        ws.terminal.update(cx, |term, _| {
+                            let id = term
+                                .tabs
+                                .sessions
+                                .open(launch.clone(), dimensions(80, 24))
+                                .unwrap();
+                            let session = term.tabs.sessions.get(id).unwrap();
+                            session.hide();
+                            session.send(b"printf 'terminal-%s' private\r").unwrap();
+                            (id, session.pid())
+                        })
                     })
                 })
                 .unwrap();
@@ -750,30 +753,31 @@ mod tests {
                         ws.navigate(NOTE, w, cx);
                         let mut bad = launch.clone();
                         bad.cwd = home.path().join("unavailable");
-                        assert!(ws.terminals.open(bad, dimensions(80, 24)).is_err());
-                        let second = ws
-                            .terminals
-                            .open(launch.clone(), dimensions(80, 24))
-                            .unwrap();
-                        assert!(matches!(
-                            ws.terminals.request_close(second),
-                            Close::Confirm(_)
-                        ));
-                        ws.terminals.confirm_close(second);
+                        ws.terminal.update(cx, |term, _| {
+                            let sessions = &mut term.tabs.sessions;
+                            assert!(sessions.open(bad, dimensions(80, 24)).is_err());
+                            let second = sessions.open(launch.clone(), dimensions(80, 24)).unwrap();
+                            assert!(matches!(sessions.request_close(second), Close::Confirm(_)));
+                            sessions.confirm_close(second);
+                        });
                         ws.navigate(0, w, cx);
-                        let session = ws.terminals.get(id).unwrap();
+                        let session = ws.terminal.read(cx).tabs.sessions.get(id).unwrap();
                         assert_eq!(session.pid(), pid);
                         let start = std::time::Instant::now();
                         while !session.inspect(text).contains("terminal-private") {
                             assert!(start.elapsed() < Duration::from_secs(5));
                             std::thread::sleep(Duration::from_millis(5));
                         }
-                        assert_eq!(ws.terminals.destination(id), Some(&launch));
+                        assert_eq!(
+                            ws.terminal.read(cx).tabs.sessions.destination(id),
+                            Some(&launch)
+                        );
                         assert_eq!(ws.pages[0].options.harness.as_deref(), Some(harness));
                         let encoded = serde_json::to_string(&ws.snapshot(cx)).unwrap();
                         assert!(!encoded.contains("terminal-private"));
                         assert!(!encoded.contains(home.path().to_str().unwrap()));
-                        ws.terminals.confirm_close(id);
+                        ws.terminal
+                            .update(cx, |term, _| term.tabs.sessions.confirm_close(id));
                     })
                 })
                 .unwrap();

@@ -1,0 +1,496 @@
+//! A single host terminal workspace per window. Its view can be detached
+//! without dropping a shell or redirecting input to a different destination.
+use super::*;
+use std::collections::{HashMap, HashSet};
+use vesper_terminal::{HostShell, Pane, SessionId, Status, Tabs, Target};
+
+mod paint;
+mod view;
+
+pub(super) struct LayoutChanged;
+impl EventEmitter<LayoutChanged> for Terminal {}
+
+#[derive(Clone, Copy)]
+enum TerminalAction {
+    New,
+    Select(usize),
+    Split(bool),
+    NextPane(bool),
+    Swap,
+    Close(bool),
+    Confirm,
+    Cancel,
+    Restart,
+    Reopen,
+    Pin,
+    Color,
+    Rename,
+    Picker,
+    Apply,
+    Menu,
+    Hide,
+    Maximize,
+}
+
+enum Panel {
+    Confirm(Target),
+    Menu,
+    Edit {
+        rename: bool,
+        field: Entity<InputState>,
+        _observer: Subscription,
+    },
+}
+
+pub(super) struct Terminal {
+    pub(super) tabs: Tabs,
+    pub(super) visible: bool,
+    pub(super) maximized: bool,
+    fraction: f32,
+    focus: FocusHandle,
+    previous: Option<FocusHandle>,
+    _keys: Subscription,
+    strip: ScrollHandle,
+    panel: Option<Panel>,
+    error: Option<String>,
+    unread: HashSet<SessionId>,
+    scroll: HashMap<SessionId, f32>,
+    #[cfg(test)]
+    launch: Option<HostShell>,
+}
+
+impl Terminal {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let weak = cx.weak_entity();
+        let handle = w.window_handle();
+        let keys = cx.intercept_keystrokes(move |e, w, cx| {
+            if w.window_handle() == handle {
+                let _ = weak.update(cx, |term, cx| term.key(&e.keystroke, w, cx));
+            }
+        });
+        cx.on_app_quit(|term, _| term.tabs.sessions.shutdown())
+            .detach();
+        cx.on_blur(&focus, w, |_, _, cx| cx.notify()).detach();
+        cx.on_focus(&focus, w, |_, _, cx| cx.notify()).detach();
+        Self {
+            tabs: Tabs::default(),
+            visible: false,
+            maximized: false,
+            fraction: 0.4,
+            focus,
+            previous: None,
+            _keys: keys,
+            strip: ScrollHandle::new(),
+            panel: None,
+            error: None,
+            unread: HashSet::new(),
+            scroll: HashMap::new(),
+            #[cfg(test)]
+            launch: None,
+        }
+    }
+
+    pub(super) fn height(&self, available: f32) -> f32 {
+        if !self.visible {
+            0.
+        } else if self.maximized {
+            available
+        } else {
+            (available * self.fraction)
+                .max(152.)
+                .min((available - 168.).max(100.))
+        }
+    }
+
+    pub(super) fn toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.visible {
+            self.act(TerminalAction::Hide, w, cx);
+            return;
+        }
+        self.visible = true;
+        self.previous = w.focused(cx);
+        cx.emit(LayoutChanged);
+        if self.tabs.current().is_none() {
+            self.act(TerminalAction::New, w, cx);
+        } else {
+            self.present(w, cx);
+        }
+    }
+
+    fn present(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.scroll
+            .retain(|id, _| self.tabs.sessions.get(*id).is_some());
+        self.unread
+            .retain(|id| self.tabs.sessions.get(*id).is_some());
+        for (i, tab) in self.tabs.items().iter().enumerate() {
+            let active = i == self.tabs.index();
+            for id in tab.layout.leaves() {
+                let session = self.tabs.sessions.get(id).unwrap();
+                if !self.visible {
+                    session.hide();
+                    continue;
+                }
+                let changes = if active {
+                    self.unread.remove(&id);
+                    session.show()
+                } else {
+                    session.watch_activity()
+                };
+                cx.spawn(async move |weak, cx| {
+                    while changes.recv().await.is_ok() {
+                        if changes.is_closed() {
+                            break;
+                        }
+                        if weak
+                            .update(cx, |t, cx| {
+                                if !active {
+                                    t.unread.insert(id);
+                                }
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+        }
+        if self.visible {
+            self.strip.scroll_to_item(self.tabs.index());
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn picker_matches(&self, cx: &App) -> Vec<usize> {
+        let Some(Panel::Edit { field, .. }) = &self.panel else {
+            return vec![];
+        };
+        let query = field.read(cx).value().trim().to_lowercase();
+        self.tabs
+            .items()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                format!("host {}", t.title(&self.tabs.sessions))
+                    .to_lowercase()
+                    .contains(&query)
+                    .then_some(i)
+            })
+            .collect()
+    }
+
+    fn act(&mut self, action: TerminalAction, w: &mut Window, cx: &mut Context<Self>) {
+        use TerminalAction::*;
+        self.error = None;
+        let result = match action {
+            New => {
+                let host = HostShell::current();
+                #[cfg(test)]
+                let host = self.launch.clone().map(Ok).unwrap_or(host);
+                host.and_then(|host| self.tabs.open(host))
+            }
+            Split(down) => self.tabs.split(down),
+            Restart => self.tabs.restart(),
+            Reopen => self.tabs.reopen(),
+            Select(i) => {
+                self.tabs.select(i);
+                Ok(())
+            }
+            NextPane(back) => {
+                if let Some(t) = self.tabs.current_mut() {
+                    t.focus_next(back);
+                }
+                Ok(())
+            }
+            Swap => {
+                if let Some(t) = self.tabs.current_mut() {
+                    let from = t.focus;
+                    t.focus_next(false);
+                    t.swap(from, t.focus);
+                }
+                Ok(())
+            }
+            Pin => {
+                self.tabs.pin();
+                Ok(())
+            }
+            Color => {
+                if let Some(t) = self.tabs.current_mut() {
+                    t.color = match t.color {
+                        None => Some(0),
+                        Some(i) if i + 1 < view::COLORS.len() => Some(i + 1),
+                        _ => None,
+                    };
+                }
+                Ok(())
+            }
+            Rename | Picker => {
+                let rename = matches!(action, Rename);
+                let initial = self
+                    .tabs
+                    .current()
+                    .and_then(|t| t.name.clone())
+                    .filter(|_| rename)
+                    .unwrap_or_default();
+                let field = cx.new(|cx| {
+                    InputState::new(w, cx)
+                        .placeholder(if rename {
+                            "Tab name · empty for automatic"
+                        } else {
+                            "Find a terminal tab"
+                        })
+                        .default_value(initial)
+                });
+                let observer = cx.observe(&field, |_, _, cx| cx.notify());
+                w.focus(&field.focus_handle(cx), cx);
+                self.panel = Some(Panel::Edit {
+                    rename,
+                    field,
+                    _observer: observer,
+                });
+                cx.notify();
+                return;
+            }
+            Apply => {
+                if let Some(Panel::Edit {
+                    rename: true,
+                    field,
+                    ..
+                }) = &self.panel
+                    && let Some(t) = self.tabs.current_mut()
+                {
+                    let name: String = field.read(cx).value().trim().chars().take(80).collect();
+                    t.name = (!name.is_empty()).then_some(name);
+                } else if let Some(i) = self.picker_matches(cx).first() {
+                    self.tabs.select(*i);
+                } else {
+                    return;
+                }
+                Ok(())
+            }
+            Menu => {
+                self.panel = if matches!(self.panel, Some(Panel::Menu)) {
+                    None
+                } else {
+                    Some(Panel::Menu)
+                };
+                w.focus(&self.focus, cx);
+                cx.notify();
+                return;
+            }
+            Close(whole) => {
+                let Some(target) = self.tabs.target(whole) else {
+                    return;
+                };
+                if self.tabs.running(&target) > 0 {
+                    self.panel = Some(Panel::Confirm(target));
+                    w.focus(&self.focus, cx);
+                    cx.notify();
+                    return;
+                }
+                self.tabs.close(&target)
+            }
+            Confirm => {
+                let Some(Panel::Confirm(target)) = &self.panel else {
+                    return;
+                };
+                self.tabs.close(target)
+            }
+            Cancel => Ok(()),
+            Hide => {
+                self.visible = false;
+                self.panel = None;
+                if self.focus.contains_focused(w, cx)
+                    && let Some(prev) = self.previous.take()
+                {
+                    w.focus(&prev, cx);
+                }
+                cx.emit(LayoutChanged);
+                self.present(w, cx);
+                return;
+            }
+            Maximize => {
+                self.maximized = !self.maximized;
+                cx.emit(LayoutChanged);
+                Ok(())
+            }
+        };
+        self.panel = None;
+        if let Err(e) = result {
+            self.error = Some(format!("{e:#}"));
+        } else if self.tabs.current().is_none() && matches!(action, Close(_) | Confirm) {
+            self.act(Hide, w, cx);
+            return;
+        }
+        self.present(w, cx);
+    }
+
+    fn key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.visible {
+            return;
+        }
+        let key = k.key.as_str();
+        let m = k.modifiers;
+        let command = if cfg!(target_os = "macos") {
+            m.platform
+        } else {
+            m.control && m.shift
+        };
+        let toggle = m.control
+            && !m.platform
+            && !m.shift
+            && m.alt == cfg!(target_os = "linux")
+            && key == "\\";
+        if toggle {
+            return;
+        }
+        if let Some(Panel::Edit { field, .. }) = &self.panel
+            && field.focus_handle(cx).is_focused(w)
+        {
+            let action = match key {
+                "escape" => TerminalAction::Cancel,
+                "w" if command => TerminalAction::Cancel,
+                "t" | "d" if command => {
+                    cx.stop_propagation();
+                    return;
+                }
+                "enter" | "return" => TerminalAction::Apply,
+                _ => return,
+            };
+            self.act(action, w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !self.focus.is_focused(w) {
+            return;
+        }
+        cx.stop_propagation();
+        use TerminalAction::*;
+        if self.panel.is_some() {
+            if key == "escape" {
+                self.act(Cancel, w, cx);
+            } else if key == "enter" && matches!(self.panel, Some(Panel::Confirm(_))) && command {
+                self.act(Confirm, w, cx);
+            }
+            return;
+        }
+        let len = self.tabs.items().len().max(1);
+        let action = match key {
+            "tab" if m.control => Some(Select(
+                (self.tabs.index() + if m.shift { len - 1 } else { 1 }) % len,
+            )),
+            "t" if command
+                && (if cfg!(target_os = "macos") {
+                    m.shift
+                } else {
+                    m.alt
+                }) =>
+            {
+                Some(Reopen)
+            }
+            "t" if command => Some(New),
+            "w" if command => Some(Close(!m.alt)),
+            "d" if command => Some(Split(if cfg!(target_os = "macos") {
+                m.shift
+            } else {
+                m.alt
+            })),
+            "r" if command && m.shift => Some(Rename),
+            "p" if command && m.shift => Some(Picker),
+            "enter" if command && m.shift => Some(Maximize),
+            "[" | "]" if command => Some(NextPane(key == "[")),
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if command => {
+                Some(Select((key.as_bytes()[0] - b'1') as usize))
+            }
+            _ => None,
+        };
+        if let Some(action) = action {
+            self.act(action, w, cx);
+            return;
+        }
+        let Some(s) = self
+            .tabs
+            .current()
+            .and_then(|t| self.tabs.sessions.get(t.focus))
+        else {
+            return;
+        };
+        let result = if cfg!(target_os = "macos") && m.control && m.alt && key == "\\" {
+            // Ctrl-Option-backslash passes the literal Ctrl-backslash through.
+            s.send(&[0x1c])
+        } else if command && key == "v" {
+            let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+                return;
+            };
+            s.paste(&text)
+        } else if command && key == "c" {
+            if let Some(text) = s.inspect(|g| g.selection_to_string()) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            return;
+        } else if m.platform || command {
+            cx.propagate();
+            return;
+        } else if let Some(bytes) = sequence(
+            k,
+            s.inspect(|g| {
+                g.mode()
+                    .contains(vesper_terminal::rio_vt::crosswords::Mode::APP_CURSOR)
+            }),
+        ) {
+            s.send(&bytes)
+        } else {
+            return;
+        };
+        if let Err(e) = result {
+            self.error = Some(e.to_string());
+            cx.notify();
+        } else {
+            s.follow();
+        }
+    }
+}
+
+fn sequence(k: &Keystroke, app: bool) -> Option<Vec<u8>> {
+    let key = k.key.as_str();
+    let mut bytes = match key {
+        "enter" | "return" => vec![13],
+        "escape" => vec![27],
+        "backspace" => vec![127],
+        "tab" if k.modifiers.shift => b"\x1b[Z".to_vec(),
+        "tab" => vec![9],
+        "space" => vec![if k.modifiers.control { 0 } else { 32 }],
+        "up" | "down" | "left" | "right" | "home" | "end" => {
+            let code = match key {
+                "up" => b'A',
+                "down" => b'B',
+                "right" => b'C',
+                "left" => b'D',
+                "home" => b'H',
+                _ => b'F',
+            };
+            vec![27, if app { b'O' } else { b'[' }, code]
+        }
+        "delete" => b"\x1b[3~".to_vec(),
+        "pageup" => b"\x1b[5~".to_vec(),
+        "pagedown" => b"\x1b[6~".to_vec(),
+        _ if k.modifiers.control && key.len() == 1 => vec![key.as_bytes()[0] & 31],
+        _ => k
+            .key_char
+            .as_deref()
+            .or_else(|| (key.len() == 1).then_some(key))?
+            .as_bytes()
+            .to_vec(),
+    };
+    if k.modifiers.alt && k.key_char.as_ref().is_none_or(|c| c.is_ascii()) {
+        bytes.insert(0, 27);
+    }
+    Some(bytes)
+}
+
+#[cfg(all(test, feature = "snapshots"))]
+mod tests;
