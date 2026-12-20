@@ -67,8 +67,7 @@ fn a_signed_manifest_must_reference_the_reviewed_archive() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn control_plane_review_is_read_only_pinned_and_partial_without_tools() {
+pub(in crate::helm) fn fixture() -> (tempfile::TempDir, HelmReviewHandler, HelmReviewRequest) {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("k8s/vesper");
@@ -77,15 +76,15 @@ async fn control_plane_review_is_read_only_pinned_and_partial_without_tools() {
     let bin = root.path().join("fixture");
     let manifest = r#"apiVersion: apps/v1
 kind: Deployment
-metadata: {name: api, annotations: {vesper.dev/schema-version: "289"}}
+metadata: {name: api, namespace: vesper, annotations: {vesper.dev/schema-version: "289"}}
 spec:
   replicas: 1
   strategy: {type: Recreate}
   template:
     spec:
       volumes: [{name: blobs, persistentVolumeClaim: {claimName: data}}]
-      containers: [{name: vesper-control-plane, image: 'ghcr.io/liamphmurphy/vesper:1.0.1'}]
-      initContainers: [{name: migrate, image: 'ghcr.io/liamphmurphy/vesper:1.0.1', command: [vesper, migrate]}]"#;
+      containers: [{name: vesper-control-plane, env: [{name: VESPER_VERSION, value: '1.0.1'}], image: 'ghcr.io/liamphmurphy/vesper:1.0.1'}]
+      initContainers: [{name: migrate, env: [{name: VESPER_VERSION, value: '1.0.1'}], image: 'ghcr.io/liamphmurphy/vesper:1.0.1', command: [vesper, migrate]}]"#;
     std::fs::write(root.path().join("deployment"), manifest).unwrap();
     let layer =
         json!({"layers":[{"mediaType":"application/vnd.cncf.helm.chart.content.v1.tar+gzip",
@@ -103,19 +102,40 @@ case "$1" in
     test "$2 $3" = "--namespace vesper"
     shift 3
     case "$1" in
-      list) echo '[{"name":"vesper","chart":"vesper-control-plane-1.0.0","status":"deployed","revision":2}]';;
+      list) if test -f installed; then
+          echo '[{"name":"vesper","chart":"vesper-control-plane-1.0.1","status":"deployed","revision":3}]'
+        else echo '[{"name":"vesper","chart":"vesper-control-plane-1.0.0","status":"deployed","revision":2}]'; fi;;
       pull) printf archive > "$4/vesper-control-plane-1.0.1.tgz";;
-      get|template) cat deployment;;
+      get) sed 's/1\.0\.1/1.0.0/g' deployment;;
+      template) case "$*" in
+          *--dry-run=server*) sed "s|vesper:1.0.1|vesper@$(cat digest)|g" deployment;;
+          *) cat deployment;;
+        esac;;
+      upgrade)
+        test "$2" = vesper
+        test -f "$3" && test -f "$5"
+        shift 5
+        test "$*" = "--set-string image.digest=$(cat digest) --reset-values --no-hooks --skip-crds --wait --timeout 600s"
+        echo write >> writes
+        touch installed;;
+
       *) exit 3;;
     esac;;
   --context=dev)
+    if test "$2" = "-n"; then
+      test "$*" = "--context=dev -n vesper rollout status deployment/api --timeout=90s"
+      test -f installed
+      exit 0
+    fi
     test "$2" = "--namespace=vesper"
     shift 3
     case "$*" in
       'get deployment api -o json') echo '{"metadata":{"generation":5,"annotations":{"meta.helm.sh/release-name":"vesper"}},"spec":{"replicas":1,"strategy":{"type":"Recreate"},"template":{"spec":{"volumes":[{"name":"blobs","persistentVolumeClaim":{"claimName":"data"}}]}}},"status":{"observedGeneration":5,"replicas":1,"readyReplicas":1,"updatedReplicas":1,"availableReplicas":1}}';;
       'get pvc data -o json') echo '{"metadata":{"uid":"pvc-id"},"status":{"phase":"Bound"}}';;
       'get namespace vesper -o json') echo '{"metadata":{"uid":"ns-id"}}';;
-      'get pods -l '*) echo '{"items":[{"metadata":{"uid":"pod-private"}}]}';;
+      'get pods -l '*) if test -f installed; then
+        printf '{"items":[{"metadata":{"uid":"new"},"spec":{"containers":[{"name":"vesper-control-plane","image":"ghcr.io/liamphmurphy/vesper@%s"}]}}]}' "$(cat digest)"
+      else echo '{"items":[{"metadata":{"uid":"pod-private"}}]}'; fi;;
       'auth can-i '*) echo yes;;
       *) exit 4;;
     esac;;
@@ -143,11 +163,20 @@ esac
         timeout: Duration::from_secs(5),
     };
     let host = HelmReviewHandler {
+        receipt: Some(root.path().join("receipt")),
         cfg,
         helm: bin.clone(),
         infra: Some(root.path().into()),
         slots: Arc::new(Semaphore::new(1)),
     };
+    (root, host, req)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn control_plane_review_is_read_only_pinned_and_partial_without_tools() {
+    let (root, host, req) = fixture();
+    let bin = host.helm.clone();
     let initial = host.review(&req).await.unwrap().readiness.unwrap();
     assert_eq!(initial.chart_signature, Check::Unknown);
     for exe in ["crane", "cosign"] {

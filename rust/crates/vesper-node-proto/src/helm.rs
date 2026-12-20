@@ -248,6 +248,8 @@ pub enum DeployStage {
     ApplyingPolicy,
     Upgrading,
     Verifying,
+    Reconnecting,
+    ReconnectFailed,
     Succeeded,
     Stale,
     CheckFailed,
@@ -260,7 +262,11 @@ impl DeployStage {
     pub fn active(self) -> bool {
         matches!(
             self,
-            Self::Checking | Self::ApplyingPolicy | Self::Upgrading | Self::Verifying
+            Self::Checking
+                | Self::ApplyingPolicy
+                | Self::Upgrading
+                | Self::Verifying
+                | Self::Reconnecting
         )
     }
 }
@@ -278,21 +284,32 @@ pub struct DeployOperation {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-pub struct DeployReport {
-    pub plan: Option<RunnerPlan>,
+pub struct DeployReport<P = RunnerPlan> {
+    pub plan: Option<P>,
     pub operations: Vec<DeployOperation>,
 }
 
-impl DeployReport {
-    pub const HISTORY_LIMIT: usize = 10;
-    pub fn valid_for(&self, req: &RunnerDeployRequest) -> bool {
-        self.operations.len() <= Self::HISTORY_LIMIT
+impl<P> DeployReport<P> {
+    fn valid_history(&self) -> bool {
+        self.operations.len() <= DeployReport::HISTORY_LIMIT
             && self.operations.iter().all(|o| {
                 plan_id_valid(&o.plan_id)
                     && chart_version(&o.version)
                     && o.image_tag.as_deref().is_none_or(image_tag_valid)
                     && o.started_at > 0
                     && o.updated_at >= o.started_at
+            })
+    }
+}
+impl DeployReport {
+    pub const HISTORY_LIMIT: usize = 10;
+    pub fn valid_for(&self, req: &RunnerDeployRequest) -> bool {
+        self.valid_history()
+            && self.operations.iter().all(|op| {
+                !matches!(
+                    op.stage,
+                    DeployStage::Reconnecting | DeployStage::ReconnectFailed
+                )
             })
             && match (&req.command, &self.plan) {
                 (DeployCommand::Prepare { version, image_tag }, Some(plan)) => {
@@ -321,6 +338,9 @@ impl DeployReport {
             }
     }
 }
+
+mod upgrade;
+pub use upgrade::*;
 
 #[cfg(test)]
 mod tests {

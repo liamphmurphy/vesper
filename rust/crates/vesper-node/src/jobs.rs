@@ -62,6 +62,9 @@ pub trait NodeJobHandler: Send + Sync {
 /// Dispatch table mapping [`NodeJobKind`] to its node-side handler.
 #[derive(Clone, Default)]
 pub struct NodeJobRegistry {
+    // Detached deployment jobs outlive a socket. Only a completed Welcome
+    // handshake advances this generation.
+    pub(crate) generation: Arc<std::sync::atomic::AtomicU64>,
     handlers: HashMap<NodeJobKind, Arc<dyn NodeJobHandler>>,
 }
 
