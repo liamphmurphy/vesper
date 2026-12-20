@@ -578,10 +578,7 @@ async fn selection_changes_replace_stalled_preparation_and_send_never_waits() {
             .unwrap();
         let (_send, path, body) = read_request().await;
         assert_eq!(path, "/api/v1/chats");
-        assert_eq!(
-            body,
-            json!({"persona_id":"iris","effort":"low","title":"First message"})
-        );
+        assert_eq!(body, json!({"persona_id":"iris","effort":"low"}));
     };
     tokio::select! {
         _ = worker => panic!("conversation stopped before Send"),
@@ -624,6 +621,6 @@ async fn failed_preparation_recovers_and_only_the_matching_chat_id_reaches_creat
     assert_eq!(prepared, json!({"persona_id":"iris"}));
     assert_eq!(
         created,
-        json!({"persona_id":"iris","prepared_chat_id":"iris-session","title":"Hello"})
+        json!({"persona_id":"iris","prepared_chat_id":"iris-session"})
     );
 }
