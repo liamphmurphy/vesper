@@ -408,6 +408,7 @@ impl Ticket {
                     "notify_policy",
                     "worker_speed",
                     "wake_sources",
+                    "character_svg",
                     "side_effects",
                 ] {
                     if !draft[key].is_null() {

@@ -84,6 +84,7 @@ fn wisps_require_confirmation_and_auto_release_has_no_action(cx: &mut TestAppCon
     });
     click(&mut ui, "settings-pane-wisps");
     assert_saved(&ui, &ws, false, 0);
+    assert!(ui.debug_bounds("new-wisp").is_none());
     assert!(ui.debug_bounds("hub-Resume").is_none());
     click(&mut ui, "wisps-switch");
     assert!(ui.debug_bounds("hub-Turn on Wisps").is_some());
@@ -115,6 +116,10 @@ fn wisps_require_confirmation_and_auto_release_has_no_action(cx: &mut TestAppCon
     ui.run_until_parked();
     click(&mut ui, "hub-Turn on Wisps");
     assert_saved(&ui, &ws, true, 1);
+    click(&mut ui, "new-wisp");
+    assert!(ui.debug_bounds("hub-Draft Wisp").is_some());
+    ui.simulate_keystrokes("escape");
+    ui.run_until_parked();
     click(&mut ui, "wisps-auto-release");
     assert_eq!(writes.borrow().len(), 1);
     ui.read(|cx| assert!(!ws.read(cx).sheet_open()));
