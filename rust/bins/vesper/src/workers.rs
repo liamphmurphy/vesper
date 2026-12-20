@@ -4045,9 +4045,18 @@ async fn dispatch_turns_via_scheduler(
             continue;
         }
 
-        // A node that can't run the harness skips the run for this tick
-        // without forgetting which node holds it.
-        if !live.supports_backend(&run.harness) {
+        // The scheduler already applied this predicate to the node's stored
+        // backends. A live session advertising fewer (it reconnected with a
+        // narrower set) skips the run for this tick without forgetting which
+        // node holds it. When the stored row can't run the harness either,
+        // the scheduler relaxed the requirement because no node can, and the
+        // turn goes ahead so the missing CLI fails it with its own error.
+        if !live.supports_backend(&run.harness)
+            && vesper_realtime::node_lease::backends_support_harness(
+                &claimed.decision.node.backends,
+                &run.harness,
+            )
+        {
             rollback_unassigned_claim(pool, &claimed, &node_id).await;
             local_exclusions.push(run.id);
             continue;

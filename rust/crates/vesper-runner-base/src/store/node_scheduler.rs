@@ -503,7 +503,7 @@ pub fn node_satisfies_requirements(node: &RunnerNode, reqs: &NodeScheduleRequire
     }
 
     if let Some(harness) = reqs.required_harness.as_deref()
-        && !harness_compatible(&node.capabilities, harness)
+        && !node_runs_harness(node, harness)
     {
         return false;
     }
@@ -511,6 +511,14 @@ pub fn node_satisfies_requirements(node: &RunnerNode, reqs: &NodeScheduleRequire
     reqs.required_capabilities
         .iter()
         .all(|cap| node_matches_capability(node, cap))
+}
+
+/// Whether `node` can run `harness`, by its `harness:*` capabilities and by
+/// the harness ids in its backends (the check the dispatcher repeats against
+/// the live session before assigning).
+fn node_runs_harness(node: &RunnerNode, harness: &str) -> bool {
+    harness_compatible(&node.capabilities, harness)
+        && vesper_realtime::node_lease::backends_support_harness(&node.backends, harness)
 }
 
 /// `reqs` without its harness requirement when no live node that meets the
@@ -533,7 +541,7 @@ fn relax_unservable_harness<'a>(
             && n.state.trim() != "draining"
             && is_node_heartbeat_fresh(n, now)
             && node_satisfies_requirements(n, &without)
-            && harness_compatible(&n.capabilities, harness)
+            && node_runs_harness(n, harness)
     });
     if servable {
         std::borrow::Cow::Borrowed(reqs)
@@ -1649,6 +1657,37 @@ mod tests {
             "inference:ollama:llama3.3:70b"
         ));
         assert!(!node_matches_capability(&linux_node, "inference:ollama:*"));
+    }
+
+    #[test]
+    fn harness_ids_in_backends_steer_placement_like_the_dispatcher() {
+        let now = Utc::now();
+        // Older nodes name their harness in `backends`, not in `harness:*`
+        // capabilities; the dispatcher refuses them for other harnesses, so
+        // the scheduler must not place there either.
+        let mut codex_only = sample_node("a-codex", now);
+        codex_only.backends = vec!["bwrap".into(), "codex".into()];
+        let agnostic = sample_node("b-agnostic", now);
+        let reqs = NodeScheduleRequirements::new().with_harness("claude-code");
+
+        let pick =
+            evaluate_schedule_decision(&[codex_only.clone(), agnostic.clone()], None, &reqs, now)
+                .expect("harness-agnostic node");
+        assert_eq!(pick.node.id, "b-agnostic");
+        // The warm owner can't run the run's harness: fail over rather than
+        // pick it again every tick.
+        let pick = evaluate_schedule_decision(
+            &[codex_only.clone(), agnostic],
+            Some("a-codex"),
+            &reqs,
+            now,
+        )
+        .expect("failover");
+        assert_eq!(pick.failover_from_node_id.as_deref(), Some("a-codex"));
+        // Nothing can run it: relaxed, so the CLI's own error surfaces.
+        let pick = evaluate_schedule_decision(std::slice::from_ref(&codex_only), None, &reqs, now)
+            .expect("requirement relaxed");
+        assert_eq!(pick.node.id, "a-codex");
     }
 
     #[test]

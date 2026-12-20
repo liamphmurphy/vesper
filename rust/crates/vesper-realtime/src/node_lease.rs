@@ -353,28 +353,34 @@ impl ConnectedNodeSnapshot {
     /// or `capabilities` (an empty `backends` list accepts any harness).
     #[must_use]
     pub fn supports_backend(&self, backend: &str) -> bool {
-        let target = normalize_backend_id(backend);
-        if target.is_empty() || self.backends.is_empty() {
-            return true;
-        }
-        // Nodes may advertise either harness identifiers or isolation drivers
-        // (`microvm`, `bwrap`, `local`, `fake`, `vz`). When a node only lists
-        // isolation drivers, treat it as harness-agnostic unless capabilities filter it.
-        let advertises_harnesses = self
-            .backends
-            .iter()
-            .map(|b| normalize_backend_id(b))
-            .any(|b| !b.is_empty() && !is_isolation_driver(&b));
-        if !advertises_harnesses {
-            return true;
-        }
-        self.backends.iter().any(|b| {
-            let norm = normalize_backend_id(b);
-            !norm.is_empty()
-                && !is_isolation_driver(&norm)
-                && (norm == target || target.starts_with(&format!("{norm}-")))
-        })
+        backends_support_harness(&self.backends, backend)
     }
+}
+
+/// Whether a node advertising `backends` may run the `backend` harness. Nodes
+/// may advertise harness identifiers or isolation drivers (`microvm`, `bwrap`,
+/// `fake`, `vz`, `docker`, `host`); a node listing only drivers (or nothing) is
+/// harness-agnostic. The scheduler and the dispatcher both use this, so a
+/// turn the scheduler places is never bounced for its harness.
+#[must_use]
+pub fn backends_support_harness(backends: &[String], backend: &str) -> bool {
+    let target = normalize_backend_id(backend);
+    if target.is_empty() || backends.is_empty() {
+        return true;
+    }
+    let advertises_harnesses = backends
+        .iter()
+        .map(|b| normalize_backend_id(b))
+        .any(|b| !b.is_empty() && !is_isolation_driver(&b));
+    if !advertises_harnesses {
+        return true;
+    }
+    backends.iter().any(|b| {
+        let norm = normalize_backend_id(b);
+        !norm.is_empty()
+            && !is_isolation_driver(&norm)
+            && (norm == target || target.starts_with(&format!("{norm}-")))
+    })
 }
 
 /// Normalizes a runner backend identifier for matching (trimmed, lowercase, `_` → `-`).
