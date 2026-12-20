@@ -82,6 +82,13 @@ pub struct Caps {
         deserialize_with = "null_default"
     )]
     pub steer: bool,
+    /// The harness ships its own built-in web search tool.
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "null_default"
+    )]
+    pub native_web_search: bool,
     /// The harness's web search reports result URLs, so fetch_url can open
     /// them.
     #[serde(
@@ -141,6 +148,7 @@ pub fn caps_of(harness: &str) -> Caps {
             mcp_tool_timeout_sec: CLI_MCP_TOOL_TIMEOUT_SEC,
             skills_dir: ".claude/skills".into(),
             steer: true,
+            native_web_search: true,
             search_result_urls: true,
             vision: true,
             subagents: true,
@@ -158,6 +166,7 @@ pub fn caps_of(harness: &str) -> Caps {
             mcp_tool_timeout_sec: CLI_MCP_TOOL_TIMEOUT_SEC,
             skills_dir: ".agents/skills".into(),
             steer: true,
+            native_web_search: true,
             vision: true,
             subagents: true,
             full_tier: true,
@@ -173,6 +182,7 @@ pub fn caps_of(harness: &str) -> Caps {
             mcp_tool_timeout_sec: CLI_MCP_TOOL_TIMEOUT_SEC,
             skills_dir: ".agents/skills".into(),
             steer: true,
+            native_web_search: true,
             search_result_urls: true,
             vision: true,
             subagents: true,
