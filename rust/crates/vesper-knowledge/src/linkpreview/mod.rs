@@ -316,6 +316,12 @@ pub struct Preview {
     pub video_id: String,
     pub image: Option<Vec<u8>>,
     pub image_type: String,
+    /// Where the page was finally read from, after redirects. Empty when the
+    /// fetch failed before a response. A search engine's redirect link is
+    /// what the reply cites; this is the publisher it stands for.
+    pub final_url: String,
+    /// The image's pixel size, read from its header.
+    pub dimensions: Option<(u32, u32)>,
 }
 
 impl Preview {
@@ -325,12 +331,30 @@ impl Preview {
             ..Self::default()
         }
     }
+
+    fn set_image(&mut self, bytes: Vec<u8>, ty: &str) {
+        self.dimensions = image_dimensions(&bytes);
+        self.image = Some(bytes);
+        self.image_type = ty.to_string();
+    }
 }
 
-/// Reads previews. `oembed_base` is overridable for tests.
+/// Reads an image's pixel size from its header without decoding pixels.
+pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+        .filter(|(w, h)| *w > 0 && *h > 0)
+}
+
+/// Reads previews. `oembed_base` and `commons_api` are overridable for tests.
 pub struct Fetcher {
     client: reqwest::Client,
     pub oembed_base: String,
+    /// The Wikimedia Commons `api.php` endpoint used for photo search.
+    pub commons_api: String,
     guard: bool,
 }
 
@@ -341,6 +365,11 @@ impl Fetcher {
     }
 
     fn build(guard: bool, oembed_base: String) -> Result<Self, reqwest::Error> {
+        let commons_api = if guard {
+            commons::COMMONS_API.to_string()
+        } else {
+            format!("{oembed_base}/w/api.php")
+        };
         let mut b = reqwest::Client::builder()
             // No proxy: it would make the address guard check the proxy, not the target.
             .no_proxy()
@@ -354,6 +383,7 @@ impl Fetcher {
         Ok(Self {
             client: b.build()?,
             oembed_base,
+            commons_api,
             guard,
         })
     }
@@ -604,12 +634,12 @@ impl Fetcher {
         };
         p.title = clean(o.title.as_deref().unwrap_or(""), MAX_TITLE);
         p.site = clean(o.author_name.as_deref().unwrap_or(""), MAX_TITLE);
+        p.final_url = target.clone();
         if let Some((img, ty)) = self
             .image(&mut jar, o.thumbnail_url.as_deref().unwrap_or(""), &target)
             .await
         {
-            p.image = Some(img);
-            p.image_type = ty.to_string();
+            p.set_image(img, ty);
         }
         p
     }
@@ -636,11 +666,12 @@ impl Fetcher {
         if let Some(detected) = detect_image_type(&body) {
             let mut img = Preview::of(KIND_IMAGE);
             img.site = host_label(&[&final_url, raw]);
-            img.image = Some(body);
-            img.image_type = detected.to_string();
+            img.final_url = first(&[&final_url, raw]);
+            img.set_image(body, detected);
             return img;
         }
         body.truncate(MAX_PAGE_BYTES);
+        p.final_url = first(&[&final_url, raw]);
         if !is_html(&media_type(&ct)) {
             return p;
         }
@@ -686,8 +717,7 @@ impl Fetcher {
                 }
                 seen.push(target.clone());
                 if let Some((img, ty)) = self.image(&mut jar, &target, &page_url).await {
-                    p.image = Some(img);
-                    p.image_type = ty.to_string();
+                    p.set_image(img, ty);
                     break;
                 }
                 tried += 1;

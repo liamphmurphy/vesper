@@ -309,6 +309,7 @@ pub struct ChatMessage {
     pub bookmarked_at: Option<DateTime<Utc>>,
     pub suggested_prompts: serde_json::Value,
     pub delivery_id: Option<Uuid>,
+    pub photos: Option<serde_json::Value>,
 }
 
 /// A `chat_participants` row.

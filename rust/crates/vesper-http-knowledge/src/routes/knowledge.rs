@@ -2570,12 +2570,17 @@ async fn store_preview(
             .await
             .map_err(|e| ApiError::internal("store link preview image", e))?;
     }
+    let (width, height) = p.dimensions.map_or((None, None), |(w, h)| {
+        (i32::try_from(w).ok(), i32::try_from(h).ok())
+    });
     sqlx::query_as::<_, vesper_db::models::LinkPreview>(
-        "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+        "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type, final_url, image_width, image_height) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
          ON CONFLICT (workspace_id, url) DO UPDATE SET kind = EXCLUDED.kind, title = COALESCE(NULLIF(EXCLUDED.title,''),link_previews.title), \
            description = COALESCE(NULLIF(EXCLUDED.description,''),link_previews.description), site = COALESCE(NULLIF(EXCLUDED.site,''),link_previews.site), video_id = COALESCE(NULLIF(EXCLUDED.video_id,''),link_previews.video_id), \
-           blob_key = COALESCE(NULLIF(EXCLUDED.blob_key,''),link_previews.blob_key), image_type = COALESCE(NULLIF(EXCLUDED.image_type,''),link_previews.image_type), fetched_at = now() \
+           blob_key = COALESCE(NULLIF(EXCLUDED.blob_key,''),link_previews.blob_key), image_type = COALESCE(NULLIF(EXCLUDED.image_type,''),link_previews.image_type), \
+           final_url = COALESCE(NULLIF(EXCLUDED.final_url,''),link_previews.final_url), \
+           image_width = COALESCE(EXCLUDED.image_width,link_previews.image_width), image_height = COALESCE(EXCLUDED.image_height,link_previews.image_height), fetched_at = now() \
          RETURNING *",
     )
     .bind(ws)
@@ -2587,6 +2592,9 @@ async fn store_preview(
     .bind(&p.video_id)
     .bind(&key)
     .bind(&p.image_type)
+    .bind(&p.final_url)
+    .bind(width)
+    .bind(height)
     .fetch_one(&state.pool)
     .await
     .map_err(db)
@@ -2758,8 +2766,15 @@ async fn reply_previews(
             if !r.video_id.is_empty() {
                 p["video_id"] = json!(r.video_id);
             }
+            if !r.final_url.is_empty() && r.final_url != r.url {
+                p["final_url"] = json!(r.final_url);
+            }
             if !r.blob_key.is_empty() {
                 p["image_url"] = json!(format!("/api/v1/link-previews/{}/image", r.id));
+                if let (Some(w), Some(h)) = (r.image_width, r.image_height) {
+                    p["width"] = json!(w);
+                    p["height"] = json!(h);
+                }
             }
             p
         })
