@@ -19,8 +19,8 @@ use uuid::Uuid;
 use vesper_node_proto::{
     ClientFrame, DEFAULT_NODE_HEARTBEAT_INTERVAL_SECS, DEFAULT_NODE_LEASE_TTL_SECS,
     MAX_EXTRA_REPORTED_LEASES, NODE_FEATURE_TURN_COMPLETE_ACK, NodeAdminState, NodeDiskStats,
-    NodePowerState, PreparedTurnSpec, RUNNER_NODE_PROTOCOL_VERSION, RunningLease, ServerFrame,
-    TurnEventItem,
+    NodePowerState, NodeResourceStats, NodeSandboxKind, PreparedTurnSpec,
+    RUNNER_NODE_PROTOCOL_VERSION, RunningLease, ServerFrame, TurnEventItem,
 };
 use vesper_node_proto::{RunnerTurnEvent, RunnerTurnUsage};
 use vesper_proto::events::{CHAT_DELTA_TYPE, ChatDeltaEvent, RUN_EVENT_TYPE, RunEventPush};
@@ -79,6 +79,8 @@ pub struct NodeRegistration {
     pub admin_state: NodeAdminState,
     pub tailscale_addrs: Vec<String>,
     pub disk_stats: NodeDiskStats,
+    pub sandbox_kind: NodeSandboxKind,
+    pub resources: NodeResourceStats,
     pub version: String,
     /// Kept for source compatibility; never trusted. Leases are only
     /// re-adopted from DB-verified [`AdoptableLease`]s.
@@ -203,6 +205,8 @@ impl NodeRegistration {
                 ac_only,
                 tailscale_addrs,
                 disk_stats,
+                sandbox_kind,
+                resources,
                 version,
                 pinned_chat_id,
                 running_leases: _,
@@ -238,6 +242,8 @@ impl NodeRegistration {
                     admin_state,
                     tailscale_addrs: tailscale_addrs.clone(),
                     disk_stats: disk_stats.clone(),
+                    sandbox_kind: *sandbox_kind,
+                    resources: resources.clone(),
                     version: version.trim().to_owned(),
                     running_turn_ids: Vec::new(),
                     pinned_chat_id: pinned_chat_id
@@ -290,7 +296,7 @@ pub struct NodeConnectionHandle {
 pub const NODE_TAKEOVER_WINDOW: Duration = Duration::from_secs(120);
 
 /// Read-only snapshot of a connected compute node's live telemetry and lease state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConnectedNodeSnapshot {
     pub node_id: String,
     pub workspace_id: Uuid,
@@ -308,6 +314,8 @@ pub struct ConnectedNodeSnapshot {
     pub admin_state: NodeAdminState,
     pub tailscale_addrs: Vec<String>,
     pub disk_stats: NodeDiskStats,
+    pub sandbox_kind: NodeSandboxKind,
+    pub resources: NodeResourceStats,
     pub version: String,
     pub last_heartbeat_at: DateTime<Utc>,
     pub pinned_chat_id: Option<String>,
@@ -393,6 +401,7 @@ pub struct NodeHeartbeatInput {
     pub power_state: NodePowerState,
     pub ac_only: bool,
     pub disk_stats: NodeDiskStats,
+    pub resources: NodeResourceStats,
     pub running_turn_ids: Vec<String>,
     pub tailscale_addrs: Vec<String>,
     pub capabilities: Vec<String>,
@@ -474,6 +483,8 @@ struct ConnectedNodeEntry {
     admin_state: NodeAdminState,
     tailscale_addrs: Vec<String>,
     disk_stats: NodeDiskStats,
+    sandbox_kind: NodeSandboxKind,
+    resources: NodeResourceStats,
     version: String,
     last_heartbeat_at: DateTime<Utc>,
     pinned_chat_id: Option<String>,
@@ -500,6 +511,8 @@ impl ConnectedNodeEntry {
             admin_state: self.admin_state,
             tailscale_addrs: self.tailscale_addrs.clone(),
             disk_stats: self.disk_stats.clone(),
+            sandbox_kind: self.sandbox_kind,
+            resources: self.resources.clone(),
             version: self.version.clone(),
             last_heartbeat_at: self.last_heartbeat_at,
             pinned_chat_id: self.pinned_chat_id.clone(),
@@ -752,6 +765,8 @@ impl NodeLeaseCoordinator {
                     admin_state: reg.admin_state,
                     tailscale_addrs: reg.tailscale_addrs,
                     disk_stats: reg.disk_stats,
+                    sandbox_kind: reg.sandbox_kind,
+                    resources: reg.resources,
                     version: reg.version,
                     last_heartbeat_at: now,
                     pinned_chat_id: reg.pinned_chat_id,
@@ -943,6 +958,9 @@ impl NodeLeaseCoordinator {
         entry.power_state = hb.power_state;
         entry.ac_only = hb.ac_only;
         entry.disk_stats = hb.disk_stats;
+        if !hb.resources.is_empty() {
+            entry.resources = hb.resources;
+        }
         if !hb.tailscale_addrs.is_empty() {
             entry.tailscale_addrs = hb.tailscale_addrs;
         }
@@ -2018,6 +2036,8 @@ mod tests {
                 cache_bytes: 50_000,
                 workspace_bytes: 20_000,
             },
+            sandbox_kind: Default::default(),
+            resources: Default::default(),
             version: "0.2.0".into(),
             running_turn_ids: Vec::new(),
             pinned_chat_id: None,
@@ -2056,6 +2076,8 @@ mod tests {
             admin_state: NodeAdminState::Active,
             tailscale_addrs: Vec::new(),
             disk_stats: NodeDiskStats::default(),
+        sandbox_kind: Default::default(),
+        resources: Default::default(),
             version: "0".into(),
             last_heartbeat_at: Utc::now(),
             pinned_chat_id: None,
@@ -2154,6 +2176,7 @@ mod tests {
                     available_bytes: 700_000,
                     ..NodeDiskStats::default()
                 },
+                resources: Default::default(),
                 running_turn_ids: Vec::new(),
                 tailscale_addrs: vec!["100.64.0.10".into()],
                 capabilities: Vec::new(),
@@ -2520,6 +2543,7 @@ mod tests {
                 power_state: NodePowerState::Ac,
                 ac_only: false,
                 disk_stats: NodeDiskStats::default(),
+                resources: Default::default(),
                 running_turn_ids: vec!["victim-turn".into()],
                 tailscale_addrs: Vec::new(),
                 capabilities: Vec::new(),

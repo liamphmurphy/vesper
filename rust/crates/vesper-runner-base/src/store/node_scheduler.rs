@@ -20,7 +20,7 @@ use crate::execution::{
 
 const RUNNER_NODE_COLUMNS: &str = "id, workspace_id, name, hostname, os, arch, backends, \
      capabilities, slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
-     disk_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at";
+     disk_stats, sandbox_kind, resource_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at";
 
 const TURN_COLUMNS: &str = "id, run_id, seq, trigger, input_message, started_at, ended_at, \
      exit_code, status, process_started_at, log_key, usage, effort, effort_level, \
@@ -1222,6 +1222,8 @@ mod tests {
             state: "active".into(),
             tailscale_addrs: vec!["100.64.0.1".into()],
             disk_stats: json!({ "available_bytes": 100_000_000_000_u64 }),
+        sandbox_kind: "unknown".into(),
+        resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
             token_hash: vec![0_u8; 32],
             enrolled_at: now - Duration::minutes(10),
@@ -1484,6 +1486,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec!["100.64.0.10".into()],
                 disk_stats: json!({"available_bytes": 900_000_000_000_u64}),
+        sandbox_kind: "unknown".into(),
+        resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -1505,6 +1509,8 @@ mod tests {
                 ac_only: true,
                 tailscale_addrs: vec!["100.64.0.11".into()],
                 disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+        sandbox_kind: "unknown".into(),
+        resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -1526,6 +1532,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec!["100.64.0.12".into()],
                 disk_stats: json!({"available_bytes": 800_000_000_000_u64}),
+        sandbox_kind: "unknown".into(),
+        resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -1740,6 +1748,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec![],
                 disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+        sandbox_kind: "unknown".into(),
+        resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -1864,6 +1874,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec![],
                 disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+        sandbox_kind: "unknown".into(),
+        resource_stats: serde_json::json!({}),
                 version: "0.1.0".into(),
             },
         )
@@ -2122,6 +2134,8 @@ mod tests {
             ac_only: false,
             tailscale_addrs: vec![],
             disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+        sandbox_kind: "unknown".into(),
+        resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
         };
         enroll_test_node(pool, ws, enroll("vm-node", vec!["microvm".into()])).await;
@@ -2242,6 +2256,8 @@ mod tests {
             ac_only: false,
             tailscale_addrs: vec![],
             disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+        sandbox_kind: "unknown".into(),
+        resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
         };
         enroll_test_node(pool, ws, enroll_1slot("node-a")).await;

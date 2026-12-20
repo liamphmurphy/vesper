@@ -133,6 +133,10 @@ pub struct EnrollNodeRequest {
     pub ac_only: bool,
     pub tailscale_addrs: Vec<String>,
     pub disk_stats: serde_json::Value,
+    #[serde(default)]
+    pub sandbox_kind: String,
+    #[serde(default, alias = "resources")]
+    pub resource_stats: serde_json::Value,
     pub version: String,
 }
 
@@ -194,6 +198,10 @@ pub struct RunnerNodeDto {
     pub state: String,
     pub tailscale_addrs: Vec<String>,
     pub disk_stats: serde_json::Value,
+    #[serde(default)]
+    pub sandbox_kind: String,
+    #[serde(default)]
+    pub resource_stats: serde_json::Value,
     pub version: String,
     pub enrolled_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -234,6 +242,8 @@ impl RunnerNodeDto {
             state: row.state,
             tailscale_addrs: row.tailscale_addrs,
             disk_stats: row.disk_stats,
+            sandbox_kind: row.sandbox_kind,
+            resource_stats: row.resource_stats,
             version: row.version,
             enrolled_at: row.enrolled_at,
             last_heartbeat_at,
@@ -715,6 +725,8 @@ async fn handle_enroll_runner_node(
             ac_only: req.ac_only,
             tailscale_addrs: req.tailscale_addrs,
             disk_stats: req.disk_stats,
+            sandbox_kind: req.sandbox_kind,
+            resource_stats: req.resource_stats,
             version: req.version,
         },
     )
@@ -1075,6 +1087,10 @@ async fn await_node_hello(
         capabilities: Some(reg.capabilities.clone()),
         tailscale_addrs: Some(reg.tailscale_addrs.clone()),
         disk_stats: serde_json::to_value(&reg.disk_stats).ok(),
+        sandbox_kind: Some(reg.sandbox_kind.as_str().to_owned()),
+        resource_stats: (!reg.resources.is_empty())
+            .then(|| serde_json::to_value(&reg.resources).ok())
+            .flatten(),
         version: (!reg.version.is_empty()).then(|| reg.version.clone()),
     };
     match record_node_session_heartbeat(&state.pool, &db_node.id, &session.token_hash, &hb_update)
@@ -1442,6 +1458,7 @@ async fn handle_node_text_frame(
             power_state,
             ac_only,
             disk_stats,
+            resources,
             running_turn_ids,
             tailscale_addrs,
             capabilities,
@@ -1456,6 +1473,10 @@ async fn handle_node_text_frame(
                 capabilities: (!capabilities.is_empty()).then(|| capabilities.clone()),
                 tailscale_addrs: (!tailscale_addrs.is_empty()).then(|| tailscale_addrs.clone()),
                 disk_stats: serde_json::to_value(&disk_stats).ok(),
+                sandbox_kind: None,
+                resource_stats: (!resources.is_empty())
+                    .then(|| serde_json::to_value(&resources).ok())
+                    .flatten(),
                 version: None,
             };
             let mut db_ac_only: Option<bool> = None;
@@ -1517,6 +1538,7 @@ async fn handle_node_text_frame(
                 power_state,
                 ac_only: effective_ac_only,
                 disk_stats,
+                resources,
                 running_turn_ids,
                 tailscale_addrs,
                 capabilities,
@@ -3496,6 +3518,8 @@ mod tests {
             ac_only: false,
             tailscale_addrs: vec!["100.64.0.2".into()],
             disk_stats: NodeDiskStats::default(),
+        sandbox_kind: Default::default(),
+        resources: Default::default(),
             version: "0.2.0".into(),
             pinned_chat_id: None,
             running_leases: vec![],
@@ -3947,6 +3971,8 @@ mod tests {
             ac_only: true,
             tailscale_addrs: vec![],
             disk_stats: NodeDiskStats::default(),
+        sandbox_kind: Default::default(),
+        resources: Default::default(),
             version: "0.2.0".into(),
             pinned_chat_id: None,
             running_leases: vec![],
@@ -3968,6 +3994,7 @@ mod tests {
             power_state: NodePowerState::Battery,
             ac_only: true,
             disk_stats: NodeDiskStats::default(),
+                resources: Default::default(),
             running_turn_ids: vec!["turn-battery-1".into()],
             tailscale_addrs: vec![],
             capabilities: vec![],
@@ -4961,6 +4988,8 @@ mod tests {
                 ac_only: false,
                 tailscale_addrs: vec![],
                 disk_stats: NodeDiskStats::default(),
+        sandbox_kind: Default::default(),
+        resources: Default::default(),
                 version: "0.2.0".into(),
                 pinned_chat_id,
                 running_leases,
@@ -4983,6 +5012,7 @@ mod tests {
             power_state: NodePowerState::Ac,
             ac_only: false,
             disk_stats: NodeDiskStats::default(),
+                resources: Default::default(),
             running_turn_ids: running_leases.iter().map(|l| l.turn_id.clone()).collect(),
             tailscale_addrs: vec![],
             capabilities: vec![],

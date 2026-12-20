@@ -1871,6 +1871,7 @@ async fn sync_connected_node_to_db(pool: &PgPool, snap: &ConnectedNodeSnapshot) 
     let slot_limit = i32::try_from(snap.slot_limit).unwrap_or(i32::MAX);
     let active_slots = i32::try_from(snap.effective_active_slots()).unwrap_or(i32::MAX);
     let disk_stats = serde_json::to_value(&snap.disk_stats).unwrap_or_else(|_| json!({}));
+    let resource_stats = serde_json::to_value(&snap.resources).unwrap_or_else(|_| json!({}));
     let fallback_hash = vesper_core::auth::hash_secret(&format!(
         "ephemeral-node-lease:{}:{}",
         snap.workspace_id, snap.node_id
@@ -1880,11 +1881,11 @@ async fn sync_connected_node_to_db(pool: &PgPool, snap: &ConnectedNodeSnapshot) 
         "INSERT INTO runner_nodes ( \
             id, workspace_id, name, hostname, os, arch, backends, capabilities, \
             slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
-            disk_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at \
+            disk_stats, sandbox_kind, resource_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at \
          ) VALUES ( \
             $1, $2, $3, $4, $5, $6, $7, $8, \
             $9, $10, $11, $12, $13, $14, \
-            $15, $16, $17, now(), $18, NULL \
+            $15, $16, $17, $18, $19, now(), $20, NULL \
          ) \
          ON CONFLICT (id) DO UPDATE SET \
             backends = EXCLUDED.backends, \
@@ -1896,6 +1897,8 @@ async fn sync_connected_node_to_db(pool: &PgPool, snap: &ConnectedNodeSnapshot) 
             state = EXCLUDED.state, \
             tailscale_addrs = EXCLUDED.tailscale_addrs, \
             disk_stats = EXCLUDED.disk_stats, \
+            sandbox_kind = EXCLUDED.sandbox_kind, \
+            resource_stats = EXCLUDED.resource_stats, \
             version = EXCLUDED.version, \
             last_heartbeat_at = GREATEST( \
                 COALESCE(runner_nodes.last_heartbeat_at, EXCLUDED.last_heartbeat_at), \
@@ -1919,6 +1922,8 @@ async fn sync_connected_node_to_db(pool: &PgPool, snap: &ConnectedNodeSnapshot) 
     .bind(snap.admin_state.as_str())
     .bind(&snap.tailscale_addrs)
     .bind(disk_stats)
+    .bind(snap.sandbox_kind.as_str())
+    .bind(resource_stats)
     .bind(snap.version.trim())
     .bind(&fallback_hash[..])
     .bind(snap.last_heartbeat_at)
@@ -5084,6 +5089,8 @@ mod tests {
                 admin_state: NodeAdminState::Active,
                 tailscale_addrs: Vec::new(),
                 disk_stats: NodeDiskStats::default(),
+        sandbox_kind: Default::default(),
+        resources: Default::default(),
                 version: "0.2.0".into(),
                 running_turn_ids: Vec::new(),
                 pinned_chat_id: None,
@@ -5210,6 +5217,8 @@ mod tests {
                 admin_state: NodeAdminState::Active,
                 tailscale_addrs: Vec::new(),
                 disk_stats: NodeDiskStats::default(),
+        sandbox_kind: Default::default(),
+        resources: Default::default(),
                 version: "0.2.0".into(),
                 running_turn_ids: Vec::new(),
                 pinned_chat_id: None,
@@ -5336,6 +5345,8 @@ mod tests {
                 admin_state: NodeAdminState::Active,
                 tailscale_addrs: Vec::new(),
                 disk_stats: NodeDiskStats::default(),
+        sandbox_kind: Default::default(),
+        resources: Default::default(),
                 version: "0.2.0".into(),
                 running_turn_ids: Vec::new(),
                 pinned_chat_id: None,
@@ -5532,6 +5543,8 @@ mod tests {
                 admin_state: NodeAdminState::Active,
                 tailscale_addrs: Vec::new(),
                 disk_stats: NodeDiskStats::default(),
+        sandbox_kind: Default::default(),
+        resources: Default::default(),
                 version: "0.2.0".into(),
                 running_turn_ids: Vec::new(),
                 pinned_chat_id: None,
@@ -5583,6 +5596,8 @@ mod tests {
                 admin_state: NodeAdminState::Active,
                 tailscale_addrs: Vec::new(),
                 disk_stats: NodeDiskStats::default(),
+        sandbox_kind: Default::default(),
+        resources: Default::default(),
                 version: "0.2.0".into(),
                 running_turn_ids: Vec::new(),
                 pinned_chat_id: Some(tui_chat.id.to_string()),

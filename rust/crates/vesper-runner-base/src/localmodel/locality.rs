@@ -437,6 +437,8 @@ mod tests {
             state: "active".into(),
             tailscale_addrs: vec!["100.64.10.20".into()],
             disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+        sandbox_kind: "unknown".into(),
+        resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
             token_hash: vec![0_u8; 32],
             enrolled_at: now - Duration::minutes(5),

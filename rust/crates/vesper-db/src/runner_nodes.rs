@@ -26,7 +26,7 @@ const ENROLLMENT_TOKEN_COLUMNS: &str = "id, workspace_id, created_by_user_id, la
 
 const RUNNER_NODE_COLUMNS: &str = "id, workspace_id, name, hostname, os, arch, backends, \
      capabilities, slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
-     disk_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at";
+     disk_stats, sandbox_kind, resource_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at";
 
 /// Errors returned by runner enrollment and node credential operations.
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +76,23 @@ fn validate_power_state(power_state: &str) -> Result<&str, RunnerNodeError> {
         Err(RunnerNodeError::InvalidField {
             field: "power_state",
             reason: format!("expected 'ac', 'battery', or 'unknown', got {s:?}"),
+        })
+    }
+}
+
+fn validate_sandbox_kind(kind: &str) -> Result<&str, RunnerNodeError> {
+    let s = kind.trim();
+    if s.is_empty() {
+        return Ok("unknown");
+    }
+    if matches!(s, "vm" | "bwrap" | "seatbelt" | "none" | "unknown") {
+        Ok(s)
+    } else {
+        Err(RunnerNodeError::InvalidField {
+            field: "sandbox_kind",
+            reason: format!(
+                "expected 'vm', 'bwrap', 'seatbelt', 'none', or 'unknown', got {s:?}"
+            ),
         })
     }
 }
@@ -160,6 +177,8 @@ pub struct RedeemEnrollmentParams {
     pub ac_only: bool,
     pub tailscale_addrs: Vec<String>,
     pub disk_stats: serde_json::Value,
+    pub sandbox_kind: String,
+    pub resource_stats: serde_json::Value,
     pub version: String,
 }
 
@@ -264,16 +283,22 @@ pub async fn redeem_enrollment_token(
     } else {
         serde_json::json!({})
     };
+    let sandbox_kind = validate_sandbox_kind(&params.sandbox_kind)?;
+    let resource_stats = if params.resource_stats.is_object() {
+        params.resource_stats.clone()
+    } else {
+        serde_json::json!({})
+    };
 
     let node: Option<RunnerNode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO runner_nodes ( \
             id, workspace_id, name, hostname, os, arch, backends, capabilities, \
             slot_limit, active_slots, power_state, ac_only, state, tailscale_addrs, \
-            disk_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at \
+            disk_stats, sandbox_kind, resource_stats, version, token_hash, enrolled_at, last_heartbeat_at, revoked_at \
          ) VALUES ( \
             $1, $2, $3, $4, $5, $6, $7, $8, \
             $9, 0, $10, $11, 'active', $12, \
-            $13, $14, $15, now(), now(), NULL \
+            $13, $14, $15, $16, $17, now(), now(), NULL \
          ) \
          ON CONFLICT (id) DO UPDATE SET \
             name = EXCLUDED.name, \
@@ -287,6 +312,8 @@ pub async fn redeem_enrollment_token(
             ac_only = EXCLUDED.ac_only, \
             tailscale_addrs = EXCLUDED.tailscale_addrs, \
             disk_stats = EXCLUDED.disk_stats, \
+            sandbox_kind = EXCLUDED.sandbox_kind, \
+            resource_stats = EXCLUDED.resource_stats, \
             version = EXCLUDED.version, \
             token_hash = EXCLUDED.token_hash, \
             enrolled_at = now(), \
@@ -308,6 +335,8 @@ pub async fn redeem_enrollment_token(
     .bind(params.ac_only)
     .bind(&params.tailscale_addrs)
     .bind(&disk_stats)
+    .bind(sandbox_kind)
+    .bind(&resource_stats)
     .bind(params.version.trim())
     .bind(&node_token_hash[..])
     .fetch_optional(&mut *tx)
@@ -359,6 +388,8 @@ pub struct NodeHeartbeatUpdate {
     pub capabilities: Option<Vec<String>>,
     pub tailscale_addrs: Option<Vec<String>>,
     pub disk_stats: Option<serde_json::Value>,
+    pub sandbox_kind: Option<String>,
+    pub resource_stats: Option<serde_json::Value>,
     pub version: Option<String>,
 }
 
@@ -407,6 +438,10 @@ async fn record_heartbeat<'e>(
         Some(ps) => Some(validate_power_state(ps)?.to_owned()),
         None => None,
     };
+    let sandbox_kind = match update.sandbox_kind.as_deref() {
+        Some(sk) => Some(validate_sandbox_kind(sk)?.to_owned()),
+        None => None,
+    };
 
     let row = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE runner_nodes SET \
@@ -419,7 +454,9 @@ async fn record_heartbeat<'e>(
             capabilities = COALESCE($7, capabilities), \
             tailscale_addrs = COALESCE($8, tailscale_addrs), \
             disk_stats = COALESCE($9, disk_stats), \
-            version = COALESCE($10, version) \
+            version = COALESCE($10, version), \
+            sandbox_kind = COALESCE($12, sandbox_kind), \
+            resource_stats = COALESCE($13, resource_stats) \
          WHERE id = $1 AND revoked_at IS NULL \
            AND ($11::bytea IS NULL OR token_hash = $11) \
          RETURNING {RUNNER_NODE_COLUMNS}"
@@ -435,6 +472,8 @@ async fn record_heartbeat<'e>(
     .bind(update.disk_stats.as_ref())
     .bind(update.version.as_deref())
     .bind(token_hash)
+    .bind(sandbox_kind.as_deref())
+    .bind(update.resource_stats.as_ref())
     .fetch_optional(db)
     .await?;
 
@@ -545,6 +584,8 @@ mod tests {
             ac_only: true,
             tailscale_addrs: vec!["100.64.0.1".into()],
             disk_stats: serde_json::json!({"total_bytes": 1000, "available_bytes": 800}),
+        sandbox_kind: "unknown".into(),
+        resource_stats: serde_json::json!({}),
             version: "0.1.0".into(),
         }
     }

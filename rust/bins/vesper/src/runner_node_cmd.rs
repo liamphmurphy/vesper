@@ -672,6 +672,12 @@ async fn run_connect(args: RunnerConnectArgs, shutdown: Shutdown) -> anyhow::Res
     link_cfg.capabilities.extend(capabilities);
     link_cfg.capabilities.extend(harness_caps);
     link_cfg.isolation = mode.isolation.to_string();
+    link_cfg.sandbox_kind = vesper_node::detect_node_sandbox_kind(
+        mode.driver == "microvm",
+        mode.driver == "bwrap",
+    );
+    link_cfg.resources = vesper_node::collect_host_resources();
+    link_cfg.auto_refresh_resources = true;
 
     mesh::configure(&mut link_cfg, &mut registry)?;
     let mut client = NodeLinkClient::new(link_cfg, executor)
@@ -886,6 +892,18 @@ pub async fn spawn_loopback_node_link_full(
         cfg.isolation = ISOLATION_HOST.to_string();
     }
     cfg.capabilities.extend(extra_capabilities);
+    cfg.sandbox_kind = if node_id == LOOPBACK_HOST_NODE_ID {
+        vesper_node_proto::NodeSandboxKind::None
+    } else {
+        let backend_env = std::env::var("RUNNER_BACKEND").unwrap_or_default();
+        let norm = backend_env.trim().to_ascii_lowercase();
+        vesper_node::detect_node_sandbox_kind(
+            norm == "microvm" || norm.is_empty() && cfg!(target_os = "macos"),
+            norm == "bwrap",
+        )
+    };
+    cfg.resources = vesper_node::collect_host_resources();
+    cfg.auto_refresh_resources = true;
     let mut job_registry = job_registry;
     mesh::configure(&mut cfg, &mut job_registry)?;
     let mut client = NodeLinkClient::new(cfg, executor)
@@ -994,6 +1012,17 @@ async fn provision_loopback_node(
             ac_only: false,
             tailscale_addrs: Vec::new(),
             disk_stats: serde_json::json!({}),
+            sandbox_kind: {
+                let norm = backend_norm.trim().to_ascii_lowercase();
+                vesper_node::detect_node_sandbox_kind(
+                    norm == "microvm" || norm.is_empty() && cfg!(target_os = "macos"),
+                    norm == "bwrap",
+                )
+                .as_str()
+                .to_string()
+            },
+            resource_stats: serde_json::to_value(vesper_node::collect_host_resources())
+                .unwrap_or_else(|_| serde_json::json!({})),
             version: version.to_string(),
         },
     )

@@ -7,6 +7,7 @@ pub mod enroll;
 pub mod error;
 pub mod executor;
 pub mod git;
+pub mod host_facts;
 pub mod images;
 pub mod instant;
 pub mod jobs;
@@ -44,6 +45,7 @@ pub use git::{
     ShadowCheckpointOutcome, SubagentWorktreeMergeOutcome, capture_and_push_shadow_checkpoint,
     prepare_repo_checkouts, resolve_repo_target_dir,
 };
+pub use host_facts::{collect_host_resources, detect_node_sandbox_kind};
 pub use jobs::{
     BoxNodeFuture, NodeConfigHandler, NodeJobContext, NodeJobHandler, NodeJobRegistry,
     ProcessReadWorkspaceFileHandler, WorkloadHandler, WorkloadStatusOutcome,

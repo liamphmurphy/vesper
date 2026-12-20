@@ -38,6 +38,8 @@ async fn mesh_inference_checks_scope_before_dispatch_and_sends_only_prompt_and_m
             admin_state: NodeAdminState::Active,
             tailscale_addrs: vec![],
             disk_stats: Default::default(),
+        sandbox_kind: Default::default(),
+        resources: Default::default(),
             version: "test".into(),
             running_turn_ids: vec![],
             pinned_chat_id: None,

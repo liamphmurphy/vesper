@@ -10,7 +10,8 @@ use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
 use vesper_harness::agentdef::HARNESSES;
 use vesper_node_proto::{
-    NodeAdminState, NodeDiskStats, NodePowerState, RUNNER_NODE_ENROLL_PATH, RUNNER_TOKEN_PREFIX,
+    NodeAdminState, NodeDiskStats, NodePowerState, NodeResourceStats, NodeSandboxKind,
+    RUNNER_NODE_ENROLL_PATH, RUNNER_TOKEN_PREFIX,
 };
 
 use crate::error::NodeError;
@@ -46,6 +47,10 @@ pub struct EnrollNodeRequest {
     #[serde(default)]
     pub disk_stats: NodeDiskStats,
     #[serde(default)]
+    pub sandbox_kind: NodeSandboxKind,
+    #[serde(default)]
+    pub resources: NodeResourceStats,
+    #[serde(default)]
     pub version: String,
 }
 
@@ -69,6 +74,8 @@ impl EnrollNodeRequest {
             ac_only: false,
             tailscale_addrs: Vec::new(),
             disk_stats: NodeDiskStats::default(),
+            sandbox_kind: NodeSandboxKind::Unknown,
+            resources: NodeResourceStats::default(),
             version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
@@ -131,6 +138,8 @@ struct EnrollRequestWire<'a> {
     ac_only: bool,
     tailscale_addrs: &'a [String],
     disk_stats: &'a NodeDiskStats,
+    sandbox_kind: NodeSandboxKind,
+    resources: &'a NodeResourceStats,
     version: &'a str,
 }
 
@@ -367,6 +376,8 @@ pub async fn enroll_node(
         ac_only: req.ac_only,
         tailscale_addrs: &req.tailscale_addrs,
         disk_stats: &req.disk_stats,
+        sandbox_kind: req.sandbox_kind,
+        resources: &req.resources,
         version: req.version.trim(),
     };
 
@@ -699,6 +710,7 @@ mod transport_tests {
         let capabilities = vec!["bwrap".to_string()];
         let tailscale_addrs = Vec::new();
         let disk_stats = NodeDiskStats::default();
+        let resources = NodeResourceStats::default();
         let wire = EnrollRequestWire {
             enrollment_token: "vre_test_token",
             node_id: "vesper-runner-0",
@@ -713,6 +725,8 @@ mod transport_tests {
             ac_only: false,
             tailscale_addrs: &tailscale_addrs,
             disk_stats: &disk_stats,
+            sandbox_kind: NodeSandboxKind::Bwrap,
+            resources: &resources,
             version: "0.8.6",
         };
 
