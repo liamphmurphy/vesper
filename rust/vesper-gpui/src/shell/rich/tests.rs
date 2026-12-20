@@ -494,3 +494,63 @@ fn split_sync_markdown_chunks_keeps_fences_footnotes_and_offsets_intact() {
         1
     );
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn topic_images_render_bento_and_open_fullscreen_viewer(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let body = "Dua Lipa is a singer and songwriter.\n\nSources:\n1. [Wikipedia](https://en.wikipedia.org/wiki/Dua_Lipa)\n2. [Rolling Stone](https://rollingstone.com/dua)\n3. [Spotify](https://spotify.com/artist/dua)\n4. [Billboard](https://billboard.com/dua)";
+    let handle = cx.open_window(size(px(950.), px(930.)), |w, cx| {
+        let view = cx.new(|cx| {
+            let mut ws = Workspace::new(w, cx);
+            ws.reference(false, w, cx);
+            let doc = &mut ws.pages[0];
+            doc.page.messages[1].body = body.into();
+            doc.items[1].body_md = body.into();
+            doc.meta[1]["body_md"] = body.into();
+            let (client, _) = crate::live::review_fixture_with_image_size(cx, 320, 240, |path| {
+                assert_eq!(path, "/api/v1/chat-messages/reply/link-previews");
+                serde_json::json!({"previews": [
+                    {
+                        "url": "https://en.wikipedia.org/wiki/Dua_Lipa",
+                        "title": "Dua Lipa",
+                        "site": "Wikipedia",
+                        "image_url": "/api/v1/link-previews/wiki/image"
+                    },
+                    {
+                        "url": "https://rollingstone.com/dua",
+                        "title": "Dua Lipa Live",
+                        "site": "Rolling Stone",
+                        "image_url": "/api/v1/link-previews/rs/image"
+                    },
+                    {
+                        "url": "https://spotify.com/artist/dua",
+                        "title": "Dua Lipa on Spotify",
+                        "site": "Spotify",
+                        "image_url": "/api/v1/link-previews/sp/image"
+                    },
+                    {
+                        "url": "https://billboard.com/dua",
+                        "title": "Chart History",
+                        "site": "Billboard",
+                        "image_url": "/api/v1/link-previews/bb/image"
+                    }
+                ]})
+            });
+            ws.client = Some(client);
+            ws
+        });
+        gpui_component::Root::new(view, w, cx)
+    });
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("topic-images-strip").is_some());
+    assert!(visual.debug_bounds("topic-images-bento").is_some());
+    let tile = visual.debug_bounds("topic-image-tile-0").unwrap();
+    visual.simulate_click(tile.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("topic-images-fullscreen").is_some());
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("topic-images-fullscreen").is_none());
+}
