@@ -6489,6 +6489,70 @@ paths:
                   nodes: { type: array, items: { $ref: "#/components/schemas/HostNode" } }
         default: { $ref: "#/components/responses/Error" }
 
+  /metrics/turn-timings:
+    get:
+      operationId: getTurnTimings
+      summary: Query turn timing lifecycle events and stage percentiles across sessions
+      tags: [chats]
+      parameters:
+        - name: chat_id
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: run_id
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+        - name: persona
+          in: query
+          required: false
+          schema: { type: string }
+        - name: harness
+          in: query
+          required: false
+          schema: { type: string }
+        - name: model
+          in: query
+          required: false
+          schema: { type: string }
+        - name: effort
+          in: query
+          required: false
+          schema: { type: string }
+        - name: session_mode
+          in: query
+          required: false
+          schema: { type: string }
+        - name: node_id
+          in: query
+          required: false
+          schema: { type: string }
+        - name: first_turn_only
+          in: query
+          required: false
+          schema: { type: boolean }
+        - name: since
+          in: query
+          required: false
+          schema: { type: string, format: date-time }
+        - name: until
+          in: query
+          required: false
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: Turn timing summary and matching turn events, newest first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TurnTimingsResponse" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
   /k8s/snapshot:
     get:
       operationId: getK8sSnapshot
@@ -13210,3 +13274,68 @@ components:
         capable_runner_nodes: { type: array, items: { $ref: "#/components/schemas/K8sCapableRunnerNode" } }
         tainted: { type: boolean }
         snapshot: { $ref: "#/components/schemas/K8sClusterSnapshot", nullable: true }
+    TurnTimingEntry:
+      type: object
+      required:
+        - at
+        - run_id
+        - purpose
+        - harness
+        - model
+        - effort
+        - session_mode
+        - warm_session
+        - resume
+        - executor
+      properties:
+        at: { type: string, format: date-time }
+        run_id: { type: string, format: uuid }
+        purpose: { type: string }
+        chat_id: { type: string, format: uuid, nullable: true }
+        chat_title: { type: string, nullable: true }
+        persona_id: { type: string, format: uuid, nullable: true }
+        persona: { type: string }
+        node_id: { type: string, nullable: true }
+        turn: { type: integer, format: int64, nullable: true }
+        harness: { type: string }
+        model: { type: string }
+        effort: { type: string }
+        session_mode: { type: string }
+        warm_session: { type: boolean }
+        resume: { type: boolean }
+        executor: { type: string }
+        queue_wait_ms: { type: integer, format: int64, nullable: true }
+        workspace_ms: { type: integer, format: int64, nullable: true }
+        prepare_ms: { type: integer, format: int64, nullable: true }
+        spawn_ms: { type: integer, format: int64, nullable: true }
+        setup_ms: { type: integer, format: int64, nullable: true }
+        first_text_ms: { type: integer, format: int64, nullable: true }
+        harness_ms: { type: integer, format: int64, nullable: true }
+        node_total_ms: { type: integer, format: int64, nullable: true }
+        total_ms: { type: integer, format: int64, nullable: true }
+        send_to_first_text_ms: { type: integer, format: int64, nullable: true }
+    TurnTimingSummary:
+      type: object
+      required: [count, no_text, warm_count, cold_count]
+      properties:
+        count: { type: integer }
+        no_text: { type: integer }
+        warm_count: { type: integer }
+        cold_count: { type: integer }
+        first_text_from_send_p50_ms: { type: integer, format: int64, nullable: true }
+        first_text_from_send_p95_ms: { type: integer, format: int64, nullable: true }
+        queue_wait_p50_ms: { type: integer, format: int64, nullable: true }
+        workspace_p50_ms: { type: integer, format: int64, nullable: true }
+        prepare_p50_ms: { type: integer, format: int64, nullable: true }
+        spawn_p50_ms: { type: integer, format: int64, nullable: true }
+        setup_p50_ms: { type: integer, format: int64, nullable: true }
+        first_text_p50_ms: { type: integer, format: int64, nullable: true }
+        total_p50_ms: { type: integer, format: int64, nullable: true }
+    TurnTimingsResponse:
+      type: object
+      required: [summary, turns]
+      properties:
+        summary: { $ref: "#/components/schemas/TurnTimingSummary" }
+        turns:
+          type: array
+          items: { $ref: "#/components/schemas/TurnTimingEntry" }

@@ -20,6 +20,7 @@ pub const CHAT_TOOLS: &[&str] = &[
     "promote_canvas", "knowledge_graph", "list_imports", "confirm_import", "cancel_import",
     "undo_import", "create_page", "capture_note", "suggest_links", "write_note", "search_memory",
     "read_memory", "save_memory", "update_memory", "forget_memory", "search_chats", "read_chat",
+    "list_turn_timings",
     "search_repositories", "use_repository", "request_push", "set_chat_title", "set_plan",
     "generate_image", "start_video", "update_video", "finish_video", "fail_video", "start_audio",
     "update_audio", "finish_audio", "fail_audio", "generate_music", "save_file", "render_pdf",

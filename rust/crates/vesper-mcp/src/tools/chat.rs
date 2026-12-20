@@ -29,7 +29,10 @@ use vesper_runner::store::chat::{
 };
 use vesper_runner::store::chat_spaces::{get_chat_space, list_chat_spaces};
 use vesper_runner::store::models::{ChatMessage, ChatSession, ChatSpace, ScheduledTask};
-use vesper_runner::store::runs::get_run;
+use vesper_runner::store::runs::{
+    TURN_TIMINGS_DEFAULT_LIMIT, TURN_TIMINGS_MAX_LIMIT, TurnTimingFilter, get_run,
+    list_turn_timings as store_list_turn_timings, summarize_turn_timings,
+};
 use vesper_runner::store::scheduled_tasks::{
     delete_scheduled_task as store_delete_scheduled_task, get_scheduled_task,
     list_scheduled_tasks as store_list_scheduled_tasks, recent_scheduled_runs,
@@ -384,6 +387,67 @@ pub fn register(reg: &mut ToolRegistry) {
         }),
         true,
         read_chat,
+    ));
+
+    reg.register(ToolDef::new(
+        "list_turn_timings",
+        "Inspect recent turn timing telemetry (queue wait, workspace/VM setup, prepare, spawn, first-text latency, session_mode, warm_session, resume, harness, model, effort, node_id) and stage percentiles across your non-temporary chats and runs, newest first. Works on every runner backend and harness. Other chats' titles and message contents are never exposed. Callable inside run_script.",
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "chat_id": {
+                    "type": "string",
+                    "description": "Optional chat UUID to filter to"
+                },
+                "run_id": {
+                    "type": "string",
+                    "description": "Optional run UUID to filter to"
+                },
+                "persona": {
+                    "type": "string",
+                    "description": "Optional persona name (case-insensitive, e.g. \"Iris\") or persona UUID"
+                },
+                "harness": {
+                    "type": "string",
+                    "description": "Optional harness filter (e.g. claude-code, codex, antigravity, local)"
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Optional model filter"
+                },
+                "effort": {
+                    "type": "string",
+                    "description": "Optional effort filter"
+                },
+                "session_mode": {
+                    "type": "string",
+                    "description": "Optional session_mode filter (one_shot, stream_only, opened, prepared, reused, fallback, setup_timeout)"
+                },
+                "node_id": {
+                    "type": "string",
+                    "description": "Optional runner node_id filter"
+                },
+                "first_turn_only": {
+                    "type": "boolean",
+                    "description": "When true, only include turn 1 events"
+                },
+                "since": {
+                    "type": "string",
+                    "description": "Optional RFC 3339 lower bound on event timestamp"
+                },
+                "until": {
+                    "type": "string",
+                    "description": "Optional RFC 3339 upper bound on event timestamp"
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Maximum rows to return (1-200, default 50)"
+                }
+            }
+        }),
+        true,
+        list_turn_timings,
     ));
 
     reg.register(ToolDef::new(
@@ -1553,6 +1617,118 @@ async fn read_chat(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
         );
     }
     Ok(Value::Object(out))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListTurnTimingsIn {
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    persona: Option<String>,
+    #[serde(default)]
+    harness: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    session_mode: Option<String>,
+    #[serde(default)]
+    node_id: Option<String>,
+    #[serde(default)]
+    first_turn_only: bool,
+    #[serde(default)]
+    since: Option<String>,
+    #[serde(default)]
+    until: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+fn opt_trimmed_str(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+fn parse_opt_rfc3339(
+    field: &'static str,
+    raw: Option<String>,
+) -> Result<Option<DateTime<Utc>>, McpError> {
+    match opt_trimmed_str(raw) {
+        Some(s) => DateTime::parse_from_rfc3339(&s)
+            .map(|dt| Some(dt.with_timezone(&Utc)))
+            .map_err(|_| AppError::invalid(field, "must be an RFC 3339 timestamp").into()),
+        None => Ok(None),
+    }
+}
+
+async fn list_turn_timings(ctx: ToolContext, args: Value) -> Result<Value, McpError> {
+    let s = chat_scope_for(&ctx.deps, &ctx.caller)
+        .await?
+        .ok_or_else(|| {
+            McpError::conflict("list_turn_timings only works in a chat with a person")
+        })?;
+    let input: ListTurnTimingsIn = parse_args(args)?;
+    let chat_id = match opt_trimmed_str(input.chat_id) {
+        Some(raw) => Some(parse_uuid("chat_id", &raw)?),
+        None => None,
+    };
+    let run_id = match opt_trimmed_str(input.run_id) {
+        Some(raw) => Some(parse_uuid("run_id", &raw)?),
+        None => None,
+    };
+    let since = parse_opt_rfc3339("since", input.since)?;
+    let until = parse_opt_rfc3339("until", input.until)?;
+    if let (Some(from), Some(to)) = (since, until)
+        && to < from
+    {
+        return Err(AppError::invalid("until", "must not be before since").into());
+    }
+    let limit = match input.limit {
+        None => TURN_TIMINGS_DEFAULT_LIMIT,
+        Some(v) if (1..=TURN_TIMINGS_MAX_LIMIT).contains(&v) => v,
+        Some(_) => {
+            return Err(AppError::invalid(
+                "limit",
+                format!("must be between 1 and {TURN_TIMINGS_MAX_LIMIT}"),
+            )
+            .into());
+        }
+    };
+
+    let filter = TurnTimingFilter {
+        workspace_id: ctx.caller.agent.workspace_id,
+        viewer_user_id: s.user_id,
+        chat_id,
+        run_id,
+        persona: opt_trimmed_str(input.persona),
+        harness: opt_trimmed_str(input.harness),
+        model: opt_trimmed_str(input.model),
+        effort: opt_trimmed_str(input.effort),
+        session_mode: opt_trimmed_str(input.session_mode),
+        node_id: opt_trimmed_str(input.node_id),
+        first_turn_only: input.first_turn_only,
+        since,
+        until,
+        limit,
+    };
+
+    let mut turns = store_list_turn_timings(&ctx.deps.pool, &filter).await?;
+    // Never leak another persona's/chat's title through telemetry.
+    for entry in &mut turns {
+        let same_chat = entry.chat_id == Some(s.chat_id);
+        let same_persona = s.persona_id.is_some() && entry.persona_id == s.persona_id;
+        if !same_chat && !same_persona {
+            entry.chat_title = None;
+        }
+    }
+    let summary = summarize_turn_timings(&turns);
+    Ok(json!({
+        "summary": summary,
+        "turns": turns,
+    }))
 }
 
 async fn persona_names(
