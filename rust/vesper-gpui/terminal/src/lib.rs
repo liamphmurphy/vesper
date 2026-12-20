@@ -7,6 +7,9 @@ use std::{
 };
 mod grid;
 mod host;
+mod tabs;
+pub use rio_vt;
+pub use tabs::{Pane, Tab, Tabs, Target};
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -36,10 +39,17 @@ struct State {
     status: Status,
     master: Option<Box<dyn MasterPty + Send>>,
     redraw: Option<Sender<()>>,
+    activity: Option<(Sender<()>, bool)>,
 }
 
 impl State {
-    fn changed(&self) {
+    fn changed(&mut self) {
+        if let Some((tx, reported)) = &mut self.activity
+            && (!*reported || self.status != Status::Running)
+        {
+            *reported = true;
+            let _ = tx.try_send(());
+        }
         if let Some(tx) = &self.redraw {
             // One pending frame is sufficient, even across a burst of output.
             let _ = tx.try_send(());
@@ -112,6 +122,7 @@ impl Session {
                 status: Status::Running,
                 master: Some(pair.master),
                 redraw: None,
+                activity: None,
             }),
             #[cfg(feature = "validation")]
             changed: Condvar::new(),
@@ -176,12 +187,55 @@ impl Session {
     pub fn show(&self) -> Receiver<()> {
         let (tx, rx) = async_channel::bounded(1);
         let mut state = self.shared.state.lock().unwrap();
+        state.activity = None;
         state.redraw = Some(tx);
         state.changed();
         rx
     }
     pub fn hide(&self) {
-        self.shared.state.lock().unwrap().redraw = None;
+        let mut state = self.shared.state.lock().unwrap();
+        state.redraw = None;
+        state.activity = None;
+    }
+
+    /// Notify an inactive tab once for output and again at exit, without
+    /// scheduling a redraw for every subsequent chunk.
+    pub fn watch_activity(&self) -> Receiver<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        let mut state = self.shared.state.lock().unwrap();
+        state.redraw = None;
+        state.activity = Some((tx, false));
+        rx
+    }
+
+    pub fn select(&self, col: usize, row: usize, extend: bool) {
+        use rio_vt::{
+            crosswords::pos::{Column, Line, Pos, Side},
+            selection::{Selection, SelectionType},
+        };
+        let mut state = self.shared.state.lock().unwrap();
+        let g = &mut state.grid;
+        let pos = Pos::new(
+            Line(row.min(g.screen_lines() - 1) as i32 - g.display_offset() as i32),
+            Column(col.min(g.columns() - 1)),
+        );
+        if extend {
+            if let Some(sel) = &mut g.selection {
+                sel.update(pos, Side::Right);
+            }
+        } else {
+            g.selection = Some(Selection::new(SelectionType::Simple, pos, Side::Left));
+        }
+        state.changed();
+    }
+
+    pub fn follow(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        let g = &mut state.grid;
+        if g.selection.take().is_some() || g.display_offset() != 0 {
+            g.scroll_display(rio_vt::crosswords::grid::Scroll::Bottom);
+            state.changed();
+        }
     }
 
     pub fn resize(&self, size: PtySize) -> Result<()> {
