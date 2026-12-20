@@ -40,6 +40,12 @@ impl Workspace {
                         match path {
                             "" => {
                                 d.archived = v["archived"] == true;
+                                if !d.mutating
+                                    && let Some(title) = v["title"].as_str()
+                                    && !title.trim().is_empty()
+                                {
+                                    d.page.title = title.to_owned();
+                                }
                                 d.extra = v;
                                 this.sync_characters(i, w, cx);
                             }
