@@ -4045,16 +4045,10 @@ async fn dispatch_turns_via_scheduler(
             continue;
         }
 
+        // A node that can't run the harness skips the run for this tick
+        // without forgetting which node holds it.
         if !live.supports_backend(&run.harness) {
-            requeue_claimed_turn(pool, claimed.turn.id).await;
-            log_db_err(
-                "release node turn slot",
-                release_node_turn_slot(pool, &node_id).await,
-            );
-            log_db_err(
-                "clear run assigned node",
-                qr::set_run_assigned_node(pool, run.id, None).await,
-            );
+            rollback_unassigned_claim(pool, &claimed, &node_id).await;
             local_exclusions.push(run.id);
             continue;
         }
@@ -4205,26 +4199,15 @@ async fn goal_dispatch_guard(
     Ok(Some(tx))
 }
 
-/// Requeues a claimed turn that never reached `leases.assign_turn`, releasing
-/// its reserved node slot and restoring `runs.assigned_node_id` when the claim
-/// had tentatively placed or failed the run over to a new node.
+/// Requeues a claimed turn that never reached `leases.assign_turn` and
+/// releases its reserved node slot. The claim never moved
+/// `runs.assigned_node_id`, so there is nothing to restore.
 async fn rollback_unassigned_claim(
     pool: &PgPool,
     claimed: &vesper_runner::store::node_scheduler::ClaimedNodeTurn,
     node_id: &str,
 ) {
     requeue_claimed_turn(pool, claimed.turn.id).await;
-    if !claimed.decision.warm_affinity {
-        log_db_err(
-            "restore run assigned node after unaccepted claim",
-            qr::set_run_assigned_node(
-                pool,
-                claimed.turn.run_id,
-                claimed.decision.failover_from_node_id.as_deref(),
-            )
-            .await,
-        );
-    }
     log_db_err(
         "release node turn slot",
         release_node_turn_slot(pool, node_id).await,

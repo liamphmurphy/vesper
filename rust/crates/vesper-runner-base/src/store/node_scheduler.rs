@@ -1149,7 +1149,6 @@ const MAX_CLAIM_PAGES: usize = 16;
 #[derive(sqlx::FromRow)]
 struct PendingTurnCandidate {
     turn_id: Uuid,
-    run_id: Uuid,
     workspace_id: Uuid,
     assigned_node_id: Option<String>,
     checkpoint_branch: Option<String>,
@@ -1159,9 +1158,9 @@ struct PendingTurnCandidate {
 }
 
 /// Scans pending turns of active managed runs, finds the first turn whose workspace has an
-/// eligible [`RunnerNode`] matching `reqs`, and atomically claims the turn, updates
-/// `runs.assigned_node_id` (recording cold checkpoint failover if rebound), and reserves a slot
-/// on the chosen node.
+/// eligible [`RunnerNode`] matching `reqs`, and atomically claims the turn and reserves a slot
+/// on the chosen node. The run's `assigned_node_id` is left alone until the node accepts the
+/// lease ([`accept_node_lease`]); the returned decision carries any cold failover.
 pub async fn claim_turn_for_eligible_node(
     pool: &PgPool,
     reqs: &NodeScheduleRequirements,
@@ -1179,7 +1178,6 @@ pub async fn claim_turn_for_eligible_node(
     for _ in 0..MAX_CLAIM_PAGES {
         let candidates: Vec<PendingTurnCandidate> = sqlx::query_as(
             r#"SELECT t.id AS turn_id,
-                  r.id AS run_id,
                   r.workspace_id,
                   r.assigned_node_id,
                   r.checkpoint_branch,
@@ -1260,18 +1258,11 @@ pub async fn claim_turn_for_eligible_node(
                 continue;
             };
 
-            sqlx::query(
-                "UPDATE runs \
-                 SET assigned_node_id = $2, \
-                     runner_id = $2, \
-                     updated_at = now() \
-                 WHERE id = $1",
-            )
-            .bind(candidate.run_id)
-            .bind(&decision.node.id)
-            .execute(&mut *tx)
-            .await?;
-
+            // `runs.assigned_node_id` names the node holding the run's warm
+            // checkout and harness session, so only an accepted lease
+            // (`accept_node_lease`) moves it. A turn dropped before the node
+            // accepts leaves the previous owner in place, and the next claim
+            // still sees the failover.
             let updated_node: RunnerNode = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "UPDATE runner_nodes \
                  SET active_slots = active_slots + 1 \
@@ -1571,6 +1562,27 @@ mod tests {
         set_node_admin_state,
     };
     use vesper_db::testdb;
+
+    /// Accepts `claimed`'s lease the way a node does, which is what binds the
+    /// run to the node.
+    async fn accept(pool: &PgPool, claimed: &ClaimedNodeTurn) {
+        let lease_id = format!("lease-{}", claimed.turn.id);
+        assert!(
+            accept_node_lease(
+                pool,
+                &AcceptedLease {
+                    turn_id: claimed.turn.id,
+                    run_id: claimed.turn.run_id,
+                    workspace_id: claimed.workspace_id,
+                    node_id: &claimed.decision.node.id,
+                    lease_id: &lease_id,
+                    execution_expires_at: Utc::now() + Duration::minutes(5),
+                },
+            )
+            .await
+            .unwrap()
+        );
+    }
 
     fn sample_node(id: &str, now: DateTime<Utc>) -> RunnerNode {
         RunnerNode {
@@ -1936,6 +1948,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        accept(pool, &claimed_1).await;
         assert_eq!(claimed_1.turn.id, turn_1);
         assert_eq!(claimed_1.decision.node.id, "mac-laptop");
         assert_eq!(claimed_1.decision.node.active_slots, 1);
@@ -1967,6 +1980,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        accept(pool, &claimed_2).await;
         assert_eq!(claimed_2.turn.id, turn_2);
         assert_eq!(claimed_2.decision.node.id, "mac-laptop");
         assert!(claimed_2.decision.warm_affinity);
@@ -2008,6 +2022,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        accept(pool, &claimed_3).await;
         assert_eq!(claimed_3.turn.id, turn_3);
         assert_eq!(claimed_3.decision.node.id, "mac-studio");
         assert!(!claimed_3.decision.warm_affinity);
@@ -2586,6 +2601,121 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failover_claim_the_new_node_never_accepts_keeps_the_previous_owner() {
+        let Some(db) = testdb::new().await.ok() else {
+            return;
+        };
+        let pool = &db.pool;
+        vesper_db::seed::run(pool, &vesper_db::seed::Options::default(), |p| {
+            Ok::<_, std::convert::Infallible>(p.to_string())
+        })
+        .await
+        .unwrap();
+        let ws = vesper_db::identity::get_local_user(pool)
+            .await
+            .unwrap()
+            .unwrap()
+            .workspace_id;
+        let agent: Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (workspace_id, name, handle) \
+             VALUES ($1, 'Failover Agent', 'failover-agent') RETURNING id",
+        )
+        .bind(ws)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        for id in ["node-a", "node-b"] {
+            enroll_test_node(
+                pool,
+                ws,
+                RedeemEnrollmentParams {
+                    node_id: id.into(),
+                    name: id.into(),
+                    hostname: format!("{id}.local"),
+                    os: "linux".into(),
+                    arch: "aarch64".into(),
+                    backends: vec!["microvm".into()],
+                    capabilities: vec![],
+                    slot_limit: 2,
+                    power_state: "ac".into(),
+                    ac_only: false,
+                    tailscale_addrs: vec![],
+                    disk_stats: json!({"available_bytes": 500_000_000_000_u64}),
+                    sandbox_kind: "unknown".into(),
+                    resource_stats: serde_json::json!({}),
+                    version: "0.1.0".into(),
+                },
+            )
+            .await;
+        }
+        // Turn 1 ran on node-a; node-a then drops off the link.
+        let run: Uuid = sqlx::query_scalar(
+            "INSERT INTO runs (workspace_id, agent_id, mode, state, resolved_spec, harness, model, purpose, assigned_node_id) \
+             VALUES ($1, $2, 'managed', 'running', '{}'::jsonb, 'claude-code', 'test', 'chat', 'node-a') RETURNING id",
+        )
+        .bind(ws)
+        .bind(agent)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO run_turns (run_id, seq, trigger, input_message, status) \
+             VALUES ($1, 2, 'comment', 'after node-a left', 'pending')",
+        )
+        .bind(run)
+        .execute(pool)
+        .await
+        .unwrap();
+        let only_b = NodeScheduleRequirements::new().with_allowed_node_ids(["node-b"]);
+
+        let first = claim_turn_for_eligible_node(pool, &only_b, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.decision.node.id, "node-b");
+        assert_eq!(
+            first.decision.failover_from_node_id.as_deref(),
+            Some("node-a")
+        );
+        // node-b never accepts (the lease expires, or it disconnects first):
+        // the turn goes back to pending with its slot released.
+        requeue_claimed_turn(pool, first.turn.id).await.unwrap();
+        release_node_turn_slot(pool, "node-b").await.unwrap();
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT assigned_node_id FROM runs WHERE id = $1")
+                .bind(run)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            owner.as_deref(),
+            Some("node-a"),
+            "an unaccepted claim moved the run"
+        );
+
+        let retry = claim_turn_for_eligible_node(pool, &only_b, None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!retry.decision.warm_affinity, "node-b never held the run");
+        assert!(retry.decision.hydrate_from_checkpoint);
+        assert_eq!(
+            retry.decision.failover_from_node_id.as_deref(),
+            Some("node-a")
+        );
+
+        accept(pool, &retry).await;
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT assigned_node_id FROM runs WHERE id = $1")
+                .bind(run)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(owner.as_deref(), Some("node-b"));
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn pre_dispatch_promotion_preserves_assigned_node_for_cold_failover_and_peer_spillover() {
         let Some(db) = testdb::new().await.ok() else {
             return;
@@ -2687,6 +2817,7 @@ mod tests {
         );
 
         for c in [&c1, &c2] {
+            accept(pool, c).await;
             sqlx::query("UPDATE run_turns SET status = 'done', ended_at = now() WHERE id = $1")
                 .bind(c.turn.id)
                 .execute(pool)

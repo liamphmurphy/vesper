@@ -2506,9 +2506,9 @@ async fn persist_lease_rejection(
         {
             tracing::error!(turn = %tid, %err, "requeue rejected node turn");
         }
-        if let Some(rid) = run_uuid {
-            let _ = qrunner::set_run_assigned_node(pool, rid, None).await;
-        }
+        // Keep the run's assigned node: it still holds the run's checkout
+        // and harness session, and the scheduler fails the run over when
+        // that node can't take it, with the cold handoff that needs.
         return;
     }
 
@@ -4708,6 +4708,76 @@ mod tests {
             .unwrap();
         assert_eq!(turn_status, "done");
 
+        env.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn retryable_lease_rejection_requeues_without_forgetting_the_owner() {
+        let Some(env) = setup_test_app(true).await else {
+            return;
+        };
+        let mut msg = vesper_runner::runs::chat::ChatMessageInput::default();
+        msg.body = "Second message".into();
+        let chat = env
+            .state
+            .runs
+            .start_chat(
+                env.user.workspace_id,
+                env.user.id,
+                vesper_runner::runs::chat::ChatInput {
+                    title: "Reject Test".into(),
+                    message: Some(msg),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let run_id = chat.current_run_id.expect("chat run");
+        let turn_id: Uuid = sqlx::query_scalar("SELECT id FROM run_turns WHERE run_id = $1")
+            .bind(run_id)
+            .fetch_one(&env.db.pool)
+            .await
+            .unwrap();
+        // node-a ran the earlier turns and holds the session; the turn now
+        // claimed for it is bounced (node-a is momentarily full).
+        sqlx::query("UPDATE runs SET state = 'running', assigned_node_id = 'node-a' WHERE id = $1")
+            .bind(run_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE run_turns SET status = 'running' WHERE id = $1")
+            .bind(turn_id)
+            .execute(&env.db.pool)
+            .await
+            .unwrap();
+
+        persist_lease_rejection(
+            &env.db.pool,
+            &vesper_realtime::node_lease::RejectedNodeTurn {
+                node_id: "node-a".into(),
+                turn_id: turn_id.to_string(),
+                run_id: run_id.to_string(),
+                chat_id: None,
+                lease_id: "lease-1".into(),
+                reason: "node at slot_limit capacity".into(),
+                retryable: true,
+            },
+        )
+        .await;
+
+        let (status,): (String,) = sqlx::query_as("SELECT status FROM run_turns WHERE id = $1")
+            .bind(turn_id)
+            .fetch_one(&env.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "pending");
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT assigned_node_id FROM runs WHERE id = $1")
+                .bind(run_id)
+                .fetch_one(&env.db.pool)
+                .await
+                .unwrap();
+        assert_eq!(owner.as_deref(), Some("node-a"));
         env.db.close().await;
     }
 
