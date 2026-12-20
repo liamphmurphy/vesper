@@ -1,4 +1,4 @@
-//! Fixed, read-only Helm operations. No user-supplied command lines, local
+//! Fixed Helm operations. No user-supplied command lines, local
 //! paths or OCI targets. Never return child stderr or raw manifests to the API.
 use crate::{
     executor::find_executable_on_path,
@@ -18,6 +18,9 @@ use std::{
 use tokio::{process::Command, sync::Semaphore};
 use vesper_node_proto::{NodeJobKind, NodeJobRequest, NodeJobResult, helm::*};
 
+mod deploy;
+pub use deploy::RunnerDeployHandler;
+
 const LIMIT: usize = 8 * 1024 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 type Objects = BTreeMap<(String, String), Value>;
@@ -28,6 +31,21 @@ pub struct HelmReviewHandler {
     helm: PathBuf,
     infra: Option<PathBuf>,
     slots: Arc<Semaphore>,
+}
+
+struct PolicyInputs {
+    digest: String,
+    comparison: [u8; 32],
+    runner_scope: bool,
+    path: PathBuf,
+    doc: Value,
+}
+
+struct Prepared {
+    preview: HelmPreview,
+    chart: PathBuf,
+    policy: Option<PolicyInputs>,
+    dir: tempfile::TempDir,
 }
 
 impl HelmReviewHandler {
@@ -49,18 +67,36 @@ impl HelmReviewHandler {
         cmd
     }
 
-    async fn review(&self, req: &HelmReviewRequest) -> Result<HelmReview> {
-        let _slot = self.slots.acquire().await.map_err(|_| "busy")?;
+    async fn list(&self, req: &HelmReviewRequest) -> Result<Vec<InstalledRelease>> {
         let raw = output(
             self.command(req)
-                .args(["list", "--filter", "^(vesper|vesper-runner)$", "-o", "json"]),
+                // Helm 3 omits pending releases by default. A hidden release
+                // must never be mistaken for a first installation.
+                .args([
+                    "list",
+                    "--filter",
+                    "^(vesper|vesper-runner)$",
+                    "-o",
+                    "json",
+                    "--deployed",
+                    "--failed",
+                    "--pending",
+                    "--uninstalling",
+                    "--uninstalled",
+                    "--superseded",
+                ]),
             "list",
         )
         .await?;
-        let installed = installed_releases(&raw)?;
+        installed_releases(&raw)
+    }
+
+    async fn review(&self, req: &HelmReviewRequest) -> Result<HelmReview> {
+        let _slot = self.slots.acquire().await.map_err(|_| "busy")?;
+        let installed = self.list(req).await?;
         let preview = if let Some(release) = req.release {
             let current = installed.iter().find(|i| i.release == release);
-            Some(self.preview(req, release, current).await?)
+            Some(self.prepare(req, release, current, None).await?.preview)
         } else {
             None
         };
@@ -71,12 +107,13 @@ impl HelmReviewHandler {
         Ok(result)
     }
 
-    async fn preview(
+    async fn prepare(
         &self,
         req: &HelmReviewRequest,
         release: HelmRelease,
         current: Option<&InstalledRelease>,
-    ) -> Result<HelmPreview> {
+        image_tag: Option<&str>,
+    ) -> Result<Prepared> {
         let infra = self.infra.as_ref().ok_or("values")?;
         let values = infra_file(
             infra,
@@ -129,6 +166,9 @@ impl HelmReviewHandler {
             .arg(&chart)
             .arg("-f")
             .arg(values_path);
+        if let Some(tag) = image_tag {
+            render.arg("--set-string").arg(format!("image.tag={tag}"));
+        }
         let mut omitted = false;
         let mut before = if let Some(installed) = current {
             render.arg("--is-upgrade");
@@ -148,6 +188,7 @@ impl HelmReviewHandler {
             Objects::new()
         };
         let mut after = manifests(&output(&mut render, "render").await?, &mut omitted)?;
+        let mut policy_inputs = None;
         // deploy-runner applies a separate policy before invoking Helm.
         if release == HelmRelease::Runner {
             let policy = infra_file(infra, "runner-networkpolicy.yaml").await?;
@@ -161,6 +202,9 @@ impl HelmReviewHandler {
                 return Err("policy");
             }
             let key = ("NetworkPolicy".to_owned(), name.to_owned());
+            // Include removed resources in scope validation. Helm upgrade can
+            // delete objects omitted by a new chart version.
+            let runner_scope = deploy::runner_resources(&before, &after);
             let live = output(
                 cluster_command(&self.cfg, &self.cfg.kubectl_bin)
                     .arg(format!("--context={}", req.context))
@@ -177,19 +221,49 @@ impl HelmReviewHandler {
                 "policy",
             )
             .await?;
+            if before.contains_key(&key) || after.contains_key(&key) {
+                return Err("policy");
+            }
             if !live.is_empty() {
                 let current: Value = serde_json::from_slice(&live).map_err(|_| "policy")?;
+                if !current["spec"].is_object() {
+                    return Err("policy");
+                }
                 before.insert(key.clone(), current["spec"].clone());
             }
+            let policy_path = temp.path().join("policy.yaml");
+            tokio::fs::write(&policy_path, &policy)
+                .await
+                .map_err(|_| "scratch")?;
             after.insert(key, doc["spec"].clone());
+            let mut comparison = Sha256::new();
+            for objects in [&before, &after] {
+                for entry in objects {
+                    comparison.update(serde_json::to_vec(&entry).map_err(|_| "manifest")?);
+                }
+                comparison.update([0]);
+            }
+            policy_inputs = Some(PolicyInputs {
+                digest: hex::encode(Sha256::digest(policy)),
+                comparison: comparison.finalize().into(),
+                runner_scope,
+                path: policy_path,
+                doc,
+            });
         }
-        Ok(HelmPreview {
+        let preview = HelmPreview {
             release,
             version,
             chart_sha256: hex::encode(Sha256::digest(bytes)),
             values_sha256: hex::encode(Sha256::digest(values)),
             changes: diff(&before, &after),
             secrets_omitted: omitted,
+        };
+        Ok(Prepared {
+            preview,
+            chart,
+            policy: policy_inputs,
+            dir: temp,
         })
     }
 }

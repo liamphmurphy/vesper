@@ -1,4 +1,4 @@
-//! Narrow, read-only Vesper release review. No arbitrary repositories, files,
+//! Vesper release review and separately authorized runner deployments. No arbitrary repositories, files,
 //! flags, values or rendered manifest bodies on Node Link.
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +62,7 @@ pub struct InstalledRelease {
     pub status: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ManifestAction {
     Add,
@@ -70,14 +70,14 @@ pub enum ManifestAction {
     Remove,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManifestChange {
     pub action: ManifestAction,
     pub kind: String,
     pub name: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelmPreview {
     pub release: HelmRelease,
     pub version: String,
@@ -125,6 +125,148 @@ impl HelmReview {
                                 && !c.kind.eq_ignore_ascii_case("Secret")
                                 && token(&c.name)
                         })
+                }
+                _ => false,
+            }
+    }
+}
+
+/// Explicitly separate review-only nodes from opt-in runner deployment hosts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerDeployRequest {
+    pub context: String,
+    pub node_id: String,
+    pub owner_id: String,
+    pub command: DeployCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeployCommand {
+    History,
+    Prepare {
+        version: String,
+        image_tag: Option<String>,
+    },
+    Approve {
+        plan_id: String,
+    },
+}
+
+fn image_tag_valid(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 128
+        && !tag.starts_with(['-', '.'])
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn plan_id_valid(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl RunnerDeployRequest {
+    pub fn valid(&self) -> bool {
+        crate::validate_k8s_context_name(&self.context).is_ok_and(|c| c == self.context)
+            && crate::validate_k8s_node_id(&self.node_id).is_ok_and(|id| id == self.node_id)
+            && !self.owner_id.is_empty()
+            && self.owner_id.len() <= 64
+            && match &self.command {
+                DeployCommand::History => true,
+                DeployCommand::Prepare { version, image_tag } => {
+                    chart_version(version) && image_tag.as_deref().is_none_or(image_tag_valid)
+                }
+                DeployCommand::Approve { plan_id } => plan_id_valid(plan_id),
+            }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunnerPlan {
+    pub plan_id: String,
+    pub expires_at: i64,
+    pub previous_revision: u32,
+    pub image_tag: Option<String>,
+    pub policy_sha256: String,
+    pub preview: HelmPreview,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeployStage {
+    Checking,
+    ApplyingPolicy,
+    Upgrading,
+    Verifying,
+    Succeeded,
+    Stale,
+    CheckFailed,
+    PolicyFailed,
+    UpgradeFailed,
+    VerificationFailed,
+    Interrupted,
+}
+impl DeployStage {
+    pub fn active(self) -> bool {
+        matches!(
+            self,
+            Self::Checking | Self::ApplyingPolicy | Self::Upgrading | Self::Verifying
+        )
+    }
+}
+
+/// Only bounded metadata crosses Node Link. No subprocess text, manifests or secrets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeployOperation {
+    pub plan_id: String,
+    pub version: String,
+    pub image_tag: Option<String>,
+    pub previous_revision: u32,
+    pub started_at: i64,
+    pub updated_at: i64,
+    pub stage: DeployStage,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct DeployReport {
+    pub plan: Option<RunnerPlan>,
+    pub operations: Vec<DeployOperation>,
+}
+
+impl DeployReport {
+    pub const HISTORY_LIMIT: usize = 10;
+    pub fn valid_for(&self, req: &RunnerDeployRequest) -> bool {
+        self.operations.len() <= Self::HISTORY_LIMIT
+            && self.operations.iter().all(|o| {
+                plan_id_valid(&o.plan_id)
+                    && chart_version(&o.version)
+                    && o.image_tag.as_deref().is_none_or(image_tag_valid)
+                    && o.started_at > 0
+                    && o.updated_at >= o.started_at
+            })
+            && match (&req.command, &self.plan) {
+                (DeployCommand::Prepare { version, image_tag }, Some(plan)) => {
+                    plan_id_valid(&plan.plan_id)
+                        && plan.expires_at > 0
+                        && plan.image_tag == *image_tag
+                        && plan.policy_sha256.len() == 64
+                        && plan.policy_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                        && !plan.preview.secrets_omitted
+                        && HelmReview {
+                            installed: Vec::new(),
+                            preview: Some(plan.preview.clone()),
+                        }
+                        .valid_for(&HelmReviewRequest {
+                            context: req.context.clone(),
+                            release: Some(HelmRelease::Runner),
+                            version: Some(version.clone()),
+                        })
+                }
+                (DeployCommand::History, None) => true,
+                (DeployCommand::Approve { plan_id }, None) => {
+                    self.operations.iter().any(|o| o.plan_id == *plan_id)
                 }
                 _ => false,
             }

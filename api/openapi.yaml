@@ -6553,6 +6553,79 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         default: { $ref: "#/components/responses/Error" }
 
+  /k8s/runner-deployments:
+    get:
+      operationId: listRunnerDeployments
+      summary: Read recent runner deployment operations on the selected host
+      tags: [chats]
+      parameters:
+        - { name: node_id, in: query, required: true, schema: { type: string } }
+        - { name: context, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Host report or a reason the operation could not be completed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunnerDeploymentResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /k8s/runner-deployments/prepare:
+    post:
+      operationId: prepareRunnerDeployment
+      summary: Review a pinned vesper-runner release for a single approval
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [node_id, context, version]
+              properties:
+                node_id: { type: string }
+                context: { type: string }
+                version: { type: string }
+                image_tag: { type: string }
+      responses:
+        "200":
+          description: Host report or a reason the operation could not be completed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunnerDeploymentResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /k8s/runner-deployments/approve:
+    post:
+      operationId: approveRunnerDeployment
+      summary: Accept a specific runner plan once or return its existing status
+      tags: [chats]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [node_id, context, plan_id, confirm_release]
+              properties:
+                node_id: { type: string }
+                context: { type: string }
+                plan_id: { type: string }
+                confirm_release: { type: string, enum: [vesper-runner] }
+      responses:
+        "200":
+          description: Host report or a reason the operation could not be completed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunnerDeploymentResponse" }
+        "202":
+          description: Accepted on the host. Read history to check rollout progress.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunnerDeploymentResponse" }
+        default: { $ref: "#/components/responses/Error" }
+
   /k8s/releases:
     get:
       operationId: getK8sReleases
@@ -13329,10 +13402,72 @@ components:
         total_pods: { type: integer }
         truncated: { type: boolean }
         warnings: { type: array, items: { type: string } }
+    RunnerDeploymentResponse:
+      type: object
+      required: [node_id, context, namespace, release, tainted]
+      properties:
+        node_id: { type: string }
+        context: { type: string }
+        namespace: { type: string }
+        release: { type: string }
+        tainted: { type: boolean }
+        reason: { type: string, nullable: true }
+        report:
+          type: object
+          nullable: true
+          required: [operations]
+          properties:
+            plan:
+              type: object
+              nullable: true
+              required: [plan_id, expires_at, previous_revision, policy_sha256, preview]
+              properties:
+                plan_id: { type: string }
+                expires_at: { type: integer, format: int64, description: Unix seconds }
+                previous_revision: { type: integer, format: int64 }
+                image_tag: { type: string, nullable: true }
+                policy_sha256: { type: string }
+                preview: { $ref: "#/components/schemas/HelmChartPreview" }
+            operations:
+              type: array
+              maxItems: 10
+              items:
+                type: object
+                required: [plan_id, version, previous_revision, started_at, updated_at, stage]
+                properties:
+                  plan_id: { type: string }
+                  version: { type: string }
+                  image_tag: { type: string, nullable: true }
+                  previous_revision: { type: integer, format: int64 }
+                  started_at: { type: integer, format: int64 }
+                  updated_at: { type: integer, format: int64 }
+                  stage:
+                    type: string
+                    enum: [checking, applying_policy, upgrading, verifying, succeeded, stale, check_failed, policy_failed, upgrade_failed, verification_failed, interrupted]
+    HelmChartPreview:
+      type: object
+      nullable: true
+      required: [release, version, chart_sha256, values_sha256, changes, secrets_omitted]
+      properties:
+        release: { type: string }
+        version: { type: string }
+        chart_sha256: { type: string }
+        values_sha256: { type: string }
+        secrets_omitted: { type: boolean }
+        changes:
+          type: array
+          items:
+            type: object
+            required: [action, kind, name]
+            properties:
+              action: { type: string, enum: [add, change, remove] }
+              kind: { type: string }
+              name: { type: string }
     HelmReviewResponse:
       type: object
       required: [tainted, node_id, context, namespace]
       properties:
+        runner_deployment_available: { type: boolean }
         tainted: { type: boolean }
         node_id: { type: string }
         context: { type: string }
@@ -13353,25 +13488,7 @@ components:
                   version: { type: string }
                   revision: { type: integer, format: int64 }
                   status: { type: string }
-            preview:
-              type: object
-              nullable: true
-              required: [release, version, chart_sha256, values_sha256, changes, secrets_omitted]
-              properties:
-                release: { type: string }
-                version: { type: string }
-                chart_sha256: { type: string }
-                values_sha256: { type: string }
-                secrets_omitted: { type: boolean }
-                changes:
-                  type: array
-                  items:
-                    type: object
-                    required: [action, kind, name]
-                    properties:
-                      action: { type: string, enum: [add, change, remove] }
-                      kind: { type: string }
-                      name: { type: string }
+            preview: { $ref: "#/components/schemas/HelmChartPreview" }
     K8sSnapshotResponse:
       type: object
       required: [available, capable_runner_nodes, tainted]

@@ -12,7 +12,8 @@ use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::{Extensions, StatusCode};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
+mod deploy;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vesper_node_proto::helm::{HelmRelease, HelmReview, HelmReviewRequest};
@@ -26,7 +27,13 @@ use crate::error::{ApiError, json_response};
 use crate::{AppState, CompanionAuth, acting_user};
 
 /// OpenAPI-relative `(METHOD, path)` entries mounted by this module (paths relative to `/api/v1`).
-pub const OPENAPI_ROUTES: &[(&str, &str)] = &[("GET", "/k8s/snapshot"), ("GET", "/k8s/releases")];
+pub const OPENAPI_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/k8s/snapshot"),
+    ("GET", "/k8s/releases"),
+    ("GET", "/k8s/runner-deployments"),
+    ("POST", "/k8s/runner-deployments/prepare"),
+    ("POST", "/k8s/runner-deployments/approve"),
+];
 
 const SNAPSHOT_DISPATCH_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -67,6 +74,15 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/k8s/snapshot", get(get_k8s_snapshot))
         .route("/api/v1/k8s/releases", get(get_releases))
+        .route("/api/v1/k8s/runner-deployments", get(deploy::history))
+        .route(
+            "/api/v1/k8s/runner-deployments/prepare",
+            post(deploy::prepare),
+        )
+        .route(
+            "/api/v1/k8s/runner-deployments/approve",
+            post(deploy::approve),
+        )
 }
 
 fn opt_trimmed(raw: Option<&str>) -> Option<&str> {
@@ -118,7 +134,7 @@ async fn get_releases(
             StatusCode::OK,
             &serde_json::json!({
                 "tainted":true,"node_id":node,"context":review.context,"namespace":"vesper",
-                "review":data,"reason":reason
+                "review":data,"reason":reason,"runner_deployment_available": deploy::enabled(&state,user.workspace_id,&node)
             }),
         ))
     };
@@ -430,7 +446,13 @@ mod tests {
     fn openapi_routes_cover_the_k8s_contract() {
         assert_eq!(
             OPENAPI_ROUTES,
-            &[("GET", "/k8s/snapshot"), ("GET", "/k8s/releases")]
+            &[
+                ("GET", "/k8s/snapshot"),
+                ("GET", "/k8s/releases"),
+                ("GET", "/k8s/runner-deployments"),
+                ("POST", "/k8s/runner-deployments/prepare"),
+                ("POST", "/k8s/runner-deployments/approve")
+            ]
         );
     }
 
@@ -597,6 +619,125 @@ mod tests {
         assert!(!body.to_string().contains("private"));
         assert_eq!(
             call_route(state, uri, test_user(ws), None).await.0,
+            StatusCode::CONFLICT
+        );
+        responder.await.unwrap();
+    }
+
+    async fn post_runner(
+        state: AppState,
+        user: User,
+        action: &str,
+        body: Value,
+        companion: bool,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::post(format!("/api/v1/k8s/runner-deployments/{action}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        req.extensions_mut().insert(user);
+        if companion {
+            req.extensions_mut().insert(CompanionAuth {
+                device_id: Uuid::now_v7(),
+                owner_scope: false,
+            });
+        }
+        let resp = router().with_state(state).oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn runner_deploy_requires_owner_explicit_host_and_fixed_release() {
+        let ws = Uuid::now_v7();
+        let mut state = test_state();
+        let _wild = register_node(&state, ws, "wild", vec!["job:*", "job:helm_review"]);
+        let _foreign = register_node(&state, Uuid::now_v7(), "foreign", vec!["job:runner_deploy"]);
+        let mut body = json!({"node_id":"wild","context":"dev","version":"1.2.3"});
+        assert_eq!(
+            post_runner(state.clone(), test_user(ws), "prepare", body.clone(), true)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        state.anonymous_api = true;
+        assert_eq!(
+            post_runner(state.clone(), test_user(ws), "prepare", body.clone(), false)
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        state.anonymous_api = false;
+        for node in ["wild", "foreign", "missing"] {
+            body["node_id"] = json!(node);
+            assert_eq!(
+                post_runner(state.clone(), test_user(ws), "prepare", body.clone(), false)
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+        }
+        for tag in ["--set", "tag,other=bad", "two words", "../etc"] {
+            body["image_tag"] = json!(tag);
+            assert_eq!(
+                post_runner(state.clone(), test_user(ws), "prepare", body.clone(), false)
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        body["release"] = json!("vesper");
+        assert_eq!(
+            post_runner(state.clone(), test_user(ws), "prepare", body, false)
+                .await
+                .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let wrong = json!({"node_id":"host","context":"dev","confirm_release":"vesper","plan_id":"a".repeat(32)});
+        assert_eq!(
+            post_runner(state, test_user(ws), "approve", wrong, false)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn runner_deploy_accepts_only_a_matching_receipt_and_hides_raw_output() {
+        let ws = Uuid::now_v7();
+        let state = test_state();
+        let mut conn = register_node(&state, ws, "host", vec!["job:runner_deploy"]);
+        let jobs = Arc::clone(&state.node_jobs);
+        let user = test_user(ws);
+        let owner = user.id;
+        let responder = tokio::spawn(async move {
+            for id in ["a", "b"] {
+                let ServerFrame::NodeJobRequest(req) = conn.rx.recv().await.unwrap() else {
+                    panic!("unexpected frame")
+                };
+                assert_eq!(req.kind, NodeJobKind::RunnerDeploy);
+                assert_eq!(req.workspace_id, ws.to_string());
+                assert_eq!(req.payload["owner_id"], owner.to_string());
+                assert_eq!(req.payload["command"]["action"], "approve");
+                assert!(req.secrets.is_empty());
+                jobs.handle_result("host",NodeJobResult{kind:req.kind,job_id:req.job_id,ok:true,error:None,output:json!({
+                    "operations":[{"plan_id":id.repeat(32),"version":"1.2.3","started_at":100,"updated_at":101,"stage":"checking","previous_revision":2,"stderr":"private"}],
+                    "values":"private"
+                })});
+            }
+        });
+        let body = json!({"node_id":"host","context":"dev","plan_id":"a".repeat(32),"confirm_release":"vesper-runner"});
+        let (status, receipt) =
+            post_runner(state.clone(), user.clone(), "approve", body.clone(), false).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(receipt["report"]["operations"][0]["stage"], "checking");
+        assert!(!receipt.to_string().contains("private"));
+        assert_eq!(
+            post_runner(state, user, "approve", body, false).await.0,
             StatusCode::CONFLICT
         );
         responder.await.unwrap();

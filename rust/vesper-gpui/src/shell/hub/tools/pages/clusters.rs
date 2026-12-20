@@ -1,9 +1,8 @@
-//! Read-only Kubernetes cluster & runner inspector (`Destination::Clusters`).
+//! Kubernetes cluster and runner inspector (`Destination::Clusters`).
 //!
 //! Renders the zero-secret `K8sSnapshotResponse` returned by
 //! `GET /api/v1/k8s/snapshot`. All cluster metadata is untrusted external
-//! output; this view exposes zero mutating actions (no exec, restart, scale,
-//! or delete) and keeps secret-bearing manifest fields off Plane 1.
+//! output. Only the separate Releases review can approve a runner deployment.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -27,6 +26,7 @@ pub(in crate::shell) struct ClusterViewState {
     tables: [ScrollHandle; TOPOLOGY],
     topology: topology::State,
     chart_version: Option<Entity<InputState>>,
+    deploy: releases::deployment::State,
     pub(super) sort_col: &'static str,
     pub(super) sort_asc: bool,
 }
@@ -41,6 +41,7 @@ impl Default for ClusterViewState {
             tables: Default::default(),
             topology: Default::default(),
             chart_version: None,
+            deploy: Default::default(),
             sort_col: "name",
             sort_asc: true,
         }
@@ -379,6 +380,13 @@ impl Workspace {
             .tools
             .pages
             .clusters
+            .deploy
+            .image
+            .get_or_insert_with(|| input("Use chart values", w, cx));
+        self.hub
+            .tools
+            .pages
+            .clusters
             .chart_version
             .get_or_insert_with(|| input("Latest stable", w, cx));
         self.hub
@@ -487,7 +495,15 @@ impl Workspace {
                 .bg(rgb(hig::CHROME))
                 .border_1()
                 .border_color(rgb(hig::LINE))
-                .child(meta("● Read-only snapshot"))
+                .child(meta(
+                    if self.section(Clusters) == RELEASES
+                        && self.hub.data("Helm review")["runner_deployment_available"] == true
+                    {
+                        "Deploy with approval"
+                    } else {
+                        "● Read-only snapshot"
+                    },
+                ))
                 .child(meta("Zero creds on Plane 1")),
         )
         .child(self.destination_links(Clusters, cx))
@@ -2037,7 +2053,39 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
             |w, cx| {
                 let client = crate::live::documents_fixture_result(
                     cx,
-                    move |_method, path, _body| {
+                    move |method, path, body| {
+                        if path.starts_with("/api/v1/k8s/runner-deployments") {
+                            req_log.borrow_mut().push(path.to_string());
+                            let mut data = json!({
+                                "node_id":"local-app-host", "context":"gke_project_us-west1-a_vesper",
+                                "namespace":"vesper", "release":"vesper-runner", "report":{"operations":[]}
+                            });
+                            if path.ends_with("/prepare") {
+                                assert_eq!(method, Method::POST);
+                                assert_eq!(body["version"], "0.9.10");
+                                assert_eq!(body["node_id"], "local-app-host");
+                                assert_eq!(body["image_tag"], "v0.9.10");
+                                data["report"]["plan"] = json!({
+                                    "plan_id":"fixture", "previous_revision":2, "image_tag":"v0.9.10",
+                                    "expires_at":jiff::Timestamp::now().as_second()+600,
+                                    "preview":{"version":"0.9.10","release":"vesper-runner","changes":[]}
+                                });
+                            } else if path.ends_with("/approve") {
+                                assert_eq!(method, Method::POST);
+                                assert_eq!(body, json!({
+                                    "node_id":"local-app-host", "context":"gke_project_us-west1-a_vesper",
+                                    "confirm_release":"vesper-runner", "plan_id":"fixture"
+                                }));
+                                data["report"]["operations"] = json!([{"version":"0.9.10","stage":"upgrading"}]);
+                            } else {
+                                assert_eq!(method, Method::GET);
+                                assert!(path.contains("node_id=local-app-host&context=gke_project_us-west1-a_vesper"));
+                                if req_log.borrow().iter().any(|p| p.ends_with("/approve")) {
+                                    data["report"]["operations"] = json!([{"version":"0.9.10","stage":"succeeded"}]);
+                                }
+                            }
+                            return Ok(data);
+                        }
                         if path.starts_with("/api/v1/k8s/snapshot") {
                             req_log.borrow_mut().push(path.to_string());
                             return Ok(sample_snapshot());
@@ -2045,7 +2093,15 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                         if path.starts_with("/api/v1/k8s/releases?") {
                             req_log.borrow_mut().push(path.to_string());
                             let mut data=json!({"node_id":"local-app-host","context":"gke_project_us-west1-a_vesper","namespace":"vesper","review":{"installed":[]}});
-                            if path.contains("release=vesper-runner"){
+                            if req_log.borrow().iter().any(|p|p.ends_with("/approve")){
+                                data["runner_deployment_available"]=json!(true);
+                                data["review"]["installed"]=json!([{"release":"vesper-runner","version":"0.9.10","revision":3,"status":"deployed"}]);
+                            } else if path.contains("release=vesper-runner")
+                                && req_log.borrow().iter().filter(|p| p.contains("release=vesper-runner")).count() > 1
+                            {
+                                data["runner_deployment_available"]=json!(true);
+                                data["review"]["preview"]=json!({"release":"vesper-runner","version":"0.9.10","changes":[]});
+                            }else if path.contains("release=vesper-runner"){
                                 data["review"]=Value::Null;
                                 data["reason"]=json!("Cannot fetch the chart.");
                             }else if path.contains("release=vesper"){
@@ -2272,10 +2328,77 @@ fn clusters_tables_topology_and_recovery_for_each_harness(cx: &mut TestAppContex
                 "0.9.10"
             )
         });
+        assert!(ui.debug_bounds("hub-Review deployment").is_none());
         click(&mut ui, "hub-Preview runner");
         assert!(ui.debug_bounds("hub-Preview control plane").is_none());
         click(&mut ui, "hub-Reload releases");
         assert!(ui.debug_bounds("hub-Preview control plane").is_some());
+        click(&mut ui, "hub-Preview runner");
+        ui.update(|w, cx| {
+            let tag = ws
+                .read(cx)
+                .hub
+                .tools
+                .pages
+                .clusters
+                .deploy
+                .image
+                .clone()
+                .unwrap();
+            tag.update(cx, |v, cx| v.set_value("v0.9.10", w, cx));
+        });
+        ui.run_until_parked();
+        click(&mut ui, "hub-Review deployment");
+        assert!(
+            ui.debug_bounds("hub-Deploy vesper-runner once").is_some(),
+            "mode {i} {:?} {:?}",
+            ui.debug_bounds("hub-Review deployment"),
+            requested.borrow()
+        );
+        let click_decision = |ui: &mut gpui::VisualTestContext, selector: &'static str| {
+            // The consequence text wraps at 175%. Scroll to the decision
+            // instead of dispatching an off-window mouse event.
+            let pos = ui.debug_bounds(selector).unwrap().center();
+            let height = px(if i == 0 { 825. } else { 1350. });
+            if pos.y > height - px(40.) {
+                ui.simulate_event(ScrollEvent {
+                    position: point(pos.x, height - px(110.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), height - pos.y - px(90.))),
+                    ..Default::default()
+                });
+                ui.run_until_parked();
+            }
+            assert!(
+                ui.debug_bounds(selector).unwrap().center().y < height,
+                "mode {i} {:?}",
+                ui.debug_bounds(selector)
+            );
+            click(ui, selector);
+        };
+        click_decision(&mut ui, "hub-Cancel");
+        assert!(ui.debug_bounds("hub-Deploy vesper-runner once").is_none());
+        assert!(!requested.borrow().iter().any(|p| p.ends_with("/approve")));
+        click(&mut ui, "hub-Review deployment");
+        click_decision(&mut ui, "hub-Deploy vesper-runner once");
+        assert!(ui.debug_bounds("hub-Deploy vesper-runner once").is_none());
+        assert!(ui.debug_bounds("hub-Review deployment").is_none());
+        click_decision(&mut ui, "hub-Check history");
+        assert!(ui.debug_bounds("hub-Review deployment").is_none());
+        ui.read(|cx| {
+            assert_eq!(
+                ws.read(cx).hub.data("Helm review")["review"]["installed"][0]["revision"],
+                3
+            )
+        });
+        assert_eq!(
+            requested
+                .borrow()
+                .iter()
+                .filter(|p| p.ends_with("/approve"))
+                .count(),
+            1
+        );
+
         ui.update(|w, cx| {
             ws.update(cx, |s, cx| {
                 s.hub.tools.pages.section.insert(Clusters, 1);
