@@ -397,6 +397,80 @@ async fn fetch_url_checks_user_chat_messages_for_the_url() {
     }
 }
 
+#[tokio::test]
+async fn find_photos_needs_web_access_and_answers_with_a_gallery_shape() {
+    let Some(h) = Harness::new().await else {
+        return;
+    };
+    let err = h
+        .call(
+            "find_photos",
+            json!({"subject": "x1", "intent": "portrait"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("web access"), "{err}");
+
+    sqlx::query("UPDATE runs SET resolved_spec = $2 WHERE id = $1")
+        .bind(h.run_id)
+        .bind(json!({"harness_options": {"web_search": "true"}}))
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let err = h
+        .call("find_photos", json!({"subject": "", "intent": "portrait"}))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("subject"), "{err}");
+    let err = h
+        .call("find_photos", json!({"subject": "x1", "intent": "memes"}))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("intent"), "{err}");
+
+    // A subject Commons cannot be asked about and a portrait intent keep the
+    // call off the network; a non-public URL is reported, not fetched.
+    let out = h
+        .call(
+            "find_photos",
+            json!({
+                "subject": "x1",
+                "intent": "portrait",
+                "urls": ["http://127.0.0.1:9/page", {"url": "https://127.0.0.1:9/page", "caption": "c"}, "https://127.0.0.1:9/page"]
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["count"], 0);
+    assert_eq!(out["gallery"], "");
+    assert_eq!(out["skipped_urls"].as_array().unwrap().len(), 2, "{out}");
+    assert!(
+        out["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("do not mention missing"),
+        "{out}"
+    );
+    let page = "https://example.org/x1";
+    let preview: Uuid = sqlx::query_scalar("INSERT INTO link_previews
+        (workspace_id,url,final_url,kind,title,blob_key,image_width,image_height,image_source)
+        VALUES ($1,$2,$2,'site','X1','fixture',800,1200,'https://cdn.example.org/long-token') RETURNING id")
+        .bind(h.ws).bind(page).fetch_one(&h.pool).await.unwrap();
+    let result = h
+        .call(
+            "find_photos",
+            json!({"subject":"x1","intent":"portrait","urls":[page]}),
+        )
+        .await
+        .unwrap();
+    let gallery = result["gallery"].as_str().unwrap();
+    let candidates = vesper_knowledge::photos::gallery_candidates(gallery);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].preview_id, Some(preview));
+    assert_eq!(candidates[0].url, page);
+    assert!(!gallery.contains("long-token"));
+}
+
 // canvas_read used to select chat_canvases.created_by_type and
 // chat_canvas_versions.created_by_* (neither exists), so it always failed.
 #[tokio::test]

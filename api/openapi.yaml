@@ -11205,7 +11205,49 @@ components:
           maxItems: 3
           description: "Optional follow-up prompts suggested at the end of an assistant reply (0–3). Rendered in the composer rail only when this message is the latest idle reply."
           items: { $ref: "#/components/schemas/ChatSuggestedPrompt" }
+        photos: { $ref: "#/components/schemas/ChatPhotoSet" }
         created_at: { type: string, format: date-time }
+    ChatPhotoSet:
+      type: object
+      description: "The photos the server chose for an assistant reply once it settled: the subject's portrait and verified, credited photos from the pages it cites and Wikimedia Commons. Present with empty items when the pass ran and chose none; absent when it did not run (a Space, a coding chat, a chat without web access), in which case clients may fall back to their own selection."
+      required: [v, items]
+      properties:
+        v: { type: integer, description: "Payload version, currently 1" }
+        items:
+          type: array
+          maxItems: 6
+          items: { $ref: "#/components/schemas/ChatPhoto" }
+    ChatPhoto:
+      type: object
+      required: [preview_id, image_url, page_url, caption, source, width, height, seen]
+      properties:
+        preview_id: { type: string, format: uuid }
+        image_url: { type: string, description: "Authenticated route serving the pixels (/api/v1/link-previews/{id}/image)" }
+        page_url: { type: string, description: "The publisher page or Commons file page the photo stands for" }
+        image_source: { type: string, description: "The public image URL, when known" }
+        caption: { type: string }
+        source: { type: string, description: "Who to credit: a publisher domain, or a Commons author and licence" }
+        width: { type: integer }
+        height: { type: integer }
+        credit:
+          type: object
+          description: "Attribution for a Commons file"
+          properties:
+            author: { type: string }
+            source: { type: string, format: uri }
+            license: { type: string }
+            license_url: { type: string, format: uri }
+            entity: { type: string }
+            dimensions: { type: array, items: { type: integer } }
+        profile: { type: boolean, description: "The subject's introduction portrait rather than a topic photo" }
+        seen:
+          type: object
+          description: "What later turns compare against to avoid repeating the photo"
+          required: [source, pixels]
+          properties:
+            source: { type: string }
+            pixels: { type: integer, format: int64 }
+            hashes: { type: array, items: { type: integer, format: int64 } }
     ChatSuggestedPrompt:
       type: object
       required: [label, prompt]

@@ -168,7 +168,7 @@ fn existing_photos_are_a_chat_capability_even_without_image_generation() {
                 md.contains("cite gallery publisher URLs in the trailing `Sources:` numbered list"),
                 "{harness}"
             );
-            assert!(md.contains("Check each photo"), "{harness}");
+            assert!(md.contains("find_photos"), "{harness}");
             assert!(
                 md.contains("Keep factual follow-ups text-only"),
                 "{harness}"

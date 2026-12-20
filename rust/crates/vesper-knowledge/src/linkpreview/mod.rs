@@ -27,7 +27,7 @@ pub mod pagetext;
 pub use pagetext::PageTextError;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Bounds the outbound fetches one reply's recommend fences can cause.
 pub const MAX_PER_MESSAGE: usize = 4;
@@ -71,15 +71,15 @@ static SOURCES_HEADING: LazyLock<Regex> = LazyLock::new(|| {
 });
 #[allow(clippy::expect_used)]
 static SOURCE_LIST_ITEM: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(?:\d+[.)]|[-*])\s+").expect("static list regex"));
+    LazyLock::new(|| Regex::new(r"^\s*(?:\d+[.)]|\[\d+\]|[-*])\s+").expect("static list regex"));
 #[allow(clippy::expect_used)]
 static SOURCE_ITEM_LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:\d+[.)]|[-*])\s+\[([^\]]*)\]\((https?://[^)\s]+)\)")
+    Regex::new(r"^\s*(?:\d+[.)]|\[\d+\]|[-*])\s+\[([^\]]*)\]\((https?://[^)\s]+)\)")
         .expect("static source link regex")
 });
 #[allow(clippy::expect_used)]
 static SOURCE_ITEM_BARE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:\d+[.)]|[-*])\s+(https?://\S+)").expect("static bare source regex")
+    Regex::new(r"^\s*(?:\d+[.)]|\[\d+\]|[-*])\s+(https?://\S+)").expect("static bare source regex")
 });
 
 /// One recommend fence: a URL and the persona's reason.
@@ -91,7 +91,7 @@ pub struct Recommendation {
 
 /// Finds fenced blocks, skipping any fence quoted inside another: calls
 /// `f(info_words, body_start, end, lines)` for each fence that closed.
-fn each_fence(lines: &[&str], mut f: impl FnMut(&[&str], usize, usize)) {
+pub(crate) fn each_fence(lines: &[&str], mut f: impl FnMut(&[&str], usize, usize)) {
     let mut i = 0;
     while i < lines.len() {
         let Some(m) = FENCE_OPEN.captures(lines[i].trim_end_matches('\r')) else {
@@ -316,6 +316,15 @@ pub struct Preview {
     pub video_id: String,
     pub image: Option<Vec<u8>>,
     pub image_type: String,
+    /// Where the page was finally read from, after redirects. Empty when the
+    /// fetch failed before a response. A search engine's redirect link is
+    /// what the reply cites; this is the publisher it stands for.
+    pub final_url: String,
+    /// The image's pixel size, read from its header.
+    pub dimensions: Option<(u32, u32)>,
+    /// The public URL the image was downloaded from, so a gallery can name
+    /// it and a later preview of that URL needs no second download.
+    pub image_url: String,
 }
 
 impl Preview {
@@ -325,12 +334,31 @@ impl Preview {
             ..Self::default()
         }
     }
+
+    fn set_image(&mut self, bytes: Vec<u8>, ty: &str, source: &str) {
+        self.dimensions = image_dimensions(&bytes);
+        self.image = Some(bytes);
+        self.image_type = ty.to_string();
+        self.image_url = source.to_string();
+    }
 }
 
-/// Reads previews. `oembed_base` is overridable for tests.
+/// Reads an image's pixel size from its header without decoding pixels.
+pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+        .filter(|(w, h)| *w > 0 && *h > 0)
+}
+
+/// Reads previews. `oembed_base` and `commons_api` are overridable for tests.
 pub struct Fetcher {
     client: reqwest::Client,
     pub oembed_base: String,
+    /// The Wikimedia Commons `api.php` endpoint used for photo search.
+    pub commons_api: String,
     guard: bool,
 }
 
@@ -341,6 +369,11 @@ impl Fetcher {
     }
 
     fn build(guard: bool, oembed_base: String) -> Result<Self, reqwest::Error> {
+        let commons_api = if guard {
+            commons::COMMONS_API.to_string()
+        } else {
+            format!("{oembed_base}/w/api.php")
+        };
         let mut b = reqwest::Client::builder()
             // No proxy: it would make the address guard check the proxy, not the target.
             .no_proxy()
@@ -354,6 +387,7 @@ impl Fetcher {
         Ok(Self {
             client: b.build()?,
             oembed_base,
+            commons_api,
             guard,
         })
     }
@@ -604,12 +638,10 @@ impl Fetcher {
         };
         p.title = clean(o.title.as_deref().unwrap_or(""), MAX_TITLE);
         p.site = clean(o.author_name.as_deref().unwrap_or(""), MAX_TITLE);
-        if let Some((img, ty)) = self
-            .image(&mut jar, o.thumbnail_url.as_deref().unwrap_or(""), &target)
-            .await
-        {
-            p.image = Some(img);
-            p.image_type = ty.to_string();
+        p.final_url = target.clone();
+        let thumbnail = o.thumbnail_url.as_deref().unwrap_or("");
+        if let Some((img, ty)) = self.image(&mut jar, thumbnail, &target).await {
+            p.set_image(img, ty, thumbnail);
         }
         p
     }
@@ -636,11 +668,12 @@ impl Fetcher {
         if let Some(detected) = detect_image_type(&body) {
             let mut img = Preview::of(KIND_IMAGE);
             img.site = host_label(&[&final_url, raw]);
-            img.image = Some(body);
-            img.image_type = detected.to_string();
+            img.final_url = first(&[&final_url, raw]);
+            img.set_image(body, detected, raw);
             return img;
         }
         body.truncate(MAX_PAGE_BYTES);
+        p.final_url = first(&[&final_url, raw]);
         if !is_html(&media_type(&ct)) {
             return p;
         }
@@ -686,8 +719,7 @@ impl Fetcher {
                 }
                 seen.push(target.clone());
                 if let Some((img, ty)) = self.image(&mut jar, &target, &page_url).await {
-                    p.image = Some(img);
-                    p.image_type = ty.to_string();
+                    p.set_image(img, ty, &target);
                     break;
                 }
                 tried += 1;

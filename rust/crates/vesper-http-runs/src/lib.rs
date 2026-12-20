@@ -5,6 +5,7 @@
 //! (`crate::AppState`, `crate::error`, `crate::session`, …) resolve as they
 //! did when they lived in `vesper-http`.
 
+pub mod photo_pass;
 pub mod routes;
 
 use axum::Router;

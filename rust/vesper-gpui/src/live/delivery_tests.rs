@@ -163,7 +163,9 @@ async fn incoming_text_is_delivered_while_status_request_is_stalled() {
     let (events, received) = async_channel::unbounded();
     let (commands, pending) = async_channel::bounded(1);
     let mut online = true;
-    let observer = observe_until_command(&app, "chat", rx, &events, &pending, &mut online);
+    let mut hints = rx.resubscribe();
+    let observer =
+        observe_until_command(&app, "chat", rx, &events, &pending, &mut online, &mut hints);
     tokio::pin!(observer);
     let (_slow_request, _) = tokio::select! {
         _ = &mut observer => panic!("observer stopped before the request"),
@@ -291,7 +293,16 @@ async fn observe_debounces_transient_sse_disconnect_during_streaming() {
     // the pre-existing Disconnected check on the unstarted test runtime.
     let mut online = false;
     {
-        let observer = observe_with_grace(&app, "chat", sse_rx, &events_tx, &mut online, grace);
+        let mut hints = sse_rx.resubscribe();
+        let observer = observe_with_grace(
+            &app,
+            "chat",
+            sse_rx,
+            &events_tx,
+            &mut online,
+            grace,
+            &mut hints,
+        );
         tokio::pin!(observer);
 
         sse_tx
@@ -402,6 +413,12 @@ async fn observe_drains_buffered_sse_deltas_before_emitting_settled() {
         let frame = json!({"type":"chat.delta","chat_id":"chat","run_id":"run","turn_id":"turn","seq":2,"delta":"!"});
         let event = se_parse_sse_line(format!("data: {frame}")).unwrap();
         let _ = sse_tx_server.send(SseEvent::Server(Box::new(event)));
+        // The photo pass finishes just after the messages snapshot.
+        let event =
+            se_parse_sse_line(r#"data: {"type":"chat.updated","ids":["chat"]}"#.into()).unwrap();
+        sse_tx_server
+            .send(SseEvent::Server(Box::new(event)))
+            .unwrap();
         // 3. pending proposals check.
         respond(
             "GET /api/v1/chats/chat/persona-proposals",
@@ -413,6 +430,7 @@ async fn observe_drains_buffered_sse_deltas_before_emitting_settled() {
     let app = VesperAppRuntime::with_in_memory_stores(http, Default::default()).unwrap();
     let (events_tx, events_rx) = async_channel::unbounded();
     let mut online = true;
+    let mut hints = sse_rx.resubscribe();
     timeout(
         Duration::from_secs(3),
         observe_with_grace(
@@ -422,12 +440,17 @@ async fn observe_drains_buffered_sse_deltas_before_emitting_settled() {
             &events_tx,
             &mut online,
             Duration::from_secs(2),
+            &mut hints,
         ),
     )
     .await
     .unwrap()
     .unwrap();
     server.join().unwrap();
+    assert!(
+        std::iter::from_fn(|| hints.try_recv().ok())
+            .any(|e| matches!(e, SseEvent::Server(event) if event.event_type == "chat.updated"))
+    );
 
     let mut received = Vec::new();
     while let Ok(u) = events_rx.try_recv() {

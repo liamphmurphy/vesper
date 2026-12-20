@@ -8,6 +8,33 @@ the image is ready. A gallery, hero, briefing or recommendation takes precedence
 Portraits sit beside simple introductions. Wide images, enlarged text and
 complex Markdown keep the full reading width.
 
+## Choosing photos across turns
+
+Claude Code, Codex, Antigravity and Local share the same `find_photos` chat
+tool. With web access enabled, the assistant can supply a public subject,
+intent, event and publisher pages. The tool returns a gallery with preview
+IDs and source pages. Each ID must match the workspace and the page. The
+assistant can cite the page without copying a CDN link or inspecting pixels.
+
+After the reply commits, Vesper independently checks eligible personal chats.
+The question for that turn and up to 11 preceding questions inform the plan.
+A factual follow-up stays text-only. A visual follow-up can use a subject
+from an earlier question. Vesper considers the gallery, standalone Markdown
+photos, numbered sources and licensed Commons results. It reuses a complete
+tool gallery without starting another search. A result with no matches leaves
+the text and sources available.
+
+The Rust service fetches candidates concurrently, with eight shared slots,
+a 12-second tool budget and a 10-second background budget. Slow sources drop
+out individually. The assistant waits for a tool it calls. The background
+work runs independently of text delivery and turn completion.
+
+The messages API returns the chosen photos in `photos.items`. An empty list
+records a decision to show none. An absent field allows the desktop's existing
+streaming and legacy behavior. The desktop refreshes when a late result arrives.
+Stored source URLs and image fingerprints let subsequent turns detect repeats
+after reopening or forking the chat.
+
 ## Streaming and motion
 
 The Mac app reads the full reply for subject matching, rich blocks and saving.
@@ -25,15 +52,22 @@ macOS disables pacing and fades.
 
 ## What leaves Vesper
 
-The desktop sends a message ID to the control plane. The control plane checks
-ownership, the run's web permission and the stored question. It skips temporary,
+For a streaming portrait, the desktop sends a message ID to the control plane.
+The control plane checks ownership, the run's web permission and the stored question. It skips temporary,
 local-only, hidden, repository and Space chats, attachments and context references.
 The English Wikipedia API receives the extracted title, which can include a
 person's name. A name alone cannot establish whether someone is a public figure.
 Wikimedia Commons receives a filename and a request for the thumbnail. Use a
 temporary chat to keep this automatic lookup off.
 
-Discovery uses an exact English Wikipedia title, a Wikidata identifier and
+For a visual follow-up, Commons can receive the subject, recognized event
+terms, year and a search term such as “dress”. Publisher sites receive page
+and image requests through the guarded preview fetcher. The tool can also
+send the public subject the assistant supplies. It checks the chat's web
+permission and local-only restrictions. Publisher previews carry a source
+link. They do not carry a grant to reuse the photo elsewhere.
+
+Portrait discovery uses an exact English Wikipedia title, a Wikidata identifier and
 a free lead image from Commons. The filename must contain the subject. The
 server checks the creator, license metadata, JPEG decoding, size and shape.
 This is a metadata filter. It cannot identify faces or rule out every bad crop.
@@ -48,9 +82,10 @@ there is no eligible photo the app also skips the automatic article thumbnail
 strip. The assistant can still provide an explicit gallery.
 
 The authenticated workspace preview cache stores the JPEG and attribution by
-subject title and optional affiliation. Misses can retry after five minutes. The existing preview sweep
-can remove a photo after 90 days, so an old answer may acquire a different
-photo on a future lookup. There is no permanent media attachment to the message.
+subject title and optional affiliation. Portrait misses can retry after five
+minutes. The preview sweep can remove pixels after 90 days. A stored selection
+keeps its attribution and history, but the original preview may be unavailable.
+There is no permanent media attachment to the message.
 
 ## Verification
 

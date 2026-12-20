@@ -985,3 +985,82 @@ fn portrait_gallery_uses_full_height_columns_and_ignores_earlier_photos(cx: &mut
         ui.run_until_parked();
     }
 }
+
+#[cfg(feature = "snapshots")]
+#[gpui::test]
+fn settled_photos_open_without_a_gallery_or_citations(cx: &mut TestAppContext) {
+    use serde_json::json;
+    cx.update(gpui_component::init);
+    for group in crate::live::chat_catalog_fixture().as_array().unwrap() {
+        let harness = group["harness"].as_str().unwrap();
+        let mut workspace = None;
+        let handle = cx.open_window(size(px(1020.), px(900.)), |w, cx| {
+            let view = cx.new(|cx| {
+                let mut ws = Workspace::new(w, cx);
+                ws.reference(false, w, cx);
+                ws.area = sidebar::Area::Chats;
+                let doc = &mut ws.pages[0];
+                doc.options.harness = Some(harness.into());
+                doc.space_id = None;
+                doc.pushes.clear();
+                for (i, body) in ["Show me her outfits", "Two looks from the gala."]
+                    .iter()
+                    .enumerate()
+                {
+                    doc.items[i].body_md = (*body).into();
+                    doc.page.messages[i].body = (*body).into();
+                    doc.meta[i]["body_md"] = json!(body);
+                }
+                let (client, _) = crate::live::review_fixture_with_image_size(cx, 480, 720, |_| {
+                    panic!("no publisher lookup needed")
+                });
+                ws.client = Some(client);
+                ws
+            });
+            workspace = Some(view.clone());
+            gpui_component::Root::new(view, w, cx)
+        });
+        let mut ui = VisualTestContext::from_window(handle.into(), cx);
+        let workspace = workspace.unwrap();
+        ui.run_until_parked();
+        assert!(ui.debug_bounds("gallery-count-2").is_none());
+        ui.update(|_, cx| {
+            workspace.update(cx, |ws, cx| {
+                let doc = &mut ws.pages[0];
+                doc.meta[1]["photos"] = json!({"v":1,"items":(["a","b"]).map(|key| json!({
+                    "image_url":format!("/api/v1/link-previews/{key}/image"),
+                    "page_url":format!("https://example.org/{key}"),
+                    "width":480,"height":720,"source":"News"
+                }))});
+                cx.notify();
+            })
+        });
+        for width in [1020., 760.] {
+            ui.update(|w, cx| {
+                workspace.update(cx, |ws, cx| {
+                    let compact = width == 760.;
+                    let mode = if compact { "light" } else { "dark" };
+                    let scale = if compact { "xxxlarge" } else { "medium" };
+                    ws.change_appearance(
+                        json!({"appearance":{"mode":mode,"textSize":scale}}),
+                        w,
+                        cx,
+                    );
+                    ws.hub.appearance.still = compact;
+                    ws.hub.appearance.contrast = compact;
+                    cx.set_reduce_motion(compact);
+                })
+            });
+            ui.simulate_resize(size(px(width), px(900.)));
+            ui.run_until_parked();
+            assert!(ui.debug_bounds("gallery-count-2").is_some(), "{harness}");
+            let tile = ui.debug_bounds("topic-image-tile-1").unwrap();
+            ui.simulate_click(tile.center(), Default::default());
+            ui.run_until_parked();
+            assert!(ui.debug_bounds("gallery-photo-1").is_some());
+            ui.simulate_keystrokes("escape");
+            ui.run_until_parked();
+            assert!(ui.debug_bounds("gallery-photo-1").is_none());
+        }
+    }
+}

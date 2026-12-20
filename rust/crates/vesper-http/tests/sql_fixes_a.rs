@@ -1221,7 +1221,11 @@ async fn subject_photo_checks_chat_and_web_access_before_cache_hits() {
     .execute(&f.db.pool)
     .await
     .unwrap();
-    assert_eq!(read().await.1["photo"]["credit"], credit);
+    // This legacy preview has no dimensions and its blob is gone. An
+    // optional metadata upgrade must still serve the original attribution.
+    let (status, body) = read().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["photo"]["credit"], credit);
     // The unqualified cache hit must never satisfy a different identity.
     sqlx::query(
         "UPDATE chat_messages SET body_md='Tell me about Florence Pugh from Smosh' WHERE id=$1",

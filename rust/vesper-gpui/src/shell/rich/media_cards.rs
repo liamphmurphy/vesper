@@ -594,48 +594,28 @@ pub(super) fn gallery(
     _width: f32,
 ) -> Div {
     if let Some(reply) = reply
-        && let Some(context) = &reply.photos
         && state.read(cx).expanded != Some(true)
     {
-        if context.plan.gallery_limit() > 0 {
-            let previews = reply.previews(w, cx);
-            let images = topic_images::select(reply, "", Some(v), &previews, w, cx);
+        // The server's choice for a settled reply stands in for the
+        // authored gallery: its photos, in its order, or just the links.
+        if let Some(served) = reply.served(cx) {
+            let images = served::selected(&served, w, cx);
             if !images.is_empty() {
+                let previews = Value::Null;
                 return base.child(topic_gallery(reply, previews, images, Some(v), w, cx));
             }
+            return base.child(gallery_links(v, state));
         }
-        // Preserve publisher links even when imagery is unnecessary, duplicated
-        // or unavailable. Do not fetch an unsolicited gallery just to show links.
-        return base.child(
-            div()
-                .debug_selector(|| "gallery-links".into())
-                .flex()
-                .flex_wrap()
-                .child(
-                    chip("view-photos", "View photos", false, state, |s| {
-                        s.expanded = Some(true)
-                    })
-                    .ghost()
-                    .debug_selector(|| "view-photos".into()),
-                )
-                .children(v.items.iter().enumerate().filter_map(|(i, item)| {
-                    let url = item
-                        .url
-                        .as_ref()
-                        .or(item.image.as_ref())
-                        .filter(|u| safe_link(u))?
-                        .clone();
-                    Some(
-                        Button::new(("photo-source", i))
-                            .ghost()
-                            .small()
-                            .max_w_full()
-                            .label(item.source.clone().unwrap_or_else(|| host(&url)))
-                            .tooltip(item.caption.clone().unwrap_or_else(|| url.clone()))
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    )
-                })),
-        );
+        if let Some(context) = &reply.photos {
+            if context.plan.gallery_limit() > 0 {
+                let previews = reply.previews(w, cx);
+                let images = topic_images::select(reply, "", Some(v), &previews, w, cx);
+                if !images.is_empty() {
+                    return base.child(topic_gallery(reply, previews, images, Some(v), w, cx));
+                }
+            }
+            return base.child(gallery_links(v, state));
+        }
     }
     let media = Media::new(reply, w, cx);
     let photos = v
@@ -667,6 +647,39 @@ pub(super) fn gallery(
         )
     })
     .child(album.render(&media, w, cx))
+}
+
+/// Preserve publisher links even when imagery is unnecessary, duplicated or
+/// unavailable. Do not fetch an unsolicited gallery just to show links.
+fn gallery_links(v: &cards::RbGallerySpec, state: &Entity<State>) -> Div {
+    div()
+        .debug_selector(|| "gallery-links".into())
+        .flex()
+        .flex_wrap()
+        .child(
+            chip("view-photos", "View photos", false, state, |s| {
+                s.expanded = Some(true)
+            })
+            .ghost()
+            .debug_selector(|| "view-photos".into()),
+        )
+        .children(v.items.iter().enumerate().filter_map(|(i, item)| {
+            let url = item
+                .url
+                .as_ref()
+                .or(item.image.as_ref())
+                .filter(|u| safe_link(u))?
+                .clone();
+            Some(
+                Button::new(("photo-source", i))
+                    .ghost()
+                    .small()
+                    .max_w_full()
+                    .label(item.source.clone().unwrap_or_else(|| host(&url)))
+                    .tooltip(item.caption.clone().unwrap_or_else(|| url.clone()))
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            )
+        }))
 }
 
 pub(super) fn subject_photo(

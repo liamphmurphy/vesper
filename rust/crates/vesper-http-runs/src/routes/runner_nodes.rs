@@ -2652,8 +2652,14 @@ async fn settle_node_turn_complete(
             return true;
         }
     };
-    if let Err(err) =
-        persist_turn_completion(&state.pool, &state.runs, &state.blobs, &settled).await
+    if let Err(err) = persist_turn_completion(
+        &state.pool,
+        &state.runs,
+        &state.blobs,
+        Some(state.services.photos.clone()),
+        &settled,
+    )
+    .await
     {
         tracing::error!(
             node_id = %node_id,
@@ -2697,6 +2703,7 @@ async fn persist_turn_completion(
     pool: &PgPool,
     runs: &vesper_runner::runs::Service,
     blobs: &vesper_core::blob::Store,
+    photos: Option<std::sync::Arc<vesper_knowledge::photos::Service>>,
     settled: &CompletedNodeTurn,
 ) -> sqlx::Result<()> {
     let (Ok(tid), Ok(rid)) = (
@@ -2900,6 +2907,9 @@ async fn persist_turn_completion(
         // reply; the failure shows as a notice after it.
         let reply_survived = error.is_some() && !settled.final_text.trim().is_empty();
         let skill_usage = crate::runs_seams::SkillUsageAdapter::new(pool.clone());
+        let photo_pass = photos
+            .clone()
+            .map(|service| crate::photo_pass::PhotoPass::new(pool.clone(), service));
         let settle = vesper_runner::engine::chat::settle_node_chat_turn(
             pool,
             runs.clone(),
@@ -2927,6 +2937,9 @@ async fn persist_turn_completion(
                     bucket: CHAT_ATTACHMENT_BUCKET,
                 }),
                 skill_usage: Some(&skill_usage),
+                photos: photo_pass
+                    .as_ref()
+                    .map(|p| p as &dyn vesper_runner::engine::chat::ReplyPhotos),
             },
         )
         .await;
@@ -3842,6 +3855,7 @@ mod tests {
             &env.db.pool,
             &env.state.runs,
             &env.state.blobs,
+            None,
             &CompletedNodeTurn {
                 node_id: "node-1".into(),
                 workspace_id: env.user.workspace_id,
@@ -4417,6 +4431,7 @@ mod tests {
             &env.db.pool,
             &env.state.runs,
             &env.state.blobs,
+            None,
             &CompletedNodeTurn {
                 node_id: "node-1".into(),
                 workspace_id: env.user.workspace_id,
@@ -4578,6 +4593,7 @@ mod tests {
             &env.db.pool,
             &env.state.runs,
             &env.state.blobs,
+            None,
             &CompletedNodeTurn {
                 node_id: "node-1".into(),
                 workspace_id: env.user.workspace_id,
@@ -4740,6 +4756,7 @@ mod tests {
             &env.db.pool,
             &env.state.runs,
             &env.state.blobs,
+            None,
             &CompletedNodeTurn {
                 node_id: "node-1".into(),
                 workspace_id: env.user.workspace_id,
@@ -5597,6 +5614,7 @@ mod tests {
             &env.db.pool,
             &env.state.runs,
             &env.state.blobs,
+            None,
             &CompletedNodeTurn {
                 node_id: node.into(),
                 workspace_id: env.user.workspace_id,

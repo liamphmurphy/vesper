@@ -8462,6 +8462,7 @@ dependencies = [
  "vesper-client-foundation",
  "vesper-client-rich-blocks",
  "vesper-client-store",
+ "vesper-proto",
 ]
 
 [[package]]

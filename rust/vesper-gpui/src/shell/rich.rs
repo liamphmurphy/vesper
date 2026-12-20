@@ -67,6 +67,7 @@ mod references;
 mod replies;
 #[cfg(any(test, feature = "snapshots"))]
 pub(super) mod samples;
+mod served;
 mod source_editor;
 mod special;
 mod story;
@@ -654,12 +655,16 @@ impl RenderOnce for Body {
             writing,
             still,
         } = self;
+        // A stored reply the server already chose photos for shows exactly
+        // those; everything else is decided here.
+        let served = served::load(id, &text, streaming, window, cx);
         let mut reply = if streaming
-            || !(text.contains("~~~")
-                || text.contains("```")
-                || text.contains('[')
-                || text.contains("https://")
-                || text.contains("http://"))
+            || (served.is_none()
+                && !(text.contains("~~~")
+                    || text.contains("```")
+                    || text.contains('[')
+                    || text.contains("https://")
+                    || text.contains("http://")))
         {
             None
         } else {
@@ -674,28 +679,41 @@ impl RenderOnce for Body {
                 "gallery" | "hero" | "briefing" | "recommend"
             )
         });
-        let mut photos = None;
-        let profile = subject::resolve(id, &text, streaming, automatic, &mut photos, window, cx);
-        if let Some(context) = &mut photos {
-            if profile.is_some() {
-                context.plan.suppress();
+        let (profile, topic_strip) = if let Some(served) = &served {
+            let profile = served::profile(served, id, window, cx);
+            let strip = reply
+                .as_ref()
+                .filter(|_| vesper_client_chat::chat::photos::visual_fence(&text).is_none())
+                .and_then(|r| served::strip(served, id, r, window, cx));
+            (profile, strip)
+        } else {
+            let mut photos = None;
+            let profile =
+                subject::resolve(id, &text, streaming, automatic, &mut photos, window, cx);
+            if let Some(context) = &mut photos {
+                if profile.is_some() {
+                    context.plan.suppress();
+                }
+                if context.plan.gallery_limit() == 0
+                    && pending.as_ref().is_some_and(|p| p.kind == "gallery")
+                {
+                    pending = None;
+                }
             }
-            if context.plan.gallery_limit() == 0
-                && pending.as_ref().is_some_and(|p| p.kind == "gallery")
-            {
-                pending = None;
+            if let Some(target) = reply.as_mut().or(live.as_mut()) {
+                target.photos = photos;
             }
-        }
-        if let Some(target) = reply.as_mut().or(live.as_mut()) {
-            target.photos = photos;
-        }
-        let topic_strip = reply
-            .as_ref()
-            .or(live.as_ref())
-            .filter(|r| {
-                automatic && profile.is_none() && r.photos.as_ref().is_none_or(|c| c.plan.limit > 0)
-            })
-            .and_then(|r| topic_images::render(&text, id, r, window, cx));
+            let strip = reply
+                .as_ref()
+                .or(live.as_ref())
+                .filter(|r| {
+                    automatic
+                        && profile.is_none()
+                        && r.photos.as_ref().is_none_or(|c| c.plan.limit > 0)
+                })
+                .and_then(|r| topic_images::render(&text, id, r, window, cx));
+            (profile, strip)
+        };
         let references = references::strip(&mut text, id, streaming, window, cx);
         // Parse and resolve against the real stream. Only pace the visible
         // suffix. A pending card must stay at its true byte offset.

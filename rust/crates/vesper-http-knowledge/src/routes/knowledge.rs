@@ -2516,80 +2516,19 @@ async fn list_highlights(
     ))
 }
 
-/// How long a fetch that found nothing waits before another try.
-const LINK_PREVIEW_RETRY: chrono::Duration = chrono::Duration::hours(24);
-
-fn link_preview_key(ws: Uuid, url: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("link-previews/{ws}/{}", hex::encode(Sha256::digest(url)))
-}
-
-/// The stored preview, fetched the first time.
+/// The stored preview, fetched the first time (the photo service's cache,
+/// shared with the photo pass and the `find_photos` tool).
 async fn link_preview(
     state: &AppState,
     ws: Uuid,
     url: &str,
 ) -> Result<vesper_db::models::LinkPreview, ApiError> {
-    let db = |e: sqlx::Error| ApiError::internal("link preview", e);
-    let row = sqlx::query_as::<_, vesper_db::models::LinkPreview>(
-        "SELECT * FROM link_previews WHERE workspace_id = $1 AND url = $2",
-    )
-    .bind(ws)
-    .bind(url)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(db)?;
-    if let Some(r) = row
-        && (!r.blob_key.is_empty() || Utc::now() - r.fetched_at < LINK_PREVIEW_RETRY)
-    {
-        return Ok(r);
-    }
-    let p = state.services.link_preview_fetcher.fetch(url).await;
-    store_preview(state, ws, url, p).await
-}
-
-async fn store_preview(
-    state: &AppState,
-    ws: Uuid,
-    url: &str,
-    p: vesper_knowledge::linkpreview::Preview,
-) -> Result<vesper_db::models::LinkPreview, ApiError> {
-    let db = |e: sqlx::Error| ApiError::internal("store link preview", e);
-    let mut key = String::new();
-    if let Some(img) = &p.image {
-        key = link_preview_key(ws, url);
-        state
-            .blobs
-            .put(
-                ARTIFACT_BUCKET,
-                &key,
-                std::io::Cursor::new(img.clone()),
-                img.len() as u64,
-                &p.image_type,
-            )
-            .await
-            .map_err(|e| ApiError::internal("store link preview image", e))?;
-    }
-    sqlx::query_as::<_, vesper_db::models::LinkPreview>(
-        "INSERT INTO link_previews (workspace_id, url, kind, title, description, site, video_id, blob_key, image_type) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
-         ON CONFLICT (workspace_id, url) DO UPDATE SET kind = EXCLUDED.kind, title = COALESCE(NULLIF(EXCLUDED.title,''),link_previews.title), \
-           description = COALESCE(NULLIF(EXCLUDED.description,''),link_previews.description), site = COALESCE(NULLIF(EXCLUDED.site,''),link_previews.site), video_id = COALESCE(NULLIF(EXCLUDED.video_id,''),link_previews.video_id), \
-           blob_key = COALESCE(NULLIF(EXCLUDED.blob_key,''),link_previews.blob_key), image_type = COALESCE(NULLIF(EXCLUDED.image_type,''),link_previews.image_type), fetched_at = now() \
-         RETURNING *",
-    )
-    .bind(ws)
-    .bind(url)
-    .bind(p.kind)
-    .bind(&p.title)
-    .bind(&p.description)
-    .bind(&p.site)
-    .bind(&p.video_id)
-    .bind(&key)
-    .bind(&p.image_type)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(db)
+    state
+        .services
+        .photos
+        .preview(ws, url)
+        .await
+        .map_err(|e| ApiError::internal("link preview", e))
 }
 
 #[derive(Deserialize)]
@@ -2758,8 +2697,15 @@ async fn reply_previews(
             if !r.video_id.is_empty() {
                 p["video_id"] = json!(r.video_id);
             }
+            if !r.final_url.is_empty() && r.final_url != r.url {
+                p["final_url"] = json!(r.final_url);
+            }
             if !r.blob_key.is_empty() {
                 p["image_url"] = json!(format!("/api/v1/link-previews/{}/image", r.id));
+                if let (Some(w), Some(h)) = (r.image_width, r.image_height) {
+                    p["width"] = json!(w);
+                    p["height"] = json!(h);
+                }
             }
             p
         })

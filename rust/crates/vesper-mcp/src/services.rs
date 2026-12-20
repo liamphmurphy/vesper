@@ -44,6 +44,7 @@ use vesper_knowledge::docs::Service as DocsService;
 use vesper_knowledge::home::Service as HomeService;
 use vesper_knowledge::linkpreview::Fetcher as LinkPreviewFetcher;
 use vesper_knowledge::memory::Service as MemoryService;
+use vesper_knowledge::photos::Service as PhotosService;
 use vesper_knowledge::retention::Service as RetentionService;
 use vesper_knowledge::semantic::{
     Embedder, HttpEmbedder, LocalConceptEmbedder, Service as SemanticService, SwappableEmbedder,
@@ -138,6 +139,7 @@ pub struct ApplicationServices {
     pub semantic: Arc<SemanticService>,
     pub home: Arc<HomeService>,
     pub link_preview_fetcher: Arc<LinkPreviewFetcher>,
+    pub photos: Arc<PhotosService>,
     pub retention: Arc<RetentionService>,
     pub folder_sync: Arc<FolderSyncService>,
 
@@ -218,6 +220,12 @@ impl ApplicationServices {
         let home = Arc::new(HomeService::new(pool.clone()));
 
         let link_preview_fetcher = Arc::new(LinkPreviewFetcher::new()?);
+        let photos = Arc::new(PhotosService::new(
+            pool.clone(),
+            cfg.blobs.clone(),
+            cfg.artifact_bucket.clone(),
+            Arc::clone(&link_preview_fetcher),
+        ));
         let retention = Arc::new(RetentionService::new(
             pool.clone(),
             Arc::clone(&link_preview_fetcher),
@@ -309,6 +317,7 @@ impl ApplicationServices {
             semantic,
             home,
             link_preview_fetcher,
+            photos,
             retention,
             folder_sync,
             secrets_key: cfg.secrets_key.clone(),

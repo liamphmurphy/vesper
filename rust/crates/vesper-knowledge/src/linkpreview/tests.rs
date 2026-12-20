@@ -109,47 +109,47 @@ fn redirect_to_unusable_url_stops() {
 
 // --- a tiny HTTP server standing in for httptest ---
 
-struct Req {
-    path: String,
-    query: String,
-    headers: HashMap<String, String>,
+pub(crate) struct Req {
+    pub(crate) path: String,
+    pub(crate) query: String,
+    pub(crate) headers: HashMap<String, String>,
 }
 
 impl Req {
-    fn h(&self, k: &str) -> &str {
+    pub(crate) fn h(&self, k: &str) -> &str {
         self.headers.get(k).map_or("", String::as_str)
     }
 }
 
-struct Resp {
+pub(crate) struct Resp {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
 
 impl Resp {
-    fn ok(ct: &str, body: &[u8]) -> Self {
+    pub(crate) fn ok(ct: &str, body: &[u8]) -> Self {
         Self {
             status: 200,
             headers: vec![("Content-Type".into(), ct.into())],
             body: body.to_vec(),
         }
     }
-    fn bare(body: &[u8]) -> Self {
+    pub(crate) fn bare(body: &[u8]) -> Self {
         Self {
             status: 200,
             headers: vec![],
             body: body.to_vec(),
         }
     }
-    fn status(status: u16) -> Self {
+    pub(crate) fn status(status: u16) -> Self {
         Self {
             status,
             headers: vec![],
             body: vec![],
         }
     }
-    fn redirect(to: &str) -> Self {
+    pub(crate) fn redirect(to: &str) -> Self {
         Self {
             status: 302,
             headers: vec![("Location".into(), to.into())],
@@ -160,7 +160,7 @@ impl Resp {
 
 type Hits = Arc<Mutex<Vec<String>>>;
 
-async fn serve<F>(handler: F) -> (String, Hits, tokio::task::JoinHandle<()>)
+pub(crate) async fn serve<F>(handler: F) -> (String, Hits, tokio::task::JoinHandle<()>)
 where
     F: Fn(Req) -> Resp + Send + Sync + 'static,
 {
@@ -495,6 +495,100 @@ async fn site_cross_host_redirect_uses_final_url_and_ephemeral_cookies() {
     assert_eq!(p.site, want_host);
     f.fetch(&format!("{store}/check-cookie")).await;
     assert_eq!(*second.lock().unwrap(), "", "cookie leaked across fetches");
+    assert_eq!(p.final_url, format!("{store}/products/brewer"));
+}
+
+/// A real raster of the given size, so header parsing has something to read.
+pub(crate) fn raster(w: u32, h: u32, format: image::ImageFormat) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(w, h, image::Rgb([90, 120, 200]))
+        .write_to(&mut out, format)
+        .unwrap();
+    out.into_inner()
+}
+
+#[tokio::test]
+async fn previews_record_the_image_size_and_the_page_actually_read() {
+    let (f, base, _t) = fetcher(|r| match r.path.as_str() {
+        "/go" => Resp::redirect("/story"),
+        "/story" => Resp::ok(
+            "text/html",
+            br#"<html><head><title>Story</title><meta property="og:image" content="/hero.png"></head></html>"#,
+        ),
+        "/hero.png" => Resp::bare(&raster(640, 360, image::ImageFormat::Png)),
+        "/direct.jpg" => Resp::bare(&raster(300, 500, image::ImageFormat::Jpeg)),
+        _ => Resp::status(404),
+    })
+    .await;
+    let p = f.fetch(&format!("{base}/go")).await;
+    assert_eq!(p.final_url, format!("{base}/story"));
+    assert_eq!(p.dimensions, Some((640, 360)));
+    let direct = f.fetch(&format!("{base}/direct.jpg")).await;
+    assert_eq!(direct.kind, KIND_IMAGE);
+    assert_eq!(direct.dimensions, Some((300, 500)));
+    assert_eq!(direct.final_url, format!("{base}/direct.jpg"));
+    let gone = f.fetch(&format!("{base}/missing")).await;
+    assert!(gone.final_url.is_empty() && gone.dimensions.is_none());
+}
+
+#[tokio::test]
+async fn commons_search_keeps_licensed_jpegs_in_rank_order_and_fetches_thumbnails() {
+    let (f, base, _t) = fetcher(|r| {
+        if r.path == "/thumb/a.jpg" {
+            return Resp::bare(&raster(1280, 853, image::ImageFormat::Jpeg));
+        }
+        if r.path == "/thumb/small.jpg" {
+            return Resp::bare(&raster(200, 300, image::ImageFormat::Jpeg));
+        }
+        if r.path != "/w/api.php" {
+            return Resp::status(404);
+        }
+        assert!(r.query.contains("generator=search") && r.query.contains("gsrnamespace=6"));
+        let info = |license: &str, mime: &str, thumb: &str| {
+            serde_json::json!({
+                "mime": mime,
+                "thumburl": thumb,
+                "thumbwidth": 1280,
+                "thumbheight": 853,
+                "descriptionurl": "https://commons.wikimedia.org/wiki/File:A.jpg",
+                "extmetadata": {
+                    "LicenseShortName": {"value": license},
+                    "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0/"},
+                    "Artist": {"value": "<a href=\"x\">Ana</a> Photo"},
+                    "ImageDescription": {"value": "<p>Alex Rivera at the <b>2024</b> gala</p>"}
+                }
+            })
+        };
+        let doc = serde_json::json!({"query":{"pages":[
+            {"title":"File:Second.jpg","index":2,"imageinfo":[info("CC BY-SA 4.0","image/jpeg","https://upload.wikimedia.org/wikipedia/commons/thumb/b.jpg")]},
+            {"title":"File:Nonfree.jpg","index":1,"imageinfo":[info("Fair use","image/jpeg","https://upload.wikimedia.org/wikipedia/commons/thumb/c.jpg")]},
+            {"title":"File:Vector.svg","index":3,"imageinfo":[info("CC BY-SA 4.0","image/svg+xml","https://upload.wikimedia.org/wikipedia/commons/thumb/d.png")]},
+            {"title":"File:First.jpg","index":0,"imageinfo":[info("CC BY-SA 4.0","image/jpeg","https://upload.wikimedia.org/wikipedia/commons/thumb/a.jpg")]}
+        ]}});
+        Resp::ok("application/json", doc.to_string().as_bytes())
+    })
+    .await;
+    let found = f.commons_search("Alex Rivera gala", 8).await;
+    assert_eq!(
+        found.iter().map(|p| p.file.as_str()).collect::<Vec<_>>(),
+        ["First.jpg", "Second.jpg"]
+    );
+    assert_eq!(found[0].description, "Alex Rivera at the 2024 gala");
+    assert_eq!(found[0].credit.author, "Ana Photo");
+    assert_eq!((found[0].width, found[0].height), (1280, 853));
+    assert!(f.commons_search("   ", 8).await.is_empty());
+    let (bytes, dims) = f
+        .commons_thumbnail(&format!("{base}/thumb/a.jpg"))
+        .await
+        .unwrap();
+    assert_eq!(dims, (1280, 853));
+    assert_eq!(detect_image_type(&bytes), Some("image/jpeg"));
+    assert!(
+        f.commons_thumbnail(&format!("{base}/thumb/small.jpg"))
+            .await
+            .is_none(),
+        "a thumbnail under the minimum size is refused"
+    );
 }
 
 #[tokio::test]
@@ -655,4 +749,15 @@ fn publisher_photos_include_official_and_editorial_artwork() {
         );
         assert_eq!(parse_page(html.as_bytes()).other_ld_images, ["/cover.jpg"]);
     }
+}
+
+#[test]
+fn bracketed_sources_provide_the_same_preview_candidates_as_numbered_lists() {
+    let urls = previewable(
+        "Two outfits [1][2].\n\nSources:\n[1] [Style](https://example.org/style)\n[2] https://example.org/gala",
+    );
+    assert_eq!(
+        urls.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
+        ["https://example.org/style", "https://example.org/gala"]
+    );
 }

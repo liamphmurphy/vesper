@@ -653,6 +653,7 @@ pub struct ChatMessage {
     pub bookmarked_at: Option<DateTime<Utc>>,
     pub suggested_prompts: serde_json::Value,
     pub delivery_id: Option<Uuid>,
+    pub photos: Option<serde_json::Value>,
 }
 
 /// A `chat_participants` row.
@@ -2068,6 +2069,11 @@ pub struct LinkPreview {
     pub blob_key: String,
     pub image_type: String,
     pub fetched_at: DateTime<Utc>,
+    pub final_url: String,
+    pub image_source: String,
+    pub image_width: Option<i32>,
+    pub image_height: Option<i32>,
+    pub image_hashes: Vec<i64>,
 }
 
 /// A `local_model_providers` row.

@@ -64,6 +64,7 @@ fn is_read_only_tool_name(name: &str) -> bool {
             | "playground_status"
             | "web_search"
             | "fetch_url"
+            | "find_photos"
             | "websearch"
             | "webfetch"
     ) {

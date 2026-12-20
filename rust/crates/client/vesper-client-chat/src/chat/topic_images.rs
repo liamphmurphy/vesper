@@ -4,11 +4,12 @@
 //! Keeps filtering rules, mixed-ratio clamping, and layout breakpoints shared
 //! and testable across desktop and mobile shells.
 
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-pub const MIN_IMAGE_DIMENSION: u32 = 320;
-pub const MAX_ASPECT_RATIO: f32 = 3.0;
+pub use vesper_proto::photos::{
+    MAX_ASPECT_RATIO, MIN_IMAGE_DIMENSION, TopicImageCandidate, display_domain, is_noisy_source,
+};
+
 pub const COMPACT_WIDTH_THRESHOLD: f32 = 520.0;
 pub const SINGLE_BANNER_MIN_HEIGHT: f32 = 140.0;
 pub const SINGLE_BANNER_MAX_HEIGHT: f32 = 240.0;
@@ -20,68 +21,6 @@ pub const BENTO_LEAD_FRACTION: f32 = 0.58;
 pub const COMPACT_STRIP_HEIGHT: f32 = 180.0;
 pub const TILE_GAP: f32 = 6.0;
 pub const MAX_TOPIC_IMAGES: usize = 12;
-
-/// Developer, package-registry, and local utility hosts whose OpenGraph cards
-/// are typically generic text/logo banners rather than topic imagery.
-const NOISY_DOMAINS: &[&str] = &[
-    "github.com",
-    "gitlab.com",
-    "bitbucket.org",
-    "stackoverflow.com",
-    "stackexchange.com",
-    "serverfault.com",
-    "superuser.com",
-    "docs.rs",
-    "crates.io",
-    "npmjs.com",
-    "pypi.org",
-    "pkg.go.dev",
-    "localhost",
-    "127.0.0.1",
-];
-
-/// A cached preview image candidate associated with a cited web source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TopicImageCandidate {
-    /// Original cited page URL.
-    pub source_url: String,
-    /// Authenticated Vesper preview image path (`/api/v1/link-previews/{id}/image`).
-    pub image_path: String,
-    /// Optional page title for caption/lightbox display.
-    pub title: String,
-    /// Optional page site label returned by link previews.
-    pub site: String,
-    /// Natural image width in pixels, when decoded.
-    pub width: Option<u32>,
-    /// Natural image height in pixels, when decoded.
-    pub height: Option<u32>,
-}
-
-impl TopicImageCandidate {
-    /// Width / height ratio when both dimensions are valid and non-zero.
-    pub fn aspect_ratio(&self) -> Option<f32> {
-        let (w, h) = (self.width?, self.height?);
-        if w == 0 || h == 0 {
-            return None;
-        }
-        Some(w as f32 / h as f32)
-    }
-
-    pub fn is_portrait(&self) -> bool {
-        self.aspect_ratio().is_some_and(|r| r < 1.0)
-    }
-
-    pub fn pixel_area(&self) -> u64 {
-        match (self.width, self.height) {
-            (Some(w), Some(h)) => u64::from(w) * u64::from(h),
-            _ => 0,
-        }
-    }
-
-    pub fn domain(&self) -> String {
-        display_domain(&self.source_url, &self.site)
-    }
-}
 
 /// Adaptive presentation plan for a reply's qualifying topic images.
 #[derive(Debug, Clone, PartialEq)]
@@ -137,85 +76,7 @@ pub fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 /// visual fence (`gallery`, `briefing`, `hero`, or `recommend`). Fences nested
 /// inside outer code blocks are ignored.
 pub fn should_show_topic_images(markdown: &str) -> bool {
-    let mut active_fence: Option<(u8, usize)> = None;
-    for raw_line in markdown.split('\n') {
-        let line = raw_line.trim_end_matches('\r');
-        let trimmed = line.trim_start();
-        let leading_spaces = line.len().saturating_sub(trimmed.len());
-        if leading_spaces > 3 {
-            continue;
-        }
-        if let Some((marker, min_len)) = active_fence {
-            let close_len = trimmed.bytes().take_while(|&b| b == marker).count();
-            if close_len >= min_len && trimmed[close_len..].trim().is_empty() {
-                active_fence = None;
-            }
-            continue;
-        }
-        let first = trimmed.as_bytes().first().copied();
-        if !matches!(first, Some(b'`' | b'~')) {
-            continue;
-        }
-        let marker = first.unwrap_or(b'`');
-        let open_len = trimmed.bytes().take_while(|&b| b == marker).count();
-        if open_len < 3 {
-            continue;
-        }
-        let info = trimmed[open_len..]
-            .split_whitespace()
-            .next()
-            .unwrap_or_default();
-        if matches!(
-            info.to_ascii_lowercase().as_str(),
-            "gallery" | "briefing" | "hero" | "recommend"
-        ) {
-            return false;
-        }
-        active_fence = Some((marker, open_len));
-    }
-    true
-}
-
-/// Extracts a clean lowercase hostname from an `http(s)` URL.
-fn host_of(url: &str) -> Option<String> {
-    let rest = url
-        .trim()
-        .strip_prefix("https://")
-        .or_else(|| url.trim().strip_prefix("http://"))?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if let Some(stripped) = host_port.strip_prefix('[') {
-        stripped.split(']').next().unwrap_or_default()
-    } else {
-        host_port.split(':').next().unwrap_or_default()
-    };
-    let lower = host.trim().to_ascii_lowercase();
-    (!lower.is_empty()).then_some(lower)
-}
-
-/// Returns a short display domain (`en.wikipedia.org`, `rollingstone.com`).
-pub fn display_domain(url: &str, site: &str) -> String {
-    if let Some(host) = host_of(url) {
-        return host.strip_prefix("www.").unwrap_or(&host).to_owned();
-    }
-    let trimmed = site.trim();
-    if !trimmed.is_empty() {
-        return trimmed.to_owned();
-    }
-    String::new()
-}
-
-/// Reports whether a cited URL belongs to a noisy developer/utility domain
-/// whose OG images should not be auto-promoted into a topic strip.
-pub fn is_noisy_source(url: &str, site: &str) -> bool {
-    let host = host_of(url).unwrap_or_else(|| site.trim().to_ascii_lowercase());
-    if host.is_empty() {
-        return false;
-    }
-    let normalized = host.strip_prefix("www.").unwrap_or(&host);
-    NOISY_DOMAINS
-        .iter()
-        .any(|d| normalized == *d || normalized.ends_with(&format!(".{d}")))
+    vesper_proto::photos::visual_fence(markdown).is_none()
 }
 
 /// Look for a single named subject introducing the reply. Stay neutral on
